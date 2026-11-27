@@ -4,6 +4,10 @@ Comparison of CI-Hub's `hub-pool` module against [NVIDIA/Personal-AI-Router](htt
 the closest published prior art. PAIR behaviour below is quoted from its `README.md` and `docs/architecture.mdx`;
 CI-Hub behaviour is read from the implementation, not from its own docs.
 
+> **Status, 2026-11-27.** The Hub side was re-checked against the `hub-pool` module in v0.3.16 (`dev` has
+> the same module). The PAIR side was not re-read since the revision described under
+> [Provenance](#provenance).
+
 Both systems solve the same problem — *route one inference request to one of several machines that
 might serve it* — and, independently, landed on the same three structural decisions. The differences
 are concentrated in discovery, trust, and the load signal.
@@ -14,8 +18,8 @@ are concentrated in discovery, trust, and the load signal.
 |---|---|---|
 | One request → one node | "routes each independent request to one node"; "the proxy never splits it" | `proxyRequest()` walks candidates, serves from one |
 | Ordered failover list, not a single pick | "an ordered failover list of nodes eligible for that request, then walks it" | `buildCandidateList()` → `for (const candidate of candidates)` |
-| Model eligibility filters candidates first | "only nodes whose per-engine inventory advertises the requested model" | `localCandidates(model)` + `peerCandidates(model, peers)` |
-| Responses stream, never buffered | streams back along the arrival path | `pipeline()` from upstream to `res` |
+| Model eligibility filters candidates first | "only nodes whose per-engine inventory advertises the requested model" | `probeLocalCandidates(model)` + `peerCandidates(model, peers, weight)` |
+| Responses stream, never buffered | streams back along the arrival path | `relayToResponse()` (`inference/upstream-stream.ts`) from upstream to `res` |
 | Genuine client 4xx is **not** retried | "400 or 422 are not retried, because they would fail identically everywhere" | `shouldFailover()` passes them through untouched |
 | No eligible owner → local 502 | "returns an actionable local 502 without sending the request to an engine" | `candidates.length === 0` → 502 |
 | **No third-node relay** | "A peer request is served, not re-routed… never re-enters candidate selection" | `forwardToLocalBackendAndRespond()` calls the backend directly |
@@ -50,6 +54,12 @@ and the **CI Portal device registry** on a registered Hub. It then probes each c
 merges the results on the normalized FQDN so a node two directories both name is offered once. Hub
 Pool also has PAIR's manual half: `cihub pool probe <address>` finds a Hub on the LAN with no
 directory at all, and a six-digit PIN turns that address into a name (§2).
+
+A fourth source, LAN announcements, is opt-in: with `poolMdnsEnabled` on (it is off by default), the Hub
+listens for `_cihub._tcp` announcements and lists what it hears as unverified rows with no Pair action.
+In the shipped layout the Hub runs on Docker bridge networks, so the announcements do not reach the LAN
+unless the Hub is on host networking. That makes it different in kind from PAIR's mDNS discovery: PAIR's
+records feed membership, and ours are information only.
 
 - PAIR works on any flat LAN with zero external dependency; it is confined to one broadcast domain.
 - Hub Pool spans LAN, WAN and NAT for free, and inherits WireGuard transport encryption — but is
@@ -90,8 +100,11 @@ process, so a peer's ClientHello never reaches our socket and there is no first 
 needs the trick because it owns its listener; we do not own ours.
 
 One point in our favour throughout: PAIR's telemetry surface is "plaintext HTTP, not authenticated".
-Hub Pool's only unauthenticated peer surface is `GET /identify`, which answers
-`{ isCiHub: true, poolProtocol: 2 }` and nothing else.
+Hub Pool has two unauthenticated peer routes, and neither serves telemetry. `GET /identify` answers
+`{ isCiHub: true, poolProtocol: 2 }` and nothing else. `POST /pair/request` is the pairing request
+itself, which a would-be peer sends before it has any credential. It is the only unauthenticated
+write: it can create a pending row, with or without a PIN, and an operator still has to approve that
+row. [`hub-pool.md`](hub-pool.md) describes what the route accepts.
 
 ### 3. The load signal — **the one real capability gap**
 
@@ -104,6 +117,11 @@ Hub Pool ranks on **queue depth + GPU pressure + hardware tier**:
 - `score` = in-flight requests, plus `poolPressureWeight × pressure`, plus a `poolLocalAffinity` handicap applied to peers
 - tie-break `pressure` (only when `poolPressureWeight` is non-zero), then `tierRank` (high → medium → low → cpu-only → insufficient); local is `-1`, never out-ranked on hardware
 - stable sort, so ties keep insertion order
+
+Further steps then reorder that list. Measured throughput and local engine contention are on by default.
+A context cap or a prompt ceiling applies when a node states one. Slot-aware placement and prefix
+affinity are off by default. A manual pin is applied among them. See
+[`hub-pool.md` → Placement order](hub-pool.md#placement-order-step-by-step).
 
 **The GPU-pressure gap is now partly closed, on the same 0–3 shape.** See
 [GPU pressure](hub-pool.md#gpu-pressure-a-second-load-signal-amd-only-and-off-by-default). Two
@@ -142,25 +160,33 @@ Hub Pool distinguishes by *candidate kind*:
 - **peer** candidate: additionally retry `401`, `403`, `404` — because from a peer those describe the
   *pairing hop* (its `PoolPeerGuard`, its connected-check, a route its build lacks), not the request
 
-We also drop a peer's cached capabilities when it answers 401/403, and — a case PAIR's docs do not
-address — **stop failing over once the response is committed**: after status and headers reach the
-client, a second candidate has nowhere to write, so the stream is destroyed rather than restarted
-mid-answer.
+We also drop a peer's cached capabilities when it answers 401/403 (unless the peer marks the refusal as
+its engine's own), and — a case PAIR's docs do not address — **stop failing over once the response is
+committed**: after status and headers reach the client, a second candidate has nowhere to write, so the
+stream is destroyed rather than restarted mid-answer.
+
+A local engine is also passed over when the Hub refuses to load the model there, and is tried again after
+the other candidates. From v0.3.16, if nothing else can take the request and the model would load into
+system memory that it does not fit in (unified memory, or no GPU), the request fails with 503 instead of
+going to the engine.
 
 ### 5. Features PAIR has that we do not
 
 - **Supervised worker processes.** PAIR's broker restarts workers with exponential backoff (~1s→16s,
-  five attempts). Hub Pool is a NestJS module inside the Hub; engine supervision is Docker's.
-- **Cluster-wide model inventory.** PAIR advertises per-engine inventory across the cluster; our
-  `GET /v1/models` and `/api/tags` through the pool proxy still list **only this node's** backends
-  (documented gap in `docs/hub-pool.md`). Chat/completion/embedding do use the full pool.
+  five attempts). Hub Pool is a NestJS module inside the Hub, and the Hub never restarts an inference
+  engine. It can observe them and raise an alarm, which is off by default; see
+  [`inference-supervision.md`](inference-supervision.md).
+- **Per-engine inventory with metadata.** PAIR advertises per-engine inventory across the cluster.
+  Through the pool proxy, `GET /v1/models` and `/api/tags` list this node's models plus the model
+  **names** each usable peer last reported (from its cached capabilities, with no extra network call).
+  A model only a peer holds carries no size, digest or modified time, and `owned_by` is `hub-pool`.
 
 ### 6. Features we have that PAIR does not
 
 - **Manual routing pins** — added since this doc was first written, so PAIR's advantage here is gone.
-  `hub-pool-pin.service.ts` and `applyPin()` (`hub-pool-proxy.service.ts:169`) are, if anything, more
-  carefully specified than PAIR's: a pin *reorders* the finished candidate list rather than forcing a
-  target, so it can never resurrect a node ranking already excluded, and a pin naming an unavailable
+  `hub-pool-pin.service.ts` and `applyPin()` (`hub-pool-proxy.service.ts`) are, if anything, more
+  carefully specified than PAIR's: a pin *reorders* candidates, within the groups the other placement
+  steps made, rather than forcing a target, so it can never resurrect a node ranking already excluded, and a pin naming an unavailable
   node is a silent no-op instead of a failure.
 
 - **Bidirectional routing log.** We record both outbound decisions (which node, which attempt, what it
@@ -172,28 +198,36 @@ mid-answer.
 - **Layered kill switches**: a master pair (`poolEnabled`, `HUB_POOL_USER_DISABLED`), an independent
   switch per direction (`poolOutboundEnabled` / `poolInboundEnabled`, each with its own env override),
   and one per peer (`hub_pool_peer.enabled`) — so "I will give but not take", and "everyone except that
-  node", are single toggles rather than an unpair. All of them keep pairings and tokens intact, and all
-  of them are inert on a Hub with no peers.
+  node", are single toggles rather than an unpair. All of them keep pairings and tokens intact. On a
+  Hub with no peers, requests run on its own engines whichever way they are set, although the master
+  pair also refuses new pairing requests.
 
 ## Verdict
 
 Hub Pool is a faithful PAIR-equivalent on the parts that determine correctness — single-node
 dispatch, ordered failover, streaming, no relay chaining, no retry of genuine client errors — and it
 is *better instrumented* and better suited to a heterogeneous fleet. It is behind PAIR in two places
-that matter:
+that matter, and has closed part of a third:
 
 1. **Load-signal freshness.** This is the real gap, and it is not the one this doc used to name.
-   PAIR samples telemetry every 2 s and recomputes ranking every 1 s; we poll every 30 s and trust a
-   snapshot for up to 90 s. A queue depth that old is close to useless for bursty multi-agent traffic,
-   which is the traffic this exists to serve. PAIR's scheduler emits only on change, so the cost of
+   PAIR samples telemetry every 2 s and recomputes ranking every 1 s. A peer's own report reaches us
+   on the health poll, every 30 s by default (`poolHealthPollSeconds`). A peer is marked unreachable
+   after three failed polls, and the Hub ignores the load and pressure figures of a report older than
+   three poll intervals. One thing softens that. The Hub counts live the requests it has itself forwarded
+   to a peer, and takes them out of the peer's report so a finished request does not keep the peer looking
+   busy. What the report still adds is work from the peer's own apps and from other nodes, and that part
+   is only as fresh as the last poll that succeeded. For bursty multi-agent traffic, which is the traffic
+   this exists to serve, that remainder is the gap. PAIR's scheduler emits only on change, so the cost of
    closing this is low.
-2. **Cluster-wide model-list aggregation.** PAIR fans `/v1/models` and `/api/tags` across candidates
-   and merges them de-duplicated; ours are local-only. Verified live: the pool proxy on a 5-node mesh
-   returned 11 models — one node's inventory — while the pool as a whole could serve far more. This is
-   also the specific reason a `require`-mode pin had to be cut, so fixing it unblocks that design.
-3. **GPU-pressure signal only on AMD, and off by default.** Kept on the list, but demoted: PAIR is
+2. **GPU-pressure signal only on AMD, and off by default.** Kept on the list, but demoted: PAIR is
    NVIDIA-only on Linux (§3), so this is a difference in which vendor each project covers rather than a
    capability one has and the other lacks.
+3. **Cluster-wide model-list aggregation, partly closed.** PAIR fans `/v1/models` and `/api/tags` across
+   candidates and merges them de-duplicated. The pool proxy now merges each usable peer's last-reported
+   model names into those two listings without a network call (`pool-model-listing.ts`), so a listing and
+   a completion agree on what can be asked for. What is still missing is metadata for a model only a
+   peer holds (size, digest, modified time), and the listing is only as fresh as the last health poll.
+   Pins have only a `prefer` mode, so a pin cannot force a request onto a node.
 
 None blocks the current deployment model.
 
@@ -219,3 +253,13 @@ telemetry poll holds no cluster identity and gating it would blank the UI
 
 Still not done: no head-to-head benchmark of the two routers. The claims above are about design, not
 measured throughput.
+
+<!-- sources, 2026-11-27 (v0.3.16; hub-pool/ is identical on dev 20c8635c):
+packages/backend/src/modules/hub-pool/hub-pool.controller.ts (identify, pair/request, capabilities),
+hub-pool-proxy.service.ts (probeLocalCandidates, peerCandidates, reportedPeerLoad, peerPressure, applyPin, shouldFailover, relayToResponse via inference/upstream-stream.ts),
+pool-model-listing.ts (merged model listings), hub-pool-load.service.ts and hub-pool-proxy.service.ts (live forwarded count plus the peer's report),
+hub-pool-discovery.service.ts and hub-pool-mdns.service.ts (LAN announcements, unverified rows), hub-pool-pin.service.ts (prefer only),
+hub-pool-proxy.service.ts (rankCandidates, noteRejectedCandidate, failForSystemMemory), inference/inference-router.service.ts (systemMemory),
+common/helpers/hub-pool.ts (DEFAULT_POOL_SLOT_AWARENESS, DEFAULT_POOL_PREFIX_AFFINITY_MAX_IN_FLIGHT),
+hub-pool-peer.service.ts (receivePairingRequest refuses while pooling is off),
+core/config/configuration.service.ts (poolMdnsEnabled default false). -->

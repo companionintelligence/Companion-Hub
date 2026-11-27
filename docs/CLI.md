@@ -816,10 +816,9 @@ Lists every unpaired candidate this Hub can *name*, from up to three directories
 daemon's peer map, the Tailscale Admin API when a credential is configured, and the CI Portal device
 registry on a registered Hub. A node two of them both name is listed once.
 
-**In practice only the two Tailscale directories return anything.** The Portal leg is refused (it
-presents a device key to a route that wants a browser session) and would name nothing anyway (Portal
-stores no MagicDNS field), and it fails silently — so an empty list is not evidence your Hub is
-unregistered. See
+On a registered Hub, the Portal directory lists the other devices in the same Portal organization that
+have reported a tailnet name at a check-in, and your Hub probes each one before it offers it. A failed
+Portal call writes no log line, so an empty list is not evidence that your Hub is unregistered. See
 [`hub-pool.md` → Where pairing candidates come from](hub-pool.md#where-pairing-candidates-come-from). A Hub found with
 `cihub pool probe` is **not** here and never will be: entries are paired with by handing their name
 to `pool pair`, and an address has no name until the PIN exchange produces one.

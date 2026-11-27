@@ -1,10 +1,12 @@
 # Inference engine comparison: Hub engines, Halogen, and Gufo
 
-This note compares the four inference engines the Hub supports (Ollama, vLLM, Lemonade, oMLX) with two
+This note compares four of the five inference engines the Hub supports (Ollama, vLLM, Lemonade, oMLX; the fifth,
+LocalAI, was added on 2026-10-22 and is not compared here) with two
 Strix Halo engines that are not integrated: [halogen-flash-server](https://github.com/peonist-ai/halogen-flash-server)
 and [gufo](https://github.com/gufo-org/gufo). It was researched on 2026-10-04 from each project's README,
-license, issue tracker, and GitHub metadata, and from the Hub's own backend code. **No benchmark was run
-for this note.** Every speed figure is either a project's own claim or an earlier Hub fleet measurement,
+license, issue tracker, and GitHub metadata, and from the Hub's own backend code. The Hub-side rows were
+re-checked against the v0.3.16 code (`dev` has the same code) on 2026-11-27; the projects' own facts, counts and speed figures were not.
+**No benchmark was run for this note.** Every speed figure is either a project's own claim or an earlier Hub fleet measurement,
 and the two kinds are not comparable (see [Reading the speed numbers](#reading-the-speed-numbers)).
 
 ## Summary
@@ -40,11 +42,11 @@ and the two kinds are not comparable (see [Reading the speed numbers](#reading-t
 |---|---|---|---|---|---|---|
 | **What it is** | General local runtime built on llama.cpp (Go) | Python serving engine with paged attention | AMD-backed local AI server that fronts llama.cpp, whisper.cpp, and other recipes (C++) | MLX server for Apple Silicon (Python) | Closed-source engine, hand-written kernels for one model | Open C++20/HIP engine, kernels per model family |
 | **License** | MIT | Apache-2.0 | Apache-2.0 | Apache-2.0 | Proprietary EULA v0.1: free commercial use, unmodified redistribution only, binary only, no telemetry | MIT for original code; adapted code keeps its own notices |
-| **Hardware** | NVIDIA, AMD (ROCm, Vulkan fallback), Apple Silicon, CPU | NVIDIA in the Hub's Docker path. The Hub declines AMD (upstream ROCm image targets MI-series) and Apple in Docker | README lists Vulkan, ROCm, Metal, CUDA, CPU, and XDNA2 NPU recipes; platform varies by recipe | Apple Silicon, macOS 15 or later. From 0.8.0, a machine with NVIDIA GPUs can run a Mac's prefill through `omlx-cuda-helper`; see [`CLI.md`](CLI.md#omlxs-prefill-helper-on-nvidia-nodes) | Strix Halo `gfx1151` only; the build rejects other architectures. Optional XDNA NPU for small models | Strix Halo `gfx1151` only, Linux x86-64. A Windows port is a separate, unmerged fork |
+| **Hardware** | NVIDIA, AMD (ROCm, Vulkan fallback), Apple Silicon, CPU | NVIDIA: the install plans in `cihub fleet backends` need an NVIDIA GPU with a working driver. The Hub's compose definition declines AMD (upstream ROCm image targets MI-series) and Apple | README lists Vulkan, ROCm, Metal, CUDA, CPU, and XDNA2 NPU recipes; platform varies by recipe | Apple Silicon, macOS 15 or later. From 0.8.0, a machine with NVIDIA GPUs can run a Mac's prefill through `omlx-cuda-helper`; see [`CLI.md`](CLI.md#omlxs-prefill-helper-on-nvidia-nodes) | Strix Halo `gfx1151` only; the build rejects other architectures. Optional XDNA NPU for small models | Strix Halo `gfx1151` only, Linux x86-64. A Windows port is a separate, unmerged fork |
 | **Models served** | ollama.com library, GGUF import | Hugging Face checkpoints, one per process | GGUF, FLM, ONNX LLMs; whisper, Stable Diffusion, Kokoro | MLX checkpoints: LLMs, VLMs, OCR, embeddings, rerankers | Qwen3.8-Flash-Next only (native `.hgn`, or a llama.cpp GGUF of it) | LLM: Qwen3.8 27B, Qwen3.8 Flash-Next, DeepSeek V4 Flash. Also Qwen3-ASR, Qwen3-TTS, Qwen-Image-2.1, MiniMax H3. One `gufo serve <kind>` process per model |
 | **API surface** | Native `/api/*` and OpenAI-compatible | OpenAI-compatible | OpenAI, Anthropic, and Ollama-compatible | OpenAI-compatible, admin UI | OpenAI chat, completions, responses, moderations; Anthropic `/v1/messages`; `/health`; Prometheus `/metrics` | OpenAI chat, responses, completions; Anthropic `/v1/messages` (text subset); `/health`, `/ready`, `/metrics`; `/infill` returns 501 |
 | **Embeddings** | ✔ | ✔ (embedding models) | ✔ (the Hub loads its shared embedder here) | ✔ | NPU only (`qwen3-embedding-0.6b`; needs the XDNA driver and XRT) | ✘ `/v1/embeddings` returns 501 |
-| **Install path** | Host daemon or container; the Hub can deploy it | Container (NVIDIA) or host | Package or container; the Hub can deploy it | Homebrew or `.dmg`; no Docker image | Container `ghcr.io/peonist-ai/halogen-flash-server`; first start downloads about 111 GiB | Container `ghcr.io/gufo-org/toolboxes/gufo-runtime`, or build with Nix or CMake (GCC 15.3, ROCm 7.2.3); weights fetched separately |
+| **Install path** | Host daemon. The desktop app can set it up; on Linux, `cihub fleet backends --execute` can install it | Host process. The desktop app can set it up; on a Linux node with a working NVIDIA driver, `cihub fleet backends --execute` installs it into a managed venv without starting it | Package; the Hub probes it and never installs it | Homebrew or `.dmg`; no Docker image. The desktop app and `cihub fleet backends --execute` install it with Homebrew on Apple Silicon | Container `ghcr.io/peonist-ai/halogen-flash-server`; first start downloads about 111 GiB | Container `ghcr.io/gufo-org/toolboxes/gufo-runtime`, or build with Nix or CMake (GCC 15.3, ROCm 7.2.3); weights fetched separately |
 | **Stars, activity** | 182k, pushed daily | 93k, pushed daily | 5.8k, pushed daily | 22.5k, pushed daily | 840; repo created 2026-08-26; version 0.16.2; no GitHub releases; 16 open issues and PRs | 536; repo created 2026-08-11; v0.5.0, v0.6.0, v0.7.0 released 2026-10-02 to 10-04; 48 open issues and PRs |
 
 ## Behavior under the Hub's contract
@@ -52,8 +54,8 @@ and the two kinds are not comparable (see [Reading the speed numbers](#reading-t
 | | Ollama | vLLM | Lemonade | oMLX | Halogen | Gufo |
 |---|---|---|---|---|---|---|
 | **In `INFERENCE_BACKEND_TYPES`** | ✔ | ✔ | ✔ | ✔ | ✘ | ✘ |
-| **Hub deploys it** | ✔ Compose, ROCm or Vulkan image | NVIDIA only; AMD and Apple throw | ✔ Compose, AMD device groups | ✘ host only | ✘ | ✘ |
-| **Hub pulls, loads, unloads** | ✔ real calls | ✘ log lines; model fixed at container start | ✔ real calls (`/v1/pull`, load, unload) | ✘ log lines; managed in oMLX's admin UI | n/a: one model, fixed at start | None found: one model per process |
+| **Hub runs it in Docker** | ✘ The backend has a compose definition (ROCm or Vulkan image) that nothing calls, and no shipped compose file defines the service | ✘ Same: a compose definition for NVIDIA only (AMD and Apple throw) that nothing calls | ✘ Same: a compose definition with AMD device groups that nothing calls | ✘ host only | ✘ | ✘ |
+| **Hub pulls, loads, unloads** | ✔ real calls | ✘ No download: the pull check refuses catalog vLLM models (download the weights on the host); load and unload are log lines; the model is fixed when the process starts | ✔ real calls (`/v1/pull`, load, unload) | Pull ✔ through oMLX's admin API (it needs a key); load and unload are log lines, managed in oMLX's admin UI | n/a: one model, fixed at start | None found: one model per process |
 | **Reports what is resident** | ✔ (`/api/ps`) | ✘ `unsupported` | ✔ (`/v1/health`) | ✘ not implemented | `/health` shows `in_flight` and `busy_for_s` only | `/ready` only |
 | **Several models resident** | ✔ | ✘ | ✔ | ✔ LRU eviction, pinning | ✘ | ✘ per process; you would run one process per model, each pinning its own weights |
 | **Concurrency** | Operator states slots (`OLLAMA_NUM_PARALLEL`) | Continuous batching | llama-server slots | Continuous batching, tiered SSD KV cache | 4 KV slots by default, up to 64; no preemption or paging | `--sessions N` (default 1); batches ready requests; DeepSeek up to 8 |
@@ -129,7 +131,7 @@ Adding a fifth engine type is a compile-driven change: extend `INFERENCE_BACKEND
 `packages/common/src/types/inference.ts`, then follow the `Record<InferenceBackendType, …>` errors through
 the registry, environment resolver, supervision, pool, and frontend. The 2026-09-21 session did this for
 llama.cpp and LM Studio, and the 2026-09-28 consolidation removed those and three others (MTPLX,
-mlx-dspark, Lucebox) to get from nine engines to four. A single-architecture engine that serves one model per process repeats that cost for the
+mlx-dspark, Lucebox) to get from nine engines to four. LocalAI was added on 2026-10-22, which makes five. A single-architecture engine that serves one model per process repeats that cost for the
 few nodes it could serve.
 
 The cheapest experiment needs no new type. The `vllm` adapter already has the right semantics (model fixed
@@ -181,3 +183,8 @@ Two catalog constraints also apply:
 - Fleet figures labeled (fleet) come from earlier sessions' notes and were not re-measured.
 - Nothing was run on a Strix Halo node. The `owned_by` behavior of both candidates, Gufo issue #414 on
   v0.7.0, and Gufo's behavior beside other resident models were not tested.
+
+<!-- sources for the Hub-side rows, 2026-11-27 (v0.3.16; the same on dev 20c8635c):
+packages/backend/src/modules/inference/backends/ (getComposeConfig has no caller outside tests; omlx.backend.ts pullModel through the admin API; vllm.backend.ts and localai.backend.ts log-only load and unload),
+model-puller.service.ts (vLLM cannot be pulled), packages/desktop/src-tauri/src/inference_runners.rs (DEFAULT_AUTOMATIC_RUNNERS),
+scripts/lib/fleet-backends.ts (what `fleet backends` plans), backends/engine-identity.ts. -->

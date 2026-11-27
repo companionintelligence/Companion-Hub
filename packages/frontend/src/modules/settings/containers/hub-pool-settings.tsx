@@ -657,9 +657,10 @@ export const HubPoolSection = () => {
               </div>
             </li>
           ))}
-          {/* Without this row's cancel the request is unrecoverable from the page: nothing sweeps
-                  outbound pending rows, and discovery hides any FQDN already in the peer table, so a
-                  peer that never answers would drop out of the pairing list forever. */}
+          {/* Without this row's cancel an unanswered request cannot be withdrawn from the page
+                  before the backend's sweep expires it (PENDING_REQUEST_TTL_MS, 24 hours, run on the
+                  health tick): until then it stays in the peer table, and discovery hides any FQDN
+                  already in that table, so the peer is missing from the pairing list. */}
           {pendingOutbound.map((peer) => (
             <li key={peer.id} data-testid="hub-pool-pending-outbound" className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
               <span className="min-w-0 break-all font-mono text-xs sm:truncate" title={peer.nodeFqdn}>
@@ -668,7 +669,9 @@ export const HubPoolSection = () => {
               <div className="flex shrink-0 items-center justify-end gap-3 self-end sm:self-auto">
                 <span className="text-xs text-muted-foreground">{t('HUB_POOL_OUTBOUND_WAITING', { name: peerLabel(peer) })}</span>
                 {/* No confirm dialog, unlike Unpair: this discards a request nobody answered, so
-                        there is no established pairing or issued token to lose. */}
+                        there is no established pairing to lose. The row has no token from the peer,
+                        only the hash of the one this Hub minted (plus the peer's key, if the answer
+                        to the request carried one). */}
                 <Button
                   type="button"
                   size="sm"

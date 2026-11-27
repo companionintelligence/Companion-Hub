@@ -4,6 +4,8 @@
 
 Accepted (2026-07-26)
 
+**Note, 2026-11-27.** The decision stands. The session mechanics under [Context](#context) describe the Hub when the decision was made. In v0.3.16 signing in to the Hub sets no session cookie: a Hub session is a signed token that the Hub's pages keep and send in the `X-CI-Hub-Session` header. The Hub's `/sso` page asks `POST /api/auth/edge-sso` for the ticket, and consuming the ticket sets a host-only app session cookie (`ci-hub-app-sid`) that is bound to that app.
+
 ## Context
 
 Public Hub and app hostnames are **siblings** under a shared zone root, e.g.:
@@ -13,7 +15,7 @@ Public Hub and app hostnames are **siblings** under a shared zone root, e.g.:
 
 Built by Hub [`packages/common/src/public-web/identity.ts`](../../packages/common/src/public-web/identity.ts) and Portal `buildApplicationHostname`. Portal owns DNS CNAMEs and Cloudflare tunnel ingress.
 
-Browsers scope cookies to a host (or a Domain suffix). After Hub login, `getCookieDomain` sets `Domain=.<hub-host>`. That cookie is **not** sent to sibling app hosts. Historical LAN SSO worked when Hub sat at an apex (`ci.lan`) and apps were children (`app.ci.lan`).
+Browsers scope cookies to a host (or a Domain suffix). When this was decided, Hub login set a session cookie that `getCookieDomain` scoped to `Domain=.<hub-host>`. That cookie was **not** sent to sibling app hosts. Historical LAN SSO worked when Hub sat at an apex (`ci.lan`) and apps were children (`app.ci.lan`).
 
 Local app open already uses `http://127.0.0.1:{port}` ([ADR 001](./001-local-app-access-localhost-port.md)) and does not depend on this cookie dance.
 

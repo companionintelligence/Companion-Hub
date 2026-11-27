@@ -1,8 +1,12 @@
 # Inference backend observation
 
-The Hub can watch Ollama, oMLX, vLLM, and Lemonade, and the containers in its own Compose project, and
-raise an alarm when something is being restarted in a loop. It is **off by default**, and it never
+The Hub can watch Ollama, vLLM, Lemonade, oMLX, and LocalAI, and the containers in its own Compose project, and
+raise an alarm when Docker is restarting a container in a loop. It is **off by default**, and it never
 restarts, stops, or starts an inference backend.
+
+> **Status, 2026-11-27.** Checked against the observer code in v0.3.16 (`dev` has the same code). Two limits
+> are stated more exactly than before: the restart alarm covers containers only, not host daemons (see
+> [Limits](#limits-stated-plainly)), and the report has no page in the Hub's Settings yet.
 
 ## The Hub does not restart inference backends
 
@@ -10,7 +14,9 @@ This is a decision, not a missing feature.
 
 The failure that motivated this work is an ollama service that systemd restarted roughly 97,000
 times against a wedged NFS model directory, silently, for as long as it took someone to look. Every
-design for an automatic restarter that was reviewed against that incident reproduced its shape.
+design for an automatic restarter that was reviewed against that incident reproduced its shape. The
+alarm this layer raises does not cover that exact case, because the restarting happened outside Docker
+(see [Limits](#limits-stated-plainly)).
 
 The second and third findings below involve Lucebox, an engine the Hub has since retired. They are
 history, so they use the past tense.
@@ -45,11 +51,11 @@ have to be designed against.
 ### Per backend
 
 Each tick resolves, per backend, **what control plane the Hub actually has** — never assuming one,
-because the four engines are not uniform:
+because the five engines are not uniform:
 
 | Target kind | What it means | Which backends land here |
 |---|---|---|
-| `container` | A local container whose published port matches the URL the health check probes | `ollama`, `vllm`, or `lemonade` if the operator runs that container |
+| `container` | A local container whose published port matches the URL the health check probes | `ollama`, `vllm`, `lemonade`, or `localai` if the operator runs a container with the name the observer looks for (`ci-hub-ollama`, `ci-hub-vllm`, `ci-hub-lemonade`, `ci-hub-localai` or `localai`) |
 | `host-process` | A daemon outside this container's PID namespace | Host Ollama under systemd; oMLX, which always runs on the host; vLLM when it runs natively |
 | `remote` | An endpoint on another machine | `vllm` whenever `preferredVllmUrl` points across a tailnet |
 | `absent` | Nothing answers and nothing matches | Any backend that is not deployed here |
@@ -62,13 +68,14 @@ Two rules matter more than the rest:
 - **A name match is not enough.** The container's published host port must match the port in the
   base URL. No port match downgrades to `host-process`, never up to `container`.
 
-oMLX always runs on the host: its compose helper throws, so it has no Hub container to find. vLLM's compose helper throws on Apple Silicon and AMD, so there it runs on the host too. On other hardware it can be a Hub container.
+oMLX always runs on the host: its compose helper throws, so it has no Hub container to find. vLLM's compose helper throws on Apple Silicon and AMD. Nothing in the Hub calls any engine's compose helper, and the shipped compose files define no engine service, so a `container` target exists only when something other than the Hub started a container under one of the names above. In the default deployment the engines run on the host and resolve as `host-process`.
 
 ### Across the whole Compose project
 
-The restart sweep is scoped to `com.docker.compose.project=ci-hub`, **not** to the four inference
-backends, plus the resolved inference containers by name, because a container started with a plain
-`docker run` carries no Compose labels at all.
+The restart sweep is scoped to the Hub's Compose project label (`com.docker.compose.project`, which is `ci-hub`
+unless `CI_HUB_COMPOSE_PROJECT_NAME` says otherwise), **not** to the inference backends, plus the
+resolved inference containers by name, because a container started with a plain `docker run` carries
+no Compose labels at all.
 
 That scope is the only reason the alarm can see the failure it was built for. The worst loop the
 fleet has recorded is `hub-tailscale` at `RestartCount=11463`, respawning about every 60 seconds
@@ -90,9 +97,10 @@ Repeat alarms are spaced an hour apart, and escalate early if the count climbs a
 
 | Code | Signature | What the operator is told |
 |---|---|---|
-| `startup_dependency` | The container is stopped and the log shows a JIT or import failure | Fix the host dependency the log names. Restarting the same image does not |
-| `startup_dependency_failure` | Exited with a JIT/compile/import failure in the log tail | Names the failure; a deterministic one, so it fails identically every start |
-| `zombie_child_processes` | Eight or more `Z`/`defunct` entries in `docker top` | They clear on a restart, which is an operator action |
+| `startup_dependency_failure` | The container is stopped and the last 20 log lines show a build, JIT or import failure | Names the failure; it is deterministic, so it fails identically every start. Fix the host dependency the log names, because restarting the same image does not |
+| `zombie_child_processes` | Eight or more `Z`/`defunct` entries in `docker top` of a running container. The count is read only when the backend is not healthy or the container has restarted | They clear on a restart, which is an operator action |
+
+A restart loop is reported separately, in the report's list of looping containers, and not as a diagnosis.
 
 ## Relationship to `ServingQuarantine`
 
@@ -125,7 +133,7 @@ unconditionally; a missing provider cannot swallow the one thing this layer is f
 
 ## Turning it on
 
-Settings, both optional:
+Hub settings, both optional. No page in the Hub's Settings has a control for either one:
 
 ```jsonc
 {
@@ -147,7 +155,7 @@ would make the flag permanent and the setting could never be switched back on fr
 
 ### Why the default is `off`
 
-`'observe'` is cheap but not inert. Each tick calls `healthCheck()` on Ollama, oMLX, vLLM, and Lemonade, which
+`'observe'` is cheap but not inert. Each tick calls `healthCheck()` on all five backends, which
 bypasses the 20-second `OWN_INVENTORY_TTL_MS` cache `HubPoolPeerService` maintains precisely because
 that fan-out is expensive, and `OllamaBackend`'s health check mutates the shared `resolvedUrl` that
 the live request path reads through `getBaseUrl()`. On a node whose host ollama is down, one tick
@@ -178,12 +186,21 @@ There is no companion `POST`. The Hub takes no action on a backend, so there is 
 
 ## Limits, stated plainly
 
-- **A host-process crash loop faster than about twice the poll interval is invisible.** The
-  ~97,000-restart ollama was a systemd unit cycling well inside a minute; at a 30-second poll the
-  transitions alias out and the backend simply reads as steadily unhealthy, which the status page
-  already said. Container loops are caught by `RestartCount`, which is a counter rather than a
-  sample, so it does not alias. There is no equivalent counter for a host daemon.
+- **A host daemon that something else keeps restarting raises no restart alarm, at any speed.** The
+  restart alarm reads the Docker daemon's `RestartCount`, and a host process has none: its
+  `restartCount` is null, so the loop sweep never sees it. The ~97,000-restart ollama was a systemd
+  unit cycling well inside a minute. This layer would not have raised an alarm for it; the report
+  would have shown only the backend's health, which the status page already said.
+  Closing the gap needs a counter the Hub container can read, such as systemd's own, and it cannot
+  reach one today. Container loops are caught by `RestartCount`, which is a counter rather than a
+  sample, so a fast loop does not alias out.
 - **Remote endpoints are reported, never observed.** Their process, restarts, and logs belong to
   another host.
-- **The frontend does not render this yet.** The route exists; the generated API client is
-  regenerated after merge, so the settings card is a follow-up.
+- **The frontend does not render this yet.** The route and the generated API client exist, and nothing
+  in the frontend calls them, so a settings card is still a follow-up.
+
+<!-- sources, 2026-11-27 (v0.3.16; the same on dev 20c8635c):
+packages/common/src/types/inference.ts (INFERENCE_BACKEND_TYPES, five),
+packages/backend/src/modules/inference/supervision/ (backend-observer.service.ts, supervision-target.resolver.ts, backend-failure-diagnosis.ts, restart-loop-watcher.ts),
+packages/backend/src/common/helpers/inference-supervision.ts (modes, thresholds, hubComposeProject),
+packages/backend/src/modules/inference/inference.controller.ts (GET supervision), docker-compose.prod.yml (no engine service). -->

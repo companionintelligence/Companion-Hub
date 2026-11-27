@@ -151,7 +151,7 @@ every fact below reaches Hub over the API, authenticated with the device key.
 
 | Table | Holds | Notes |
 |---|---|---|
-| `device` | `device_id` (primary key), `api_key`, `name`, `slug`, `status`, `pairing_code` (unique), `catalog_channel`, manufacture and ship dates | One row per appliance. `pairing_code` is the six characters `cihub register` asks for, and it is a bearer credential — Portal rate-limits `GET /api/devices/pair` because the keyspace is otherwise enumerable |
+| `device` | `device_id` (primary key), `api_key`, `name`, `slug`, `status`, `pairing_code` (unique), `catalog_channel`, `tailscale_dns`, manufacture and ship dates | One row per appliance. `pairing_code` is the six characters `cihub register` asks for, and it is a bearer credential — Portal rate-limits `GET /api/devices/pair` because the keyspace is otherwise enumerable |
 | `device_registration` | `id`, `device_id`, `organization_id`, `last_seen`, `paired_at` | Joins a device to an organization. A device in two orgs has two rows |
 | `organization`, `org_plan`, `org_plan_addon` | Membership and the platform plan | Decides device and subdomain allowances |
 | `app_entitlement` | Org-scoped marketplace grants | Separate plane from the platform plan — a Pro org is not entitled to every app |
@@ -164,8 +164,9 @@ atomic conditional update — that is what makes the allowance a real limit. Usa
 distinct devices, not registration rows, so the number a user is shown and the number they are
 refused against agree.
 
-**There is no tailnet data in Portal.** The `device` table has no MagicDNS or Tailscale address
-column. This matters for pooling, and is why the Portal discovery leg contributes nothing today — see
+**Portal keeps the tailnet name each Hub reports.** A Hub on a tailnet sends its MagicDNS name at
+check-in, and Portal stores it in `device.tailscale_dns`. Pool discovery uses that name to offer
+candidates, and your Hub probes each one before it offers it. See
 [Pooling the fleet](#pooling-the-fleet) below.
 
 ### Two different things are called a peer
@@ -278,7 +279,7 @@ Full model in [`hub-pool.md`](hub-pool.md). For one or two Hubs with a dashboard
 does not:
 
 ```bash
-cihub pool discover              # candidates this Hub can name, from the tailnet
+cihub pool discover              # candidates this Hub can name, from the tailnet and, on a registered Hub, Portal
 cihub pool probe 192.168.1.42    # is there a CI-Hub at this address? (learns no name)
 ```
 
@@ -286,10 +287,13 @@ cihub pool probe 192.168.1.42    # is there a CI-Hub at this address? (learns no
 Tailscale Admin API when `TAILSCALE_OAUTH_CLIENT_ID` / `TAILSCALE_OAUTH_CLIENT_SECRET` are set. The
 OAuth client is optional and earns its keep when a pool spans several networks.
 
-A third directory — the CI Portal device registry — is wired in but **returns nothing today**: the
-call presents a device key to a route that wants a browser session, and Portal stores no MagicDNS
-field to name a candidate with. It fails silently, so an empty `discover` is not evidence that your
-Hub is unregistered. Plan around the tailnet directories and `pool probe`.
+On a registered Hub, `discover` also draws on a third directory, the CI Portal device registry. It
+lists the other devices in the same Portal organization that have reported a tailnet name at a
+check-in, so a Hub that has just joined the tailnet can take up to 30 minutes to appear in this
+directory. Portal only names a candidate: your Hub still probes it over the tailnet, so a Hub on a
+different tailnet is not offered. A failed Portal call writes no log line, so an empty `discover` is
+not evidence that your Hub is unregistered. See
+[Where pairing candidates come from](hub-pool.md#where-pairing-candidates-come-from).
 
 **Pair.** By name, from either surface:
 
