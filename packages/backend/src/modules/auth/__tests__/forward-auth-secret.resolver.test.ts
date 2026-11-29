@@ -7,6 +7,7 @@ import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
+import { tailscaleServicesStore } from '@/modules/tailscale/tailscale-services.store';
 import { ForwardAuthSecretResolver } from '../forward-auth-secret.resolver';
 
 /**
@@ -131,7 +132,8 @@ describe('ForwardAuthSecretResolver', () => {
       appsRepository.getApps.mockResolvedValue([appRow({ appName: 'ci-memory' })]);
     });
 
-    it('signs the triple with the Hub-wide secret it holds, and the bound assertion with its own key', async () => {
+    // Memory has a key of its own now; the Hub-wide secret signs nothing for any app.
+    it('signs the triple with its own key, never a Hub-wide value it still holds, and the assertion with its identity key', async () => {
       appFilesManager.getAppEnv.mockResolvedValue({
         path: '/x',
         content:
@@ -139,7 +141,7 @@ describe('ForwardAuthSecretResolver', () => {
       });
 
       expect(await resolveVia(MEMORY_HOST)).toEqual({
-        secret: 'global-secret',
+        secret: null,
         assertion: { secret: 'memory-own-secret', audience: 'ci-memory:ci-marketplace' },
         appUrn: 'ci-memory:ci-marketplace',
         source: 'app-env',
@@ -158,14 +160,10 @@ describe('ForwardAuthSecretResolver', () => {
       });
     });
 
-    it('keeps signing the triple alone until its env carries its own key (an install from before the key)', async () => {
+    it('signs nothing for a Memory whose env still holds only the Hub-wide value (until env generation replaces it)', async () => {
       appFilesManager.getAppEnv.mockResolvedValue({ path: '/x', content: 'CI_HUB_FORWARD_AUTH_SECRET=global-secret\n' });
 
-      expect(await resolveVia(MEMORY_HOST)).toEqual({
-        secret: 'global-secret',
-        appUrn: 'ci-memory:ci-marketplace',
-        source: 'app-env',
-      });
+      expect(await resolveVia(MEMORY_HOST)).toMatchObject({ secret: null, source: 'none' });
     });
 
     it('is told apart by install provenance: a ci-memory from another store gets no Hub-wide signature', async () => {
@@ -324,6 +322,20 @@ describe('ForwardAuthSecretResolver', () => {
     it('vouches for known app hosts and rejects strangers (the mint allowlist)', async () => {
       await expect(resolver.resolveAppUrnForHost('importer-ci-marketplace-dev-org.example.com')).resolves.toBe('importer:ci-marketplace');
       await expect(resolver.resolveAppUrnForHost('evil.attacker.example')).resolves.toBeNull();
+    });
+
+    // A Private VPN app on its Tailscale Service: the login's allowlist and the app session's
+    // binding both need its hostname, and it has no router label to come from.
+    it('knows the Tailscale Service hostname the Hub published for an app', async () => {
+      const spy = vi
+        .spyOn(tailscaleServicesStore, 'appForServiceHost')
+        .mockImplementation((host) => (host === 'importer.tail123.ts.net' ? ('importer:ci-marketplace' as never) : null));
+      try {
+        await expect(resolver.resolveAppUrnForHost('Importer.tail123.ts.net')).resolves.toBe('importer:ci-marketplace');
+        await expect(resolver.resolveAppUrnForHost('other.tail123.ts.net')).resolves.toBeNull();
+      } finally {
+        spy.mockRestore();
+      }
     });
   });
 });

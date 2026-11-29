@@ -27,7 +27,9 @@ vi.mock('@tanstack/react-query', () => ({
     const data =
       queryKey[0] === 'tailscale-status'
         ? { installed: true, connected: true, servePermission: tailscaleStatus.servePermission }
-        : { entries: [{ listenPort: 3000 }, { listenPort: 8311 }] };
+        : queryKey[0] === 'tailscale-services'
+          ? { services: [] }
+          : { entries: [{ listenPort: 3000 }, { listenPort: 8311 }] };
     return { data: select ? select(data) : data };
   },
 }));
@@ -35,6 +37,7 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('@/api-client/@tanstack/react-query.gen', () => ({
   getServeStatusOptions: () => ({ queryKey: ['serve-status'], queryFn: vi.fn() }),
   getStatus3Options: () => ({ queryKey: ['tailscale-status'], queryFn: vi.fn() }),
+  getServicesStatusOptions: () => ({ queryKey: ['tailscale-services'], queryFn: vi.fn() }),
 }));
 
 vi.mock('@/context/app-context', () => ({
@@ -109,6 +112,28 @@ describe('buildAppAccessPoints', () => {
     expect(accessPoints[2]).toMatchObject({
       key: 'local',
       url: 'http://127.0.0.1:3000/login',
+    });
+  });
+
+  it("links a Private VPN app on its own Tailscale Service to that hostname, not a port of the Hub's", () => {
+    const accessPoints = buildAppAccessPoints({
+      app: { status: 'running', port: 3000, localSubdomain: 'openwebui', exposureMode: 'tailscale' } as any,
+      info,
+      sslPort: 443,
+      internalIp: '0.0.0.0',
+      cloudflareAvailable: false,
+      tailscaleAvailable: true,
+      tailscaleNodeFqdn: 'hub-tailscale-1.example.ts.net',
+      // The Hub node's HTTPS setting and its port listeners say nothing about a Service.
+      tailscaleHttpsEnabled: false,
+      tailscaleServedPorts: new Set(),
+      tailscaleServiceUrl: 'https://openwebui.example.ts.net/',
+    });
+
+    expect(accessPoints.find((point) => point.key === 'vpn')).toMatchObject({
+      url: 'https://openwebui.example.ts.net/login',
+      host: 'openwebui.example.ts.net',
+      state: 'active',
     });
   });
 
@@ -231,8 +256,9 @@ describe('buildAppAccessPoints', () => {
     });
   });
 
-  // #2377: compose binds the host port for a Private VPN form with `exposedLocal`, so the LAN link works.
-  it('marks local access active for a Private VPN app exposed on the local network', () => {
+  // #2377: compose binds the host port for a Private VPN form with `exposedLocal`. Only on 127.0.0.1, even with the
+  // port opened on the network: Tailscale Serve listens on it at the tailnet address.
+  it('offers the local link of a Private VPN app on 127.0.0.1, even with its port opened on the network', () => {
     const accessPoints = buildAppAccessPoints({
       app: {
         status: 'running',
@@ -254,7 +280,7 @@ describe('buildAppAccessPoints', () => {
       tailscaleServedPorts: new Set([8080]),
     });
 
-    expect(accessPoints[2]).toMatchObject({ key: 'local', url: 'http://192.168.1.9:8080', state: 'active' });
+    expect(accessPoints[2]).toMatchObject({ key: 'local', url: 'http://127.0.0.1:8080', state: 'active' });
   });
 
   // #2377: a Public Web form with a closed port and no `exposedLocal` binds no host port, whatever the row says.
@@ -571,6 +597,32 @@ describe('buildAppAccessPoints', () => {
       } as never);
 
       expect(accessPoints[2]).toMatchObject({ key: 'local', url: 'http://127.0.0.1:18789/login' });
+    });
+
+    // Its port is a program on the host, which the Hub tells to listen on every interface. Compose publishes
+    // nothing for it, so the switch says nothing about it. The backend's links and the guest tile agree (#2614).
+    it('offers a port-expose app at the Hub address, whatever the switch says', () => {
+      const exposed = (exposureMode: string, viewerHostname?: string) =>
+        buildAppAccessPoints({
+          app: {
+            status: 'running',
+            port: 8090,
+            exposureMode,
+            openPort: true,
+            config: { kind: 'port-expose', port: 8090, exposureMode, openPort: true },
+          },
+          info: { ...info, urn: 'my-service:_user', kind: 'port-expose' },
+          sslPort: 443,
+          internalIp: viewerHostname ? '0.0.0.0' : '192.168.1.9',
+          viewerHostname,
+          cloudflareAvailable: true,
+          tailscaleAvailable: false,
+        } as never).find((entry) => entry.key === 'local');
+
+      expect(exposed('local')).toMatchObject({ url: 'http://192.168.1.9:8090/login', state: 'active' });
+      expect(exposed('cloudflare')).toMatchObject({ url: 'http://192.168.1.9:8090/login', state: 'active' });
+      // A listen-all Hub, seen from another computer on the LAN.
+      expect(exposed('local', 'hub.lan')).toMatchObject({ url: 'http://hub.lan:8090/login' });
     });
   });
 });

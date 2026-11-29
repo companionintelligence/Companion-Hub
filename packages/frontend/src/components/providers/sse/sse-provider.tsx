@@ -97,9 +97,9 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
   };
 
   /**
-   * A refusal the Hub can name: a missing host device or a Docker network clash. Install, start and
-   * restart all run the same checks, so all three say what stopped them instead of "see logs" (#2376).
-   * Returns whether it showed a toast.
+   * A refusal the Hub can name: a missing host device, a Docker network clash or mounts nested inside a
+   * folder the app can write to. Install, start and restart all run the same checks, so all three say
+   * what stopped them instead of "see logs" (#2376). Returns whether it showed a toast.
    */
   const showRefusalToast = (errorCode: string | undefined, appName: string, settingsPath: string | undefined): boolean => {
     if (errorCode === 'rocm_kfd_missing') {
@@ -120,6 +120,10 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
       toast.error(t('APP_ERROR_NETWORK_OVERLAP_TOAST', { id: appName }));
       return true;
     }
+    if (errorCode === 'nested_bind_mounts') {
+      toast.error(t('APP_ERROR_NESTED_BIND_MOUNTS_TOAST', { id: appName }), { duration: 10000 });
+      return true;
+    }
     return showHostCapabilityToast(errorCode);
   };
 
@@ -128,16 +132,18 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
     toast.error(t(i18nKey, { id: appName, reason: appServiceFailureText(t, failure) }), { duration: 10000 });
   };
 
-  // What an uninstall or a cancelled install could not remove. With the host path of the files, gives the command to delete them.
-  const showRemnantWarning = (keys: { plain: string; manual: string }, appName: string, hostPath: string | undefined) => {
-    if (!hostPath) {
+  // What an uninstall or a cancelled install could not remove. With the host paths of the files, one per line (an
+  // uninstall can leave both the data and the user config), gives the command to delete them.
+  const showRemnantWarning = (keys: { plain: string; manual: string }, appName: string, hostPaths: string | undefined) => {
+    const paths = (hostPaths ?? '').split('\n').filter(Boolean);
+    if (paths.length === 0) {
       toast.warning(t(keys.plain, { id: appName }), { duration: 8000 });
       return;
     }
-    // Single-quote the path (escaping any embedded quote) and add `--`: an operator-configured root
+    // Single-quote each path (escaping any embedded quote) and add `--`: an operator-configured root
     // can contain spaces or shell metacharacters, so an unquoted path could be mis-split or read as
     // an option on paste.
-    const command = `sudo rm -rf -- '${hostPath.replace(/'/g, "'\\''")}'`;
+    const command = `sudo rm -rf -- ${paths.map((hostPath) => `'${hostPath.replace(/'/g, "'\\''")}'`).join(' ')}`;
     toast.warning(
       <Trans i18nKey={keys.manual} values={{ id: appName, command }} components={{ cmd: <code className="font-mono text-xs break-all" /> }} />,
       { duration: 20000 },
@@ -294,6 +300,12 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
           toast.success(t('APP_UPDATE_SUCCESS', { id: appName }));
           break;
         case 'update_error':
+          // The update refused a new version whose folders nest before it touched the installed one. A plain
+          // `nested_bind_mounts` here came after the installed version was down, so it gets the logs toast.
+          if (errorCode === 'nested_bind_mounts_update') {
+            toast.error(t('APP_ERROR_NESTED_BIND_MOUNTS_UPDATE_TOAST', { id: appName }), { duration: 10000 });
+            break;
+          }
           showLogsErrorToast('APP_ERROR_APP_FAILED_TO_UPDATE_TOAST', appName);
           break;
         case 'update_cancelled':

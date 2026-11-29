@@ -18,14 +18,17 @@ import {
   isEnvVariableName,
   type MemoryUrlStyle,
   type HubIntegration,
+  hostPortStaysOnLoopback,
   writesAppBaseUrl,
 } from '@ci-hub/common/schemas';
-import { type AppUrn, mcpAccessGranted } from '@ci-hub/common/types';
+import { type AppUrn, mcpAccessGranted, publishesHostPort, publishesMainPortOnNetwork } from '@ci-hub/common/types';
 import { normalizeStoredHostname } from '@ci-hub/common/types';
 import { buildFqdnSubdomain, buildPublicWebIdentity, extractDeviceSlug, resolvePublicDomainRoot, sanitizeAppSubdomain } from '@ci-hub/common/types';
 import { EnvUtils } from '../env/env.utils';
 import type { AppEventFormInput } from '../queue/entities/app-events';
 import { getEffectiveExposureMode } from './app-exposure.helpers';
+import { cloudflareOriginHostnameFor, publishesCloudflarePublicRoute } from './app-public-routing.helpers';
+import { GATEWAY_ALLOWED_HOSTS_ENV_KEY, gatewayAllowedHosts } from './gateway-allowed-hosts';
 import { AppFilesManager } from './app-files-manager';
 import { AppsRepository } from './apps.repository';
 import { DeviceRegistrationRepository } from '../registration/device-registration.repository';
@@ -469,6 +472,38 @@ export class AppHelpers {
    * Docker lookup behind the trust list did. No service, or a bad answer,
    * simply means no hops are vouched for.
    */
+  /** {@link gatewayAllowedHosts} for this generation, or null (leave it unset) when the Hub can't name the tunnel's Host. */
+  private async resolveGatewayAllowedHosts(
+    appUrn: AppUrn,
+    form: AppEventFormInput,
+    config: AppInfo,
+    envMap: Map<string, string>,
+    userLocalDomain: string | undefined,
+  ): Promise<string[] | null> {
+    const { appName, appStoreId } = extractAppUrn(appUrn);
+    try {
+      const localDomain = envMap.get('LOCAL_DOMAIN') || userLocalDomain || this.config.getConfig().localDomain;
+      if (publishesCloudflarePublicRoute(form) && !localDomain?.trim()) {
+        return null;
+      }
+      return gatewayAllowedHosts({
+        portOnNetwork:
+          publishesHostPort(form) &&
+          publishesMainPortOnNetwork({ ...form, portOnNetwork: form.portOnNetwork === true }, hostPortStaysOnLoopback(config)),
+        originHostname: localDomain
+          ? cloudflareOriginHostnameFor(form, appUrn, await this.registrationService.getDeviceRegistrationInfo(), localDomain)
+          : undefined,
+        privateVpn: getEffectiveExposureMode(form) === 'tailscale',
+        appName,
+        appStoreId,
+        operatorNames: form.gatewayHostNames,
+      });
+    } catch (error) {
+      this.logger.warn(`[AppHelpers] Could not work out the Host names ${appUrn}'s gateway answers to; leaving them unset`, error);
+      return null;
+    }
+  }
+
   private async resolveTrustedProxyCidrs(appUrn: AppUrn): Promise<string[]> {
     try {
       const service = this.moduleRef.get(ProxyTrustService, { strict: false });
@@ -689,6 +724,17 @@ export class AppHelpers {
       envMap.set('HUB_TRUSTED_PROXY_CIDRS', trustedProxies.join(','));
     } else {
       envMap.delete('HUB_TRUSTED_PROXY_CIDRS');
+    }
+
+    // The Host names the app's gateway may answer to (`gatewayAllowedHosts`), re-derived on every
+    // generation and REMOVED when the Hub can't name them all. The tunnel's Host is worked out from the
+    // same registration and local domain compose writes the router from (`prepareCompose`); a Hub that
+    // can't work it out leaves the list unset rather than shut the tunnel out.
+    const allowedHosts = await this.resolveGatewayAllowedHosts(appUrn, form, config, envMap, userSettings.localDomain);
+    if (allowedHosts) {
+      envMap.set(GATEWAY_ALLOWED_HOSTS_ENV_KEY, allowedHosts.join(','));
+    } else {
+      envMap.delete(GATEWAY_ALLOWED_HOSTS_ENV_KEY);
     }
 
     const appEnv = await this.appFilesManager.getAppEnv(appUrn);
@@ -1402,19 +1448,21 @@ export class AppHelpers {
     }
 
     // --- Companion Memory provider forward-auth provisioning ---
-    // `ci-memory` verifies Hub-to-Memory connect calls, including code exchange
-    // and revocation, through signed forward-auth headers keyed by the Hub-wide
-    // `forwardAuthSecret`. It redirects browsers only to allowlisted Hub origins.
-    // Inject the shared secret, enable flag, and Hub origins so the connect flow
-    // works on this appliance. `isMemoryProviderApp` gates trust on the
-    // official-store install URN instead of forgeable manifest fields, preventing
-    // third-party apps from receiving the master secret.
+    // `ci-memory` verifies the Hub's connect calls (code exchange, rotation,
+    // revocation) and signs its doorbell to the Hub with CI_HUB_FORWARD_AUTH_SECRET.
+    // That is a key of this Memory's own, minted once and kept like the per-app
+    // secret above, and the Hub signs and checks those calls with it
+    // (`memoryConnectSecret`). It used to be the Hub-wide `forwardAuthSecret`, so
+    // anything that reached inside a Memory container held a key the Hub's own
+    // endpoints also took (2026-11-20 audit). A value equal to the Hub-wide secret,
+    // written by an older Hub, is replaced, not kept. `isMemoryProviderApp` gates
+    // this on the official-store install URN, not on forgeable manifest fields.
     if (isMemoryProviderApp(config)) {
-      const forwardAuthSecret = this.config.get('forwardAuthSecret');
-      if (forwardAuthSecret) {
-        envMap.set('CI_HUB_FORWARD_AUTH_ENABLED', 'true');
-        envMap.set(FORWARD_AUTH_SECRET_ENV, forwardAuthSecret);
-      }
+      const hubWideSecret = (this.config.get('forwardAuthSecret') ?? '').trim();
+      const existingConnectSecret = (existingAppEnvMap.get(FORWARD_AUTH_SECRET_ENV) ?? '').trim();
+      const ownConnectSecret = existingConnectSecret === hubWideSecret ? '' : existingConnectSecret;
+      envMap.set('CI_HUB_FORWARD_AUTH_ENABLED', 'true');
+      envMap.set(FORWARD_AUTH_SECRET_ENV, ownConnectSecret || randomBytes(32).toString('hex'));
 
       // ci-memory's own forward-auth key and the audience it checks. The Hub signs ci-memory's
       // bound assertion (X-CI-Hub-User-Assertion) with this key over the app URN, and a Memory

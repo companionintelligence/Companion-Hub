@@ -8,8 +8,8 @@ import { LoggerService } from '@/core/logger/logger.service';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { EnvUtils } from '@/modules/env/env.utils';
-import { isMemoryProviderApp } from '@/modules/memory-connect/memory-provider.predicate';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
+import { tailscaleServicesStore } from '@/modules/tailscale/tailscale-services.store';
 import { normalizeForwardedHost } from './utils/forward-auth-host';
 import type { ForwardAuthSigningKeys } from './utils/forward-auth-signing';
 
@@ -87,6 +87,15 @@ export class ForwardAuthSecretResolver {
   ) {}
 
   /** Uses the same normalized host keys as edge SSO ticket binding. */
+  /**
+   * The app a normalized host belongs to: one of its router hostnames, else the Tailscale Service
+   * the Hub published for it (`<label>.<tailnet>.ts.net`). The Service record is read fresh, so a
+   * Service published since the last rebuild is known at once.
+   */
+  private appUrnForKnownHost(host: string): AppUrn | null {
+    return this.hostToUrn.get(host) ?? tailscaleServicesStore.appForServiceHost(host);
+  }
+
   private normalizeHost(forwardedHost: string | string[] | undefined): string {
     return normalizeForwardedHost(forwardedHost);
   }
@@ -98,9 +107,8 @@ export class ForwardAuthSecretResolver {
   /**
    * The keys in one app's env.
    *
-   * - The triple is signed with the app's `CI_HUB_FORWARD_AUTH_SECRET`. Only Companion Memory may
-   *   hold the Hub-wide value there (env generation puts it there for the connect exchange); any
-   *   other app found holding it signs nothing.
+   * - The triple is signed with the app's `CI_HUB_FORWARD_AUTH_SECRET`. No app may hold the
+   *   Hub-wide value there, Companion Memory included: one found holding it signs nothing.
    * - The bound assertion is signed with the app's own key: Memory's
    *   `CI_HUB_FORWARD_AUTH_IDENTITY_SECRET`, else a `CI_HUB_FORWARD_AUTH_SECRET` that is not the
    *   Hub-wide value. Its audience is the app's URN.
@@ -111,7 +119,9 @@ export class ForwardAuthSecretResolver {
     const hubWide = (this.config.get('forwardAuthSecret') ?? '').trim();
     const sharedIsHubWide = shared !== '' && shared === hubWide;
 
-    const secret = shared && (!sharedIsHubWide || isMemoryProviderApp({ urn: appUrn })) ? shared : null;
+    // No app may hold the Hub-wide value, Companion Memory included now that it has a key of its
+    // own (env generation replaces an older Hub's copy); one still holding it signs nothing.
+    const secret = shared && !sharedIsHubWide ? shared : null;
     const ownKey = identity || (sharedIsHubWide ? '' : shared);
     if (!secret && !ownKey) {
       return this.unsigned(appUrn);
@@ -221,7 +231,7 @@ export class ForwardAuthSecretResolver {
     } catch {
       // Rebuild failures already fall back to the last-known map.
     }
-    return this.hostToUrn.get(host) ?? null;
+    return this.appUrnForKnownHost(host) ?? null;
   }
 
   /**
@@ -280,7 +290,7 @@ export class ForwardAuthSecretResolver {
     const invalidationsAtStart = this.invalidations;
     try {
       await this.ensureHostMapFresh();
-      const appUrn = this.hostToUrn.get(host);
+      const appUrn = this.appUrnForKnownHost(host);
       if (!appUrn) {
         return this.unsigned();
       }

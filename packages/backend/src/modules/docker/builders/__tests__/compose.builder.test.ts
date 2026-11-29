@@ -5,6 +5,7 @@ import { CI_MARKETPLACE_STORE_SLUG } from '@/core/portal/portal.constants';
 import type { ServiceInput } from '@ci-hub/common/schemas';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import yaml from 'yaml';
+import { NestedBindMountsError } from '../../bind-mount-guard';
 import { DockerComposeBuilder, volumePathsBeforeMoves } from '../compose.builder';
 import { ServiceBuilder } from '../service.builder';
 
@@ -153,6 +154,44 @@ describe('DockerComposeBuilder', () => {
       ];
       await expect(composeBuilder.getDockerCompose(services, {}, urn, subnet)).rejects.toThrow(
         /mounts a folder inside another folder it can write to: "\$\{APP_DATA_DIR\}\/data\/db" \(db\) is inside "\$\{APP_DATA_DIR\}\/data", which web can write to/,
+      );
+    });
+
+    it('refuses nested folders with an error of its own, so the reason reaches the app page', async () => {
+      const services: ServiceInput[] = [
+        {
+          name: 'app',
+          image: 'image',
+          internalPort: 80,
+          isMain: true,
+          volumes: [
+            { hostPath: '${APP_DATA_DIR}/data', containerPath: '/data' },
+            { hostPath: '${APP_DATA_DIR}/data/linuxbrew', containerPath: '/home/linuxbrew' },
+          ],
+        },
+      ];
+      await expect(composeBuilder.getDockerCompose(services, {}, urn, subnet)).rejects.toBeInstanceOf(NestedBindMountsError);
+    });
+
+    it('builds nested folders when the compose only takes the installed version down', async () => {
+      // An app installed from a listing that nested its folders: Stop and an update write its compose
+      // to run `down`. Every start checks the mounts again (DockerService.assertBindMountsSafe).
+      const services: ServiceInput[] = [
+        {
+          name: 'app',
+          image: 'image',
+          internalPort: 80,
+          isMain: true,
+          volumes: [
+            { hostPath: '${APP_DATA_DIR}/data', containerPath: '/data' },
+            { hostPath: '${APP_DATA_DIR}/data/linuxbrew', containerPath: '/home/linuxbrew' },
+          ],
+        },
+      ];
+      const teardown = new DockerComposeBuilder('ci.computer', 'ci.lan', true, { refuseNestedBindMounts: false });
+      const built = yaml.parse(await teardown.getDockerCompose(services, {}, urn, subnet));
+      expect(built.services.app.volumes).toEqual(
+        expect.arrayContaining([expect.stringContaining('/data/linuxbrew:/home/linuxbrew'), expect.stringContaining('/data:/data')]),
       );
     });
 
@@ -794,6 +833,37 @@ describe('DockerComposeBuilder', () => {
     expect(yamlObject.services.service.labels['traefik.enable']).toBeUndefined();
   });
 
+  // Tailscale Serve listens on a Private VPN app's port at the tailnet address, which a publish on every interface
+  // takes too. Docker first: the Hub's own computer reached the app's plain HTTP there. Serve first: Docker refused
+  // the publish and the Hub moved the app to another port.
+  it("publishes a Private VPN app's port on loopback only, even where the operator opened it on the network", async () => {
+    const main: ServiceInput = { name: 'service', image: 'image', internalPort: 3001, isMain: true };
+    for (const form of [
+      { exposureMode: 'tailscale', openPort: true, portOnNetwork: true },
+      { exposureMode: 'tailscale', exposedLocal: true, openPort: false, portOnNetwork: true },
+      { exposureMode: 'tailscale', openPort: true },
+    ]) {
+      const yamlObject = yaml.parse(await composeBuilder.getDockerCompose([main], form as never, urn, subnet, 'example.com', 'ci.lan'));
+      expect(yamlObject.services.service.ports, JSON.stringify(form)).toEqual(['127.0.0.1:${APP_PORT}:3001']);
+    }
+  });
+
+  it("opens a Private VPN app's other listing ports on the network where the operator asked", async () => {
+    const withExtra = {
+      name: 'service',
+      image: 'image',
+      internalPort: 3001,
+      isMain: true,
+      addPorts: [{ containerPort: 53, hostPort: 53, udp: true }],
+    } as never;
+    const yamlObject = yaml.parse(
+      await composeBuilder.getDockerCompose([withExtra], { exposureMode: 'tailscale', openPort: true, portOnNetwork: true } as never, urn, subnet),
+    );
+
+    expect(yamlObject.services.service.ports).toContain('127.0.0.1:${APP_PORT}:3001');
+    expect(yamlObject.services.service.ports.filter((port: string) => port.includes('53:53'))).toEqual([expect.not.stringContaining('127.0.0.1')]);
+  });
+
   describe('loopbackHostPort', () => {
     const main: ServiceInput = { name: 'service', image: 'image', internalPort: 18789, isMain: true };
 
@@ -1187,15 +1257,38 @@ describe('DockerComposeBuilder — the app-starting page on every app router', (
     expect(services.nginx?.labels['traefik.http.routers.nginx-store-id-tailscale.middlewares']).toBe('ci-hub@file,ci-hub-app-starting@file');
   });
 
-  it("gives the operator's paths a router of their own without the login, and keeps it on the rest", async () => {
-    const services = await labelsFor({ exposureMode: 'cloudflare', publicPaths: ['/webhook'] });
+  it("names the operator's paths on the app's containers for apps.yml's twins and keeps the login on every router", async () => {
+    const services = await labelsFor({ exposureMode: 'cloudflare', publicPaths: ['/webhook'] }, [
+      mainService,
+      {
+        name: 'api',
+        image: 'api:latest',
+        internalPort: 8080,
+        extraLabels: {
+          'traefik.enable': true,
+          'traefik.http.routers.{{CI_HUB_APP_ID}}-api.rule': 'Host(`${APP_LOCAL_DOMAIN}`) && PathPrefix(`/webhook`)',
+          'traefik.http.routers.{{CI_HUB_APP_ID}}-api.entrypoints': 'web',
+          'traefik.http.routers.{{CI_HUB_APP_ID}}-api.priority': '100',
+        },
+      },
+    ]);
     const labels = services.nginx?.labels ?? {};
 
-    expect(labels['traefik.http.routers.nginx-store-id-insecure-public-paths.rule']).toBe(
-      '(Host(`nginx-hub1-acme.ci.lan`)) && (Path(`/webhook`) || PathPrefix(`/webhook/`))',
-    );
-    expect(String(labels['traefik.http.routers.nginx-store-id-insecure-public-paths.middlewares']).split(',')).not.toContain('ci-hub@file');
+    // On both, so the listing's route keeps them while the main container restarts.
+    expect(labels['ci-hub.public-paths']).toBe('/webhook');
+    expect(services.api?.labels['ci-hub.public-paths']).toBe('/webhook');
+    // No twin here: one ranked by its own rule outranked the listing's route for `/webhook`.
+    expect(Object.keys({ ...labels, ...services.api?.labels }).filter((key) => key.includes('-public-paths'))).toEqual([]);
     expect(String(labels['traefik.http.routers.nginx-store-id-insecure.middlewares']).split(',')).toContain('ci-hub@file');
+    expect(String(services.api?.labels['traefik.http.routers.nginx-store-id-api.middlewares']).split(',')).toContain('ci-hub@file');
+  });
+
+  it('names no paths when the operator switched the Hub login off: there is no login to skip', async () => {
+    const services = await labelsFor({ exposureMode: 'cloudflare', enableAuth: false, publicPaths: ['/webhook'] });
+
+    expect(services.nginx?.labels).not.toHaveProperty(['ci-hub.public-paths']);
+    // Nor for an app opened on its own port only: Traefik has no route of it.
+    expect((await labelsFor({ exposureMode: 'local', publicPaths: ['/webhook'] })).nginx?.labels).not.toHaveProperty(['ci-hub.public-paths']);
   });
 
   it('leaves the Private VPN router without the login only when the operator switched it off', async () => {

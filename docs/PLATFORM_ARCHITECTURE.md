@@ -265,6 +265,38 @@ visitor. Routes without the sign-in keep the app's own headers. A manifest that 
 in traefik-labels.builder.ts). The Hub writes dynamic.yml on every boot, while its container's labels
 change only with the installed compose file.
 
+The paths the operator exempts from the sign-in ("Exempt these paths from Hub login:", `publicPaths`)
+reach Traefik as the `ci-hub.public-paths` label on each of the app's containers. apps.yml then holds a
+`-public-paths` twin next to every app router on the `web` entry point whose chain has the sign-in, a
+listing's routes on its other services included: the rule narrowed to those paths, the same service
+and the chain without the sign-in (`publicPathsRouter` in traefik-config.service.ts). Each twin ranks
+one above both ranks of its router, as the `-session` copies do, so the twins keep the routers' order
+and an exempt path reaches the service it would reach anyway. The twins live in apps.yml because a
+listing's rule has the length Traefik ranks it by only once compose fills in `${APP_LOCAL_DOMAIN}`.
+A twin in the labels, ranked by its own rule, outranked the listing's routes and sent their paths to
+the app's main service. The service-worker reset routers get none: the sign-in decides that fetch.
+apps.yml doesn't copy routers on `websecure` alone or routers without a `service` or `entrypoints`
+label, so they get no twin and an exempt path keeps the sign-in there. Nothing the Hub sets up sends
+an app's requests to `websecure`: the tunnel (custom domains included) and Tailscale Services connect
+to `web`. A listing's router on both entry points is copied with both, as is its twin. Each app's
+paths are the ones all its running containers name, so while they disagree (one recreated before
+another) a path one of them dropped keeps the sign-in. Port-expose routes have no exempt paths.
+Tailscale Service hostnames get their twins in tailscale-services.yml.
+
+Routes without the sign-in still serve apps with a login of their own, whose answers to a signed-in
+visitor are just as private: apps whose operator switched the Hub login off and the twins of the
+paths the operator exempted from it (`-public-paths`). Next to every app router on the `web` entry
+point apps.yml holds a `-session` copy (`sessionRouter` in traefik-config.service.ts), twins and
+routers with the login included. port-expose.yml holds one next to every port-expose route. Each copy
+matches the same requests only when they carry a `Cookie` or `Authorization` header, ranks one above
+the router and puts `ci-hub-session-no-edge-cache` first in the same chain, so it has the login
+exactly when its router has it. That middleware sets
+`Cloudflare-CDN-Cache-Control: no-store`, which only Cloudflare reads and which it does not pass on,
+so browsers keep the app's own `Cache-Control`. Requests without either header go to the router
+itself and a public site's files stay cached at the edge. The copies live only in the file provider
+and outrank the Docker provider's routers, so the Hub container's labels don't change. The routes on
+Tailscale Service hostnames (tailscale-services.yml) get none: they answer over the tailnet only.
+
 Every app router ends with `ci-hub-app-starting@file`, an `errors` middleware for 502 and 504.
 It leaves 503 alone: apps send that on purpose, with a body their own clients read. While an
 app's container is up but the app does not answer yet, Traefik fetches

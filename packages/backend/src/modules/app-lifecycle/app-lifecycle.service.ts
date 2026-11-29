@@ -11,12 +11,12 @@ import { SSEService } from '@/core/sse/sse.service';
 import { HttpException, HttpStatus, Inject, Injectable, OnApplicationBootstrap, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { AppUrn, McpAccessChoice } from '@ci-hub/common/types';
-import { normalizeStoredHostname, sanitizeAppSubdomain, servedExposureMode } from '@ci-hub/common/types';
+import { isHubReservedSubdomain, normalizeStoredHostname, sanitizeAppSubdomain, servedExposureMode } from '@ci-hub/common/types';
 import { type CustomDomainForm, type CustomDomainState, requestsCustomDomainChange } from './custom-domain-authority';
 import { customDomainAuditLine } from './custom-domain-audit';
 import validator from 'validator';
 import { AppFilesManager } from '../apps/app-files-manager';
-import { assertAppIdFree } from '../apps/app-id.helpers';
+import { assertAppIdFree, assertAppNameNotHubHost } from '../apps/app-id.helpers';
 import { AppRuntimeMonitorService } from '../apps/app-runtime-monitor.service';
 import { AppsRepository } from '../apps/apps.repository';
 import { AppsService } from '../apps/apps.service';
@@ -219,6 +219,20 @@ function uniqueRoutingLocalSubdomain(parsedForm: AppFormForSubdomain): string | 
 }
 
 /**
+ * Refuses the subdomain Companion Portal gives the Hub itself. An app published on it lands on the
+ * Hub's own entry in the Portal, which took the Hub's public address down (CI-Portal#1091).
+ *
+ * `exposedPort`: a port made with "Expose a port" reaches the Portal's registry under its subdomain on
+ * This Machine Only and Private VPN too, so a save through this route is held to it in every mode.
+ */
+function assertNotHubSubdomain(parsedForm: AppFormForSubdomain, routingSubdomain: string | undefined, exposedPort: boolean): void {
+  const subdomain = routingSubdomain ?? (exposedPort ? parsedForm.localSubdomain?.trim() : undefined);
+  if (subdomain && isHubReservedSubdomain(subdomain)) {
+    throw new TranslatableError('APP_SUBDOMAIN_RESERVED_FOR_HUB', { subdomain: sanitizeAppSubdomain(subdomain) }, HttpStatus.BAD_REQUEST);
+  }
+}
+
+/**
  * Ignore a custom-domain choice that this app could never be served on.
  *
  * An unmounted picker can still submit its value. The field only renders under
@@ -361,6 +375,22 @@ function keepStoredExposure(parsedForm: ParsedAppForm, submitted: ParsedAppForm,
   parsedForm.enableAuth ??= stored.enableAuth;
   parsedForm.portOnNetwork ??= stored.portOnNetwork;
   parsedForm.publicPaths ??= stored.publicPaths;
+}
+
+/**
+ * Keep the app on or off the guest dashboard when a save or a reinstall leaves the choice out.
+ *
+ * The form replaces the stored one whole, so a form without `isVisibleOnGuestDashboard` (an MCP or API
+ * call changing one setting) took the app off the guest dashboard. Only a form that names it decides,
+ * `false` included. The row is what the guest dashboard shows. A stored form that never had the key
+ * and an app that is hidden stay that way, so a save that changes nothing still compares as no change.
+ */
+function keepGuestVisibility(parsedForm: ParsedAppForm, app: { isVisibleOnGuestDashboard: boolean; config: unknown }): void {
+  if (parsedForm.isVisibleOnGuestDashboard !== undefined) return;
+  const stored = app.config && typeof app.config === 'object' ? (app.config as Record<string, unknown>) : {};
+  if (app.isVisibleOnGuestDashboard || 'isVisibleOnGuestDashboard' in stored) {
+    parsedForm.isVisibleOnGuestDashboard = app.isVisibleOnGuestDashboard;
+  }
 }
 
 /**
@@ -1887,6 +1917,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
 
     // Before the download and the image checks too: the refusal needs only the installed apps.
     const apps = await this.appRepository.getApps();
+    assertAppNameNotHubHost(appUrn);
     assertAppIdFree(appUrn, apps);
 
     /*
@@ -2058,6 +2089,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     }
 
     const routingSubdomain = uniqueRoutingLocalSubdomain(parsedForm);
+    assertNotHubSubdomain(parsedForm, routingSubdomain, isPortExposeApp(appInfo) || isPortExposeApp(existingApp?.config));
     if (routingSubdomain) {
       const appsWithSameLocalSubdomain = conflictsOtherApp(await this.appRepository.getAppsByLocalSubdomain(routingSubdomain));
 
@@ -2125,6 +2157,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     }
 
     if (existingApp && !retrying) {
+      // From the row as it is now, so a guest dashboard switch flipped during the checks above is kept.
+      keepGuestVisibility(parsedForm, current ?? existingApp);
       await this.recordMainPort(appUrn, parsedForm.port);
       await this.appRepository.updateAppById(existingApp.id, {
         ...buildInstallRowPatch(parsedForm, current?.config),
@@ -2157,7 +2191,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
           config: toStoredConfig(parsedForm),
           // Port semantics:
           // - Local exposure always publishes the host port (normalized to openPort=true when needed).
-          // - Cloudflare/Tailscale with exposedLocal also publish the host port for LAN access during DNS propagation.
+          // - Cloudflare/Tailscale with exposedLocal also publish it, on 127.0.0.1 unless the operator opened it
+          //   on the network. A Private VPN app's never is: Tailscale Serve holds it there (`publishesMainPortOnNetwork`).
           // - Traefik routing uses params.internalPort from the service definition, not this database field.
           port: parsedForm.port ?? appInfo.port,
           version: appInfo.cihub_app_version,
@@ -2203,6 +2238,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
         if (raced.status !== 'install_failed' && raced.status !== 'installing') {
           // A reinstall after all, which nothing can cancel (see `reinstall` above).
           this.operationRegistry.endPreparingInstall(appUrn, preparing);
+          keepGuestVisibility(parsedForm, raced);
           await this.recordMainPort(appUrn, parsedForm.port);
           await this.appRepository.updateAppById(raced.id, {
             ...buildInstallRowPatch(parsedForm, raced.config),
@@ -2923,6 +2959,10 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
           // cleanup command. The infra-failure arm of the publish result has neither.
           let warningCode = 'warningCode' in result ? result.warningCode : undefined;
           let warningDetail = 'warningDetail' in result ? result.warningDetail : undefined;
+          // A remnant keeps the backups only when the app folder or its data is in it. Without the flag, any
+          // remnant does. A user config left on its own doesn't: the data the backups hold is gone (#2628).
+          const appDataLeft =
+            'appDataLeft' in result && typeof result.appDataLeft === 'boolean' ? result.appDataLeft : warningCode === 'APP_UNINSTALL_PARTIAL_REMNANT';
 
           // Backups follow the user's data choice, and are discarded only now that the
           // app is definitively gone. THREE conditions must hold: the user asked for the
@@ -2931,7 +2971,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
           // means of recovery even when the uninstall then failed (#908) — and discarding
           // them when the wipe demonstrably left data behind would be the same inversion
           // at the other end: the app's data survives on disk while its backups do not.
-          if (deleteAllData && warningCode !== 'APP_UNINSTALL_PARTIAL_REMNANT') {
+          if (deleteAllData && !appDataLeft) {
             try {
               await this.backupManager.deleteAppBackupsByUrn(appUrn);
             } catch (err) {
@@ -2942,10 +2982,11 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
               this.logger.warn(`Failed to delete backups for ${appUrn}: ${err instanceof Error ? err.message : String(err)}`);
               warningCode = 'APP_UNINSTALL_PARTIAL_REMNANT';
               // Point the manual-cleanup command at the BACKUP directory, not the app-data
-              // one: this arm fires only when the data wipe already succeeded, so the sole
-              // leftover is the archives. Without a detail the client falls back to a generic
-              // "some files remain" toast with no path, which is the one thing the user needs.
-              warningDetail = this.backupManager.getAppBackupsHostDir(appUrn);
+              // one: this arm fires only when the data wipe already succeeded. A user config
+              // the uninstall left keeps its own line, one path per line. Without a detail the
+              // client falls back to a generic "some files remain" toast with no path, which is
+              // the one thing the user needs.
+              warningDetail = [warningDetail, this.backupManager.getAppBackupsHostDir(appUrn)].filter(Boolean).join('\n') || undefined;
             }
           }
 
@@ -3148,6 +3189,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     if (parsedForm.publicPaths === undefined) {
       parsedForm.publicPaths = (app.config as { publicPaths?: string[] } | null | undefined)?.publicPaths;
     }
+    // And for the guest dashboard, before the comparison below.
+    keepGuestVisibility(parsedForm, app);
 
     // Before the comparison below, so a choice this app can never be served on
     // does not read as a change and restart it for nothing.
@@ -3260,6 +3303,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     }
 
     const routingSubdomain = uniqueRoutingLocalSubdomain(parsedForm);
+    assertNotHubSubdomain(parsedForm, routingSubdomain, isPortExposeApp(appInfo) || isPortExposeApp(app.config));
     if (routingSubdomain) {
       const appsWithSameLocalSubdomain = await this.appRepository.getAppsByLocalSubdomain(routingSubdomain, app.id);
 
@@ -3340,6 +3384,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
        */
       ...customDomainColumns(parsedForm),
       config: toStoredConfig(parsedForm),
+      // A form that leaves it out keeps the app's (`keepGuestVisibility` above).
       isVisibleOnGuestDashboard: parsedForm.isVisibleOnGuestDashboard ?? false,
       enableAuth: requiresHubLogin(parsedForm),
       maxBackups: parsedForm.maxBackups ?? null,
