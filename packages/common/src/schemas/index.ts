@@ -13,6 +13,7 @@ import {
   isConfidentialRuntime,
 } from './dynamic-compose.js';
 import { parseComposeJson, parseInstalledComposeJson } from './utils/convert-legacy-schema.js';
+import { gatewayHostNameSchema, LAN_HOST_SUFFIXES, MAX_GATEWAY_HOST_NAMES } from './gateway-host-names.js';
 import {
   collectTraefikLabelIssues,
   HUB_FORWARD_AUTH_MIDDLEWARES,
@@ -115,10 +116,15 @@ import {
   sseSchema,
 } from './sse.js';
 
+import { hostDockerArgvRefusal } from './mcp-host-docker.js';
 import { toJsonSchema } from './utils/to-json-schema.js';
 import { bindSourceKey, describeNestedBindMounts, findNestedBindMounts, type BindMountRef, type NestedBindMount } from './bind-mount-nesting.js';
 
 export {
+  hostDockerArgvRefusal,
+  gatewayHostNameSchema,
+  LAN_HOST_SUFFIXES,
+  MAX_GATEWAY_HOST_NAMES,
   dynamicComposeSchema,
   dynamicComposeFormSchema,
   customAppComposeSchema,
