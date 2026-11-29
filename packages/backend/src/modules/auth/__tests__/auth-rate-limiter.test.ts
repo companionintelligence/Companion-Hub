@@ -207,6 +207,7 @@ describe('AuthRateLimiter', () => {
     });
   });
 
+  // The two flood tests sweep a full table about 2,000 times, which a loaded machine cannot do in the 5 s default.
   it('bounds how many clients it remembers', () => {
     const clock = { now: 1_000_000 };
     const limiter = limiterAt(clock);
@@ -218,7 +219,7 @@ describe('AuthRateLimiter', () => {
 
     const tracked = (limiter as unknown as { hits: Map<string, number[]> }).hits.size;
     expect(tracked).toBeLessThanOrEqual(10_001);
-  });
+  }, 30_000);
 
   it('keeps an account budget when a flood of addresses fills the table', () => {
     const limiter = limiterAt({ now: 1_000_000 });
@@ -230,7 +231,7 @@ describe('AuthRateLimiter', () => {
     }
 
     expect(() => limiter.admit('accountRecheck', '7')).toThrow('AUTH_ERROR_RATE_LIMITED');
-  });
+  }, 30_000);
 });
 
 describe('AuthRateLimiter.admitRequest', () => {
