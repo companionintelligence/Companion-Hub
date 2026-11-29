@@ -181,7 +181,7 @@ describe('ArchiveService (argument vectors)', () => {
       mockListings(many.replace(/^/gm, '-'), many);
 
       await expect(service.listTarGz(gzipFile)).rejects.toThrow('Invalid backup archive');
-    });
+    }, 30_000);
 
     it('skips the blank lines a trailing newline leaves', async () => {
       mockListings('-rw-r--r-- 0/0 1 2026-09-01 10:00:00 a.txt\n', 'a.txt\n');

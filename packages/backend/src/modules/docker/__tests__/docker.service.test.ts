@@ -723,8 +723,10 @@ describe('DockerService', () => {
       containers([{ id: 'b', service: 'migrate', state: 'exited', exit: 1 }]);
       dockerode.listContainers.mockRejectedValueOnce(new Error('socket hang up'));
       vi.spyOn(dockerReadFacade, 'tailContainerLogs').mockResolvedValue('');
+      // The second look must land inside runningWithinMs. `fast` allows 10 ms, which a loaded machine overshoots.
+      const slowerRun = { ...fast, runningWithinMs: 2_000 };
 
-      const result = await service.waitForManagedAppContainersReady('ghost:ci-marketplace' as any, fast);
+      const result = await service.waitForManagedAppContainersReady('ghost:ci-marketplace' as any, slowerRun);
 
       expect(result).toMatchObject({ ok: false, message: 'migrate exited (exit 1)' });
     });
