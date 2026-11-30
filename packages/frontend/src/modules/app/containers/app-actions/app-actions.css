@@ -182,3 +182,96 @@
     width: auto;
   }
 }
+
+/* An update waiting: one framed block on a line of its own above the icon row and Open, with
+   "Update to 2026.11.26" and "Skip this version" side by side. Green, as the Hub marks good news. */
+.app-update-row {
+  display: flex;
+  flex: 1 1 100%;
+}
+
+@media (min-width: 1280px) {
+  .app-update-row {
+    justify-content: flex-end;
+  }
+}
+
+.app-update-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: stretch;
+  min-height: 3rem;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--color-success) 55%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-success) 10%, var(--color-card));
+}
+
+.app-update-actions > * {
+  display: inline-flex;
+}
+
+.app-update-actions .app-update-button,
+.app-update-actions .app-skip-version-button {
+  height: auto;
+  min-height: 3rem;
+  gap: 0.5rem;
+  border-radius: 0;
+  white-space: nowrap;
+}
+
+.app-update-actions .app-update-button {
+  padding-inline: 1.125rem;
+  color: var(--color-success);
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.app-update-actions .app-update-button:hover {
+  background: color-mix(in srgb, var(--color-success) 16%, transparent);
+  color: var(--color-success);
+}
+
+.app-update-actions .app-skip-version-button {
+  padding-inline: 0.875rem;
+  border-left: 1px solid color-mix(in srgb, var(--color-success) 35%, transparent);
+  background: color-mix(in srgb, var(--ci-surface-recess) 35%, transparent);
+  color: var(--color-foreground);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.app-update-actions .app-skip-version-button svg {
+  color: var(--color-muted-foreground);
+}
+
+.app-update-actions .app-skip-version-button:hover {
+  background: color-mix(in srgb, var(--ci-surface-recess) 60%, transparent);
+  color: var(--color-foreground);
+}
+
+/* The block clips its corners, which would clip the usual outer focus ring too. */
+.app-update-actions button:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--color-ring);
+}
+
+/* Phones: the block takes a full line, like Open does, with Skip under Update: side by side they
+   did not fit a 390px screen. */
+@media (max-width: 767.98px) {
+  .app-update-actions {
+    flex: 1 1 100%;
+    flex-direction: column;
+  }
+
+  .app-update-actions > *,
+  .app-update-actions .app-update-button,
+  .app-update-actions .app-skip-version-button {
+    justify-content: center;
+    width: 100%;
+  }
+
+  .app-update-actions .app-skip-version-button {
+    border-left: 0;
+    border-top: 1px solid color-mix(in srgb, var(--color-success) 35%, transparent);
+  }
+}

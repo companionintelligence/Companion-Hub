@@ -36,6 +36,8 @@ import { MemoryStatusBadge } from '../components/memory-status-badge/memory-stat
 import { useAppUrlAvailability } from '../helpers/use-app-url-availability';
 import { useInstallRequestPending, withInstallRequest } from '../helpers/install-request';
 import { AppHeaderStat, versionLabel } from '../components/app-header-stat/app-header-stat';
+import { AppUpdateTag } from '../components/app-update-tag/app-update-tag';
+import { appUpdateState } from '../helpers/app-update-state';
 
 export async function clientLoader({ params }: Route.ClientLoaderArgs) {
   const { storeId } = params;
@@ -252,6 +254,7 @@ export default () => {
   const info = privateRecord?.info ?? listingInfo;
   const app = privateRecord?.app;
   const metadata = privateRecord?.metadata;
+  const updateState = info ? appUpdateState(app, info, metadata) : null;
   const appDataHostPath = privateRecord?.appDataHostPath;
   const logoUrn = info?.urn ?? appUrn;
   const logoUrl = metadata?.iconUrl ?? listing.data?.iconUrl ?? getMarketplaceAppImageUrl(logoUrn);
@@ -346,6 +349,7 @@ export default () => {
                       {versionLabel(info.version)}
                     </span>
                   ) : null}
+                  {!recordLoading && updateState ? <AppUpdateTag state={updateState} /> : null}
                   {headerStats.map((stat) => (
                     <AppHeaderStat key={stat.key} value={stat.value} label={stat.label} />
                   ))}
