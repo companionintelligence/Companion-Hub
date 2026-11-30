@@ -554,11 +554,13 @@ export const hubPoolPeer = pgTable(
     lastCapabilities: poolPeerCapabilities('last_capabilities'),
     verifyTokenHash: varchar('verify_token_hash'),
     presentTokenEncrypted: text('present_token_encrypted'),
-    // ── Peer identity (reserved; written by the signed-request/PIN-pairing work, not yet by this build) ──
+    // ── Peer identity (written by HubPoolPeerService and PoolPeerGuard) ──
+    // The service pins the peer's UUID and key when the two Hubs exchange keys, during pairing or in
+    // the later upgrade of a token-only pairing; the guard records that it has seen the peer sign.
     // Landed here rather than in a later migration because four separate features want columns on
     // this one table, and four hand-written ALTERs racing for the same journal tail is the silent
-    // no-op the migration notes warn about. Every column is nullable, so a row this build creates
-    // is byte-identical to one 0058 created.
+    // no-op the migration notes warn about. Every column is nullable, so a row with no pinned key
+    // carries nulls in all of them, as a row 0058 created does.
     /**
      * The peer's stable pool node UUID, pinned at pairing. Survives a rename, which is what makes
      * it the durable correlator `node_fqdn` cannot be. Learned only from an authenticated exchange.
@@ -572,8 +574,10 @@ export const hubPoolPeer = pgTable(
      */
     bearerGraceUntil: timestamp('bearer_grace_until', { withTimezone: true, mode: 'string' }),
     /**
-     * When a correctly signed request from this peer was last *observed*. The grace window above is
-     * closed by this, not by a clock: the point is evidence that the peer really did upgrade.
+     * When `PoolPeerGuard` *observed* a correctly signed request from this peer. Not a last-seen
+     * time: once set, a later request rewrites it only if `bearerGraceUntil` has been set again. The
+     * grace window above is closed by this, not by a clock: the point is evidence that the peer
+     * really did upgrade.
      */
     signedSeenAt: timestamp('signed_seen_at', { withTimezone: true, mode: 'string' }),
     createdAt: timestamp('created_at', { mode: 'string' }).defaultNow().notNull(),
@@ -589,13 +593,16 @@ export const hubPoolPeer = pgTable(
 /**
  * This node's own pool identity: one row, id `'self'`.
  *
- * Reserved for the signed-peer-request work — nothing in this build reads or writes it. It ships
- * now for the same reason the `hub_pool_peer` identity columns do: the table has to exist before
- * the feature that fills it, and it must not arrive as a second migration racing this one.
+ * Read and written through `HubPoolIdentityRepository`, owned by `HubPoolIdentityService`. The row
+ * is minted on first use, not at boot. Building the pool status (`GET /inference/pool/status`) is a
+ * use, and the Home page asks for that status when its viewer manages the Hub, so a Hub with no
+ * peers can have a row too. The table shipped in the same migration as the `hub_pool_peer` identity
+ * columns (0059) so it did not arrive as a second migration racing that one. A factory reset empties
+ * it.
  *
- * `privateKeyEncrypted` is the only secret this Hub holds for pooling; the peers' halves are public
- * keys. Encrypted at rest through `EncryptionService` (salt = `nodeUuid`), matching the
- * `presentTokenEncrypted` pattern on `hub_pool_peer`.
+ * `privateKeyEncrypted` is the one secret in this table; of a peer's key pair this Hub holds only
+ * the public key. It is encrypted at rest through `EncryptionService` (salt = `nodeUuid`), matching
+ * the `presentTokenEncrypted` pattern on `hub_pool_peer`.
  */
 export const hubPoolIdentity = pgTable(
   'hub_pool_identity',

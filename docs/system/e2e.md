@@ -66,7 +66,7 @@ pnpm run benchmark:gate
 
 Baselines: `e2e/results/benchmarks/baseline.json`
 
-Fleet QA orchestration (private ops) lives in companionintelligence/CI-Engineering `tools/fleet-qa/` (issue #211) — inventories and multi-node runners are not in this tree.
+Fleet QA orchestration (private ops) lives in CI-Engineering `tools/fleet-qa/` (issue #211) — inventories and multi-node runners are not in this tree.
 
 The copied `scripts/qa-stream.ts` captures app pages with the Hub checkout's `@playwright/test`
 Chromium API. It stops navigation at `DOMContentLoaded`, then gives client-rendered apps a bounded

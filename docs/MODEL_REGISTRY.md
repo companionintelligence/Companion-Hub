@@ -1,17 +1,25 @@
 # Model Registry & Hardware Benchmarking
 
 The Model Registry in CI-Hub is the catalog of curated open-weight models CI-Hub can pull and run
-locally via Ollama (plus a few Lemonade-backed voice models), mapped to hardware profiles so the
-onboarding flow (FTUE) and Settings can recommend a model that actually fits the user's machine.
+locally, mapped to hardware profiles so the onboarding flow (FTUE) and Settings can recommend a model
+that actually fits the user's machine. Most rows are for Ollama. The catalog also has Lemonade, vLLM and
+oMLX rows and a few voice and embedding models.
+
+> **Status, 2026-11-27.** The catalog has 285 rows: 146 for Ollama, 41 for Lemonade, 13 for vLLM, 76 for oMLX and 9
+> extras (voice and embedding). Read the counts from the table headers in `curated-models.ts`
+> (`llms[146|]`, `llms[41|]`, `llms[13|]`, `llms[76|]`, `extras[9|]`) rather than from this page, which will drift.
+> The recommender, the pull check, the load check and the model the Hub downloads for an app were re-read
+> against v0.3.16 (`dev` has the same code) on the same date.
 
 ## 1. Where the catalog lives
 
 `packages/backend/src/modules/inference/catalog/curated-models.ts` is the single source of truth.
-It's authored as a compact, pipe-delimited [TOON](https://toonformat.dev) table (`CATALOG_TOON` for
-LLMs, `EXTRAS_TOON` for voice/embedding models) — one row per model — and decoded at module load into
-`CuratedModel[]` (`CURATED_MODELS`). Every family + size in the table is verified to exist on
-[ollama.com/library](https://ollama.com/library); the catalog lists only the bare `model:size` default
-tag (the guaranteed-pullable `q4_K_M` build). `intel`/`tps`/`ttft`/`e2e` columns come from the
+It's authored as compact, pipe-delimited [TOON](https://toonformat.dev) tables — one row per model —
+and decoded at module load into `CuratedModel[]` (`CURATED_MODELS`). There are five tables: `CATALOG_TOON`
+(the Ollama LLMs), `LEMONADE_LLM_TOON`, `VLLM_LLM_TOON`, `VLLM_MLX_LLM_TOON` (the oMLX rows) and `EXTRAS_TOON`
+(voice and embedding models). Every Ollama row names a tag that is checked against the registry it is
+pulled from, mostly [ollama.com/library](https://ollama.com/library) (Steps A and F). The Ollama rows name a `q4_K_M` build that Ollama can pull (a few
+exceptions are named in Step A): the default `model:size` tag, an explicit `-q4_K_M` tag, or a single-file `hf.co/` GGUF. `intel`/`tps`/`ttft`/`e2e` columns come from the
 [Artificial Analysis open-weights leaderboard](https://artificialanalysis.ai/leaderboards/models?weights=open)
 where the model is listed; they're left blank otherwise.
 
@@ -25,7 +33,7 @@ where the model is listed; they're left blank otherwise.
 > `curated-models.ts`.
 >
 > **AA moved to Intelligence Index v5.0.1 (checked 2026-11-15).** The open-weights page's embedded data
-> now scores only 44 open-weights models, and only 7 of the 109 Ollama rows then in the table have an entry, so
+> now scores only 44 open-weights models, and only 7 of the 109 Ollama rows then in the table (146 in v0.3.16) have an entry, so
 > a whole-column re-pull would blank about 70 rows' scores and reorder the recommendations. The table
 > therefore keeps its v4.3 column, and rows added since carry no `intel`/`tps`/`ttft`/`e2e` at all: a v5.0.1
 > number beside v4.3 ones would rank against them as if they shared a scale. The page also no longer carries
@@ -45,13 +53,23 @@ there is no separate hand-maintained ID→hardware-bracket table to keep in sync
 
 1. `computeInferenceBudget()` turns a `HardwareProfile` into a usable memory budget (discrete VRAM,
    Apple/AMD unified memory, or CPU/system RAM), applying the appropriate headroom fraction
-   (`VRAM_BUDGET_FRACTION` / `UNIFIED_MEMORY_BUDGET_FRACTION` / `SYSTEM_RAM_BUDGET_FRACTION`).
+   (`VRAM_BUDGET_FRACTION` 0.9 / `UNIFIED_MEMORY_BUDGET_FRACTION` 0.7 / `SYSTEM_RAM_BUDGET_FRACTION` 0.7).
+   Only NVIDIA, AMD and Apple GPUs count as offload targets, so an Intel GPU is budgeted as CPU. These
+   fractions are the recommender's. A pull, load or pin is checked against a different budget, described
+   after the list.
 2. `pickBestFittingLlms()` filters the catalog to models whose `runtime.memoryFootprintMb` fits that
    budget (and, on bandwidth-constrained x86 APUs, whose *active* parameter count is small enough),
    then ranks candidates with `compareLlmCandidates()` — highest Artificial Analysis Intelligence Index
    first, then largest parameter count, then best quantization — and returns a size-spanning
-   small/medium/large short list (`MAX_RECOMMENDED_LLMS`, currently 5). Index 0 is what app bootstrap
-   auto-installs.
+   small/medium/large short list (`MAX_RECOMMENDED_LLMS`, currently 5), best first. Index 0 is the first
+   recommendation. It is not necessarily what the Hub downloads for an app. From v0.3.16, for an app
+   that fetches its credentials from the Hub, the Hub pre-pulls on Ollama and Lemonade only. If the
+   hardware and the app can use your chosen model and it is not installed, the Hub pre-pulls it, even
+   when the app already runs on another model. Without a usable chosen model, the Hub pre-pulls nothing
+   when the app already has a model it can run (installed here or served by the pool). Otherwise it takes
+   a suitable model that is already downloading, else it pre-pulls the smallest suitable recommendation.
+   It pre-pulls no chat model while a cloud provider serves the app's chat, or when a pool node already
+   serves that model (`resolveRecommendedLlm`, `decideModelPrePull`).
 3. The per-row `tiers` object (`high`/`medium`/`low`/`cpuOnly`, each `recommended`/`available`/
    `not-recommended`) still gates which models are browsable at all for a given hardware tier
    (`getModelsForTier`) and drives the *non-LLM* recommended defaults (voice/embedding), but for LLMs
@@ -64,6 +82,24 @@ there is no separate hand-maintained ID→hardware-bracket table to keep in sync
    engine puts on the card. A model that only its footprint says will not fit still downloads, and
    the Hub logs a warning that a pin or load may refuse it. So a 10 GB card downloads gemma4-e4b and
    refuses gemma4-31b (at least 14,781 MB).
+
+What the Hub checks at each step, since the fractions above apply only to the recommendation:
+
+| Step | What is checked |
+|---|---|
+| Browse and pull | Free disk must cover the download, and an engine that says it does not offer the model refuses it. The row must be offered for the node's tier: a chat row hidden by tier cannot be pulled. The embedding and speech rows carry hand-set tier columns in `EXTRAS_TOON`. A vLLM row cannot be pulled through the Hub, which has no download API for it. An oMLX row downloads through oMLX's admin API. |
+| Pull, memory | Item 4 above: the weights' lower bound against the whole model budget, with nothing else loaded. Free memory is reported and never gates a download. |
+| Load and pin | The model budget less what the engines hold now. A discrete card's budget is the pooled VRAM less 512 MB per card. On unified memory and CPU hosts it is system RAM less 2,048 MB (on unified memory also capped by what the GPU can address), and the load check reads live available memory where the host reports it. `DOCKER_OVERHEAD_PER_CONTAINER_MB` (500) is in the code, but `setRunningAppCount` has no caller outside tests, so no per-container allowance is applied. |
+| Load for an app's request | A model the Hub tracks gets the load check first. From v0.3.16 so does a catalog model that an engine lists and the Hub has not tracked since it started. Where the model would load into system memory (unified memory, or no GPU), does not fit, no room can be made and nothing else can take the request, the Hub answers 503 (`insufficient_memory`). On a discrete GPU the request still goes to the engine. A custom tag the catalog does not know goes straight to the engine. |
+| Context window | A load and an app handout start at 65,536 tokens (an app's own minimum can raise that), step down by halves to 4,096 until the model fits, and are capped by the model's own window. A request an app sends to Ollama with its own `num_ctx` is loaded at that `num_ctx` instead. |
+| Pin after a restart | Pins are saved and restored. After a Hub restart the Hub marks a pinned model as pinned at once if an engine still holds it. Otherwise the Hub keeps the pin, and the model shows as pinned when the Hub next loads or checks it. |
+| Unload | Ollama and Lemonade unload for real. For vLLM, oMLX and LocalAI the Hub logs the request and returns without unloading. |
+| Make room | The Hub skips a model with a request in flight, but it sees only requests that pass through its pool proxy, not ones sent straight to an engine. |
+
+The tier itself comes from GPU memory against 16, 8 and 4 GB rungs, each with 256 MB of slack, once the GPU
+runtime is ready. On Apple Silicon the figure is total RAM, and on an AMD APU it is the memory the driver
+says the GPU can address. Without a ready GPU, a unified-memory node is rated by total RAM against 32, 16 and
+8 GB, and any other node is `cpu-only` from 16 GB of RAM and `insufficient` below that.
 
 The frontend (onboarding `RecommendedModels`/`OtherModels` in
 `packages/frontend/src/modules/onboarding/components/ai-setup/model-selection-card.tsx`, and the
@@ -87,7 +123,7 @@ and audio encoder weights. On beta-red it reported 3,209 MiB for gemma4:e4b whil
 5,550 MiB for the process.
 
 Do not derive the figure from another row's measurement either. The footprint decides recommendations
-as well as loads: index 0, the model app bootstrap auto-installs, is the best model whose footprint
+as well as loads: index 0, the first recommendation, is the best model whose footprint
 fits the budget. gemma4-e2b's load logs suggest about 2,925 MiB, e4b's reading less the difference in
 their weights, but no node has held it to read. With that figure it became index 0 on every 4 GB card,
 a 7.2 GB download in place of nemotron-3-nano-4b's 2.8 GB, and the load estimate then refused it on
@@ -260,8 +296,8 @@ cd packages/backend && pnpm exec vitest run src/modules/inference/__tests__/cura
 ### Step E: Check that no default moved
 
 The recommender ranks on the AA index first and counts an unscored row as 0, so among the oMLX and vLLM
-rows (none is scored) the largest parameter count that fits wins, and index 0 is what app bootstrap
-installs. A new row can take that place on some memory size, and none of its own tests will say so. Compare
+rows (none is scored) the largest parameter count that fits wins, and index 0 is the first
+recommendation, which the setup wizard's **Default** is ranked from. A new row can take that place on some memory size, and none of its own tests will say so. Compare
 the picks with and without the new rows across memory sizes:
 
 ```bash
@@ -385,3 +421,11 @@ stage version if an embedder really changes), and the split put two engines that
 other's memory on one card: a Lemonade 27B pinned at boot left Ollama 1.6 GiB, so its embedder ran
 on the CPU. `embeddingBackendFor` in `embedder-handout.ts` is the rule; both handout paths use it,
 and the Hub's own `/v1/embeddings` routes each request to the engine that lists its model.
+
+<!-- sources, 2026-11-27 (v0.3.16; the same on dev 20c8635c):
+packages/backend/src/modules/inference/catalog/curated-models.ts (table headers: llms[146|], llms[41|], llms[13|], llms[76|], extras[9|]),
+model-registry.service.ts (budget fractions, GPU_INFERENCE_VENDORS, MAX_RECOMMENDED_LLMS), model-puller.service.ts (evaluatePull, weightsFloorMb),
+memory-manager.service.ts (reserves, DOCKER_OVERHEAD_PER_CONTAINER_MB, setRunningAppCount), hardware-inspector.service.ts (computeTier),
+context-length.util.ts (65,536 and 4,096), inference-router.service.ts (readoptPinnedModels, prepareTrackedModel, describeSystemMemoryRefusal),
+model-registry.service.ts (trackInstalledModel, trackModel), app-credentials.service.ts (resolveRecommendedLlm, pre-pull decisions), app-model-handout.ts (decideModelPrePull),
+packages/common/src/inference/default-chat-model.ts (defaultChatModelId, smallestDownload), backends/ (unload). -->

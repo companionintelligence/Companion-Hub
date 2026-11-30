@@ -135,7 +135,7 @@ cihub setup local
 
 Prints your device ID and the Companion Portal registration URL. Open the URL in a browser to pair the device, then proceed to `cihub up`.
 
-Marketplace compose downloads and registry JWTs require the device key Portal issues at pairing ([CI-Portal#634](https://github.com/companionintelligence/CI-Portal/pull/634)). Hub always tries to send it. If this machine is not paired, or cannot store the key, store installs fail and tag lists can look empty — the UI may look slow rather than unauthorized.
+Marketplace compose downloads and registry JWTs require the device key Portal issues at pairing (CI-Portal#634). Hub always tries to send it. If this machine is not paired, or cannot store the key, store installs fail and tag lists can look empty — the UI may look slow rather than unauthorized.
 
 **Over SSH, pass `--code`.** The pairing-code prompt needs a terminal and `ssh -n` has none, so with
 no terminal and no `--code` the command refuses immediately (exit `2`) naming the flag, rather than
@@ -816,10 +816,9 @@ Lists every unpaired candidate this Hub can *name*, from up to three directories
 daemon's peer map, the Tailscale Admin API when a credential is configured, and the CI Portal device
 registry on a registered Hub. A node two of them both name is listed once.
 
-**In practice only the two Tailscale directories return anything.** The Portal leg is refused (it
-presents a device key to a route that wants a browser session) and would name nothing anyway (Portal
-stores no MagicDNS field), and it fails silently — so an empty list is not evidence your Hub is
-unregistered. See
+On a registered Hub, the Portal directory lists the other devices in the same Portal organization that
+have reported a tailnet name at a check-in, and your Hub probes each one before it offers it. A failed
+Portal call writes no log line, so an empty list is not evidence that your Hub is unregistered. See
 [`hub-pool.md` → Where pairing candidates come from](hub-pool.md#where-pairing-candidates-come-from). A Hub found with
 `cihub pool probe` is **not** here and never will be: entries are paired with by handing their name
 to `pool pair`, and an address has no name until the PIN exchange produces one.
@@ -842,8 +841,8 @@ name, and an IP literal can never be one. Pair with it by address instead. See
 ### `cihub pool probe` and pairing by address
 
 ```
-cihub pool probe 192.168.1.42
-cihub pool probe 192.168.1.42:5010     # a Hub that moved its published API port
+cihub pool probe 192.0.2.42
+cihub pool probe 192.0.2.42:5010     # a Hub that moved its published API port
 cihub pool probe mini-pc.lan
 ```
 
@@ -855,7 +854,7 @@ The name comes from pairing, gated on a PIN:
 
 ```
 on the other Hub:  cihub pool pairing-pin              # six digits, ten minutes, single-use
-here:              cihub pool pair 192.168.1.42 --pin 123456
+here:              cihub pool pair 192.0.2.42 --pin 123456
 ```
 
 The PIN authenticates the request; the reply carries that Hub's tailnet name (and its node UUID and
@@ -1348,7 +1347,7 @@ A check the probe never reached — the SSH budget ran out mid-script — is rep
 measured** and rated `warn`, never as a pass.
 
 The roster's `"oob"` field is where an out-of-band console goes (`"ipmi 10.0.0.9"`, `"nanokvm
-192.168.0.115"`); its presence is what the boot-recovery check reads. The host cannot see a KVM
+192.0.2.115"`); its presence is what the boot-recovery check reads. The host cannot see a KVM
 plugged into it, so this is the only way to tell the tool.
 
 ### `cihub fleet backends`

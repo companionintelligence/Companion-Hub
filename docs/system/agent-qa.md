@@ -33,7 +33,7 @@ Full guide: [docs/FLYWHEEL.md](../FLYWHEEL.md)
 ## Fleet QA
 
 Multi-node Tailscale fleet runners and host inventories are **not published** in this repository
-(companionintelligence/CI-Hub#1210 / companionintelligence/CI-Engineering#211). Use local
+(companionintelligence/CI-Hub#1210 / CI-Engineering#211). Use local
 `scripts/qa-stream.ts` against a single machine, or the private ops mirror for fleet orchestration.
 
 For local no-GUI service checks, the runner uses the main compose service's declared TCP

@@ -36,7 +36,7 @@ git add e2e/results/benchmarks/baseline.json
 
 ## Fleet QA
 
-Multi-node fleet profiling is private ops (not in this tree). See companionintelligence/CI-Engineering#211.
+Multi-node fleet profiling is private ops (not in this tree). See CI-Engineering#211.
 
 ## When agents must run benchmarks
 

@@ -513,7 +513,7 @@ editing them, and expect the diff to be large when the catalog grows.
 `out/` is **not** committed, and the MP4s are not stored anywhere else either — no artifacts, no
 release assets. Re-render from the committed shots whenever you need a cut.
 
-See [CI-Engineering `projects/product-video-pipeline/`](https://github.com/companionintelligence/CI-Engineering/tree/main/projects/product-video-pipeline)
+See CI-Engineering `projects/product-video-pipeline/`
 for the full contract.
 
 ## Why Playwright is pinned exactly

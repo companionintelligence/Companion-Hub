@@ -27,7 +27,10 @@ text and not exercised by a test here. **UNKNOWN** not established.
 - `scripts/__tests__/keri-import-guard.test.ts` fails when non-test source under `packages/*/src` or `scripts/` imports the
   module. The only exception is the standalone round-trip script `scripts/verify-keri-toip.ts`, which exercises the module
   itself.
-- The OOBI routes keep answering 503. They were already honest and are not touched.
+- The OOBI routes (`/api/.well-known/keri/oobi` and `/api/.well-known/keri/oobi/:aid`) are untouched by the freeze. As of 2026-11-27
+  (v0.3.16), they answer 404, as a route that does not exist would, unless `CI_HUB_KERI_OOBI=true`. With the flag set they answer
+  503, because the Hub has no persisted key event log to publish. The flag is read per request.
+  [code: `keri-oobi.guard.ts`, `oobi.controller.ts` in `packages/backend/src/modules/auth/`]
 
 ## The published example for code `B` [V]
 
@@ -99,3 +102,5 @@ The Hub security reviewer (the owner assigns the person) together with the owner
 5. Update `docs/security/hub-portal-trust.md` and `docs/system/backend.md`, which state that the Hub emits no AID header.
 6. If you want the reserved AID headers populated, treat that as a separate change that adds a signature over them and a
    consumer that checks it.
+
+<!-- sources for the OOBI line, 2026-11-27: packages/backend/src/modules/auth/keri-oobi.guard.ts and oobi.controller.ts (v0.3.16, the same on dev 20c8635c); packages/backend/src/main.ts (global prefix /api). -->

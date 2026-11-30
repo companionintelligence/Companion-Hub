@@ -18,12 +18,12 @@ This document has three parts:
 # Part I — canonical design system (shared)
 
 **Part I lives in CI-Common and nowhere else:**
-[`CI-Common/styles/UI-STYLE-GUIDE.md`](https://github.com/companionintelligence/CI-Common/blob/main/styles/UI-STYLE-GUIDE.md).
+`CI-Common/styles/UI-STYLE-GUIDE.md`.
 The token values are `@companionintelligence/tokens` (`styles/tokens/src/tokens.json`,
 the one hand-edited source), which `packages/frontend/src/styles/globals.css` imports.
 This repo does not carry a copy: a copy is what drifted (this file said `--primary:
 #0f717a` for a month after the canon moved to `#0a6358`). How to consume every
-part of the canon: [`CI-Common/CONSUMING.md`](https://github.com/companionintelligence/CI-Common/blob/main/CONSUMING.md).
+part of the canon: `CI-Common/CONSUMING.md`.
 
 # Part II — this repository (Hub)
 
