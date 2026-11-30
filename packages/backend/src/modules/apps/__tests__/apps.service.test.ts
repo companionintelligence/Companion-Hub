@@ -809,8 +809,17 @@ describe('AppsService', () => {
     });
   });
 
-  // CI-Hub#2376: an ignore left the update in Home's "Update all" for the cached count's minute, and
-  // another tab, or an ignore through the MCP tool, never heard of it.
+  // The page may have loaded before the hourly pull brought a newer release; the skip is for the one it showed.
+  it('skips the release the page showed, not a newer one the catalog has since', async () => {
+    appsRepository.getAppByUrn.mockResolvedValue({ id: 3, appName: 'uptime-kuma', appStoreSlug: 'ci-marketplace' } as any);
+    marketplaceService.getAppUpdateInfo.mockResolvedValue({ latestVersion: 6, latestDockerVersion: '2026.12.3' } as any);
+
+    await service.ignoreAppVersion('uptime-kuma:ci-marketplace' as AppUrn, { latestVersion: 5, latestDockerVersion: '2026.11.26' });
+
+    expect(appsRepository.updateAppById).toHaveBeenCalledWith(3, { ignoredVersion: 5, ignoredDockerVersion: '2026.11.26' });
+    expect(marketplaceService.getAppUpdateInfo).not.toHaveBeenCalled();
+  });
+
   it('skips a release whose catalog entry has no image version by its counter alone', async () => {
     appsRepository.getAppByUrn.mockResolvedValue({ id: 3, appName: 'uptime-kuma', appStoreSlug: 'ci-marketplace' } as any);
     marketplaceService.getAppUpdateInfo.mockResolvedValue({ latestVersion: 5 } as any);
@@ -820,7 +829,9 @@ describe('AppsService', () => {
     expect(appsRepository.updateAppById).toHaveBeenCalledWith(3, { ignoredVersion: 5, ignoredDockerVersion: null });
   });
 
-  // A skip records the image version beside the counter: a release that raised both stayed an update.
+  // CI-Hub#2376: an ignore left the update in Home's "Update all" for the cached count's minute, and
+  // another tab, or an ignore through the MCP tool, never heard of it. A skip records the image version
+  // beside the counter: a release that raised both stayed an update.
   describe.each([
     { method: 'ignoreAppVersion', saved: { ignoredVersion: 5, ignoredDockerVersion: '2026.11.26' } },
     { method: 'unignoreAppVersion', saved: { ignoredVersion: null, ignoredDockerVersion: null } },

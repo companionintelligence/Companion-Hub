@@ -112,6 +112,12 @@ describe('AppsController.getGuestApps', () => {
     expect(JSON.stringify(result)).not.toContain('not-yet-published');
   });
 
+  it('does not include the version the operator skipped', async () => {
+    const result = await controllerServingGuestApps({ ignoredDockerVersion: '2026.11.26' }).getGuestApps();
+
+    expect(result.installed[0]?.app).not.toHaveProperty('ignoredDockerVersion');
+  });
+
   it('does not include the store the row was loaded with, nor columns the schema does not list', async () => {
     const result = await controllerServingGuestApps().getGuestApps();
 

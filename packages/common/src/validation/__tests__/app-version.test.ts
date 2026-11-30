@@ -98,6 +98,11 @@ describe('hasUpdateAvailable', () => {
     expect(hasUpdateAvailable({ ...same, latestVersion: '2026.9.21.1', ignoredVersion: ' 2026.9.21.1 ' })).toBe(false);
   });
 
+  it('reads a skipped version with or without its leading v as the same release', () => {
+    expect(hasUpdateAvailable({ ...same, latestVersion: 'v2026.9.21.1', ignoredVersion: '2026.9.21.1' })).toBe(false);
+    expect(hasUpdateAvailable({ ...same, latestVersion: '2026.9.21.1', ignoredVersion: 'v2026.9.21.1' })).toBe(false);
+  });
+
   it('still reports an image version newer than the one that was skipped', () => {
     expect(hasUpdateAvailable({ ...same, latestCounter: 2, ignoredCounter: 2, latestVersion: '2026.9.28', ignoredVersion: '2026.9.21.1' })).toBe(
       true,

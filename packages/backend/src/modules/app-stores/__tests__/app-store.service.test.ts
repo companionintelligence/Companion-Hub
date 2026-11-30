@@ -69,6 +69,30 @@ describe('AppStoreService', () => {
     expect(marketplaceCacheBus.invalidate).toHaveBeenCalled();
   });
 
+  // An app page's Check for updates reads this: a store left on its old catalog must not read as checked.
+  it('reports a store that could not be pulled, and still pulls the rest', async () => {
+    appStoreRepository.getEnabledAppStores.mockResolvedValue([
+      { id: 2, name: 'CI Marketplace', url: 'http://portal/api', slug: 'ci-marketplace', enabled: true, type: 'ci_cloud_api' } as any,
+      { id: 1, name: 'Main', url: 'http://test', slug: 'main', enabled: true, type: 'git' } as any,
+    ]);
+    repoHelpers.pullRepo
+      .mockResolvedValueOnce({ success: false, message: 'connect ECONNREFUSED' })
+      .mockResolvedValueOnce({ success: true, message: '' });
+
+    await expect(service.pullRepositories()).resolves.toEqual({ success: false });
+    expect(repoHelpers.pullRepo).toHaveBeenCalledTimes(2);
+    expect(marketplaceCacheBus.invalidate).toHaveBeenCalled();
+  });
+
+  it('reports success when every store was pulled', async () => {
+    appStoreRepository.getEnabledAppStores.mockResolvedValue([
+      { id: 1, name: 'Main', url: 'http://test', slug: 'main', enabled: true, type: 'git' } as any,
+    ]);
+    repoHelpers.pullRepo.mockResolvedValue({ success: true, message: '' });
+
+    await expect(service.pullRepositories()).resolves.toEqual({ success: true });
+  });
+
   it('should register cloud app store if configured', async () => {
     appStoreRepository.getAppStoreBySlug.mockResolvedValue(null as any);
     appStoreRepository.getAllAppStores.mockResolvedValue([] as any); // Mock getAllAppStores

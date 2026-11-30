@@ -24,6 +24,7 @@ import {
   GetRandomPortDto,
   GuestAppsDto,
   GuestVisibilityBodyDto,
+  IgnoreAppVersionBodyDto,
   InstalledAppUrnsDto,
   MyAppsDto,
   UpdatesAvailableDto,
@@ -31,7 +32,7 @@ import {
 } from './dto/app.dto';
 import { InstallQueueDto } from './dto/install-queue.dto';
 import { AppRuntimeHealthDto, AppRuntimeMonitorDto } from './dto/runtime-health.dto';
-import { ApiResponse } from '@nestjs/swagger';
+import { ApiBody, ApiResponse } from '@nestjs/swagger';
 import { buildMcpInstallSchema } from '@ci-hub/common/validation';
 import type { AppUrn } from '@ci-hub/common/types';
 
@@ -264,12 +265,14 @@ export class AppsController {
 
   @Patch(':urn/ignore-version')
   @UseGuards(AuthGuard)
-  async ignoreAppVersion(@Param('urn') urn: string, @Req() req: Request) {
+  // The route took no body until the page named the release it showed; a bodyless call still skips.
+  @ApiBody({ type: IgnoreAppVersionBodyDto, required: false })
+  async ignoreAppVersion(@Param('urn') urn: string, @Req() req: Request, @Body() body: IgnoreAppVersionBodyDto = {}) {
     const appUrn = castAppUrn(urn);
     // Writes app state: suppressing an update notice is a configuration choice
     // about somebody else's app.
     await this.whois.assertSessionAction(req, appUrn, 'configure');
-    return this.appsService.ignoreAppVersion(appUrn);
+    return this.appsService.ignoreAppVersion(appUrn, body);
   }
 
   @Patch(':urn/unignore-version')

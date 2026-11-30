@@ -90,5 +90,16 @@ describe('appUpdateState', () => {
   it('names no version when the catalog gives none or the installed one', () => {
     expect(appUpdateState(installed, info, { latestVersion: 9 }).latestVersionName).toBeNull();
     expect(appUpdateState(installed, info, { latestVersion: 9, latestDockerVersion: ' 2026.10.28 ' }).latestVersionName).toBeNull();
+    expect(appUpdateState(installed, info, { latestVersion: 9, latestDockerVersion: 'v2026.10.28' }).latestVersionName).toBeNull();
+  });
+
+  // The update-all sweep leaves an updating app alone too, and "is ready" beside its progress read as not started.
+  it('says nothing about an app that is updating', () => {
+    expect(appUpdateState({ ...installed, status: 'updating' }, info, release)).toEqual({
+      updateAvailable: false,
+      versionIsSkipped: false,
+      canSkip: false,
+      latestVersionName: null,
+    });
   });
 });

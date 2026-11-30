@@ -906,14 +906,22 @@ export class AppsService {
     return this.getRandomPort(tries - 1);
   }
 
-  public async ignoreAppVersion(appUrn: AppUrn) {
+  /**
+   * Skips one release. `shown` is the release the app page offered; the catalog may have moved on since
+   * it loaded, and the skip must not hide a newer release nobody saw. Without it (the MCP tool), the
+   * catalog's newest is skipped.
+   */
+  public async ignoreAppVersion(appUrn: AppUrn, shown: { latestVersion?: number; latestDockerVersion?: string } = {}) {
     const app = await this.appsRepository.getAppByUrn(appUrn);
 
     if (!app) {
       throw new TranslatableError('APP_ERROR_APP_NOT_FOUND', {}, 404);
     }
 
-    const { latestVersion, latestDockerVersion } = await this.marketplaceService.getAppUpdateInfo(appUrn);
+    const { latestVersion, latestDockerVersion } =
+      shown.latestVersion === undefined
+        ? await this.marketplaceService.getAppUpdateInfo(appUrn)
+        : { latestVersion: shown.latestVersion, latestDockerVersion: shown.latestDockerVersion };
 
     // Both, since a release can raise the image version as well as the counter: the counter alone left
     // that release an update after the skip.

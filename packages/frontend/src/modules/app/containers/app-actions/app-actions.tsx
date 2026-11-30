@@ -432,7 +432,8 @@ export const AppActions = ({
   const { updateAvailable } = updateState;
   // Pulling the app stores is a whole-Hub action, an owner's or admin's (the App Store page's
   // "Check for updates"). Anyone else's check reads what the Hub's hourly pull last found.
-  const { manageHub } = useHubAccess({ enabled: Boolean(app) && storeId !== '_user' });
+  // The check waits for the answer: a click before it would skip the pull and say the app is up to date.
+  const { manageHub, isPending: hubAccessPending } = useHubAccess({ enabled: Boolean(app) && storeId !== '_user' });
 
   const startMutation = useMutation({
     ...startAppMutation(),
@@ -480,7 +481,9 @@ export const AppActions = ({
       let storesChecked = true;
       if (manageHub) {
         try {
-          await pullAppStores({ throwOnError: true });
+          // A store that couldn't be reached answers `success: false`; its catalog is the old one.
+          const { data } = await pullAppStores({ throwOnError: true });
+          storesChecked = data?.success !== false;
           await invalidateStoreCatalogQueries(queryClient);
         } catch {
           storesChecked = false;
@@ -492,7 +495,8 @@ export const AppActions = ({
     onSuccess: ({ fresh, storesChecked }) => {
       invalidateAppQueries(queryClient, info.urn);
       invalidateUpdatesAvailable(queryClient);
-      const found = appUpdateState(fresh.app, info, fresh.metadata);
+      // The fresh record's own installed version: an update that finished meanwhile moved it.
+      const found = appUpdateState(fresh.app, fresh.info, fresh.metadata);
       if (!storesChecked) {
         toast.error(t('APP_UPDATE_CHECK_FAILED'));
       } else if (found.updateAvailable) {
@@ -991,7 +995,13 @@ export const AppActions = ({
           variant="ghost"
           data-testid="action-skip-version"
           className="app-skip-version-button"
-          onClick={() => skipVersionMutation.mutate({ path: { urn: info.urn } })}
+          // The release on this page: the catalog may have a newer one by now, which this must not hide.
+          onClick={() =>
+            skipVersionMutation.mutate({
+              path: { urn: info.urn },
+              body: { latestVersion: metadata?.latestVersion, latestDockerVersion: metadata?.latestDockerVersion },
+            })
+          }
           disabled={skipVersionMutation.isPending}
         >
           <SkipForward size={16} aria-hidden="true" />
@@ -1013,7 +1023,7 @@ export const AppActions = ({
         iconClassName={clsx(checkForUpdatesMutation.isPending && 'animate-pulse')}
         aria-busy={checkForUpdatesMutation.isPending}
         onClick={() => checkForUpdatesMutation.mutate()}
-        disabled={checkForUpdatesMutation.isPending}
+        disabled={checkForUpdatesMutation.isPending || hubAccessPending}
       />
     ) : null;
 

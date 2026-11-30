@@ -83,7 +83,12 @@ export function hasUpdateAvailable(input: {
     return false;
   }
 
-  // A skip names one image version. A newer one is an update again.
+  // A skip names one image version. A newer one is an update again. Compared as versions, so `v2026.11.26`
+  // and `2026.11.26` are the same release, as they are above.
   const skipped = input.ignoredVersion?.trim();
-  return !skipped || skipped !== input.latestVersion?.trim();
+  if (!skipped) {
+    return true;
+  }
+  const skippedComparison = compareAppVersions(skipped, input.latestVersion);
+  return skippedComparison === null ? skipped !== input.latestVersion?.trim() : skippedComparison !== 0;
 }

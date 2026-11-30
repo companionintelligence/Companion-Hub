@@ -538,7 +538,14 @@ export const getAppComposeDiff = <ThrowOnError extends boolean = false>(options:
 
 export const getAppConfigDiff = <ThrowOnError extends boolean = false>(options: Options<GetAppConfigDiffData, ThrowOnError>): RequestResult<GetAppConfigDiffResponses, unknown, ThrowOnError> => (options.client ?? client).get<GetAppConfigDiffResponses, unknown, ThrowOnError>({ url: '/api/apps/{urn}/config-diff', ...options });
 
-export const ignoreAppVersion = <ThrowOnError extends boolean = false>(options: Options<IgnoreAppVersionData, ThrowOnError>): RequestResult<IgnoreAppVersionResponses, unknown, ThrowOnError> => (options.client ?? client).patch<IgnoreAppVersionResponses, unknown, ThrowOnError>({ url: '/api/apps/{urn}/ignore-version', ...options });
+export const ignoreAppVersion = <ThrowOnError extends boolean = false>(options: Options<IgnoreAppVersionData, ThrowOnError>): RequestResult<IgnoreAppVersionResponses, unknown, ThrowOnError> => (options.client ?? client).patch<IgnoreAppVersionResponses, unknown, ThrowOnError>({
+    url: '/api/apps/{urn}/ignore-version',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 export const unignoreAppVersion = <ThrowOnError extends boolean = false>(options: Options<UnignoreAppVersionData, ThrowOnError>): RequestResult<UnignoreAppVersionResponses, unknown, ThrowOnError> => (options.client ?? client).patch<UnignoreAppVersionResponses, unknown, ThrowOnError>({ url: '/api/apps/{urn}/unignore-version', ...options });
 

@@ -87,7 +87,8 @@ const myAppsSchema = z.object({
  *
  * What this schema keeps is exactly what a guest tile is built from.
  */
-const guestAppSchema = appSchema.omit({ config: true, customDomainIntent: true, customDomainTakeover: true });
+// `ignoredDockerVersion` is the operator's skip, which a guest tile has no use for.
+const guestAppSchema = appSchema.omit({ config: true, customDomainIntent: true, customDomainTakeover: true, ignoredDockerVersion: true });
 
 const GUEST_APP_FIELDS = Object.keys(guestAppSchema.shape) as ReadonlyArray<keyof typeof guestAppSchema.shape>;
 
@@ -251,3 +252,18 @@ const guestVisibilityBodySchema = z.object({
 });
 
 export class GuestVisibilityBodyDto extends createZodDto(guestVisibilityBodySchema) {}
+
+/**
+ * The release an app page showed when the person pressed "Skip this version". The catalog may have
+ * moved on since, and a skip must not hide a release they never saw. Left out, the catalog's newest is
+ * skipped, as the MCP tool does.
+ */
+const ignoreAppVersionBodySchema = z
+  .object({
+    latestVersion: z.number().int().optional(),
+    latestDockerVersion: z.string().max(128).optional(),
+  })
+  // A request with no body at all (any client from before the page named the release) still skips.
+  .default({});
+
+export class IgnoreAppVersionBodyDto extends createZodDto(ignoreAppVersionBodySchema) {}

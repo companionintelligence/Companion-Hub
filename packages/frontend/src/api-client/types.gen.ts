@@ -850,7 +850,6 @@ export type GuestAppsDto = {
             customDomain?: string;
             pendingRestart: boolean;
             ignoredVersion: number;
-            ignoredDockerVersion: string;
             publicUrl?: string;
             hostPortOnNetwork?: boolean;
             tailscaleServiceLabel?: string;
@@ -1482,6 +1481,11 @@ export type GetComposeDiffDto = {
 export type GetConfigDiffDto = {
     current: string;
     new: string;
+};
+
+export type IgnoreAppVersionBodyDto = {
+    latestVersion?: number;
+    latestDockerVersion?: string;
 };
 
 export type GuestVisibilityBodyDto = {
@@ -4336,7 +4340,7 @@ export type GetAppConfigDiffResponses = {
 export type GetAppConfigDiffResponse = GetAppConfigDiffResponses[keyof GetAppConfigDiffResponses];
 
 export type IgnoreAppVersionData = {
-    body?: never;
+    body?: IgnoreAppVersionBodyDto;
     path: {
         urn: string;
     };

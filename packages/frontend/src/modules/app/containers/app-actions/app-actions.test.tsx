@@ -20,7 +20,9 @@ const hoisted = vi.hoisted(() => ({
   // "Check for updates": the one mutation built from a mutationFn of its own.
   checkOpts: undefined as undefined | ({ mutationFn: () => Promise<unknown> } & Record<string, (...args: unknown[]) => unknown>),
   manageHub: false,
+  hubAccessPending: false,
   pullAppStores: vi.fn(),
+  skipMutate: vi.fn(),
   unignoreAppVersion: vi.fn(),
   invalidateStoreCatalog: vi.fn(),
   toastSuccess: vi.fn(),
@@ -106,7 +108,7 @@ vi.mock('@tanstack/react-query', () => ({
       hoisted.checkOpts = opts as typeof hoisted.checkOpts;
     }
     return {
-      mutate: vi.fn(),
+      mutate: opts?.__kind === 'ignore' ? hoisted.skipMutate : vi.fn(),
       isPending: false,
     };
   },
@@ -130,7 +132,7 @@ vi.mock('@/api-client/sdk.gen', async (importOriginal) => ({
 }));
 
 vi.mock('@/lib/hooks/use-hub-access', () => ({
-  useHubAccess: () => ({ manageHub: hoisted.manageHub, isPending: false }),
+  useHubAccess: () => ({ manageHub: hoisted.manageHub, isPending: hoisted.hubAccessPending }),
 }));
 
 vi.mock('@/lib/invalidate-store-catalog-queries', () => ({
@@ -366,7 +368,9 @@ describe('AppActions', () => {
     hoisted.skipOpts = undefined;
     hoisted.checkOpts = undefined;
     hoisted.manageHub = false;
-    hoisted.pullAppStores.mockReset();
+    hoisted.hubAccessPending = false;
+    hoisted.pullAppStores.mockReset().mockResolvedValue({ data: { success: true } });
+    hoisted.skipMutate.mockReset();
     hoisted.unignoreAppVersion.mockReset();
     hoisted.invalidateStoreCatalog.mockReset();
     hoisted.toastSuccess.mockReset();
@@ -1047,6 +1051,18 @@ describe('AppActions', () => {
       expect(hoisted.toastSuccess).toHaveBeenCalledWith('APP_UPDATE_VERSION_SKIPPED 2026.11.2');
     });
 
+    // The catalog may have moved on since the page loaded; the skip names the release the page offered.
+    it('skips the release the page shows', async () => {
+      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.11.2' });
+
+      await userEvent.click(screen.getByTestId(SKIP));
+
+      expect(hoisted.skipMutate).toHaveBeenCalledWith({
+        path: { urn: 'test-app:community' },
+        body: { latestVersion: 9, latestDockerVersion: '2026.11.2' },
+      });
+    });
+
     // CI-Hub#2376: a refused ignore showed APP_ACTION_GRANT_DENIED.
     it('says why a refused skip failed in words, not as its key', () => {
       renderOffer({ latestVersion: 9, latestDockerVersion: '2026.10.28' });
@@ -1057,8 +1073,17 @@ describe('AppActions', () => {
     });
 
     describe('Check for updates', () => {
-      const upToDate = { app: makeApp({ status, version: 8 }), metadata: { latestVersion: 8, latestDockerVersion: '2026.10.28' } };
-      const updateBack = { app: makeApp({ status, version: 8 }), metadata: { latestVersion: 9, latestDockerVersion: '2026.11.2' } };
+      const installedInfo = makeInfo({ version: '2026.10.28', cihub_app_version: 8 });
+      const upToDate = {
+        app: makeApp({ status, version: 8 }),
+        info: installedInfo,
+        metadata: { latestVersion: 8, latestDockerVersion: '2026.10.28' },
+      };
+      const updateBack = {
+        app: makeApp({ status, version: 8 }),
+        info: installedInfo,
+        metadata: { latestVersion: 9, latestDockerVersion: '2026.11.2' },
+      };
 
       it('clears the skip, asks the stores and reads the app again for someone who may manage the Hub', async () => {
         hoisted.manageHub = true;
@@ -1123,6 +1148,21 @@ describe('AppActions', () => {
         expect(hoisted.toastSuccess).not.toHaveBeenCalled();
       });
 
+      // The pull answers 200 even when a store can't be reached; its `success` says whether the catalog is fresh.
+      it('says the stores could not be reached when the pull reports a store it could not pull', async () => {
+        hoisted.manageHub = true;
+        hoisted.pullAppStores.mockResolvedValue({ data: { success: false } });
+        hoisted.queryClient.fetchQuery.mockResolvedValue(upToDate);
+        renderOffer({ latestVersion: 8, latestDockerVersion: '2026.10.28' });
+
+        const result = (await hoisted.checkOpts?.mutationFn()) as { fresh: unknown; storesChecked: boolean };
+        hoisted.checkOpts?.onSuccess?.(result);
+
+        expect(result.storesChecked).toBe(false);
+        expect(hoisted.toastError).toHaveBeenCalledWith('APP_UPDATE_CHECK_FAILED');
+        expect(hoisted.toastSuccess).not.toHaveBeenCalled();
+      });
+
       it('says why a refused check failed in words and reads the app again', () => {
         renderOffer({ latestVersion: 9, latestDockerVersion: '2026.10.28' }, 9);
 
@@ -1130,6 +1170,25 @@ describe('AppActions', () => {
 
         expect(hoisted.toastError).toHaveBeenCalledWith('Translated app not found');
         expect(hoisted.invalidateAppQueries).toHaveBeenCalledWith(hoisted.queryClient, 'test-app:community');
+      });
+
+      // An update that finished while the check ran moved the installed version: nothing is waiting.
+      it('reads the installed version from the fresh record, not the page', () => {
+        renderOffer({ latestVersion: 8, latestDockerVersion: '2026.10.28' });
+
+        hoisted.checkOpts?.onSuccess?.({
+          fresh: { ...updateBack, app: makeApp({ status, version: 9 }), info: makeInfo({ version: '2026.11.2', cihub_app_version: 9 }) },
+          storesChecked: true,
+        });
+
+        expect(hoisted.toastSuccess).toHaveBeenCalledWith('APP_UPDATE_UP_TO_DATE Test App');
+      });
+
+      // Until the Hub says who may pull the stores, a click would skip the pull and report the app up to date.
+      it('waits for the answer on who may pull the stores', () => {
+        hoisted.hubAccessPending = true;
+        renderOffer({ latestVersion: 8, latestDockerVersion: '2026.10.28' });
+        expect(screen.getByTestId(CHECK)).toBeDisabled();
       });
 
       it('names the icon Check for updates, as on the App Store page', () => {
