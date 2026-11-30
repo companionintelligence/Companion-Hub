@@ -111,8 +111,8 @@ on hub-b:  cihub pool peers, then cihub pool approve <id>
 
 ```text
 on hub-b:  cihub pool pairing-pin
-on hub-a:  cihub pool probe 192.168.1.42
-on hub-a:  cihub pool pair 192.168.1.42 --pin 123456
+on hub-a:  cihub pool probe 192.0.2.42
+on hub-a:  cihub pool pair 192.0.2.42 --pin 123456
 on hub-b:  cihub pool peers, then cihub pool approve <id>
 ```
 
@@ -1283,7 +1283,7 @@ it"; the PIN-gated exchange answers "and this is who it is".
    name, so its candidates can be paired with from the UI, whereas an address probe deliberately learns no name —
    `/identify` does not disclose one — so pairing by address needs a PIN and happens from the CLI:
    - **By directory:** `cihub pool discover`, or the Discoverable devices list in the UI. On a tailnet-connected Hub this already works with no credential. Set the Tailscale OAuth client env vars above to add the whole tailnet. (A registered Hub also asks the CI Portal registry for the other devices in its organization that have reported a tailnet name.) See [Where pairing candidates come from](#where-pairing-candidates-come-from).
-   - **By address, no directory needed:** `cihub pool probe 192.168.1.42` (or `192.168.1.42:5002`, or a hostname) confirms a Hub is there; `cihub pool pair 192.168.1.42 --pin <digits>` pairs with it, using a PIN minted on that Hub. See [Finding a peer by address](#finding-a-peer-by-address) for what each half does and does not do.
+   - **By address, no directory needed:** `cihub pool probe 192.0.2.42` (or `192.0.2.42:5002`, or a hostname) confirms a Hub is there; `cihub pool pair 192.0.2.42 --pin <digits>` pairs with it, using a PIN minted on that Hub. See [Finding a peer by address](#finding-a-peer-by-address) for what each half does and does not do.
 3. Open **Settings → Network → Hub Pool**. Named candidates appear with a **Pair** button — a Hub found by address is not in that list (it has no name to show yet) and is paired with from the CLI. With no OAuth credential and nothing to list, the section says which variables would add whole-tailnet enumeration rather than showing a bare empty list. It does not claim discovery is off, because it cannot: of the three directories, `GET status` reports only the Tailscale credential and `localNode.tailscaleConnected`, and says nothing at all about the Portal registry. While no Hub is paired, **Set up Hub Pool** at the top of the section opens the [setup guide](#set-up-with-the-guide), and **Add Hubs** does the same once a Hub is paired. The guide's **Find**, **Connect**, and **Approve** steps cover the same ground for Hubs a directory names.
 4. On the *other* Hub, a pending inbound request appears with **Approve** / **Reject**, identified by the requester's FQDN and — when the request carried a pairing PIN — its key fingerprint, which is the value to compare against that Hub's own **Pairing PIN** card. Only the UI shows a requester's fingerprint, and `cihub pool peers` does not.
 5. Once connected, both Hubs' **Hub Pool** sections show whether pooling is actually routing (and if not, which of the two kill switches is responsible), the `poolEnabled` and `poolLocalAffinity` controls, each peer's status / last-seen / queue depth / hardware tier / engines, the merged list of models the pool can serve and which nodes hold each, and the recent routing decisions with failovers called out.
@@ -1409,8 +1409,8 @@ creates its row only after the answer arrives, so a request that fails leaves no
 
 ```
 on hub-b:  cihub pool pairing-pin          # six digits, ten minutes
-on hub-a:  cihub pool probe 192.168.1.42   # optional: confirm something is there
-on hub-a:  cihub pool pair 192.168.1.42 --pin 123456
+on hub-a:  cihub pool probe 192.0.2.42   # optional: confirm something is there
+on hub-a:  cihub pool pair 192.0.2.42 --pin 123456
 on hub-b:  cihub pool peers && cihub pool approve <id>
 ```
 

@@ -93,7 +93,7 @@ Git tag after merge: `agent-session/<worksheet-slug>`
 | Test audit               | `.cursor/skills/test-audit/SKILL.md`        | Find false-confidence tests     |
 | Visual regression        | `.cursor/skills/visual-regression/SKILL.md` | Screenshot baselines            |
 
-Claude mirrors live under `.claude/skills/` (same content as `.cursor/skills/` where present). Multi-node fleet QA (dashboard, SSH orchestrators, `fleet.json`) lives in private **CI-Engineering** `tools/fleet-qa/` — see companionintelligence/CI-Engineering#211. This tip keeps single-node `scripts/qa-stream.ts` only.
+Claude mirrors live under `.claude/skills/` (same content as `.cursor/skills/` where present). Multi-node fleet QA (dashboard, SSH orchestrators, `fleet.json`) lives in private **CI-Engineering** `tools/fleet-qa/` — see CI-Engineering#211. This tip keeps single-node `scripts/qa-stream.ts` only.
 
 ---
 
@@ -144,7 +144,7 @@ Scoped checks: see [`.cursor/rules/ci-checks.mdc`](.cursor/rules/ci-checks.mdc)
 
 - Never `git reset --hard` or `git clean -f` without user confirmation.
 - Commit messages: imperative mood, ≤ 72 chars.
-- Reference CI-Engineering issues in PRs (e.g. `Closes companionintelligence/CI-Engineering#32`).
+- Reference CI-Engineering issues in PRs (e.g. `Closes CI-Engineering#32`).
 - Multiple agents may work simultaneously — never use destructive git operations.
 
 ## Packages layout

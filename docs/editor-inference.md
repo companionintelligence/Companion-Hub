@@ -32,7 +32,7 @@ The LAN address is the Hub host's own: `ip -4 addr` on the Hub, or your router's
 
 | You are on | Base URL | Key |
 |---|---|---|
-| The Hub's LAN | `http://192.168.1.42:5002/api/inference/v1` | Any value works; the Hub admits you by network origin |
+| The Hub's LAN | `http://192.0.2.42:5002/api/inference/v1` | Any value works; the Hub admits you by network origin |
 | The Hub's tailnet | `https://<hub-name>.<tailnet-name>.ts.net/api/inference/v1` — the Tailscale Serve hostname from [`private-vpn.md`](private-vpn.md#access-the-hub-itself) | Any value works |
 | Anywhere else | `https://<hub-subdomain>.<domain>/api/inference/v1` — the public hostname Portal assigned at registration | Required |
 

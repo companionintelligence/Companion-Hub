@@ -8,7 +8,7 @@ Doc map, tip scrub policy, and writing style: [`docs/README.md`](docs/README.md)
 
 Architecture: `CI-Engineering/architecture/architecture.md`
 Roadmap: `CI-Engineering/architecture/roadmap.md`
-Issues: <https://github.com/companionintelligence/CI-Engineering/issues>
+Issues: CI-Engineering (private repo)
 
 ## What this repo does
 

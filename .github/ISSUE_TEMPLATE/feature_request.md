@@ -18,7 +18,7 @@ A clear and concise description of any alternative solutions or features you've 
 
 **Screenshots**
 
-Screenshots are **required** for features that include UI/UX changes. Attach screenshots directly to this issue or upload them to the [shared team folder](https://drive.google.com/drive/folders/ci-hub-screenshots) organized by feature name or issue number.
+Screenshots are **required** for features that include UI/UX changes. Attach screenshots directly to this issue or upload them to the shared team folder organized by feature name or issue number.
 
 - New UI features: include screenshots of key screens.
 - UI/UX changes: include before/after screenshots.

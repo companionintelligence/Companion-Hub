@@ -7,7 +7,7 @@ Use this page to review the trust boundaries between these products. It is not a
 > **Status, 2026-11-27.** The DID sign-in section and two lines under Org grants (the Portal push and the unlinked operator)
 > were re-read against the code in v0.3.16 (`dev` has the same code). The rest of the page was not re-read.
 
-Reviewed against CI-Portal app entitlements ([#639](https://github.com/companionintelligence/CI-Portal/pull/639)) and org grants ([#641](https://github.com/companionintelligence/CI-Portal/pull/641)), Hub entitlement cache ([#1212](https://github.com/companionintelligence/CI-Hub/pull/1212)), and Hub WhoIs ([#1214](https://github.com/companionintelligence/CI-Hub/issues/1214)). GET install device-key auth is merged in [CI-Portal#634](https://github.com/companionintelligence/CI-Portal/pull/634).
+Reviewed against CI-Portal app entitlements (CI-Portal #639) and org grants (CI-Portal #641), Hub entitlement cache ([#1212](https://github.com/companionintelligence/CI-Hub/pull/1212)), and Hub WhoIs ([#1214](https://github.com/companionintelligence/CI-Hub/issues/1214)). GET install device-key auth is merged in CI-Portal#634.
 
 ## Three planes
 
@@ -39,12 +39,12 @@ Portal `deviceAuthMiddleware` refuses a missing or unknown `x-device-key` with `
 
 ## Org grants (WhoIs)
 
-Portal evaluates grants. Hub caches the CapMap for UX ([#1214](https://github.com/companionintelligence/CI-Hub/issues/1214)). Spec: [CI-Engineering org-app-grants](https://github.com/companionintelligence/CI-Engineering/blob/docs/org-app-grants/projects/org-app-grants/SPEC.md).
+Portal evaluates grants. Hub caches the CapMap for UX ([#1214](https://github.com/companionintelligence/CI-Hub/issues/1214)). Spec: CI-Engineering org-app-grants.
 
 - **Identity:** Hub-session operator → their Portal link, the `federated_identity` row whose issuer is the Portal (`subject` is the Portal user id). A row whose issuer is a `did:` method is a DID link, not a Portal link, and is never used here. Device WhoIs is `POST /api/whois` with the appliance `x-device-key` plus that `subject`. Hub has no stored Portal access token and must not take `subject` from the browser.
 - **Portal-push vs Hub session:** Portal-pushed installs authenticate with a push key that this Hub mints and hands to Portal at check-in (`PortalPushKeyService`). A Portal that has not yet confirmed it holds that key keeps using `Bearer ${ciHubApiKey}`, which the Hub accepts until the confirmation. `AuthMiddleware` maps either to the first operator, names the caller `portal-device`, and does **not** set `req.hubSessionId`. Hub looks up grants only for a person with a Hub session (`hubPrincipal` is `session`). The named principals `portal-device`, `cli` and `host-local` skip the lookup, and a caller with any other principal is refused, except that a `qa:read` key may view an app. Portal already returned `GRANT_DENIED` on POST install.
 - **Unlinked operator:** no Portal link (no `federated_identity` row, or only a `did:` one) → the member fallback `DEFAULT_MEMBER_ACTIONS` (`view`, `start`, `stop`, `restart`; not the full `HUB_ACTIONS` set and not owner `*`) and one `whois_skipped_unlinked_operator` log per userId per process.
-- **`organizationId`:** every device WhoIs names this Hub’s `device_registration.id` (the configured organization first). It selects; it is not identity. A Portal with the narrowing ([CI-Portal#734](https://github.com/companionintelligence/CI-Portal/pull/734)) honours it only for one of the device’s current organizations, answers `403 GRANT_DENIED` for any other, and needs it to settle a device whose registrations tie on pairing time (`409 ORGANIZATION_REQUIRED` otherwise). An older Portal ignores it and lists every shared organization, so Hub still picks this Hub’s `device_registration.id` from the answer; do not union.
+- **`organizationId`:** every device WhoIs names this Hub’s `device_registration.id` (the configured organization first). It selects; it is not identity. A Portal with the narrowing (CI-Portal#734) honours it only for one of the device’s current organizations, answers `403 GRANT_DENIED` for any other, and needs it to settle a device whose registrations tie on pairing time (`409 ORGANIZATION_REQUIRED` otherwise). An older Portal ignores it and lists every shared organization, so Hub still picks this Hub’s `device_registration.id` from the answer; do not union.
 - **Surfaces:** `hub` for installed list / lifecycle (Portal zeros `can` when not entitled). `store` for catalog search so Buy still shows.
 - **Cache:** `(subject, appId) → can[]` plus ACL `version`, 24h TTL like the entitlement cache. Call Portal whenever this Hub’s organization is known; an unreadable or missing registration, like an unreachable Portal, falls back to the cache without asking. Mutating actions fail closed with no fresh cache. Lists fail open so an outage does not empty the house.
 - **Hostile Hub:** skip this cache, forge `subject` within orgs the stolen device key belongs to. That is CapMap privacy, not till bypass. GET install and registry stay `app_entitlement`.
@@ -58,7 +58,7 @@ Two different routes share the `/api/store/:id/install` path:
 | Method | Caller | Auth | Role |
 |---|---|---|---|
 | `POST` | Portal session (person in the store UI) | `sessionMiddleware` plus organization membership over the named device | Portal **pushes** an install command to that Hub. Missing `install` in `can` is 403 `GRANT_DENIED` **before** ASK_ADMIN / Checkout. Owner/admin may pay; members of an unpaid org get `ASK_ADMIN`. An existing org `app_entitlement` skips payment. |
-| `GET` | Hub (`downloadAppFiles`) | `deviceAuthMiddleware` (`x-device-key`) — [CI-Portal#634](https://github.com/companionintelligence/CI-Portal/pull/634) | Hub **pulls** the install bundle. Free apps (`priceModel === 'free'` only) succeed for a paired device. Paid apps need an **active org entitlement** for an org that device is registered to — not a device-scoped `store_transaction`. |
+| `GET` | Hub (`downloadAppFiles`) | `deviceAuthMiddleware` (`x-device-key`) — CI-Portal#634 | Hub **pulls** the install bundle. Free apps (`priceModel === 'free'` only) succeed for a paired device. Paid apps need an **active org entitlement** for an org that device is registered to — not a device-scoped `store_transaction`. |
 
 `GET /api/entitlements/check?appId=&organizationId=` is the same device-key till, used by Hub's local cache. It is not a Hub-trusted claim: Portal re-checks on GET install and on registry mint.
 
@@ -87,7 +87,7 @@ Assume the operator controls the appliance: they can patch Hub, skip local check
 |---|---|---|
 | Impersonate another paired device at Portal | No | Needs that device's Portal-issued key |
 | Impersonate a Portal end-user (OIDC) | No | Hub verifies Portal JWTs via JWKS |
-| Download a **free** store install bundle | No | Needs a Portal-issued device key ([#634](https://github.com/companionintelligence/CI-Portal/pull/634)) |
+| Download a **free** store install bundle | No | Needs a Portal-issued device key (CI-Portal #634) |
 | Download a **paid** store install bundle | No | Key plus an active `app_entitlement` on an org that device is registered to. Client `organizationId` is ignored |
 | Skip Hub's local entitlement **cache** | Yes | [Issue #722](https://github.com/companionintelligence/CI-Hub/issues/722) / [#1212](https://github.com/companionintelligence/CI-Hub/pull/1212) is UX. Portal GET install and `/v2` remain the till |
 | Skip Hub's local WhoIs **cache** | Yes | [#1214](https://github.com/companionintelligence/CI-Hub/issues/1214) is UX. Portal POST install `GRANT_DENIED` and `app_entitlement` remain the gates |
@@ -164,8 +164,8 @@ A DID link sits in the same table as Portal links, and Portal-facing code sends 
 ## Review checklist for publication
 
 - [x] Registry-token: Portal rejects a missing or invalid `x-device-key` (`MintRegistryToken` + `deviceAuthMiddleware`; covered by Portal tests).
-- [x] GET install bundle: Portal rejects a missing or invalid `x-device-key` ([CI-Portal#634](https://github.com/companionintelligence/CI-Portal/pull/634), merged).
-- [x] Paid GET install is an **org** `app_entitlement`, not a device `store_transaction`. Query `organizationId` is not identity ([CI-Portal#639](https://github.com/companionintelligence/CI-Portal/pull/639)).
+- [x] GET install bundle: Portal rejects a missing or invalid `x-device-key` (CI-Portal#634, merged).
+- [x] Paid GET install is an **org** `app_entitlement`, not a device `store_transaction`. Query `organizationId` is not identity (CI-Portal#639).
 - [x] Portal does not treat Hub-reported entitlement claims as authoritative on POST install (session + membership + entitlement/payment).
 - [x] Paid apps cannot receive `docker/<repo>/public` markers (`PAID_APP_NOT_PUBLIC` on publish and visibility).
 - [x] App Checkout reuses the org's platform Stripe customer and the same `PaymentProvider` Checkout snippet as custom domains / Pro. Planes stay separate (`metadata.type === 'app'`).

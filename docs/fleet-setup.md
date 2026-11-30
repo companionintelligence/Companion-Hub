@@ -280,7 +280,7 @@ does not:
 
 ```bash
 cihub pool discover              # candidates this Hub can name, from the tailnet and, on a registered Hub, Portal
-cihub pool probe 192.168.1.42    # is there a CI-Hub at this address? (learns no name)
+cihub pool probe 192.0.2.42    # is there a CI-Hub at this address? (learns no name)
 ```
 
 `discover` draws on the local Tailscale daemon's peer map, which needs no credential, and on the
@@ -307,7 +307,7 @@ joining, which is the opposite way round from every other pool command:
 
 ```bash
 on hub-b:  cihub pool pairing-pin              # six digits, ten minutes, single use
-on hub-a:  cihub pool pair 192.168.1.42 --pin 123456
+on hub-a:  cihub pool pair 192.0.2.42 --pin 123456
 on hub-b:  cihub pool peers && cihub pool approve <id>
 ```
 
@@ -511,7 +511,7 @@ directions: staged-but-not-live is a pending reboot, live-but-not-staged will si
 parameters on the next one. **Two nodes are refused by default.** A hidden zero-timeout GRUB menu
 (`GRUB_TIMEOUT=0`, `GRUB_TIMEOUT_STYLE=hidden`) with no out-of-band console means a boot that fails on
 the new parameters is recovered at the machine and nowhere else; core-10 and razer are in that state.
-Record the console on the node's `fleet.json` entry (`"oob": "nanokvm 192.168.0.115"`) or pass
+Record the console on the node's `fleet.json` entry (`"oob": "nanokvm 192.0.2.115"`) or pass
 `--i-have-console` for a node you are physically at. The sizing formula and the refusal on any
 `GRUB_CMDLINE_LINUX_DEFAULT` line that is not plainly double-quoted are CI-OS's own, so a node it
 provisions and a node this catches up end on a byte-identical line. Full detail in
