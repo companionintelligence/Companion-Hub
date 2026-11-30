@@ -811,10 +811,20 @@ describe('AppsService', () => {
 
   // CI-Hub#2376: an ignore left the update in Home's "Update all" for the cached count's minute, and
   // another tab, or an ignore through the MCP tool, never heard of it.
+  it('skips a release whose catalog entry has no image version by its counter alone', async () => {
+    appsRepository.getAppByUrn.mockResolvedValue({ id: 3, appName: 'uptime-kuma', appStoreSlug: 'ci-marketplace' } as any);
+    marketplaceService.getAppUpdateInfo.mockResolvedValue({ latestVersion: 5 } as any);
+
+    await service.ignoreAppVersion('uptime-kuma:ci-marketplace' as AppUrn);
+
+    expect(appsRepository.updateAppById).toHaveBeenCalledWith(3, { ignoredVersion: 5, ignoredDockerVersion: null });
+  });
+
+  // A skip records the image version beside the counter: a release that raised both stayed an update.
   describe.each([
-    { method: 'ignoreAppVersion', ignoredVersion: 5 },
-    { method: 'unignoreAppVersion', ignoredVersion: null },
-  ] as const)('$method', ({ method, ignoredVersion }) => {
+    { method: 'ignoreAppVersion', saved: { ignoredVersion: 5, ignoredDockerVersion: '2026.11.26' } },
+    { method: 'unignoreAppVersion', saved: { ignoredVersion: null, ignoredDockerVersion: null } },
+  ] as const)('$method', ({ method, saved }) => {
     const appUrn = 'uptime-kuma:ci-marketplace' as AppUrn;
     let sseService: MockProxy<SSEService>;
     let readService: AppsReadService;
@@ -826,7 +836,7 @@ describe('AppsService', () => {
         token === SSEService ? sseService : others?.(token as never, options as never)) as never);
       readService = (service as unknown as { appsReadService: AppsReadService }).appsReadService;
       appsRepository.getAppByUrn.mockResolvedValue({ id: 3, appName: 'uptime-kuma', appStoreSlug: 'ci-marketplace' } as any);
-      marketplaceService.getAppUpdateInfo.mockResolvedValue({ latestVersion: 5 } as any);
+      marketplaceService.getAppUpdateInfo.mockResolvedValue({ latestVersion: 5, latestDockerVersion: '2026.11.26' } as any);
     });
 
     it('saves the ignored version, drops the cached update count and tells every page', async () => {
@@ -835,7 +845,7 @@ describe('AppsService', () => {
 
       await service[method](appUrn);
 
-      expect(appsRepository.updateAppById).toHaveBeenCalledWith(3, { ignoredVersion });
+      expect(appsRepository.updateAppById).toHaveBeenCalledWith(3, saved);
       await expect(service.getUpdatesAvailableCached()).resolves.toBe(0);
       expect(count).toHaveBeenCalledTimes(2);
       expect(sseService.emit).toHaveBeenCalledWith('app', { event: 'ignored_version_changed', appUrn });
@@ -855,7 +865,7 @@ describe('AppsService', () => {
       });
 
       await expect(service[method](appUrn)).resolves.toBeUndefined();
-      expect(appsRepository.updateAppById).toHaveBeenCalledWith(3, { ignoredVersion });
+      expect(appsRepository.updateAppById).toHaveBeenCalledWith(3, saved);
     });
   });
 });

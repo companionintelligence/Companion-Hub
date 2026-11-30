@@ -573,6 +573,7 @@ export type MyAppsDto = {
             customDomainTakeover?: boolean;
             pendingRestart: boolean;
             ignoredVersion: number;
+            ignoredDockerVersion: string;
         };
         info: {
             id: string;
@@ -849,6 +850,7 @@ export type GuestAppsDto = {
             customDomain?: string;
             pendingRestart: boolean;
             ignoredVersion: number;
+            ignoredDockerVersion: string;
             publicUrl?: string;
             hostPortOnNetwork?: boolean;
             tailscaleServiceLabel?: string;
@@ -1179,6 +1181,7 @@ export type GetAppDto = {
         customDomainTakeover?: boolean;
         pendingRestart: boolean;
         ignoredVersion: number;
+        ignoredDockerVersion: string;
     };
     operation?: {
         command: 'install' | 'start' | 'stop' | 'restart' | 'update' | 'uninstall' | 'reset' | 'backup' | 'restore' | 'generate_env';

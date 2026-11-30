@@ -913,11 +913,13 @@ export class AppsService {
       throw new TranslatableError('APP_ERROR_APP_NOT_FOUND', {}, 404);
     }
 
-    const { latestVersion } = await this.marketplaceService.getAppUpdateInfo(appUrn);
+    const { latestVersion, latestDockerVersion } = await this.marketplaceService.getAppUpdateInfo(appUrn);
 
-    await this.appsRepository.updateAppById(app.id, { ignoredVersion: latestVersion });
+    // Both, since a release can raise the image version as well as the counter: the counter alone left
+    // that release an update after the skip.
+    await this.appsRepository.updateAppById(app.id, { ignoredVersion: latestVersion, ignoredDockerVersion: latestDockerVersion ?? null });
 
-    this.logger.info(`Ignored version ${latestVersion} for app ${appUrn}`);
+    this.logger.info(`Ignored version ${latestVersion} (${latestDockerVersion ?? 'no image version'}) for app ${appUrn}`);
     await this.announceIgnoredVersionChange(appUrn);
   }
 
@@ -941,7 +943,7 @@ export class AppsService {
       throw new TranslatableError('APP_ERROR_APP_NOT_FOUND', {}, 404);
     }
 
-    await this.appsRepository.updateAppById(app.id, { ignoredVersion: null });
+    await this.appsRepository.updateAppById(app.id, { ignoredVersion: null, ignoredDockerVersion: null });
 
     this.logger.info(`Unignored version for app ${appUrn}`);
     await this.announceIgnoredVersionChange(appUrn);

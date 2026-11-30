@@ -51,6 +51,8 @@ const appSchema = z.object({
   customDomainTakeover: z.boolean().optional(),
   pendingRestart: z.boolean(),
   ignoredVersion: z.number().nullable(),
+  /** The image version skipped along with `ignoredVersion`. */
+  ignoredDockerVersion: z.string().nullable(),
 });
 
 const myAppsSchema = z.object({

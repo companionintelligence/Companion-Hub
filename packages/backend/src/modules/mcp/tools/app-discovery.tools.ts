@@ -242,6 +242,7 @@ export function summarizeInstalledApp(entry: InstalledAppEntry) {
       installedCounter: app.version,
       latestCounter: metadata.latestVersion,
       ignoredCounter: app.ignoredVersion,
+      ignoredVersion: app.ignoredDockerVersion,
       installedVersion: info.version,
       latestVersion: metadata.latestDockerVersion,
     });

@@ -9763,6 +9763,10 @@
                     "ignoredVersion": {
                       "nullable": true,
                       "type": "number"
+                    },
+                    "ignoredDockerVersion": {
+                      "nullable": true,
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -9776,7 +9780,8 @@
                     "domain",
                     "isVisibleOnGuestDashboard",
                     "pendingRestart",
-                    "ignoredVersion"
+                    "ignoredVersion",
+                    "ignoredDockerVersion"
                   ],
                   "additionalProperties": false
                 },
@@ -11133,6 +11138,10 @@
                       "nullable": true,
                       "type": "number"
                     },
+                    "ignoredDockerVersion": {
+                      "nullable": true,
+                      "type": "string"
+                    },
                     "publicUrl": {
                       "nullable": true,
                       "type": "string"
@@ -11156,7 +11165,8 @@
                     "domain",
                     "isVisibleOnGuestDashboard",
                     "pendingRestart",
-                    "ignoredVersion"
+                    "ignoredVersion",
+                    "ignoredDockerVersion"
                   ],
                   "additionalProperties": false
                 },
@@ -12741,6 +12751,10 @@
               "ignoredVersion": {
                 "nullable": true,
                 "type": "number"
+              },
+              "ignoredDockerVersion": {
+                "nullable": true,
+                "type": "string"
               }
             },
             "required": [
@@ -12754,7 +12768,8 @@
               "domain",
               "isVisibleOnGuestDashboard",
               "pendingRestart",
-              "ignoredVersion"
+              "ignoredVersion",
+              "ignoredDockerVersion"
             ],
             "additionalProperties": false
           },

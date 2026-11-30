@@ -58,7 +58,9 @@ export function compareAppVersions(a: string | null | undefined, b: string | nul
  *   - the schema counter (`cihub_app_version`) went up, unless the operator ignored that version;
  *   - the image version string (`version` in config.json) is newer than the installed one.
  *
- * Ignoring is recorded against the counter only, so it cannot silence an image bump.
+ * "Skip this version" records both the counter and the image version it hides, so it silences that one
+ * release and no later one. A skip recorded before the image version was kept names the counter only, and
+ * the image bump stays an update.
  */
 export function hasUpdateAvailable(input: {
   installedCounter: number | string | null | undefined;
@@ -66,6 +68,8 @@ export function hasUpdateAvailable(input: {
   ignoredCounter?: number | string | null;
   installedVersion: string | null | undefined;
   latestVersion: string | null | undefined;
+  /** The image version the operator skipped along with `ignoredCounter`. */
+  ignoredVersion?: string | null;
 }): boolean {
   const counterBumped =
     Number(input.installedCounter) < Number(input.latestCounter ?? 0) && (input.ignoredCounter ?? null) !== (input.latestCounter ?? null);
@@ -75,6 +79,11 @@ export function hasUpdateAvailable(input: {
   }
 
   const versionComparison = compareAppVersions(input.installedVersion, input.latestVersion);
+  if (versionComparison === null || versionComparison >= 0) {
+    return false;
+  }
 
-  return versionComparison !== null && versionComparison < 0;
+  // A skip names one image version. A newer one is an update again.
+  const skipped = input.ignoredVersion?.trim();
+  return !skipped || skipped !== input.latestVersion?.trim();
 }

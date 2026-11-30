@@ -146,6 +146,7 @@ export class AppsReadService {
             installedCounter: app.version,
             latestCounter: updateInfo.latestVersion,
             ignoredCounter: app.ignoredVersion,
+            ignoredVersion: app.ignoredDockerVersion,
             installedVersion: installedInfo?.version,
             latestVersion: updateInfo.latestDockerVersion,
           });

@@ -55,6 +55,7 @@ describe('AppDiscoveryTools', () => {
         appStoreSlug: 'ci-marketplace',
         version: 1,
         ignoredVersion: null,
+        ignoredDockerVersion: null,
         exposureMode: 'local',
         openPort: true,
         port: 18803,
@@ -104,6 +105,14 @@ describe('AppDiscoveryTools', () => {
       appsService.getInstalledApps.mockResolvedValue([installedEntry({ metadata: { latestDockerVersion: '1.3.0' } })] as any);
       const result = (await tools.listInstalledApps()) as { apps: Array<Record<string, unknown>> };
       expect(result.apps[0]).toMatchObject({ updateAvailable: true, latestVersion: '1.3.0' });
+    });
+
+    it('does not flag a version the operator skipped', async () => {
+      appsService.getInstalledApps.mockResolvedValue([
+        installedEntry({ app: { ignoredVersion: 1, ignoredDockerVersion: '1.3.0' }, metadata: { latestDockerVersion: '1.3.0' } }),
+      ] as any);
+      const result = (await tools.listInstalledApps()) as { apps: Array<Record<string, unknown>> };
+      expect(result.apps[0]).not.toHaveProperty('updateAvailable');
     });
 
     it('does not flag an update while the app is already updating', async () => {
