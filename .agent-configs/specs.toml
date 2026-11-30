@@ -1,0 +1,41 @@
+#:schema https://raw.githubusercontent.com/companionintelligence/CI-Agent-Sync/main/integrations/verification/specs.schema.json
+# Spec registry: the formal and executable specifications this repo keeps.
+version = 1
+repo = "Companion-Hub"
+
+[[spec]]
+id = "app-lifecycle"
+title = "App lifecycle: single in-flight operation per app, command deadlines bounded by queue timeout"
+kind = "state-machine"
+tool = "other"
+status = "checked"
+gate = "advisory"
+artefacts = [
+  "spec/apps/index.md",
+  "packages/backend/src/common/constantsSpec.node.test.ts",
+]
+covers = [
+  "packages/backend/src/modules/app-lifecycle/**",
+  "packages/backend/src/common/helpers/app-command-deadline.ts",
+  "packages/backend/src/common/constants.ts",
+]
+docs = ["docs/architecture.md"]
+requires = ["node"]
+check = ["node", "--experimental-strip-types", "--test", "packages/backend/src/common/constantsSpec.node.test.ts"]
+properties = ["alwaysIdleOrSingleActive", "sometimesRunning"]
+target = "HUB-1"
+notes = "Public-safe lifecycle specification and pure helper verification. Command deadlines never exceed the queue wait minus reply margin."
+
+[[spec]]
+id = "pool-fail-closed"
+title = "Hub Pool inference routing: fails closed when local backends are down and cloud fallback is off"
+kind = "protocol"
+tool = "quint"
+status = "planned"
+gate = "advisory"
+covers = [
+  "packages/backend/src/modules/hub-pool/**",
+  "packages/backend/src/modules/inference/**",
+]
+requires = ["node", "quint"]
+notes = "Model pool candidate ranking, bearer token directionality, and fail-closed 502 behavior when CI_HUB_ALLOW_CLOUD_FALLBACK is not true."

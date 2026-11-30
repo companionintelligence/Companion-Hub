@@ -1,0 +1,11 @@
+{
+  "mode": "typescript",
+  "spec": {
+    "dir": "spec",
+    "exclude": [],
+    "owners": {
+      "apps": "packages/backend"
+    }
+  },
+  "cacheDir": ".spec-cache"
+}

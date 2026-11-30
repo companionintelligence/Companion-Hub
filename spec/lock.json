@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "specs": {
+    "spec/apps/index.md": {
+      "@document": "cbdb52b9b4baf80654ee791f80bbd101b55e308cd3b4d2f8c3977fecbc68ae78",
+      "## Story: Single active lifecycle transition per app": "ccdd6e7fa114bfb720163ae3f9a86d118c6bc9c1b74ef25b2b2159b3e5189017",
+      "Story: Single active lifecycle transition per app / At most one transition runs per app and only installed apps start": {
+        "prose": "a6528d605357ce38f8e412560da6e302a8e32ddbf2313865cb0cab44f82798b6",
+        "quint": "9bfbf40bae12aac315d74c4d07da0dfbaa7206d2b2f42743118e0fa1cba07858"
+      }
+    },
+    "spec/index.md": {
+      "@document": "c1e1bf17e4e12f313e669f43684bb23123c0412443ef344358ce37472db7aba7"
+    }
+  },
+  "contracts": {},
+  "unproved": {}
+}
