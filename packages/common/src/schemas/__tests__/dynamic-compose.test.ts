@@ -1328,6 +1328,35 @@ describe('collectServiceSecurityViolations (install-sink app sandbox)', () => {
     expect(collectServiceSecurityViolations({ devices: ['/dev/../dev/sda:/dev/sda'] })).toHaveLength(1);
   });
 
+  // Raw disk commands past the block-device refusal, and the host's keyboards, mice and security keys,
+  // one by one or through the USB bus itself.
+  it.each([
+    '/dev/sg0',
+    '/dev/sg',
+    '/dev/bsg/0:0:0:0',
+    '/dev/uinput',
+    '/dev/input',
+    '/dev/input/event3',
+    '/dev/hidraw0',
+    '/dev/HIDRAW1',
+    '/dev/bus/usb',
+    '/dev/bus/usb/001/004',
+    '/dev/bus',
+  ])('flags %s, which reaches a disk or the person at the host', (device) => {
+    expect(collectServiceSecurityViolations({ devices: [`${device}:${device}`] }).map((v) => v.message)).toContain(
+      'CUSTOM_APP_ERROR_DEVICE_NOT_ALLOWED',
+    );
+  });
+
+  it("leaves devices that only start like those alone, and Sunshine's granted /dev/uinput", () => {
+    expect(
+      collectServiceSecurityViolations({
+        devices: ['/dev/sgx_enclave:/dev/sgx_enclave', '/dev/inputs-fake:/dev/x', '/dev/ttyUSB0:/dev/ttyUSB0', '/dev/ttyACM0:/dev/ttyACM0'],
+      }),
+    ).toHaveLength(0);
+    expect(collectServiceSecurityViolations({ devices: ['/dev/uinput:/dev/uinput'] }, TRUSTED_APP_SECURITY_ALLOWLIST.sunshine)).toHaveLength(0);
+  });
+
   it('leaves the ordinary device passthroughs alone', () => {
     /*
      * ⚠ NARROWER THAN THE HOST-PATH REJECT-LIST ON PURPOSE. `/dev` is on that
@@ -1561,7 +1590,6 @@ describe('collectServiceSecurityViolations (install-sink app sandbox)', () => {
       'dnsmasq',
       'duix-avatar',
       'falco',
-      'filebrowser-quantum',
       'gluetun',
       'home-assistant',
       'hunyuan3d-rocm',
@@ -1577,6 +1605,7 @@ describe('collectServiceSecurityViolations (install-sink app sandbox)', () => {
       'refly',
       'steam-headless',
       'strix',
+      'sunshine',
       'sup3rs3cretmes5age',
       'torollo',
       'transmission-vpn',
@@ -1600,7 +1629,8 @@ describe('collectServiceSecurityViolations (install-sink app sandbox)', () => {
     expect(
       collectServiceSecurityViolations({ volumes: [{ hostPath: '/var/run/docker.sock' }] }, TRUSTED_APP_SECURITY_ALLOWLIST.torollo),
     ).toHaveLength(0);
-    expect(collectServiceSecurityViolations({ volumes: [{ hostPath: '/' }] }, TRUSTED_APP_SECURITY_ALLOWLIST['filebrowser-quantum'])).toHaveLength(0);
+    // No app may bind the host's root: filebrowser-quantum, the one that could, serves its own folder since 2026-11-25.
+    expect(collectServiceSecurityViolations({ volumes: [{ hostPath: '/' }] }, TRUSTED_APP_SECURITY_ALLOWLIST['filebrowser-quantum'])).toHaveLength(1);
     // torollo's grant is per-path: privileged and other denied paths stay rejected
     expect(
       collectServiceSecurityViolations({ privileged: true, volumes: [{ hostPath: '/proc' }] }, TRUSTED_APP_SECURITY_ALLOWLIST.torollo),
@@ -1786,6 +1816,63 @@ describe('customAppComposeSchema (what saving a custom app accepts)', () => {
   it.each(refused)('still reads an app saved earlier with %s, so it lists and its editor opens', (_name, extra) => {
     expect(dynamicComposeSchemaZod.safeParse(compose(extra)).success).toBe(true);
     expect(() => parseInstalledComposeJson(compose(extra))).not.toThrow();
+  });
+
+  // Traefik would give that service a router of its own, with none of the Hub's middlewares on it.
+  describe('a second service that turns Traefik on with no router of its own', () => {
+    const port = 'traefik.http.services.{{CI_HUB_APP_ID}}-extra.loadbalancer.server.port';
+    const twoServices = (extraLabels: Record<string, string | boolean>) => ({
+      ...compose({}),
+      services: [...compose({}).services, { name: 'extra', image: 'nginx:alpine', extraLabels }],
+    });
+
+    it('is refused on save, on the label that turns it on', () => {
+      const { success, error } = customAppComposeSchema.safeParse(twoServices({ 'traefik.enable': true, [port]: '80' }));
+      expect(success).toBe(false);
+      expect(error?.issues).toEqual([
+        expect.objectContaining({
+          message: 'CUSTOM_APP_ERROR_TRAEFIK_ENABLE_WITHOUT_ROUTER',
+          path: ['services', 1, 'extraLabels', 'traefik.enable'],
+          params: { label: 'traefik.enable' },
+        }),
+      ]);
+    });
+
+    it('is refused in the custom app editor too', () => {
+      const { schemaVersion: _version, ...form } = twoServices({ 'traefik.enable': true, [port]: '80' });
+      expect(customAppComposeFormSchema.safeParse(form).error?.issues[0]?.message).toBe('CUSTOM_APP_ERROR_TRAEFIK_ENABLE_WITHOUT_ROUTER');
+    });
+
+    it('is saved with a router of its own', () => {
+      const labels = {
+        'traefik.enable': true,
+        [port]: '80',
+        'traefik.http.routers.{{CI_HUB_APP_ID}}-extra.rule': 'Host(`${APP_DOMAIN}`) && PathPrefix(`/x`)',
+      };
+      expect(customAppComposeSchema.safeParse(twoServices(labels)).success).toBe(true);
+    });
+
+    it('still reads when saved earlier, with the label as stored, for the builder to leave out', () => {
+      const parsed = parseInstalledComposeJson(twoServices({ 'traefik.enable': true, [port]: '80' }));
+      expect(parsed.services[1]?.extraLabels).toEqual({ 'traefik.enable': true, [port]: '80' });
+    });
+
+    // An architecture's override is merged into the service of its name, routers and all.
+    it('is saved from an architecture override when the service it merges into has a router', () => {
+      const routed = twoServices({ [port]: '80', 'traefik.http.routers.{{CI_HUB_APP_ID}}-extra.rule': 'Host(`${APP_DOMAIN}`) && PathPrefix(`/x`)' });
+      const withOverride = (labels: Record<string, string | boolean>, base = routed) => ({
+        ...base,
+        overrides: [{ architecture: 'arm64' as const, services: [{ name: 'extra', extraLabels: labels }] }],
+      });
+
+      expect(customAppComposeSchema.safeParse(withOverride({ 'traefik.enable': true })).success).toBe(true);
+      expect(customAppComposeSchema.safeParse(withOverride({ 'traefik.enable': true }, twoServices({ [port]: '80' }))).error?.issues).toEqual([
+        expect.objectContaining({
+          message: 'CUSTOM_APP_ERROR_TRAEFIK_ENABLE_WITHOUT_ROUTER',
+          path: ['overrides', 0, 'services', 0, 'extraLabels', 'traefik.enable'],
+        }),
+      ]);
+    });
   });
 });
 

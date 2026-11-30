@@ -37,9 +37,12 @@ type UpstreamBehaviour =
   | 'one-frame-pause-then-finish';
 
 /** A mid-stream silence longer than {@link SHORT_BUDGET_MS}, which a socket idle timeout would turn into a cut. */
-const PAUSE_MS = 400;
-/** A header budget the pause outlasts, for the tests that show the budget is only about the headers. */
-const SHORT_BUDGET_MS = 150;
+const PAUSE_MS = 2_500;
+/**
+ * A header budget the pause outlasts, for the tests that show the budget is only about the headers.
+ * Headers have to arrive inside it over a real socket, so it leaves room for a loaded machine.
+ */
+const SHORT_BUDGET_MS = 1_000;
 
 interface FakeUpstream {
   url: string;
@@ -207,8 +210,8 @@ describe('postStreamUnderHeaderDeadline — the header deadline', () => {
     await within(client.firstChunk, TEARDOWN_MS, 'the first frame');
 
     // Whole, not cut: the pause outlasted the budget by more than twice and the answer still finished.
-    await expect(within(client.ended, TEARDOWN_MS, "the client's response ending")).resolves.toEqual({ complete: true });
-  });
+    await expect(within(client.ended, PAUSE_MS + TEARDOWN_MS, "the client's response ending")).resolves.toEqual({ complete: true });
+  }, 15_000);
 });
 
 describe('abortWhenClientCloses', () => {

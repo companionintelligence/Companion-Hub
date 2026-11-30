@@ -36,7 +36,7 @@ The LAN address is the Hub host's own: `ip -4 addr` on the Hub, or your router's
 | The Hub's tailnet | `https://<hub-name>.<tailnet-name>.ts.net/api/inference/v1` — the Tailscale Serve hostname from [`private-vpn.md`](private-vpn.md#access-the-hub-itself) | Any value works |
 | Anywhere else | `https://<hub-subdomain>.<domain>/api/inference/v1` — the public hostname Portal assigned at registration | Required |
 
-The Hub admits a request whose address and every forwarded hop are private, with no Cloudflare marker, without reading the key at all. A request that arrived through the Cloudflare tunnel, or through any hop with a public address, must carry a valid `inference` key. A Hub whose environment sets `HUB_INFERENCE_TAILNET_AUTH=require-key` treats a tailnet caller as outside, so it needs a key as well. Configure the real key everywhere anyway: the same config then works from anywhere.
+The Hub admits a request from its own networks (loopback, its Docker networks and the app networks it joins), with no Cloudflare marker, without reading the key at all. A request from a LAN or tailnet device, one that arrived through the Cloudflare tunnel, or one through any hop with a public address, must carry a valid `inference` key. A Hub whose environment sets `HUB_INFERENCE_LAN_AUTH=trust` or `HUB_INFERENCE_TAILNET_AUTH=trust` admits that device without one. Configure the real key everywhere anyway: the same config then works from anywhere.
 
 ## Continue
 

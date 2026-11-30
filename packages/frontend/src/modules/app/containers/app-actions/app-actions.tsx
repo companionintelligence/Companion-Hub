@@ -16,7 +16,7 @@ import {
   Trash,
 } from 'lucide-react';
 import type React from 'react';
-import { createElement, useState, useEffect, useRef, useCallback } from 'react';
+import { cloneElement, createElement, useState, useEffect, useRef, useCallback } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, type ButtonProps } from '@/components/ui/Button';
 import { useDisclosure } from '@/lib/hooks/use-disclosure';
@@ -42,6 +42,8 @@ import { UpdateSettingsDialog } from '../../components/dialogs/update-settings-d
 import { useAppStatus } from '../../helpers/use-app-status';
 import { useInstallationProgress } from '../../helpers/use-installation-progress';
 import { useUpdatePhase } from '../../helpers/use-update-phase';
+import { dataProgressPercent, dataProgressText } from '../../helpers/data-progress-display';
+import { useDataProgress } from '../../helpers/use-data-progress';
 import { useMemoryConnection } from '../../helpers/use-memory-connection';
 import { useLocation, useNavigate, Link, useSearchParams } from 'react-router';
 import { invalidateAppQueries, invalidateUpdatesAvailable, type AppInstallErrorCache } from '../../helpers/app-sse-cache';
@@ -145,12 +147,29 @@ interface IProps {
   urlAvailability: AppUrlAvailability;
   layout?: 'default' | 'hero';
   /**
-   * The Hub verbs this person holds on the app, when the page knows them (a custom app's page reads
-   * them from `useCustomAppAccess`). An action whose verb is missing is left out rather than shown and
-   * refused. Unset, every action shows, and the Hub decides when it is used.
+   * The Hub verbs this person holds on the app, when the page knows them (a custom app's page, and an
+   * added store's app page, read them from `useCustomAppAccess`). An action whose verb is missing shows
+   * disabled, saying why on hover and on a tap, so the person sees what the app offers and that it is
+   * their role that withholds it. Unset, every action is offered. Either way the Hub decides every call.
    */
   allowedActions?: readonly string[];
+  /** The person's organization role, for saying why an action is withheld ("As a Member, …"). */
+  accessRole?: 'owner' | 'admin' | 'member' | null;
 }
+
+/** How each verb reads in "you can't … this app". */
+const VERB_LABEL_KEYS: Record<string, string> = {
+  start: 'APP_ACTION_VERB_START',
+  stop: 'APP_ACTION_VERB_STOP',
+  restart: 'APP_ACTION_VERB_RESTART',
+  install: 'APP_ACTION_VERB_INSTALL',
+  update: 'APP_ACTION_VERB_UPDATE',
+  uninstall: 'APP_ACTION_VERB_UNINSTALL',
+  reset: 'APP_ACTION_VERB_RESET',
+  backup: 'APP_ACTION_VERB_BACKUP',
+  restore: 'APP_ACTION_VERB_RESTORE',
+  configure: 'APP_ACTION_VERB_CONFIGURE',
+};
 
 /** The verb each action asks the Hub for. One not listed (Open, the data folder) only reads. */
 const ACTION_VERBS: Record<string, string> = {
@@ -238,6 +257,8 @@ const UPDATE_PHASE_LABEL_KEYS: Record<UpdatePhase, string> = {
 const UPDATE_PHASES_PAST_CANCEL = new Set<UpdatePhase>(['finalizing', 'rolling_back']);
 
 // In-progress statuses that render the LoadingButton, mapped to their status label key.
+const DATA_PROGRESS_STATUSES: ReadonlySet<string> = new Set(['updating', 'backing_up', 'restoring']);
+
 const LOADING_STATUS_LABEL_KEYS: Partial<Record<AppStatus, string>> = {
   installing: 'APP_STATUS_INSTALLING',
   uninstalling: 'APP_STATUS_UNINSTALLING',
@@ -260,6 +281,7 @@ export const AppActions = ({
   urlAvailability,
   layout = 'default',
   allowedActions,
+  accessRole,
 }: IProps) => {
   const installDisclosure = useDisclosure();
   const cancelInstallDisclosure = useDisclosure();
@@ -285,6 +307,7 @@ export const AppActions = ({
   const { setOptimisticStatus } = useAppStatus();
   const installationProgress = useInstallationProgress(app?.status === 'installing' ? (info.urn as AppUrn) : undefined);
   const updatePhase = useUpdatePhase(app?.status === 'updating' ? (info.urn as AppUrn) : undefined);
+  const dataProgress = useDataProgress(app?.status && DATA_PROGRESS_STATUSES.has(app.status) ? (info.urn as AppUrn) : undefined);
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -471,14 +494,17 @@ export const AppActions = ({
   );
   const LoadingButton = (() => {
     const progress = app?.status === 'installing' ? installationProgress : null;
-    const progressValue = progress === null ? 12 : Math.max(8, Math.min(99, progress.percent));
+    const shownPercent = progress?.percent ?? (dataProgress ? dataProgressPercent(dataProgress) : null);
+    const progressValue = shownPercent === null ? 12 : Math.max(8, Math.min(99, shownPercent));
 
     const cancellingUpdate = isCancellingUpdate && app?.status === 'updating';
     const cancelling = (isCancellingInstall && app?.status === 'installing') || cancellingUpdate;
     const statusLabel = cancelling ? t('APP_STATUS_CANCELLING') : t((app?.status && LOADING_STATUS_LABEL_KEYS[app.status]) ?? 'COMMON_INSTALLING');
 
     let stageText = t('APP_ACTION_PREPARING');
-    if (app?.status === 'updating' && updatePhase === 'rolling_back') {
+    if (dataProgress && (!cancelling || updatePhase === 'rolling_back')) {
+      stageText = dataProgressText(t, dataProgress);
+    } else if (app?.status === 'updating' && updatePhase === 'rolling_back') {
       stageText = t(UPDATE_PHASE_LABEL_KEYS.rolling_back);
     } else if (cancelling) {
       stageText = t('APP_STATUS_CANCELLING');
@@ -501,7 +527,7 @@ export const AppActions = ({
           aria-label={statusLabel}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={progress?.percent}
+          aria-valuenow={shownPercent ?? undefined}
           aria-valuetext={stageText}
         >
           <div className="installation-progress-fill" style={{ width: `${progressValue}%` }} />
@@ -1135,8 +1161,39 @@ export const AppActions = ({
     const verb = ACTION_VERBS[String(action.key)];
     return allowedActions === undefined || verb === undefined || allowedActions.includes(verb);
   };
-  const shownButtons = buttons.filter(permitted);
-  const shownSecondaryActions = secondaryActions.filter(permitted);
+  // Shown, but withheld: dimmed and marked disabled, with the reason on hover. Not the `disabled`
+  // attribute, which takes hover and taps away, so the tooltip could not show and a tap on a phone
+  // would say nothing. A click, tap or Enter is caught before the button sees it, and says the same
+  // as a toast. The Hub refuses the call anyway, from the console or an edited page alike.
+  const withheld = (action: React.JSX.Element) => {
+    const verb = ACTION_VERBS[String(action.key)] ?? '';
+    const message = t(accessRole === 'member' ? 'APP_ACTION_MEMBER_NOT_ALLOWED' : 'APP_ACTION_ROLE_NOT_ALLOWED', {
+      action: t(VERB_LABEL_KEYS[verb] ?? 'APP_ACTION_VERB_CONFIGURE'),
+    });
+    return (
+      <span
+        key={action.key}
+        className="inline-flex cursor-not-allowed opacity-50"
+        data-testid={`withheld-action-${String(action.key)}`}
+        data-tooltip-id="app-actions-tooltip"
+        data-tooltip-content={message}
+        onClickCapture={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          toast.error(message);
+        }}
+      >
+        {cloneElement(action, {
+          'aria-disabled': true,
+          'aria-description': message,
+          // Its own tooltip would name the action instead of saying why it is withheld.
+          'data-tooltip-id': undefined,
+        })}
+      </span>
+    );
+  };
+  const shownButtons = buttons.map((action) => (permitted(action) ? action : withheld(action)));
+  const shownSecondaryActions = secondaryActions.map((action) => (permitted(action) ? action : withheld(action)));
 
   return (
     <>
@@ -1168,7 +1225,7 @@ export const AppActions = ({
         isOpen={uninstallDisclosure.isOpen}
         onClose={uninstallDisclosure.close}
         info={info}
-        canReset={shownSecondaryActions.some((action) => action.key === 'reset')}
+        canReset={secondaryActions.some((action) => action.key === 'reset' && permitted(action))}
       />
       <ResetDialog isOpen={resetAppDisclosure.isOpen} onClose={resetAppDisclosure.close} info={info} />
       <DisconnectMemoryDialog

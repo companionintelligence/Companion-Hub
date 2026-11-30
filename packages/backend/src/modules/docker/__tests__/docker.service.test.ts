@@ -375,6 +375,23 @@ describe('DockerService', () => {
 
       expect(child_process.spawn).toHaveBeenCalledWith('docker', expect.arrayContaining(['up', '--detach']), expect.anything());
     });
+
+    // Compose merges the override's labels onto the app's compose, whose routers count for it.
+    it('judges an override’s traefik.enable with the routers in the app’s compose', async () => {
+      const enable = 'services:\n  web:\n    labels:\n      traefik.enable: "true"\n';
+      useUserConfig(enable);
+
+      await expect(service.composeApp(appUrn, 'up --detach')).rejects.toThrow(/CUSTOM_APP_ERROR_TRAEFIK_ENABLE_WITHOUT_ROUTER/);
+      expect(child_process.spawn).not.toHaveBeenCalled();
+
+      appFilesManager.getDockerComposeYaml.mockResolvedValue({
+        path: '/apps/test-app/docker-compose.yml',
+        content: 'services:\n  web:\n    labels:\n      traefik.http.routers.test-app-_user-api.rule: Host(`${APP_DOMAIN}`) && PathPrefix(`/api`)\n',
+      });
+      composeRuns();
+      await service.composeApp(appUrn, 'up --detach');
+      expect(child_process.spawn).toHaveBeenCalledWith('docker', expect.arrayContaining(['up', '--detach']), expect.anything());
+    });
   });
 
   describe('composeApp', () => {
@@ -706,8 +723,10 @@ describe('DockerService', () => {
       containers([{ id: 'b', service: 'migrate', state: 'exited', exit: 1 }]);
       dockerode.listContainers.mockRejectedValueOnce(new Error('socket hang up'));
       vi.spyOn(dockerReadFacade, 'tailContainerLogs').mockResolvedValue('');
+      // The second look must land inside runningWithinMs. `fast` allows 10 ms, which a loaded machine overshoots.
+      const slowerRun = { ...fast, runningWithinMs: 2_000 };
 
-      const result = await service.waitForManagedAppContainersReady('ghost:ci-marketplace' as any, fast);
+      const result = await service.waitForManagedAppContainersReady('ghost:ci-marketplace' as any, slowerRun);
 
       expect(result).toMatchObject({ ok: false, message: 'migrate exited (exit 1)' });
     });
@@ -1130,6 +1149,106 @@ describe('DockerService', () => {
         },
       });
     });
+
+    // Docker lists a container's labels in alphabetical order, so a listing's `<app>-api` service comes
+    // before the app's own. Koodo Reader's would have sent the Private VPN to its library server.
+    it("takes the app's own service over another one a listing defines on the main container", async () => {
+      dockerode.listContainers.mockResolvedValue([{ Id: 'main' }] as any);
+      dockerode.getContainer.mockReturnValue({
+        inspect: vi.fn().mockResolvedValue({
+          Config: {
+            Labels: {
+              'traefik.enable': 'true',
+              'traefik.http.services.koodo-reader-ci-marketplace-api.loadbalancer.server.port': '8080',
+              'traefik.http.services.koodo-reader-ci-marketplace.loadbalancer.server.port': '80',
+            },
+          },
+          NetworkSettings: { Networks: { 'koodo-reader_ci-marketplace_network': { IPAddress: '10.128.3.2' } } },
+        }),
+      } as any);
+
+      await expect(service.getAppNetworkTarget('koodo-reader:ci-marketplace' as any)).resolves.toEqual({
+        url: 'http://10.128.3.2:80',
+        internalPort: 80,
+      });
+    });
+
+    // Public Pool's API is a service of its own, which Traefik now reads too.
+    it("takes the main container over another of the app's whichever Docker lists first", async () => {
+      const containers: Record<string, Record<string, string>> = {
+        api: {
+          'traefik.enable': 'true',
+          'traefik.http.services.public-pool-ci-marketplace-api.loadbalancer.server.port': '3334',
+        },
+        ui: {
+          'traefik.enable': 'true',
+          'traefik.http.services.public-pool-ci-marketplace.loadbalancer.server.port': '80',
+        },
+      };
+      dockerode.listContainers.mockResolvedValue([{ Id: 'api' }, { Id: 'ui' }] as any);
+      dockerode.getContainer.mockImplementation(
+        (id: string) =>
+          ({
+            inspect: vi.fn().mockResolvedValue({
+              Config: { Labels: containers[id] },
+              NetworkSettings: { Networks: { 'public-pool_ci-marketplace_network': { IPAddress: id === 'ui' ? '10.128.4.3' : '10.128.4.2' } } },
+            }),
+          }) as any,
+      );
+
+      await expect(service.getAppNetworkTarget('public-pool:ci-marketplace' as any)).resolves.toEqual({
+        url: 'http://10.128.4.3:80',
+        internalPort: 80,
+      });
+    });
+    // While the main container is down, the Private VPN waits for it rather than send visitors to the API.
+    it("finds no target while the app's main container is down and another of its services runs", async () => {
+      const api = { Id: 'api', Labels: { 'traefik.enable': 'true' } };
+      const ui = { Id: 'ui', State: 'exited', Labels: { 'traefik.http.services.public-pool-ci-marketplace.loadbalancer.server.port': '80' } };
+      dockerode.listContainers.mockImplementation((async (options: { all?: boolean }) => (options.all ? [api, ui] : [api])) as any);
+      dockerode.getContainer.mockReturnValue({
+        inspect: vi.fn().mockResolvedValue({
+          Config: { Labels: { 'traefik.enable': 'true', 'traefik.http.services.public-pool-ci-marketplace-api.loadbalancer.server.port': '3334' } },
+          NetworkSettings: { Networks: { 'public-pool_ci-marketplace_network': { IPAddress: '10.128.4.2' } } },
+        }),
+      } as any);
+
+      await expect(service.getAppNetworkTarget('public-pool:ci-marketplace' as any)).resolves.toBeNull();
+    });
+
+    // A restart's `down` removes the main container, then stops the others: one can still run with the main one gone.
+    it("finds no target while the app's main container is gone and another of its services runs", async () => {
+      dockerode.listContainers.mockResolvedValue([{ Id: 'api', Labels: { 'traefik.enable': 'true' } }] as any);
+      dockerode.getContainer.mockReturnValue({
+        inspect: vi.fn().mockResolvedValue({
+          Config: { Labels: { 'traefik.enable': 'true', 'traefik.http.services.public-pool-ci-marketplace-api.loadbalancer.server.port': '3334' } },
+          NetworkSettings: { Networks: { 'public-pool_ci-marketplace_network': { IPAddress: '10.128.4.2' } } },
+        }),
+      } as any);
+
+      await expect(service.getAppNetworkTarget('public-pool:ci-marketplace' as any)).resolves.toBeNull();
+    });
+
+    it('takes the https scheme the main service asks for', async () => {
+      dockerode.listContainers.mockResolvedValue([{ Id: 'main' }] as any);
+      dockerode.getContainer.mockReturnValue({
+        inspect: vi.fn().mockResolvedValue({
+          Config: {
+            Labels: {
+              'traefik.enable': 'true',
+              'traefik.http.services.kasm-ci-marketplace.loadbalancer.server.port': '6901',
+              'traefik.http.services.kasm-ci-marketplace.loadbalancer.server.scheme': 'https',
+            },
+          },
+          NetworkSettings: { Networks: { 'kasm_ci-marketplace_network': { IPAddress: '10.128.5.2' } } },
+        }),
+      } as any);
+
+      await expect(service.getAppNetworkTarget('kasm:ci-marketplace' as any)).resolves.toEqual({
+        url: 'https+insecure://10.128.5.2:6901',
+        internalPort: 6901,
+      });
+    });
   });
 
   describe('composeUpService (bounded up)', () => {
@@ -1542,6 +1661,84 @@ describe('DockerService', () => {
     });
   });
 
+  describe('removeUserConfigDirAsRoot (privileged cleanup of a user config folder on uninstall)', () => {
+    beforeEach(() => {
+      configService.getConfig.mockReturnValue({ userSettings: {}, rootFolderHost: '/host/root' } as any);
+      appFilesManager.isUserConfigDirPlainFolder.mockResolvedValue(true);
+      delete process.env.CI_HUB_CLEANUP_IMAGE;
+    });
+
+    it("mounts only the app's user config folder and empties it as root, with no network", async () => {
+      (child_process.spawn as any).mockReturnValue(createComposeProbeProcess(0));
+
+      await expect(service.removeUserConfigDirAsRoot('my-compose:_user' as any)).resolves.toBe(true);
+
+      expect(child_process.spawn).toHaveBeenCalledWith(
+        'docker',
+        [
+          'run',
+          '--rm',
+          '--name',
+          expect.stringMatching(/^ci-hub-helper-[0-9a-f]{12}$/),
+          '--network',
+          'none',
+          '--user',
+          '0:0',
+          '-v',
+          '/host/root/user-config/_user/my-compose:/target:rw',
+          'alpine:3.20',
+          'find',
+          '/target',
+          '-mindepth',
+          '1',
+          '-delete',
+        ],
+        { stdio: 'pipe' },
+      );
+    });
+
+    it('returns false when the helper container exits non-zero', async () => {
+      (child_process.spawn as any).mockReturnValue(createComposeProbeProcess(1));
+
+      await expect(service.removeUserConfigDirAsRoot('ci-memory:ci-marketplace' as any)).resolves.toBe(false);
+    });
+
+    // It runs after the data's helper in one uninstall, so it gets what is left of that command's time.
+    it('starts no helper once the uninstall has used up its time', async () => {
+      await expect(service.removeUserConfigDirAsRoot('my-compose:_user' as any, AppCommandDeadline.after(0))).resolves.toBe(false);
+      expect(child_process.spawn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a traversal in the app name', '..:ci-marketplace'],
+      ['a traversal in the store', 'my-compose:..'],
+      ['a store with a leading underscore other than _user', 'my-compose:_other'],
+    ])('refuses %s and runs nothing', async (_case, urn) => {
+      await expect(service.removeUserConfigDirAsRoot(urn as any)).resolves.toBe(false);
+      expect(child_process.spawn).not.toHaveBeenCalled();
+    });
+
+    // Docker follows a link in a mount's source on the host, so root would empty the link's target.
+    it('refuses a user config folder or a store folder that is a link and runs nothing', async () => {
+      appFilesManager.isUserConfigDirPlainFolder.mockResolvedValue(false);
+
+      await expect(service.removeUserConfigDirAsRoot('my-compose:_user' as any)).resolves.toBe(false);
+      expect(appFilesManager.isUserConfigDirPlainFolder).toHaveBeenCalledWith('my-compose:_user');
+      expect(child_process.spawn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['relative', 'relative/root'],
+      ['the file system root', '/'],
+      ['unset', ''],
+    ])('refuses a root folder on the host that is %s', async (_case, rootFolderHost) => {
+      configService.getConfig.mockReturnValue({ userSettings: {}, rootFolderHost } as any);
+
+      await expect(service.removeUserConfigDirAsRoot('my-compose:_user' as any)).resolves.toBe(false);
+      expect(child_process.spawn).not.toHaveBeenCalled();
+    });
+  });
+
   describe('privileged snapshot helpers (restore and remove a root-owned data snapshot)', () => {
     const urn = 'test-app:test-store' as any;
     const snapshotId = 'pre-update-test-app-1792500000000';
@@ -1732,6 +1929,10 @@ describe('DockerService', () => {
       expect(script).toContain('! -type b ! -type c ! -type p ! -type s');
       expect(script).toContain('-path "./app-data/*backups*" -prune');
       expect(script).toContain('tar -czf /out/backup.tar.gz --numeric-owner --no-recursion -T /tmp/entries');
+      // The figure is the count of the gzip tar starts, not tar's own: tar's ran at two to three times the data.
+      expect(script).toContain('/proc/$pid/task/$pid/children');
+      expect(script).toContain('"/proc/$c/io"');
+      expect(script).not.toContain('"/proc/$pid/io"');
       expect(script).toContain('chown "$1" /out/backup.tar.gz');
       expect(args.slice(18)).toEqual(['sh', '1000:1000']);
     });
@@ -1789,10 +1990,14 @@ describe('DockerService', () => {
           `${hostStaging}/in:/in:ro`,
           '-v',
           `${hostAppData}:/x/app-data:rw`,
+          '-v',
+          `${hostStaging}/progress-out:/p:rw`,
           'alpine:3.20',
           'sh',
           '-c',
-          'tar -C /x -xpf /in/backup.tar.gz --numeric-owner "$1"; status=$?; ' +
+          'tar -C /x -xpf /in/backup.tar.gz --numeric-owner "$1" & pid=$!; ' +
+            // Followed from the background, so nothing about the figure can fail the restore.
+            `( while kill -0 "$pid" 2>/dev/null; do r=$(sed -n "s/^rchar: //p" "/proc/$pid/io" 2>/dev/null) || r=""; if [ -n "$r" ]; then echo "$r $3" > "/p/progress.tmp" && mv -f "/p/progress.tmp" "/p/progress"; fi; sleep 2; done ) >/dev/null 2>&1 & wait "$pid"; status=$?; ` +
             'find /x/app-data \\( -type b -o -type c -o -type p -o -type s \\) -delete || status=1; ' +
             'find /x/app-data -type f \\( -perm -4000 -o -perm -2000 \\) -exec chmod ug-s {} + || status=1; ' +
             // The folder and app.env are the Hub's, whatever uid the archive gave them.
@@ -1802,6 +2007,7 @@ describe('DockerService', () => {
           'sh',
           './app-data',
           '1000:1000',
+          '0',
         ],
         { stdio: 'pipe' },
       );

@@ -13,7 +13,16 @@ import {
   isConfidentialRuntime,
 } from './dynamic-compose.js';
 import { parseComposeJson, parseInstalledComposeJson } from './utils/convert-legacy-schema.js';
-import { collectTraefikLabelIssues, HUB_FORWARD_AUTH_MIDDLEWARES, HUB_INFRASTRUCTURE_NETWORK_NAMES, HUB_TRAEFIK_NAMES } from './traefik-labels.js';
+import { gatewayHostNameSchema, LAN_HOST_SUFFIXES, MAX_GATEWAY_HOST_NAMES } from './gateway-host-names.js';
+import {
+  collectTraefikLabelIssues,
+  declaresTraefikRouter,
+  HUB_FORWARD_AUTH_MIDDLEWARES,
+  HUB_INFRASTRUCTURE_NETWORK_NAMES,
+  HUB_TRAEFIK_NAMES,
+  ruleNeedsPath,
+  traefikEnableLabelsWithoutRouter,
+} from './traefik-labels.js';
 import { BUILDER_ENFORCED_LABEL_REFUSALS, isBuilderEnforcedLabelIssue, safeParseKeepingBuilderEnforcedLabels } from './builder-enforced-labels.js';
 import type { AppSecurityGrants, DependsOn, DynamicCompose, Service, ServiceInput, ServiceSecurityViolation } from './dynamic-compose.js';
 
@@ -99,6 +108,8 @@ import type {
 
 import {
   type AppServiceFailure,
+  type DataProgress,
+  type DataProgressStep,
   type HostPortMove,
   type SSE,
   type Topic,
@@ -109,10 +120,15 @@ import {
   sseSchema,
 } from './sse.js';
 
+import { hostDockerArgvRefusal } from './mcp-host-docker.js';
 import { toJsonSchema } from './utils/to-json-schema.js';
 import { bindSourceKey, describeNestedBindMounts, findNestedBindMounts, type BindMountRef, type NestedBindMount } from './bind-mount-nesting.js';
 
 export {
+  hostDockerArgvRefusal,
+  gatewayHostNameSchema,
+  LAN_HOST_SUFFIXES,
+  MAX_GATEWAY_HOST_NAMES,
   dynamicComposeSchema,
   dynamicComposeFormSchema,
   customAppComposeSchema,
@@ -131,6 +147,9 @@ export {
   type NestedBindMount,
   isReservedHubLabel,
   collectTraefikLabelIssues,
+  declaresTraefikRouter,
+  ruleNeedsPath,
+  traefikEnableLabelsWithoutRouter,
   HUB_INFRASTRUCTURE_NETWORK_NAMES,
   HUB_FORWARD_AUTH_MIDDLEWARES,
   HUB_TRAEFIK_NAMES,
@@ -225,5 +244,7 @@ export {
   type AppServiceFailure,
   type SSE,
   type Topic,
+  type DataProgress,
+  type DataProgressStep,
   type UpdatePhase,
 };

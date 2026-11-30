@@ -5,7 +5,7 @@
 > **Key paths:** `packages/backend/src/modules/`, `packages/backend/src/database/`, `packages/backend/src/queue/`
 > **Commands:** `cd packages/backend && pnpm test`, `pnpm run test:integration` (root)
 > **Owner persona:** maintainability + security (see REVIEW_PERSONAS.md)
-> **Last updated:** 2026-11-18 (the Hub downloads oMLX models through oMLX's admin API with a saved oMLX key; earlier: a Private VPN app the Hub is refused at reads as available when the target Serve forwards to answers; earlier: oMLX models match by the names oMLX lists; sign in with a DID, off unless `CI_HUB_DID_AUTH=true`; uninstall removes only the images an app pulled; reset and uninstall reach the `_user` store; backup archives are owner-only)
+> **Last updated:** 2026-11-27 (uninstall with Delete all data removes the app's user config; earlier: the Hub downloads oMLX models through oMLX's admin API with a saved oMLX key; earlier: a Private VPN app the Hub is refused at reads as available when the target Serve forwards to answers; earlier: oMLX models match by the names oMLX lists; sign in with a DID, off unless `CI_HUB_DID_AUTH=true`; uninstall removes only the images an app pulled; reset and uninstall reach the `_user` store; backup archives are owner-only)
 > **Related:** docs/system/e2e.md, docs/ARCHITECTURE.md
 
 ---
@@ -116,6 +116,17 @@ uninstalling an app forgets its approvals and takes its links down.
 docker-managed named volume (`volumeName`), never both. Compose scopes named volumes to the app's
 project, so `db` becomes `<app>_<store>_db`, and the existing lifecycle commands already reclaim
 them — `down --volumes` on uninstall-with-data and reset, preserved on stop/restart/update.
+
+Uninstall with Delete all data also removes the app's user config, `<dataDir>/user-config/<store>/<app>/` with its own
+`docker-compose.yml` and `app.env`. A file there the Hub may not delete goes to the same root helper as the data folder.
+The helper only gets the folder when it and its store's folder are real folders: Docker follows a link in a mount's source
+on the host, so root would empty the link's target. A folder even root leaves behind is reported like a data remnant
+(`APP_UNINSTALL_PARTIAL_REMNANT`), with both host paths on their own lines when the data is left too. A user config left
+on its own doesn't keep the backups, since the data they hold is gone. The result's `appDataLeft` says which. The uninstall
+passes its time limit to both root helpers, so the two together still answer the queue in time. The user config
+of an app with no row yet reads as switched on, so one left behind applied to the next app of the same name: a new
+custom app or a reinstall of the store app. With Delete all data off it stays, for a reinstall. A cancelled install
+leaves it alone, since an install never writes it. Backups hold it, so a restore brings it back.
 
 Uninstall removes only the images the Hub pulled for the app. An install, an update, a start or a restart records the IDs of the images it brought onto the computer in `<dataDir>/state/pulled-images/<store>/<app>.json`, with the tags they arrived with. A start and a restart count for the same reason: `compose up` pulls whatever isn't here. That is where a custom app gets its images. The record sits in `state/` because a packaged Hub mounts only the folders under `/data`, so it can be written there and a Hub update keeps it. An image that was already there, under any name, is never recorded: when a reference names nothing or a pull is forced, the Hub also lists the image IDs here before the pull, so an ordinary start doesn't pay for that. Only a new image gets its tags recorded. Two apps can share an image and the second one to start doesn't record it until the first one goes.
 
@@ -358,11 +369,26 @@ is set, so the source-address check alone passed public tunnel traffic with no c
   inside the appliance when its resolved address is private, none of `TUNNEL_MARKER_HEADERS` is
   present, and every hop of `x-forwarded-for` is private. An internal request is admitted before
   `Authorization` is read, so an app sending `Bearer ollama` on every turn costs no key-store lookup.
-  The tailnet (100.64.0.0/10, `fd7a:115c:a1e0::/48`) counts as private, so a tailnet caller is admitted
-  here by default. With `HUB_INFERENCE_TAILNET_AUTH=require-key` the guard passes
+  The tailnet (100.64.0.0/10, `fd7a:115c:a1e0::/48`) counts as private, but by default the guard passes
   `{ tailnetIsOutside: true }` and `internalOriginRefusal` answers `tailnet-address` for a resolved
-  address or forwarded hop on the tailnet, which sends the caller to leg 2. Only this guard asks; the
+  address or forwarded hop on the tailnet, which sends the caller to leg 2: a tailnet device needs an
+  `inference` key (since 2026-11-25; a shared tailnet holds other people's devices too).
+  `HUB_INFERENCE_TAILNET_AUTH=trust` lets the tailnet in by origin again. Hub-to-Hub pooling is
+  unaffected: peers use the signed `/api/inference/pool/local/*` routes. Only this guard asks; the
   app-only guards (`InternalOriginGuard`, `AppContainerOriginGuard`) and Portal SSO keep the default.
+  A device on the LAN is outside by default: the guard passes `{ lanIsOutside: true }`, and
+  `internalOriginRefusal` answers `lan-address` for a private address, resolved or forwarded, that is
+  on none of the Hub's own networks (`isOnOwnNetwork` in `common/helpers/ip-address.ts`: loopback and
+  the subnets of the Hub container's interfaces, so its Docker networks and every app network it
+  joins). The API port is published on every interface, so before this any device on the network
+  spent this Hub's GPU, and its peers', with no key. `HUB_INFERENCE_LAN_AUTH=trust` lets the LAN in by
+  origin again. Run natively (not in its container) the Hub's interfaces include the host's LAN, so
+  there the LAN stays inside.
+  The gateway of each of those networks (its first address) is outside too while either setting asks for
+  a key (`gateway-address`): it is the Docker host, which is both a program on the Hub's machine using the
+  published API port and a tailnet device's connection to that port, which Tailscale's firewall rules
+  masquerade on the way in, so it arrives with no tailnet address. Neither can be told apart, so both need
+  a key; apps on the Hub come from their own networks and need none.
 - **Leg 2, key.** Otherwise the request needs `Authorization: Bearer <key>` where the token is
   64 lowercase hex (`HUB_API_KEY_SHAPE` in `api-key.service.ts` — the one definition `AuthMiddleware`
   screens `qa:read` tokens with too) and resolves with the `inference` scope. The guard sets
