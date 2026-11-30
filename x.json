@@ -4,7 +4,8 @@
     "dir": "spec",
     "exclude": [],
     "owners": {
-      "apps": "packages/backend"
+      "apps": "packages/backend",
+      "pool": "packages/frontend"
     }
   },
   "cacheDir": ".spec-cache"

@@ -253,7 +253,7 @@ export interface AppSecurityGrants {
 }
 
 export const TRUSTED_APP_SECURITY_ALLOWLIST: Record<string, AppSecurityGrants> = {
-  'home-assistant': { privileged: true, networkModeHost: true },
+  'home-assistant': { networkModeHost: true },
   'steam-headless': { privileged: true },
   coolify: { hostPaths: ['/root/.ssh', '/var/run/docker.sock'] },
   netdata: { hostPaths: ['/proc', '/sys', '/var/run/docker.sock'] },
@@ -277,6 +277,25 @@ export const TRUSTED_APP_SECURITY_ALLOWLIST: Record<string, AppSecurityGrants> =
   // to isolate arbitrary AI-agent-generated code, matching upstream's own
   // docker-compose.yml.
   refly: { privileged: true },
+  // Self-hosted Git/CI/CD platform (ex-Gitness): built-in CI pipeline engine
+  // launches Docker-based build steps via the host docker socket.
+  harness: { hostPaths: ['/var/run/docker.sock'] },
+  // Self-hosted mail stack: core container mounts the host docker socket to
+  // orchestrate companion mail services.
+  'billion-mail': { hostPaths: ['/var/run/docker.sock'] },
+  // Host crontab manager: requires privileged mode, host PID namespace, and
+  // the host docker socket to manage the host crontab via nsenter.
+  cronmaster: { privileged: true, pidHost: true, hostPaths: ['/var/run/docker.sock'] },
+  // Privacy-first home automation hub: runs privileged for local hardware integrations.
+  'gladys-assistant': { privileged: true },
+  // Self-hosted NVR/CCTV: runs privileged for shared-memory capture daemons.
+  zoneminder: { privileged: true },
+  // GitOps deployment tool for Docker Compose: watches the host docker socket.
+  'doco-cd': { hostPaths: ['/var/run/docker.sock'] },
+  // All-in-one observability platform: internal process supervisor requires privileged mode.
+  signoz: { privileged: true },
+  // Real-time Docker log viewer: reads container logs via the host docker socket.
+  dozzle: { hostPaths: ['/var/run/docker.sock'] },
 
   /*
    * NET_ADMIN for apps whose whole function is the network stack: a VPN or tunnel endpoint
@@ -536,7 +555,7 @@ export function collectServiceSecurityViolations(service: SecurityCheckedService
    *
    * Scoped to the service that actually runs privileged, and to these three axes only. A grant is
    * per-field and per-path, so it must not silently widen the app's OTHER services, nor the host
-   * bind reject-list below — `home-assistant` is granted `privileged`, not `/var/run/docker.sock`.
+   * bind reject-list below — `steam-headless` is granted `privileged`, not `/var/run/docker.sock`.
    */
   const isAuditedPrivileged = service.privileged === true && grants?.privileged === true;
 

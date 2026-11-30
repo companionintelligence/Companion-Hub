@@ -21,7 +21,7 @@ covers = [
 ]
 docs = ["docs/architecture.md"]
 requires = ["node"]
-check = ["node", "--experimental-strip-types", "--test", "packages/backend/src/common/constantsSpec.node.test.ts"]
+check = ["pnpm", "--filter", "backend", "exec", "vitest", "run", "src/common/constantsSpec.node.test.ts"]
 properties = ["alwaysIdleOrSingleActive", "sometimesRunning"]
 target = "HUB-1"
 notes = "Public-safe lifecycle specification and pure helper verification. Command deadlines never exceed the queue wait minus reply margin."
@@ -30,12 +30,22 @@ notes = "Public-safe lifecycle specification and pure helper verification. Comma
 id = "pool-fail-closed"
 title = "Hub Pool inference routing: fails closed when local backends are down and cloud fallback is off"
 kind = "protocol"
-tool = "quint"
-status = "planned"
+tool = "other"
+status = "checked"
 gate = "advisory"
+artefacts = [
+  "spec/pool/index.md",
+  "packages/frontend/src/modules/settings/components/pool-setup-wizard/pool-setup-model.ts",
+  "packages/frontend/src/modules/settings/helpers/hub-pool-shared.ts",
+  "packages/frontend/src/modules/settings/components/pool-setup-wizard/poolSpec.node.test.ts",
+]
 covers = [
   "packages/backend/src/modules/hub-pool/**",
   "packages/backend/src/modules/inference/**",
+  "packages/frontend/src/modules/settings/components/pool-setup-wizard/pool-setup-model.ts",
+  "packages/frontend/src/modules/settings/helpers/hub-pool-shared.ts",
 ]
-requires = ["node", "quint"]
-notes = "Model pool candidate ranking, bearer token directionality, and fail-closed 502 behavior when CI_HUB_ALLOW_CLOUD_FALLBACK is not true."
+requires = ["node"]
+check = ["pnpm", "--filter", "frontend", "exec", "vitest", "run", "src/modules/settings/components/pool-setup-wizard/poolSpec.node.test.ts"]
+properties = ["alwaysFailClosedWhenCloudOff", "alwaysUnverifiedExcluded", "alwaysUnservableExcluded", "sometimesServingLocally", "sometimesFailingClosed"]
+notes = "Public-safe Hub Pool fail-closed routing, readiness gating, and unverified peer exclusion specification and executable verification."
