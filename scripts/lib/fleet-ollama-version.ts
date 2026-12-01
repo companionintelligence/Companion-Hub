@@ -32,9 +32,9 @@ import { classifySshFailure, sshCapture, type SshFailure, type SshTarget } from 
  * The version every node should be running.
  *
  * Bump this deliberately, then roll it with `cihub fleet update --ollama --execute`. It is the value
- * the fleet was hand-aligned to on 2026-09-10.
+ * the fleet was aligned to on 2026-11-30: 0.40.19, the newest upstream Ollama release at that time.
  */
-export const OLLAMA_PINNED_VERSION = '0.34.0';
+export const OLLAMA_PINNED_VERSION = '0.40.19';
 
 /** Ollama's `/api/version` on the node's own port. */
 export const OLLAMA_API_PORT = 11434;
