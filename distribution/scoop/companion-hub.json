@@ -1,10 +1,10 @@
 {
-  "version": "0.3.16",
+  "version": "0.3.17",
   "description": "Self-hosted app platform and local AI hub from Companion Intelligence",
   "homepage": "https://ci.computer/hub",
   "license": "CI-Commercial-1.0",
-  "url": "https://dl.ci.computer/v0.3.16/windows/x64/Companion.Hub_0.3.16_x64-setup.exe",
-  "hash": "ef78817063e923f9b72508050dc7224b9694eba55d709b23b7cd926fb3400dca",
+  "url": "https://dl.ci.computer/v0.3.17/windows/x64/Companion.Hub_0.3.17_x64-setup.exe",
+  "hash": "893015a0bdf18c6fd816c17f891d2c16415050d5571daacc4cc07af4481518a0",
   "installer": {
     "script": "& \"$dir\\Companion.Hub_${version}_x64-setup.exe\" /S"
   },
