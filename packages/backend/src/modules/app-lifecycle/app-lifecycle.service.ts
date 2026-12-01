@@ -181,7 +181,7 @@ class InstallCheckTimings {
 }
 
 function hasUpdateAvailableForInstalledApp(item: {
-  app: { version: number | string; ignoredVersion?: number | string | null; status: string };
+  app: { version: number | string; ignoredVersion?: number | string | null; ignoredDockerVersion?: string | null; status: string };
   info?: { version?: string | null } | null;
   metadata: { latestVersion?: number | string | null; latestDockerVersion?: string | null };
 }): boolean {
@@ -194,6 +194,7 @@ function hasUpdateAvailableForInstalledApp(item: {
     installedCounter: item.app.version,
     latestCounter: item.metadata.latestVersion,
     ignoredCounter: item.app.ignoredVersion,
+    ignoredVersion: item.app.ignoredDockerVersion,
     installedVersion: item.info?.version,
     latestVersion: item.metadata.latestDockerVersion,
   });

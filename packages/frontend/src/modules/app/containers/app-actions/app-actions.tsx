@@ -1,10 +1,9 @@
 import {
   AlertTriangle,
-  Ban,
   BrainCircuit,
-  CheckCircle,
+  CircleArrowUp,
+  CircleFadingArrowUp,
   CircleStop,
-  Download,
   Edit,
   Eraser,
   ExternalLink,
@@ -13,8 +12,10 @@ import {
   Play,
   RotateCw,
   Settings,
+  SkipForward,
   Trash,
 } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import type React from 'react';
 import { cloneElement, createElement, useState, useEffect, useRef, useCallback } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -24,7 +25,7 @@ import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import './app-actions.css';
 import type { GetAppDto } from '@/api-client';
-import { ignoreAppVersionMutation, startAppMutation, unignoreAppVersionMutation } from '@/api-client/@tanstack/react-query.gen';
+import { getAppOptions, ignoreAppVersionMutation, startAppMutation } from '@/api-client/@tanstack/react-query.gen';
 import type { AppDetails, AppInfo, AppMetadata, AppStatus } from '@/types/app.types';
 import type { TranslatableError } from '@/types/error.types';
 import clsx from 'clsx';
@@ -50,7 +51,6 @@ import { invalidateAppQueries, invalidateUpdatesAvailable, type AppInstallErrorC
 import { appServiceFailureText } from '../../helpers/app-service-failure';
 import { type AppUrn, servedExposureMode } from '@ci-hub/common/types';
 import type { UpdatePhase } from '@ci-hub/common/schemas';
-import { hasUpdateAvailable } from '@ci-hub/common/validation';
 import { openExternal } from '@/lib/helpers/open-external';
 import { canOpenFolderInFileExplorer, openPathInFileExplorer } from '@/lib/helpers/open-folder';
 import { getTauriInvoke } from '@/lib/helpers/tauri-invoke';
@@ -63,9 +63,12 @@ import {
   shouldAutoOpenInstall,
 } from '@/lib/deep-link-install';
 import type { AppUrlAvailability, AppUrlProbeResult } from '../../helpers/use-app-url-availability';
-import { checkAvailability } from '@/api-client/sdk.gen';
+import { checkAvailability, pullAppStores, unignoreAppVersion } from '@/api-client/sdk.gen';
 import { useAppContext } from '@/context/app-context';
 import { humanBytes } from '@/components/ui/dense/dense';
+import { useHubAccess } from '@/lib/hooks/use-hub-access';
+import { invalidateStoreCatalogQueries } from '@/lib/invalidate-store-catalog-queries';
+import { appUpdateState } from '../../helpers/app-update-state';
 
 function isArchitectureSupported(supported: string[] | undefined, hostArch: string | undefined): boolean {
   if (!hostArch || !supported?.length) return true;
@@ -185,8 +188,9 @@ const ACTION_VERBS: Record<string, string> = {
   reset: 'reset',
   remove: 'uninstall',
   update: 'update',
-  'ignore-version': 'configure',
-  'unignore-version': 'configure',
+  // Skipping a version, and clearing a skip to check again, change the app's record.
+  'skip-version': 'configure',
+  'check-updates': 'configure',
   // Connecting or disconnecting Companion Memory restarts the app.
   'memory-connect': 'restart',
   'memory-connect-blocked': 'restart',
@@ -195,12 +199,13 @@ const ACTION_VERBS: Record<string, string> = {
 };
 
 interface BtnProps extends ButtonProps {
-  IconComponent?: typeof Download;
+  IconComponent?: LucideIcon;
 }
 
 interface IconBtnProps extends ButtonProps {
-  icon: typeof Download;
+  icon: LucideIcon;
   label: string;
+  iconClassName?: string;
 }
 
 const ActionButton: React.FC<BtnProps> = (props) => {
@@ -219,7 +224,7 @@ const ActionButton: React.FC<BtnProps> = (props) => {
   );
 };
 
-const IconActionButton: React.FC<IconBtnProps> = ({ icon: Icon, label, className, ...props }) => (
+const IconActionButton: React.FC<IconBtnProps> = ({ icon: Icon, label, className, iconClassName, ...props }) => (
   <Button
     type="button"
     size="icon"
@@ -231,7 +236,7 @@ const IconActionButton: React.FC<IconBtnProps> = ({ icon: Icon, label, className
     className={clsx('hero-action-icon', className)}
     {...props}
   >
-    <Icon size={16} />
+    <Icon size={16} className={iconClassName} />
   </Button>
 );
 
@@ -422,20 +427,13 @@ export const AppActions = ({
     })();
   }, [app?.status, appSlug, storeId, installDisclosure.open, archSupported, showWrongArchitectureToast]);
 
-  // Ignoring is recorded against the counter only, so it can hide nothing but a counter bump.
-  const counterBehind = Number(app?.version ?? 0) < Number(metadata?.latestVersion || 0);
-  // An app that has since reached the version it ignored has no update to un-ignore (#2376).
-  const versionIsIgnored = counterBehind && app?.ignoredVersion === metadata?.latestVersion;
-  // The one definition the tile's badge and the update-all sweep use, so a newer version with an
-  // unchanged counter can be acted on here too.
-  const updateAvailable = hasUpdateAvailable({
-    installedCounter: app?.version ?? 0,
-    latestCounter: metadata?.latestVersion,
-    ignoredCounter: app?.ignoredVersion,
-    installedVersion: info.version,
-    latestVersion: metadata?.latestDockerVersion,
-  });
-  const canIgnoreVersion = counterBehind && !versionIsIgnored;
+  // The same answer the header's "is ready" / "Skipped" tag shows.
+  const updateState = appUpdateState(app, info, metadata);
+  const { updateAvailable } = updateState;
+  // Pulling the app stores is a whole-Hub action, an owner's or admin's (the App Store page's
+  // "Check for updates"). Anyone else's check reads what the Hub's hourly pull last found.
+  // The check waits for the answer: a click before it would skip the pull and say the app is up to date.
+  const { manageHub, isPending: hubAccessPending } = useHubAccess({ enabled: Boolean(app) && storeId !== '_user' });
 
   const startMutation = useMutation({
     ...startAppMutation(),
@@ -453,10 +451,11 @@ export const AppActions = ({
     },
   });
 
-  const ignoreVersionMutation = useMutation({
+  const skipVersionMutation = useMutation({
     ...ignoreAppVersionMutation(),
     onSuccess: (_data, variables) => {
-      toast.success(t('APP_ACTION_IGNORE_VERSION_SUCCESS'));
+      const version = updateState.latestVersionName;
+      toast.success(version ? t('APP_UPDATE_VERSION_SKIPPED', { version }) : t('APP_UPDATE_SKIPPED'));
       invalidateAppQueries(queryClient, variables.path.urn);
       // The count behind Home's "Update all" changed too (#2376).
       invalidateUpdatesAvailable(queryClient);
@@ -467,16 +466,48 @@ export const AppActions = ({
     },
   });
 
-  const unignoreVersionMutation = useMutation({
-    ...unignoreAppVersionMutation(),
-    onSuccess: (_data, variables) => {
-      toast.success(t('APP_ACTION_UNIGNORE_VERSION_SUCCESS'));
-      invalidateAppQueries(queryClient, variables.path.urn);
-      // The count behind Home's "Update all" changed too (#2376).
-      invalidateUpdatesAvailable(queryClient);
+  /*
+   * "Check for updates": forget a skipped version, then ask the app stores for the newest one (only
+   * someone who may manage the Hub can; the Hub pulls every hour anyway), then read the app again and
+   * say what it found. A skip that is cleared brings its version straight back, so the tag and the
+   * Update button return even when the stores can't be reached.
+   */
+  const checkForUpdatesMutation = useMutation({
+    mutationFn: async () => {
+      const urn = info.urn;
+      if (updateState.versionIsSkipped) {
+        await unignoreAppVersion({ path: { urn }, throwOnError: true });
+      }
+      let storesChecked = true;
+      if (manageHub) {
+        try {
+          // A store that couldn't be reached answers `success: false`; its catalog is the old one.
+          const { data } = await pullAppStores({ throwOnError: true });
+          storesChecked = data?.success !== false;
+          await invalidateStoreCatalogQueries(queryClient);
+        } catch {
+          storesChecked = false;
+        }
+      }
+      const fresh = await queryClient.fetchQuery({ ...getAppOptions({ path: { urn } }), staleTime: 0 });
+      return { fresh, storesChecked };
     },
-    // The error is a translation key, as for Start: shown raw it read APP_ACTION_GRANT_DENIED (#2376).
+    onSuccess: ({ fresh, storesChecked }) => {
+      invalidateAppQueries(queryClient, info.urn);
+      invalidateUpdatesAvailable(queryClient);
+      // The fresh record's own installed version: an update that finished meanwhile moved it.
+      const found = appUpdateState(fresh.app, fresh.info, fresh.metadata);
+      if (!storesChecked) {
+        toast.error(t('APP_UPDATE_CHECK_FAILED'));
+      } else if (found.updateAvailable) {
+        toast.success(found.latestVersionName ? t('APP_UPDATE_VERSION_READY', { version: found.latestVersionName }) : t('APP_UPDATE_READY'));
+      } else {
+        toast.success(t('APP_UPDATE_UP_TO_DATE', { name: info.name }));
+      }
+    },
     onError: (e: TranslatableError) => {
+      // A cleared skip may have landed before the failure.
+      invalidateAppQueries(queryClient, info.urn);
       toast.error(t(e.message, e.intlParams ?? {}));
     },
   });
@@ -934,6 +965,68 @@ export const AppActions = ({
   })();
 
   const isCustomApp = info.urn.split(':')[1] === '_user';
+
+  /*
+   * An update waiting gets a framed block of its own above the icon row and Open: "Update to
+   * 2026.11.26" and, beside it, "Skip this version". The two were unlabeled icons in the row (a
+   * download arrow and a "no entry" sign), and people didn't notice an update was there.
+   */
+  const updateActions: React.JSX.Element[] = [];
+  const updateButtons: React.JSX.Element[] = [];
+  if (app && updateAvailable) {
+    updateButtons.push(
+      <Button
+        key="update"
+        type="button"
+        variant="ghost"
+        data-testid="action-update"
+        className="app-update-button"
+        onClick={() => navigate(`${location.pathname}/update`, { state: { from: location.pathname } })}
+      >
+        <CircleArrowUp size={18} aria-hidden="true" />
+        {updateState.latestVersionName ? t('APP_UPDATE_TO_VERSION', { version: updateState.latestVersionName }) : t('COMMON_UPDATE')}
+      </Button>,
+    );
+    if (updateState.canSkip) {
+      updateButtons.push(
+        <Button
+          key="skip-version"
+          type="button"
+          variant="ghost"
+          data-testid="action-skip-version"
+          className="app-skip-version-button"
+          // The release on this page: the catalog may have a newer one by now, which this must not hide.
+          onClick={() =>
+            skipVersionMutation.mutate({
+              path: { urn: info.urn },
+              body: { latestVersion: metadata?.latestVersion, latestDockerVersion: metadata?.latestDockerVersion },
+            })
+          }
+          disabled={skipVersionMutation.isPending}
+        >
+          <SkipForward size={16} aria-hidden="true" />
+          {t('APP_UPDATE_SKIP_VERSION')}
+        </Button>,
+      );
+    }
+  }
+
+  // With no update waiting (none out, or the newest one skipped), the row offers to check again. A
+  // custom app has no store to ask.
+  const checkForUpdatesButton =
+    app && !updateAvailable && !isCustomApp ? (
+      <IconActionButton
+        key="check-updates"
+        // Not the two-arrow refresh icon, which reads as Restart beside it.
+        icon={CircleFadingArrowUp}
+        label={t('APP_STORE_CHECK_FOR_UPDATES')}
+        iconClassName={clsx(checkForUpdatesMutation.isPending && 'animate-pulse')}
+        aria-busy={checkForUpdatesMutation.isPending}
+        onClick={() => checkForUpdatesMutation.mutate()}
+        disabled={checkForUpdatesMutation.isPending || hubAccessPending}
+      />
+    ) : null;
+
   const editConfigButton = (
     <IconActionButton key="edit-config" icon={Edit} label={t('CUSTOM_APP_EDIT_CONFIG')} onClick={() => navigate(`/apps/${info.id}/edit`)} />
   );
@@ -969,6 +1062,7 @@ export const AppActions = ({
         secondaryActions.push(editConfigButton);
       }
       if (openDataFolderButton) secondaryActions.push(openDataFolderButton);
+      if (checkForUpdatesButton) secondaryActions.push(checkForUpdatesButton);
       // Last, as when the app is running: Uninstall sat in the middle of the bar for a stopped app.
       secondaryActions.push(
         <IconActionButton
@@ -979,37 +1073,7 @@ export const AppActions = ({
           className="text-destructive hover:text-destructive"
         />,
       );
-      if (updateAvailable) {
-        secondaryActions.push(
-          <IconActionButton
-            key="update"
-            icon={Download}
-            label={t('COMMON_UPDATE')}
-            onClick={() => navigate(`${location.pathname}/update`, { state: { from: location.pathname } })}
-          />,
-        );
-      }
-      if (canIgnoreVersion) {
-        secondaryActions.push(
-          <IconActionButton
-            key="ignore-version"
-            icon={Ban}
-            label={t('APP_ACTION_IGNORE_VERSION')}
-            onClick={() => ignoreVersionMutation.mutate({ path: { urn: info.urn } })}
-            disabled={ignoreVersionMutation.isPending}
-          />,
-        );
-      } else if (versionIsIgnored) {
-        secondaryActions.push(
-          <IconActionButton
-            key="unignore-version"
-            icon={CheckCircle}
-            label={t('APP_ACTION_UNIGNORE_VERSION')}
-            onClick={() => unignoreVersionMutation.mutate({ path: { urn: info.urn } })}
-            disabled={unignoreVersionMutation.isPending}
-          />,
-        );
-      }
+      updateActions.push(...updateButtons);
       break;
     }
     case 'running': {
@@ -1022,6 +1086,7 @@ export const AppActions = ({
         // as needing a restart, and its page offers one (#2421). Same place as on a stopped app.
         ...(isCustomApp ? [editConfigButton] : []),
         ...(openDataFolderButton ? [openDataFolderButton] : []),
+        ...(checkForUpdatesButton ? [checkForUpdatesButton] : []),
         <IconActionButton
           key="remove"
           icon={Trash}
@@ -1038,37 +1103,7 @@ export const AppActions = ({
       const openArea = renderOpenButtonArea();
       if (openArea) buttons.push(openArea);
 
-      if (updateAvailable) {
-        secondaryActions.push(
-          <IconActionButton
-            key="update"
-            icon={Download}
-            label={t('COMMON_UPDATE')}
-            onClick={() => navigate(`${location.pathname}/update`, { state: { from: location.pathname } })}
-          />,
-        );
-      }
-      if (canIgnoreVersion) {
-        secondaryActions.push(
-          <IconActionButton
-            key="ignore-version"
-            icon={Ban}
-            label={t('APP_ACTION_IGNORE_VERSION')}
-            onClick={() => ignoreVersionMutation.mutate({ path: { urn: info.urn } })}
-            disabled={ignoreVersionMutation.isPending}
-          />,
-        );
-      } else if (versionIsIgnored) {
-        secondaryActions.push(
-          <IconActionButton
-            key="unignore-version"
-            icon={CheckCircle}
-            label={t('APP_ACTION_UNIGNORE_VERSION')}
-            onClick={() => unignoreVersionMutation.mutate({ path: { urn: info.urn } })}
-            disabled={unignoreVersionMutation.isPending}
-          />,
-        );
-      }
+      updateActions.push(...updateButtons);
       if (runtimeHealth?.forceStopEligible) {
         secondaryActions.push(
           <IconActionButton
@@ -1194,6 +1229,7 @@ export const AppActions = ({
   };
   const shownButtons = buttons.map((action) => (permitted(action) ? action : withheld(action)));
   const shownSecondaryActions = secondaryActions.map((action) => (permitted(action) ? action : withheld(action)));
+  const shownUpdateActions = updateActions.map((action) => (permitted(action) ? action : withheld(action)));
 
   return (
     <>
@@ -1297,6 +1333,15 @@ export const AppActions = ({
       <div className={clsx('space-y-1', layout === 'default' && 'mt-1')}>
         <div className={clsx('flex flex-wrap items-start gap-2', layout === 'hero' && 'hero-actions-layout')}>
           {layout === 'hero' ? InstallErrorMessage : null}
+          {/* A line of its own, above the icon row and Open: beside them it pushed Open onto a second line
+              on a laptop-sized window, and the row keeps the place people know. */}
+          {shownUpdateActions.length > 0 ? (
+            <div className="app-update-row">
+              <div className="app-update-actions" data-testid="app-update-actions">
+                {shownUpdateActions}
+              </div>
+            </div>
+          ) : null}
           {shownSecondaryActions.length > 0 ? <div className="hero-action-bar">{shownSecondaryActions}</div> : null}
           {shownButtons.map((button) => {
             return createElement(button.type, {

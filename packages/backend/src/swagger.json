@@ -2832,6 +2832,16 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IgnoreAppVersionBodyDto"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": ""
@@ -9763,6 +9773,10 @@
                     "ignoredVersion": {
                       "nullable": true,
                       "type": "number"
+                    },
+                    "ignoredDockerVersion": {
+                      "nullable": true,
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -9776,7 +9790,8 @@
                     "domain",
                     "isVisibleOnGuestDashboard",
                     "pendingRestart",
-                    "ignoredVersion"
+                    "ignoredVersion",
+                    "ignoredDockerVersion"
                   ],
                   "additionalProperties": false
                 },
@@ -12741,6 +12756,10 @@
               "ignoredVersion": {
                 "nullable": true,
                 "type": "number"
+              },
+              "ignoredDockerVersion": {
+                "nullable": true,
+                "type": "string"
               }
             },
             "required": [
@@ -12754,7 +12773,8 @@
               "domain",
               "isVisibleOnGuestDashboard",
               "pendingRestart",
-              "ignoredVersion"
+              "ignoredVersion",
+              "ignoredDockerVersion"
             ],
             "additionalProperties": false
           },
@@ -14241,6 +14261,22 @@
           "current",
           "new"
         ],
+        "additionalProperties": false
+      },
+      "IgnoreAppVersionBodyDto": {
+        "default": {},
+        "type": "object",
+        "properties": {
+          "latestVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "latestDockerVersion": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
         "additionalProperties": false
       },
       "GuestVisibilityBodyDto": {

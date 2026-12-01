@@ -1606,6 +1606,37 @@ describe('AppLifecycleService', () => {
           expect(update).toHaveBeenCalledWith(expect.objectContaining({ appUrn: IMPORTER }));
         });
 
+        // "Skip this version" on a release that raised both the counter and the image version.
+        it('leaves an app whose whole release was skipped', async () => {
+          appsService.getInstalledApps.mockResolvedValue([
+            {
+              app: { ...row('importer'), ignoredVersion: 2, ignoredDockerVersion: '2026.11.26' },
+              info: { version: '2026.11.19' },
+              metadata: { latestVersion: 2, latestDockerVersion: '2026.11.26' },
+            },
+          ] as any);
+          const update = vi.spyOn(service, 'updateApp').mockResolvedValue({ requestId: 'u' } as any);
+
+          await service.updateAllApps(importerKeyAt('full'));
+
+          expect(update).not.toHaveBeenCalled();
+        });
+
+        it('updates an app whose skip named only the counter of a release that raised the image version too', async () => {
+          appsService.getInstalledApps.mockResolvedValue([
+            {
+              app: { ...row('importer'), ignoredVersion: 2, ignoredDockerVersion: null },
+              info: { version: '2026.11.19' },
+              metadata: { latestVersion: 2, latestDockerVersion: '2026.11.26' },
+            },
+          ] as any);
+          const update = vi.spyOn(service, 'updateApp').mockResolvedValue({ requestId: 'u' } as any);
+
+          await service.updateAllApps(importerKeyAt('full'));
+
+          expect(update).toHaveBeenCalledTimes(1);
+        });
+
         it('leaves an app that is already updating, and one whose counter bump was ignored', async () => {
           appsService.getInstalledApps.mockResolvedValue([
             { app: { ...row('importer'), status: 'updating' }, metadata: { latestVersion: 2 } },

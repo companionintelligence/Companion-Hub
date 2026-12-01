@@ -83,8 +83,36 @@ describe('hasUpdateAvailable', () => {
     expect(hasUpdateAvailable({ ...same, latestCounter: 3, ignoredCounter: 2 })).toBe(true);
   });
 
-  it('does not let an ignored counter silence an image bump', () => {
+  it('does not let an ignored counter alone silence an image bump', () => {
     expect(hasUpdateAvailable({ ...same, latestCounter: 2, ignoredCounter: 2, latestVersion: '2026.9.21.1' })).toBe(true);
+  });
+
+  // "Skip this version" on a release that raised both, as CI Memory's do.
+  it('is false for a release whose counter and image version were both skipped', () => {
+    expect(hasUpdateAvailable({ ...same, latestCounter: 2, ignoredCounter: 2, latestVersion: '2026.9.21.1', ignoredVersion: '2026.9.21.1' })).toBe(
+      false,
+    );
+  });
+
+  it('is false for a skipped image version when the counter did not move', () => {
+    expect(hasUpdateAvailable({ ...same, latestVersion: '2026.9.21.1', ignoredVersion: ' 2026.9.21.1 ' })).toBe(false);
+  });
+
+  it('reads a skipped version with or without its leading v as the same release', () => {
+    expect(hasUpdateAvailable({ ...same, latestVersion: 'v2026.9.21.1', ignoredVersion: '2026.9.21.1' })).toBe(false);
+    expect(hasUpdateAvailable({ ...same, latestVersion: '2026.9.21.1', ignoredVersion: 'v2026.9.21.1' })).toBe(false);
+  });
+
+  it('still reports an image version newer than the one that was skipped', () => {
+    expect(hasUpdateAvailable({ ...same, latestCounter: 2, ignoredCounter: 2, latestVersion: '2026.9.28', ignoredVersion: '2026.9.21.1' })).toBe(
+      true,
+    );
+  });
+
+  it('still reports a counter bump newer than a skipped release, whatever its image version', () => {
+    expect(hasUpdateAvailable({ ...same, latestCounter: 3, ignoredCounter: 2, latestVersion: '2026.9.21.1', ignoredVersion: '2026.9.21.1' })).toBe(
+      true,
+    );
   });
 
   it('reads an unparseable or missing version as no update rather than guessing', () => {

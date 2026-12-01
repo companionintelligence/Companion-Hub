@@ -11,12 +11,21 @@ import { IDLE_APP_URL_AVAILABILITY, type AppUrlAvailability } from '../../helper
 const hoisted = vi.hoisted(() => ({
   queryClient: {
     getQueryData: vi.fn(),
+    fetchQuery: vi.fn(),
   },
   // Options of the START mutation specifically (tagged via startAppMutation below),
   // so its onError can be driven without depending on useMutation call order.
   startOpts: undefined as undefined | Record<string, (arg?: unknown) => void>,
-  ignoreOpts: undefined as undefined | Record<string, (...args: unknown[]) => void>,
-  unignoreOpts: undefined as undefined | Record<string, (...args: unknown[]) => void>,
+  skipOpts: undefined as undefined | Record<string, (...args: unknown[]) => void>,
+  // "Check for updates": the one mutation built from a mutationFn of its own.
+  checkOpts: undefined as undefined | ({ mutationFn: () => Promise<unknown> } & Record<string, (...args: unknown[]) => unknown>),
+  manageHub: false,
+  hubAccessPending: false,
+  pullAppStores: vi.fn(),
+  skipMutate: vi.fn(),
+  unignoreAppVersion: vi.fn(),
+  invalidateStoreCatalog: vi.fn(),
+  toastSuccess: vi.fn(),
   invalidateAppQueries: vi.fn(),
   invalidateUpdatesAvailable: vi.fn(),
   navigate: vi.fn(),
@@ -93,13 +102,13 @@ vi.mock('@tanstack/react-query', () => ({
       hoisted.startOpts = opts as Record<string, (arg?: unknown) => void>;
     }
     if (opts?.__kind === 'ignore') {
-      hoisted.ignoreOpts = opts as Record<string, (...args: unknown[]) => void>;
+      hoisted.skipOpts = opts as Record<string, (...args: unknown[]) => void>;
     }
-    if (opts?.__kind === 'unignore') {
-      hoisted.unignoreOpts = opts as Record<string, (...args: unknown[]) => void>;
+    if (!opts?.__kind && typeof opts?.mutationFn === 'function') {
+      hoisted.checkOpts = opts as typeof hoisted.checkOpts;
     }
     return {
-      mutate: vi.fn(),
+      mutate: opts?.__kind === 'ignore' ? hoisted.skipMutate : vi.fn(),
       isPending: false,
     };
   },
@@ -113,7 +122,21 @@ vi.mock('@/api-client/@tanstack/react-query.gen', () => ({
   // Tagged so the useMutation mock above can pick each one out of several.
   ignoreAppVersionMutation: () => ({ __kind: 'ignore' }),
   startAppMutation: () => ({ __kind: 'start' }),
-  unignoreAppVersionMutation: () => ({ __kind: 'unignore' }),
+  getAppOptions: ({ path }: { path: { urn: string } }) => ({ queryKey: ['getApp', path.urn] }),
+}));
+
+vi.mock('@/api-client/sdk.gen', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api-client/sdk.gen')>()),
+  pullAppStores: (...args: unknown[]) => hoisted.pullAppStores(...args),
+  unignoreAppVersion: (...args: unknown[]) => hoisted.unignoreAppVersion(...args),
+}));
+
+vi.mock('@/lib/hooks/use-hub-access', () => ({
+  useHubAccess: () => ({ manageHub: hoisted.manageHub, isPending: hoisted.hubAccessPending }),
+}));
+
+vi.mock('@/lib/invalidate-store-catalog-queries', () => ({
+  invalidateStoreCatalogQueries: (...args: unknown[]) => hoisted.invalidateStoreCatalog(...args),
 }));
 
 // AppActions consumes exactly one VALUE from this module; everything else it imports is
@@ -166,9 +189,13 @@ vi.mock('@/context/app-context', () => ({
 vi.mock('sonner', () => ({
   toast: {
     error: (...args: unknown[]) => hoisted.toastError(...args),
-    success: vi.fn(),
+    success: (...args: unknown[]) => hoisted.toastSuccess(...args),
   },
 }));
+
+const NAMED_UPDATE_KEYS = vi.hoisted(
+  () => new Set(['APP_UPDATE_TO_VERSION', 'APP_UPDATE_VERSION_READY', 'APP_UPDATE_VERSION_SKIPPED', 'APP_UPDATE_UP_TO_DATE']),
+);
 
 vi.mock('react-i18next', () => {
   // Every key reads as itself but those the install error banner is handed, so a key left untranslated shows.
@@ -181,7 +208,9 @@ vi.mock('react-i18next', () => {
 
   return {
     useTranslation: () => ({
-      t: (key: string) => copy[key] ?? key,
+      // The strings that name the next version, or the app that has none, read "KEY value" so a test sees which.
+      t: (key: string, values?: Record<string, string>) =>
+        copy[key] ?? (NAMED_UPDATE_KEYS.has(key) && values ? `${key} ${values.version ?? values.name}` : key),
       i18n: { exists: (key: string) => key in copy },
     }),
   };
@@ -295,6 +324,7 @@ function makeApp(overrides: Partial<AppDetails> = {}): AppDetails {
     exposed: false,
     exposedLocal: false,
     ignoredVersion: 0,
+    ignoredDockerVersion: '',
     isVisibleOnGuestDashboard: false,
     openPort: false,
     pendingRestart: false,
@@ -335,8 +365,16 @@ describe('AppActions', () => {
     hoisted.openPath.mockReset();
     hoisted.openExternal.mockReset();
     hoisted.startOpts = undefined;
-    hoisted.ignoreOpts = undefined;
-    hoisted.unignoreOpts = undefined;
+    hoisted.skipOpts = undefined;
+    hoisted.checkOpts = undefined;
+    hoisted.manageHub = false;
+    hoisted.hubAccessPending = false;
+    hoisted.pullAppStores.mockReset().mockResolvedValue({ data: { success: true } });
+    hoisted.skipMutate.mockReset();
+    hoisted.unignoreAppVersion.mockReset();
+    hoisted.invalidateStoreCatalog.mockReset();
+    hoisted.toastSuccess.mockReset();
+    hoisted.queryClient.fetchQuery.mockReset();
     hoisted.invalidateAppQueries.mockReset();
     hoisted.invalidateUpdatesAvailable.mockReset();
     // Reset EVERY hoisted spy: mockReturnValue is sticky for the whole file, and vitest
@@ -905,103 +943,266 @@ describe('AppActions', () => {
     });
   });
 
-  /*
-   * A custom app's page passes the verbs this person holds. A member gets the app and Open only; an
-   * account with no linked Portal identity also gets start, stop and restart. Nothing is shown that the
-   * Hub would refuse.
-   */
   describe.each(['running', 'stopped'] as const)('offering an update on a %s app', (status) => {
-    const UPDATE = 'icon-action-common_update';
-    const IGNORE = 'icon-action-app_action_ignore_version';
-    const UNIGNORE = 'icon-action-app_action_unignore_version';
-    const shown = () => [UPDATE, IGNORE, UNIGNORE].filter((id) => screen.queryByTestId(id));
+    const UPDATE = 'action-update';
+    const SKIP = 'action-skip-version';
+    const CHECK = 'icon-action-app_store_check_for_updates';
+    const shown = () => [UPDATE, SKIP, CHECK].filter((id) => screen.queryByTestId(id));
 
-    const renderOffer = (latest: AppMetadata, ignoredVersion?: number) =>
+    const renderOffer = (
+      latest: AppMetadata,
+      ignoredVersion?: number,
+      appInfo = makeInfo({ version: '2026.10.28', cihub_app_version: 8 }),
+      ignoredDockerVersion = '',
+    ) =>
       render(
         <MemoryRouter>
           <AppActions
-            app={makeApp({ status, version: 8, ignoredVersion })}
+            app={makeApp({ status, version: 8, ignoredVersion, ignoredDockerVersion })}
             metadata={latest}
-            info={makeInfo({ version: '2026.10.28', cihub_app_version: 8 })}
+            info={appInfo}
             urlAvailability={idleAvailability}
           />
         </MemoryRouter>,
       );
 
-    it('offers nothing when the app is up to date', () => {
+    it('offers only a check for updates when the app is up to date', () => {
       renderOffer({ latestVersion: 8, latestDockerVersion: '2026.10.28' });
+      expect(shown()).toEqual([CHECK]);
+      expect(screen.queryByTestId('app-update-actions')).toBeNull();
+    });
+
+    it('offers a newer version whose counter did not change, and lets it be skipped', () => {
+      renderOffer({ latestVersion: 8, latestDockerVersion: '2026.11.2' });
+      expect(shown()).toEqual([UPDATE, SKIP]);
+      expect(screen.getByTestId(UPDATE)).toHaveTextContent('APP_UPDATE_TO_VERSION 2026.11.2');
+    });
+
+    it('offers a raised counter with Skip this version beside the Update button', () => {
+      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.11.2' });
+      expect(shown()).toEqual([UPDATE, SKIP]);
+      // One block of their own, out of the icon row.
+      const block = screen.getByTestId('app-update-actions');
+      expect(block).toContainElement(screen.getByTestId(UPDATE));
+      expect(block).toContainElement(screen.getByTestId(SKIP));
+      expect(screen.getByTestId(SKIP)).toHaveTextContent('APP_UPDATE_SKIP_VERSION');
+    });
+
+    // A counter bump with the same image version has no new name to show.
+    it('names no version when the newest one is the installed one', () => {
+      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.10.28' });
+      expect(screen.getByTestId(UPDATE)).toHaveTextContent('COMMON_UPDATE');
+    });
+
+    it('opens the update page from the Update button', async () => {
+      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.11.2' });
+      await userEvent.click(screen.getByTestId(UPDATE));
+      expect(hoisted.navigate).toHaveBeenCalledWith('/apps/test-app/community/update', { state: { from: '/apps/test-app/community' } });
+    });
+
+    it('hides a skipped counter and offers to check again in the icon row', () => {
+      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.10.28' }, 9);
+      expect(shown()).toEqual([CHECK]);
+    });
+
+    // CI Memory's releases raise both; the skip has to hide both.
+    it('hides a skipped release that raised the counter and the image version', () => {
+      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.11.2' }, 9, undefined, '2026.11.2');
+      expect(shown()).toEqual([CHECK]);
+    });
+
+    // A skip from before the image version was kept names the counter alone.
+    it('still offers a release whose skip named only its counter, and lets it be skipped again', () => {
+      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.11.2' }, 9);
+      expect(shown()).toEqual([UPDATE, SKIP]);
+    });
+
+    // CI-Hub#2376: an app at the counter it once skipped has no update, so there is no skip to clear.
+    it('offers only a check once the app has reached the counter it skipped', () => {
+      renderOffer({ latestVersion: 8, latestDockerVersion: '2026.10.28' }, 8);
+      expect(shown()).toEqual([CHECK]);
+    });
+
+    it('still offers a newer version once the app has reached the counter it skipped', () => {
+      renderOffer({ latestVersion: 8, latestDockerVersion: '2026.11.2' }, 8);
+      expect(shown()).toEqual([UPDATE, SKIP]);
+    });
+
+    // A custom app has no store to ask.
+    it('offers no check for updates on a custom app', () => {
+      renderOffer(
+        { latestVersion: 8, latestDockerVersion: '2026.10.28' },
+        undefined,
+        makeInfo({ urn: 'whoami-check:_user', id: 'whoami-check', version: '2026.10.28' }),
+      );
       expect(shown()).toEqual([]);
     });
 
-    it('offers a newer version whose counter did not change, without an ignore that could not hide it', () => {
-      renderOffer({ latestVersion: 8, latestDockerVersion: '2026.11.2' });
-      expect(shown()).toEqual([UPDATE]);
-    });
-
-    it('offers a raised counter and lets it be ignored', () => {
-      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.10.28' });
-      expect(shown()).toEqual([UPDATE, IGNORE]);
-    });
-
-    it('hides an ignored counter and offers to stop ignoring it', () => {
-      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.10.28' }, 9);
-      expect(shown()).toEqual([UNIGNORE]);
-    });
-
-    it('still offers a newer version beside an ignored counter', () => {
-      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.11.2' }, 9);
-      expect(shown()).toEqual([UPDATE, UNIGNORE]);
-    });
-
-    // The icons above come from the app query and nothing else would make it fetch again. The URN is
+    // The buttons above come from the app query and nothing else would make it fetch again. The URN is
     // the one the request went out for, since the page may have moved to another app by the time it lands.
-    it.each([
-      ['ignore', () => hoisted.ignoreOpts],
-      ['unignore', () => hoisted.unignoreOpts],
-    ])('asks for the app again once the %s has gone through', (_name, opts) => {
-      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.10.28' });
+    it('asks for the app and the update count again once a skip has gone through, and says which version', () => {
+      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.11.2' });
 
-      opts()?.onSuccess?.(undefined, { path: { urn: 'other-app:community' } });
+      hoisted.skipOpts?.onSuccess?.(undefined, { path: { urn: 'other-app:community' } });
 
       expect(hoisted.invalidateAppQueries).toHaveBeenCalledWith(hoisted.queryClient, 'other-app:community');
-    });
-
-    // CI-Hub#2376: an ignored update stayed in Home's "Update all" until a reload.
-    it.each([
-      ['ignore', () => hoisted.ignoreOpts],
-      ['unignore', () => hoisted.unignoreOpts],
-    ])('asks for the update count again once the %s has gone through', (_name, opts) => {
-      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.10.28' });
-
-      opts()?.onSuccess?.(undefined, { path: { urn: 'other-app:community' } });
-
+      // CI-Hub#2376: a skipped update stayed in Home's "Update all" until a reload.
       expect(hoisted.invalidateUpdatesAvailable).toHaveBeenCalledWith(hoisted.queryClient);
+      expect(hoisted.toastSuccess).toHaveBeenCalledWith('APP_UPDATE_VERSION_SKIPPED 2026.11.2');
     });
 
-    // CI-Hub#2376: a refused ignore showed APP_ACTION_GRANT_DENIED, a missing app APP_ERROR_APP_NOT_FOUND.
-    it.each([
-      ['ignore', () => hoisted.ignoreOpts, 'APP_ACTION_GRANT_DENIED', 'Translated grant denial'],
-      ['unignore', () => hoisted.unignoreOpts, 'APP_ERROR_APP_NOT_FOUND', 'Translated app not found'],
-    ])('says why a refused %s failed in words, not as its key', (_name, opts, key, words) => {
+    // The catalog may have moved on since the page loaded; the skip names the release the page offered.
+    it('skips the release the page shows', async () => {
+      renderOffer({ latestVersion: 9, latestDockerVersion: '2026.11.2' });
+
+      await userEvent.click(screen.getByTestId(SKIP));
+
+      expect(hoisted.skipMutate).toHaveBeenCalledWith({
+        path: { urn: 'test-app:community' },
+        body: { latestVersion: 9, latestDockerVersion: '2026.11.2' },
+      });
+    });
+
+    // CI-Hub#2376: a refused ignore showed APP_ACTION_GRANT_DENIED.
+    it('says why a refused skip failed in words, not as its key', () => {
       renderOffer({ latestVersion: 9, latestDockerVersion: '2026.10.28' });
 
-      opts()?.onError?.({ message: key, intlParams: {} });
+      hoisted.skipOpts?.onError?.({ message: 'APP_ACTION_GRANT_DENIED', intlParams: {} });
 
-      expect(hoisted.toastError).toHaveBeenCalledWith(words);
+      expect(hoisted.toastError).toHaveBeenCalledWith('Translated grant denial');
     });
 
-    // CI-Hub#2376: an app at the counter it once ignored has no update, so there is nothing to un-ignore.
-    it('offers nothing once the app has reached the counter it ignored', () => {
-      renderOffer({ latestVersion: 8, latestDockerVersion: '2026.10.28' }, 8);
-      expect(shown()).toEqual([]);
-    });
+    describe('Check for updates', () => {
+      const installedInfo = makeInfo({ version: '2026.10.28', cihub_app_version: 8 });
+      const upToDate = {
+        app: makeApp({ status, version: 8 }),
+        info: installedInfo,
+        metadata: { latestVersion: 8, latestDockerVersion: '2026.10.28' },
+      };
+      const updateBack = {
+        app: makeApp({ status, version: 8 }),
+        info: installedInfo,
+        metadata: { latestVersion: 9, latestDockerVersion: '2026.11.2' },
+      };
 
-    it('still offers a newer version, and no un-ignore, once the app has reached the counter it ignored', () => {
-      renderOffer({ latestVersion: 8, latestDockerVersion: '2026.11.2' }, 8);
-      expect(shown()).toEqual([UPDATE]);
+      it('clears the skip, asks the stores and reads the app again for someone who may manage the Hub', async () => {
+        hoisted.manageHub = true;
+        hoisted.queryClient.fetchQuery.mockResolvedValue(updateBack);
+        renderOffer({ latestVersion: 9, latestDockerVersion: '2026.11.2' }, 9, undefined, '2026.11.2');
+
+        const result = await hoisted.checkOpts?.mutationFn();
+
+        expect(hoisted.unignoreAppVersion).toHaveBeenCalledWith({ path: { urn: 'test-app:community' }, throwOnError: true });
+        expect(hoisted.pullAppStores).toHaveBeenCalledWith({ throwOnError: true });
+        expect(hoisted.invalidateStoreCatalog).toHaveBeenCalledWith(hoisted.queryClient);
+        const [unignoredAt] = hoisted.unignoreAppVersion.mock.invocationCallOrder;
+        const [pulledAt] = hoisted.pullAppStores.mock.invocationCallOrder;
+        expect(unignoredAt).toBeLessThan(pulledAt ?? 0);
+        expect(hoisted.queryClient.fetchQuery).toHaveBeenCalledWith({ queryKey: ['getApp', 'test-app:community'], staleTime: 0 });
+        expect(result).toEqual({ fresh: updateBack, storesChecked: true });
+      });
+
+      it('leaves the stores alone for someone who may not manage the Hub, and clears no skip there is not', async () => {
+        hoisted.queryClient.fetchQuery.mockResolvedValue(upToDate);
+        renderOffer({ latestVersion: 8, latestDockerVersion: '2026.10.28' });
+
+        await hoisted.checkOpts?.mutationFn();
+
+        expect(hoisted.unignoreAppVersion).not.toHaveBeenCalled();
+        expect(hoisted.pullAppStores).not.toHaveBeenCalled();
+        expect(hoisted.queryClient.fetchQuery).toHaveBeenCalled();
+      });
+
+      it('says the version is ready when the check finds one', () => {
+        renderOffer({ latestVersion: 9, latestDockerVersion: '2026.11.2' }, 9);
+
+        hoisted.checkOpts?.onSuccess?.({ fresh: updateBack, storesChecked: true });
+
+        expect(hoisted.toastSuccess).toHaveBeenCalledWith('APP_UPDATE_VERSION_READY 2026.11.2');
+        expect(hoisted.invalidateAppQueries).toHaveBeenCalledWith(hoisted.queryClient, 'test-app:community');
+        expect(hoisted.invalidateUpdatesAvailable).toHaveBeenCalledWith(hoisted.queryClient);
+      });
+
+      it('says the app is up to date when nothing newer is out', () => {
+        renderOffer({ latestVersion: 8, latestDockerVersion: '2026.10.28' });
+
+        hoisted.checkOpts?.onSuccess?.({ fresh: upToDate, storesChecked: true });
+
+        expect(hoisted.toastSuccess).toHaveBeenCalledWith('APP_UPDATE_UP_TO_DATE Test App');
+      });
+
+      // The cleared skip still brings its version back; only the stores' answer is missing.
+      it('says the stores could not be reached when the pull fails, and still clears the skip', async () => {
+        hoisted.manageHub = true;
+        hoisted.pullAppStores.mockRejectedValue(new Error('offline'));
+        hoisted.queryClient.fetchQuery.mockResolvedValue(updateBack);
+        renderOffer({ latestVersion: 9, latestDockerVersion: '2026.11.2' }, 9, undefined, '2026.11.2');
+
+        const result = (await hoisted.checkOpts?.mutationFn()) as { fresh: unknown; storesChecked: boolean };
+        hoisted.checkOpts?.onSuccess?.(result);
+
+        expect(hoisted.unignoreAppVersion).toHaveBeenCalled();
+        expect(result.storesChecked).toBe(false);
+        expect(hoisted.invalidateStoreCatalog).not.toHaveBeenCalled();
+        expect(hoisted.toastError).toHaveBeenCalledWith('APP_UPDATE_CHECK_FAILED');
+        expect(hoisted.toastSuccess).not.toHaveBeenCalled();
+      });
+
+      // The pull answers 200 even when a store can't be reached; its `success` says whether the catalog is fresh.
+      it('says the stores could not be reached when the pull reports a store it could not pull', async () => {
+        hoisted.manageHub = true;
+        hoisted.pullAppStores.mockResolvedValue({ data: { success: false } });
+        hoisted.queryClient.fetchQuery.mockResolvedValue(upToDate);
+        renderOffer({ latestVersion: 8, latestDockerVersion: '2026.10.28' });
+
+        const result = (await hoisted.checkOpts?.mutationFn()) as { fresh: unknown; storesChecked: boolean };
+        hoisted.checkOpts?.onSuccess?.(result);
+
+        expect(result.storesChecked).toBe(false);
+        expect(hoisted.toastError).toHaveBeenCalledWith('APP_UPDATE_CHECK_FAILED');
+        expect(hoisted.toastSuccess).not.toHaveBeenCalled();
+      });
+
+      it('says why a refused check failed in words and reads the app again', () => {
+        renderOffer({ latestVersion: 9, latestDockerVersion: '2026.10.28' }, 9);
+
+        hoisted.checkOpts?.onError?.({ message: 'APP_ERROR_APP_NOT_FOUND', intlParams: {} });
+
+        expect(hoisted.toastError).toHaveBeenCalledWith('Translated app not found');
+        expect(hoisted.invalidateAppQueries).toHaveBeenCalledWith(hoisted.queryClient, 'test-app:community');
+      });
+
+      // An update that finished while the check ran moved the installed version: nothing is waiting.
+      it('reads the installed version from the fresh record, not the page', () => {
+        renderOffer({ latestVersion: 8, latestDockerVersion: '2026.10.28' });
+
+        hoisted.checkOpts?.onSuccess?.({
+          fresh: { ...updateBack, app: makeApp({ status, version: 9 }), info: makeInfo({ version: '2026.11.2', cihub_app_version: 9 }) },
+          storesChecked: true,
+        });
+
+        expect(hoisted.toastSuccess).toHaveBeenCalledWith('APP_UPDATE_UP_TO_DATE Test App');
+      });
+
+      // Until the Hub says who may pull the stores, a click would skip the pull and report the app up to date.
+      it('waits for the answer on who may pull the stores', () => {
+        hoisted.hubAccessPending = true;
+        renderOffer({ latestVersion: 8, latestDockerVersion: '2026.10.28' });
+        expect(screen.getByTestId(CHECK)).toBeDisabled();
+      });
+
+      it('names the icon Check for updates, as on the App Store page', () => {
+        renderOffer({ latestVersion: 8, latestDockerVersion: '2026.10.28' });
+        expect(screen.getByTestId(CHECK)).toHaveAttribute('aria-label', 'APP_STORE_CHECK_FOR_UPDATES');
+      });
     });
   });
 
+  /*
+   * A custom app's page passes the verbs this person holds. A member gets the app and Open only; an
+   * account with no linked Portal identity also gets start, stop and restart. Nothing is shown that the
+   * Hub would refuse.
+   */
   describe('the actions a person may use', () => {
     const customInfo = makeInfo({ urn: 'whoami-check:_user', id: 'whoami-check', no_gui: false });
     const renderCustom = (

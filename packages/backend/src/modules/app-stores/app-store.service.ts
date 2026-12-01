@@ -114,14 +114,20 @@ export class AppStoreService implements OnApplicationBootstrap, OnApplicationShu
   public async pullRepositories() {
     const repositories = await this.appStoreRepository.getEnabledAppStores();
 
+    // A store that can't be reached keeps its last catalog. Say so rather than report success: an app
+    // page's Check for updates would otherwise call an app up to date from a catalog it never refreshed.
+    let success = true;
     for (const repo of repositories) {
       this.logger.debug(`Syncing app store ${repo.slug} (${repo.type ?? 'git'})`);
-      await this.repoHelpers.pullRepo(repo.url, repo.slug, repo.type ?? 'git');
+      const result = await this.repoHelpers.pullRepo(repo.url, repo.slug, repo.type ?? 'git');
+      if (result && typeof result === 'object' && 'success' in result && result.success === false) {
+        success = false;
+      }
     }
 
     this.marketplaceCacheBus.invalidate();
 
-    return { success: true };
+    return { success };
   }
 
   /** Whether a CI Marketplace catalog download is under way, from any caller (`ReposHelpers.isDownloadingCatalog`). */

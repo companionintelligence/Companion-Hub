@@ -66,6 +66,8 @@ export const app = pgTable(
     updatedAt: timestamp({ mode: 'string' }).defaultNow().notNull(),
     version: integer().default(1).notNull(),
     ignoredVersion: integer('ignored_version'),
+    // The image version "Skip this version" hid, beside the counter above (a release raises both).
+    ignoredDockerVersion: text('ignored_docker_version'),
     exposed: boolean().default(false).notNull(),
     domain: varchar(),
     isVisibleOnGuestDashboard: boolean('is_visible_on_guest_dashboard').default(false).notNull(),

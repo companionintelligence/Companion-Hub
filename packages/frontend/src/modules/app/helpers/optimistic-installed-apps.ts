@@ -48,6 +48,7 @@ export function addOptimisticInstalledApp(queryClient: QueryClient, params: { ur
       exposed: false,
       exposedLocal: false,
       ignoredVersion: 0,
+      ignoredDockerVersion: '',
       isVisibleOnGuestDashboard: false,
       openPort: false,
       pendingRestart: false,
