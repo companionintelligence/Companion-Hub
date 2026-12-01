@@ -68,16 +68,31 @@ jobs:
       # CI-Marketplace checks listings with copies of the Hub's listing rules; this clone lets
       # common's marketplace-rules-parity test compare them with the Hub's own, and fail when a rule
       # changed here without the copy (CI_REQUIRE_MARKETPLACE turns a missing clone into a failure).
-      # Anonymous: the marketplace is public. Its dev branch is what ships listings.
+      # Its dev branch is what ships listings. The repository is private, so the clone needs
+      # CI_MARKETPLACE_READ_TOKEN (read access to its contents). With the token set, a clone that fails
+      # fails the run. Without it the clone is tried anonymously, and when that is refused the
+      # comparison is skipped with a warning instead of failing every run of this workflow.
       - name: Fetch CI-Marketplace for the rules comparison
+        id: marketplace
         if: ${{ !cancelled() && steps.bun.outcome == 'success' }}
-        run: git clone --depth 1 --branch dev https://github.com/companionintelligence/ci-marketplace.git "$RUNNER_TEMP/ci-marketplace"
+        env:
+          MARKETPLACE_TOKEN: ${{ secrets.CI_MARKETPLACE_READ_TOKEN }}
+        run: |
+          repo=github.com/companionintelligence/ci-marketplace.git
+          if [ -n "$MARKETPLACE_TOKEN" ]; then
+            git clone --depth 1 --branch dev "https://x-access-token:${MARKETPLACE_TOKEN}@${repo}" "$RUNNER_TEMP/ci-marketplace"
+            echo "require=1" >> "$GITHUB_OUTPUT"
+          elif GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch dev "https://${repo}" "$RUNNER_TEMP/ci-marketplace"; then
+            echo "require=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::CI-Marketplace is private and CI_MARKETPLACE_READ_TOKEN is not set, so the listing rules comparison was skipped."
+          fi
 
       - name: Run tests
         if: ${{ !cancelled() && steps.bun.outcome == 'success' }}
         env:
           CI_MARKETPLACE_DIR: ${{ runner.temp }}/ci-marketplace
-          CI_REQUIRE_MARKETPLACE: "1"
+          CI_REQUIRE_MARKETPLACE: ${{ steps.marketplace.outputs.require }}
         run: pnpm run test
 
   build:
