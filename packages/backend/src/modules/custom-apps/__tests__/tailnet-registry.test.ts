@@ -15,9 +15,7 @@ describe('planTailnetRegistry', () => {
   it('registers a tailnet app with the kind and mode a hand-exposed port carries', () => {
     const plan = planTailnetRegistry(new Map(), [pi]);
 
-    expect(plan.changes).toEqual([
-      { name: 'pi-web', slug: 'pi-web', port: 30141, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' },
-    ]);
+    expect(plan.changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30141, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' }]);
   });
 
   it('uses the local subdomain as the slug when one is set', () => {
@@ -49,9 +47,7 @@ describe('planTailnetRegistry', () => {
     const first = planTailnetRegistry(new Map(), [pi]);
     const second = planTailnetRegistry(first.next, [{ ...pi, port: 30200 }]);
 
-    expect(second.changes).toEqual([
-      { name: 'pi-web', slug: 'pi-web', port: 30200, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' },
-    ]);
+    expect(second.changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30200, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' }]);
   });
 
   it('removes an app that is no longer installed', () => {
