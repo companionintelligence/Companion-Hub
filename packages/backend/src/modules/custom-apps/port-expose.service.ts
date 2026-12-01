@@ -26,7 +26,7 @@ import { ExposureSyncService } from '../app-lifecycle/exposure-sync.service';
 import { DeviceRegistrationRepository } from '../registration/device-registration.repository';
 import type { PortalDeviceApplication } from '../cloudflare/cloudflare-client.service';
 import { TraefikConfigService, type PortExposeRoute } from '../docker/traefik-config.service';
-import { planTailnetRegistry, tailnetKey, type TailnetCandidate, type TailnetRegistryEntry } from './tailnet-registry';
+import { planTailnetRegistry, type TailnetCandidate, type TailnetRegistryEntry } from './tailnet-registry';
 import type { CreatePortExposeAppDto, UpdatePortExposeAppDto } from './dto/custom-apps.dto';
 import { assertHubCanReachPort } from './port-expose-reachability';
 
