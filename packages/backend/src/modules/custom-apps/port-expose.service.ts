@@ -26,6 +26,7 @@ import { ExposureSyncService } from '../app-lifecycle/exposure-sync.service';
 import { DeviceRegistrationRepository } from '../registration/device-registration.repository';
 import type { PortalDeviceApplication } from '../cloudflare/cloudflare-client.service';
 import { TraefikConfigService, type PortExposeRoute } from '../docker/traefik-config.service';
+import { planTailnetRegistry, tailnetKey, type TailnetCandidate, type TailnetRegistryEntry } from './tailnet-registry';
 import type { CreatePortExposeAppDto, UpdatePortExposeAppDto } from './dto/custom-apps.dto';
 import { assertHubCanReachPort } from './port-expose-reachability';
 
@@ -46,6 +47,9 @@ export class PortExposeService {
     private readonly portalClient: PortalClientService,
     private readonly deviceRegistrationRepository: DeviceRegistrationRepository,
   ) {}
+
+  /** What the Portal registry holds for the Private VPN apps this Hub has sent. */
+  private tailnetRegistry = new Map<string, TailnetRegistryEntry>();
 
   async createPortExposeApp(dto: CreatePortExposeAppDto): Promise<{ appUrn: AppUrn; appName: string; storeId: string }> {
     if (this.configService.get('demoMode')) {
@@ -343,6 +347,31 @@ export class PortExposeService {
     }
 
     await this.traefikConfigService.syncPortExposeRoutes(routes);
+    await this.syncTailnetRegistry(apps);
+  }
+
+  /**
+   * Keeps the Portal's registry in step with the installed apps exposed on the Private VPN. Only what
+   * changed is sent. A failed send keeps the old state, so the next route sync retries it, and it is
+   * logged rather than raised: the registry never holds up the start or stop that triggered it.
+   */
+  private async syncTailnetRegistry(apps: readonly TailnetCandidate[]): Promise<void> {
+    const org = await this.deviceRegistrationRepository.getFirstDeviceRegistration();
+    if (!org?.id) {
+      return;
+    }
+
+    const plan = planTailnetRegistry(this.tailnetRegistry, apps);
+    if (plan.changes.length === 0) {
+      return;
+    }
+
+    try {
+      await this.portalClient.postDeviceApplicationsRegistry({ organizationId: org.id, apps: plan.changes });
+      this.tailnetRegistry = plan.next;
+    } catch (error) {
+      this.logger.warn(`[Portal] Failed to sync tailnet apps to the registry: ${describeNetworkError(error)}`);
+    }
   }
 
   private async syncPortalRegistry(appUrn: AppUrn, action: 'upsert' | 'remove'): Promise<void> {
