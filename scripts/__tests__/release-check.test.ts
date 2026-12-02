@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  CLOCK_VERSION_CODE_FLOOR,
   compareVersions,
   formatMarkdown,
   hubVersionOnDownloadPage,
@@ -50,6 +51,13 @@ describe('release-check versions', () => {
     expect(tauriVersionFromCode(1002)).toBe('0.1.2');
     expect(tauriVersionFromCode(3014)).toBe('0.3.14');
     expect(tauriVersionFromCode('x')).toBeNull();
+  });
+
+  it('reads no version from a clock-numbered build', () => {
+    // mobile-release.yml: minutes since 2026-01-01. Read as Tauri's scheme this would be 0.482.400.
+    expect(tauriVersionFromCode(482400)).toBeNull();
+    expect(tauriVersionFromCode(CLOCK_VERSION_CODE_FLOOR)).toBeNull();
+    expect(tauriVersionFromCode(CLOCK_VERSION_CODE_FLOOR - 1)).toBe('0.99.999');
   });
 });
 

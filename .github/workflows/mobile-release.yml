@@ -28,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Version for the app, e.g. 0.3.18 (a leading v is dropped). Empty: the version in tauri.conf.json.'
+        description: 'Version for the app, e.g. 0.3.18 (a leading v is dropped). Empty: the version in tauri.conf.json, for a dry run only.'
         type: string
         required: false
       dry_run:
@@ -45,7 +45,7 @@ on:
         default: true
     # A called workflow accepts only the secrets it declares. The jobs run in the production
     # Environment, whose own copies win over whatever the caller passes (GitHub uses an
-    # Environment's secret over a passed one), and the version job names any that are missing.
+    # Environment's secret over a passed one). The version job names any that are missing.
     secrets:
       ANDROID_KEY_BASE64:
         required: false
@@ -64,12 +64,19 @@ permissions:
   contents: read
   packages: read
 
+# One run at a time, whether dispatched or called by Desktop Release. Committing a Play edit
+# invalidates any other edit open for the app, so two uploads that overlap fail one another. Two
+# runs started in the same minute would also get the same version code.
+concurrency:
+  group: mobile-release-android
+  cancel-in-progress: false
+
 # Phone cloud-connect talks to production Portal, as in mobile-build.yml.
 env:
   CI_CLOUD_URL: https://hub.ci.computer
   CI_HUB_ENVIRONMENT: production
   # Version codes are minutes since this moment, the same scheme and epoch as Companion-Memory's
-  # mobile-release.yml. They only go up, a re-cut of the same version gets a new one, and the codes
+  # mobile-release.yml. They only go up and a re-cut of the same version gets a new one. The codes
   # Play already has for this app (1000 and 1002, from Tauri's major*1000000 + minor*1000 + patch)
   # are far below the first one this gives.
   BUILD_NUMBER_EPOCH: '1767225600' # 2026-01-01T00:00:00Z
@@ -86,6 +93,19 @@ jobs:
       dry_run: ${{ steps.v.outputs.dry_run }}
       android: ${{ steps.secrets.outputs.android }}
     steps:
+      # A real upload hands this ref's code, signed with the upload key, to Play testers. Desktop
+      # Release cuts a production release from dev only, so a real upload runs from dev only too.
+      # A dry run may come from any branch.
+      - name: Refuse a real upload off dev
+        env:
+          RELEASE_REF: ${{ github.ref }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          if [ "${DRY_RUN_INPUT}" = "false" ] && [ "${RELEASE_REF}" != "refs/heads/dev" ]; then
+            echo "::error::A Play upload runs from dev only, not ${RELEASE_REF}. Dispatch with dry_run to rehearse from a branch."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,6 +122,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_KEY_STORE_PASSWORD: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
         run: |
           set_names=()
           missing=()
@@ -110,6 +131,10 @@ jobs:
           done
           if [ "${#missing[@]}" -eq 0 ]; then
             echo "android=true" >> "$GITHUB_OUTPUT"
+          elif [ "${#set_names[@]}" -eq 0 ] && [ "${DRY_RUN_INPUT}" = "false" ]; then
+            # A real upload (a release's phone-android call) that sends nothing must not look green.
+            echo "::error::No Play signing or upload secrets in the production Environment, so this release's phone app can't go to Play. Missing: ${missing[*]}"
+            exit 1
           elif [ "${#set_names[@]}" -eq 0 ]; then
             echo "android=false" >> "$GITHUB_OUTPUT"
             echo "::notice::No Play signing or upload secrets in the production Environment, so nothing is built or sent to Play."
@@ -128,6 +153,12 @@ jobs:
         run: |
           set -euo pipefail
           NAME="${VERSION_NAME_INPUT#v}"
+          # tauri.conf.json's version no longer follows Hub releases, so a real upload must say which
+          # release it is. Falling back to it would give testers a lower version than the one they have.
+          if [ -z "${NAME}" ] && [ "${DRY_RUN_INPUT}" = "false" ]; then
+            echo "::error::A Play upload needs version_name (the Hub release, e.g. 0.3.18)."
+            exit 1
+          fi
           if [ -z "${NAME}" ]; then
             NAME=$(jq -r .version packages/mobile/src-tauri/tauri.conf.json)
           fi
@@ -160,10 +191,14 @@ jobs:
           toolchain: stable
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
+      # rust-cache keys on the job id by default. mobile-build.yml's debug APK job is also called
+      # `android`, so without its own key this release build would restore that debug cache and,
+      # finding the key taken, never save its own.
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: packages/mobile/src-tauri -> target
+          shared-key: android-release
 
       - name: Install JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -212,11 +247,13 @@ jobs:
           ANDROID_KEY_STORE_PASSWORD: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
         run: |
           echo "$ANDROID_KEY_BASE64" | base64 --decode > upload.keystore
+          # java.util.Properties reads a backslash as an escape, so each one is doubled.
+          esc() { printf '%s' "$1" | sed 's/\\/\\\\/g'; }
           cat > keystore.properties <<EOF
           storeFile=upload.keystore
-          storePassword=$ANDROID_KEY_STORE_PASSWORD
-          keyAlias=$ANDROID_KEY_ALIAS
-          keyPassword=$ANDROID_KEY_PASSWORD
+          storePassword=$(esc "$ANDROID_KEY_STORE_PASSWORD")
+          keyAlias=$(esc "$ANDROID_KEY_ALIAS")
+          keyPassword=$(esc "$ANDROID_KEY_PASSWORD")
           EOF
 
       # The name and code go in through --config, which Tauri merges over tauri.conf.json and writes
@@ -251,8 +288,10 @@ jobs:
           if-no-files-found: error
 
       # r0adkll/upload-google-play has no dry-run input; `status: draft` is the non-publishing option:
-      # it exercises the credentials, the package name, the edit and Play's declaration checks, and
+      # it exercises the credentials, the package name, the edit and Play's declaration checks, then
       # commits a release that rolls out to nobody. Pinned to the commit Companion-Memory uses.
+      # releaseName is the version because scripts/release-check.mjs reads the version from the
+      # release name: clock-numbered version codes carry none.
       - name: Validate against Play (draft, no rollout)
         if: needs.version.outputs.dry_run == 'true'
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
@@ -260,6 +299,7 @@ jobs:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: com.companionintelligence.hub
           releaseFiles: ${{ steps.aab.outputs.path }}
+          releaseName: ${{ needs.version.outputs.name }}
           track: internal
           status: draft
 
@@ -270,5 +310,6 @@ jobs:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: com.companionintelligence.hub
           releaseFiles: ${{ steps.aab.outputs.path }}
+          releaseName: ${{ needs.version.outputs.name }}
           track: internal
           status: completed

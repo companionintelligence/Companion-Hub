@@ -127,13 +127,15 @@ whether Replay stays on for store builds, not whether PII is sent.
 ## 5. Release process
 
 ```bash
-# Both lanes are secrets-gated and skip cleanly when the secrets are absent.
+# Android: Desktop Release sends every production release to Play's internal track.
+# To rehearse by hand (builds, signs and commits a Play draft that reaches nobody):
+gh workflow run mobile-release.yml --ref dev -f version_name=0.3.17
+# iOS: secrets-gated, skips cleanly when the secrets are absent.
 gh workflow run mobile-build.yml
-#   → companion-hub-android-release-aab   (needs the 4 Android secrets)
-#   → companion-hub-ios-release-ipa       (needs production cert/password/team and profile)
+#   companion-hub-ios-release-ipa   (needs production cert/password/team and profile)
 ```
 
-- **Versioning:** bump `version` in `tauri.conf.json` — it is the single source for both platforms. Android `versionName`/`versionCode` derive from it (`major*1e6 + minor*1e3 + patch`); iOS gets it via `scripts/set-ios-version.mjs`, which synchronizes Tauri config, `project.yml`, and the committed `Info.plist`. CI stamps a date + workflow run + attempt build number, then checks all three sources. Run `node scripts/set-ios-version.mjs --check` to catch drift.
+- **Versioning:** Android takes the Hub release's version as `versionName` and a version code from the clock (minutes since 2026-01-01), both set by `mobile-release.yml`. For iOS, bump `version` in `tauri.conf.json`; iOS gets it via `scripts/set-ios-version.mjs`, which synchronizes Tauri config, `project.yml` and the committed `Info.plist`. CI stamps a date + workflow run + attempt build number, then checks all three sources. Run `node scripts/set-ios-version.mjs --check` to catch drift.
 
 > ⚠️ **Do not use tauri's `--build-number` flag for App Store builds.** It
 > *appends* to the app version rather than replacing the build number, so

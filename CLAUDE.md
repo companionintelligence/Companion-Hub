@@ -62,7 +62,7 @@ A Hub release is one Desktop Release run (`.github/workflows/desktop-release.yml
 
 Run the same check any time with `node scripts/release-check.mjs`. Add `--version 0.3.14` for another release and `PLAY_KEY_FILE=<key.json>` for the Google Play rows. The download page, the CI-OS pin, the App Store and Play's production track are updated outside Desktop Release, so the table shows them behind until someone does.
 
-`mobile-build.yml` builds the phone apps for testing (a debug APK and an iOS Simulator app) and the signed iOS IPA, which shows as skipped until its signing secrets are in the production Environment. `mobile-release.yml` builds the signed Android AAB, named after the release with a version code from the clock (minutes since 2026-01-01, as Companion-Memory does), and uploads it to Play's internal track. Dispatch it with `dry_run` to rehearse: the upload is committed as a Play draft that reaches nobody.
+`mobile-build.yml` builds the phone apps for testing (a debug APK and an iOS Simulator app) and the signed iOS IPA, which shows as skipped until its signing secrets are in the production Environment. `mobile-release.yml` builds the signed Android AAB, named after the release with a version code from the clock (minutes since 2026-01-01, as Companion-Memory does). It uploads the AAB to Play's internal track. Dispatch it with `dry_run` to rehearse: the upload is committed as a Play draft that reaches nobody.
 
 ## Packages layout
 
