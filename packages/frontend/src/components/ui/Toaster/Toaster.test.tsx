@@ -12,9 +12,10 @@ const toastList = () => document.querySelector<HTMLOListElement>('[data-sonner-t
 /** Sonner hands a raised toast to its toaster on a timer, so give it a turn before saying nothing showed. */
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
 
-// On Linux a login start loads the desktop window hidden in the tray, with a 0×0 page. Sonner measures a toast
-// once, when it mounts, so a toast measured there kept a height of thousands of pixels once the window opened.
-describe('Toaster on a page with nothing to lay toasts out in', () => {
+// On Linux a login start loads the desktop window hidden in the tray. Until it is first shown, WebKitGTK gives the
+// page a 0x0 viewport. Sonner measures a toast once, when it mounts, so a toast measured there kept a height of
+// thousands of pixels once the window opened. Once shown, a window sent back to the tray keeps its width.
+describe('Toaster on a page with no width', () => {
   let hidden: boolean;
   let width: number;
 
@@ -36,68 +37,42 @@ describe('Toaster on a page with nothing to lay toasts out in', () => {
     vi.unstubAllGlobals();
   });
 
-  it('holds a toast raised while the window is hidden and shows it once the window is', async () => {
-    hidden = true;
-    width = 0;
-    render(<Toaster />);
-
+  /** The window opening: WebKitGTK gives the page its size in one resize, then makes it visible. */
+  const openWindow = () =>
     act(() => {
-      toast.error(MESSAGE, { duration: Number.POSITIVE_INFINITY });
-    });
-    await settle();
-    expect(toastList()).toBeNull();
-
-    hidden = false;
-    width = 1477;
-    act(() => {
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
-
-    await waitFor(() => expect(screen.getByText(MESSAGE)).toBeInTheDocument());
-  });
-
-  it('holds a toast while the page has no width, though the page is not hidden', async () => {
-    width = 0;
-    render(<Toaster />);
-
-    act(() => {
-      toast.error(MESSAGE, { duration: Number.POSITIVE_INFINITY });
-    });
-    await settle();
-    expect(toastList()).toBeNull();
-
-    width = 1477;
-    act(() => {
+      width = 1477;
       window.dispatchEvent(new Event('resize'));
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
     });
 
-    await waitFor(() => expect(screen.getByText(MESSAGE)).toBeInTheDocument());
-  });
+  /** The window going to the tray after it has been shown: the page is hidden but keeps its width. */
+  const sendWindowToTray = () =>
+    act(() => {
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
 
-  it('brings back a toast that was open when the window went to the tray', async () => {
+  it('holds a toast raised before the window was ever shown and shows it once the window opens', async () => {
+    hidden = true;
+    width = 0;
     render(<Toaster />);
+
     act(() => {
       toast.error(MESSAGE, { duration: Number.POSITIVE_INFINITY });
     });
-    await waitFor(() => expect(screen.getByText(MESSAGE)).toBeInTheDocument());
-
-    hidden = true;
-    act(() => {
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
+    await settle();
     expect(toastList()).toBeNull();
 
-    hidden = false;
-    act(() => {
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
+    openWindow();
 
     await waitFor(() => expect(screen.getByText(MESSAGE)).toBeInTheDocument());
     expect(screen.getAllByText(MESSAGE)).toHaveLength(1);
   });
 
-  it('does not bring back a toast that was closed while the window was hidden', async () => {
+  it('does not bring back a toast that was closed before the window opened', async () => {
     hidden = true;
+    width = 0;
     render(<Toaster />);
     let id: string | number = '';
     act(() => {
@@ -108,12 +83,54 @@ describe('Toaster on a page with nothing to lay toasts out in', () => {
       toast.dismiss(id);
     });
 
-    hidden = false;
-    act(() => {
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
+    openWindow();
     await settle();
 
     expect(screen.queryByText(MESSAGE)).toBeNull();
+  });
+
+  it('keeps an open toast where it is when the window goes to the tray and comes back', async () => {
+    render(<Toaster />);
+    act(() => {
+      toast.error(MESSAGE, { duration: Number.POSITIVE_INFINITY });
+    });
+    await waitFor(() => expect(screen.getByText(MESSAGE)).toBeInTheDocument());
+    const shown = screen.getByText(MESSAGE);
+
+    sendWindowToTray();
+    expect(screen.getByText(MESSAGE)).toBe(shown);
+
+    openWindow();
+    expect(screen.getByText(MESSAGE)).toBe(shown);
+  });
+
+  it('shows a toast raised while the window is in the tray, as a background tab does', async () => {
+    sendWindowToTray();
+    render(<Toaster />);
+
+    act(() => {
+      toast.error(MESSAGE, { duration: Number.POSITIVE_INFINITY });
+    });
+
+    await waitFor(() => expect(screen.getByText(MESSAGE)).toBeInTheDocument());
+  });
+
+  it('does not bring back a toast that was closing when the window went to the tray', async () => {
+    render(<Toaster />);
+    act(() => {
+      toast.error(MESSAGE, { duration: 100 });
+    });
+    await waitFor(() => expect(screen.getByText(MESSAGE)).toBeInTheDocument());
+    // Its time is up and its exit has begun: sonner takes it off a moment later.
+    await waitFor(() => expect(document.querySelector('[data-removed="true"]')).not.toBeNull());
+
+    sendWindowToTray();
+    await settle();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    openWindow();
+    await settle();
+
+    expect(screen.queryByText(MESSAGE)).toBeNull();
+    expect(toast.getToasts()).toEqual([]);
   });
 });
