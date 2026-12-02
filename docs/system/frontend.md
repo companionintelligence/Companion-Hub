@@ -5,7 +5,7 @@
 > **Key paths:** `packages/frontend/src/components/hub-status/`, `packages/frontend/src/modules/`, `packages/frontend/src/lib/`
 > **Commands:** `cd packages/frontend && pnpm test`, `pnpm run local` (root, port 5004/5005)
 > **Owner persona:** code-quality + maintainability
-> **Last updated:** 2026-11-09 (a browser on a Hub with no desktop app gets a Desktop app card that says it was installed with `cihub`; Desktop app card offers the current installer in the desktop window; toasts sit at the top of the sign-in pages; the UI says Companion Hub)
+> **Last updated:** 2026-12-02 (no toasts while the desktop window is hidden; a failure that repeats shows in one toast; a browser on a Hub with no desktop app gets a Desktop app card that says it was installed with `cihub`; toasts sit at the top of the sign-in pages; the UI says Companion Hub)
 > **Related:** docs/system/desktop.md, docs/DESKTOP-UI-ARCHITECTURE.md, docs/system/e2e.md
 
 ---
@@ -102,7 +102,15 @@ The UI calls the app Companion Hub, the desktop app's `productName` in `tauri.co
 
 ## Toasts on the sign-in pages
 
-Toasts sit at the bottom centre, except on the pages that show the sign-in card (`/login`, `/register`, `/reset-password`, `/device-registration`). There the bottom of the window holds the form's last rows and the desktop app's restart notice stays until it is answered, so `toasterPlacement()` in `components/ui/Toaster/toaster-placement.ts` puts them at the top, below the title bar. `root.tsx` passes it to the Toaster for the current path, so a toast still open after signing in moves back to the bottom. `Toaster.tsx` itself stays as it is, in step with the Portal's copy. In a short window (the desktop app's smallest, 615x461) the page scrolls under the notice, so the rows near the card's top hide behind it until you scroll back up.
+Toasts sit at the bottom centre, except on the pages that show the sign-in card (`/login`, `/register`, `/reset-password`, `/device-registration`). There the bottom of the window holds the form's last rows and the desktop app's restart notice stays until it is answered, so `toasterPlacement()` in `components/ui/Toaster/toaster-placement.ts` puts them at the top, below the title bar. `root.tsx` passes it to the Toaster for the current path, so a toast still open after signing in moves back to the bottom. `Toaster.tsx` keeps the Portal's look; its only difference is the hidden-window guard below. In a short window (the desktop app's smallest, 615x461) the page scrolls under the notice, so the rows near the card's top hide behind it until you scroll back up.
+
+## Toasts while the desktop window is hidden
+
+On Linux the login autostart (`--login-start`) leaves the desktop window hidden in the tray, and WebKitGTK gives its page a 0x0 viewport with `document.hidden` true. Sonner measures a toast's height once, when the toast mounts, and never again on resize, so a toast raised there came out thousands of pixels tall. Once the window opened, the toasts stacked behind the front one took that height and showed as a tall empty column. `Toaster.tsx` therefore renders nothing while the page is hidden or has no width. Sonner keeps every toast raised meanwhile and replays the ones still open when the toaster mounts, so they appear when the window opens, measured at its real size. A toast dismissed while hidden stays dismissed. A toast still open when the window goes back to the tray mounts again when it returns, and its timer starts over. `Toaster.test.tsx` covers each case. The Portal's and CI-Common's copies have no such guard: they never load in a hidden window.
+
+## One toast per repeated app failure
+
+The Hub restarts apps on its own (an inference change, a trusted-proxy refresh), so an app it refuses to start can fail several times in a minute. `sse-provider.tsx` gives each app failure toast the id `app-failure:<appUrn>:<key>`. For a refusal the Hub can name (`rocm_kfd_missing`, `network_overlap`, `nested_bind_mounts`, `kvm_missing`, `kata_runtime_missing`, `nested_bind_mounts_update`) the key is the error code, since the message reads the same whichever command hit it. For any other failure it is the event (`start_error`, `restart_error` and so on). A failure that comes back while its toast is open updates that toast in place. Sonner keeps the toast's remaining time unless the duration changes, so a burst closes on the first one's timer. Another app's failure, or a different failure of the same app, gets a toast of its own (`sse-provider.test.tsx`, "a failure that comes back while its toast is up"). Public DNS and Tailscale toasts have no id.
 
 ## Styling
 
