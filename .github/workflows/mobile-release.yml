@@ -1,0 +1,274 @@
+name: Mobile Release
+
+# Sends the Hub phone app to Google Play, the way Companion-Memory's mobile-release.yml sends
+# Memory's: one signed .aab per Hub release, named after the release, with a version code that
+# only goes up. Desktop Release calls it for every production release (desktop-release.yml, job
+# phone-android), so a release lands on Play's internal testing track in the same run. Promoting
+# it to production stays a step in the Play Console.
+#
+# Dispatch it by hand to rehearse: dry_run (the default) builds and signs the bundle, then commits
+# the upload as a Play draft that reaches nobody. That still spends a version code (Play keeps
+# every code an edit commits), which is one reason the codes come from the clock.
+#
+#   gh workflow run mobile-release.yml -R companionintelligence/Companion-Hub --ref dev -f version_name=0.3.17
+#
+# Android only for now. The iOS lane needs an App Store provisioning profile first
+# (packages/mobile/STORE-READINESS.md); the signed-IPA job stays in mobile-build.yml.
+#
+# Secrets, all in the production Environment:
+#   ANDROID_KEY_BASE64, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD, ANDROID_KEY_STORE_PASSWORD
+#       the Play upload key (alias companion-hub-upload, certificate SHA-1 DE:E3:8D:5C:...:52:DB:E7,
+#       the one Play Console > App integrity lists as the upload key)
+#   PLAY_SERVICE_ACCOUNT_JSON
+#       a Play Console service account allowed to release to testing tracks
+#   SENTRY_FRONTEND_DSN
+#       optional, as in mobile-build.yml
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Version for the app, e.g. 0.3.18 (a leading v is dropped). Empty: the version in tauri.conf.json.'
+        type: string
+        required: false
+      dry_run:
+        description: 'Build and sign, then commit a Play draft that reaches nobody'
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      version_name:
+        type: string
+        required: false
+      dry_run:
+        type: boolean
+        default: true
+    # A called workflow accepts only the secrets it declares. The jobs run in the production
+    # Environment, whose own copies win over whatever the caller passes (GitHub uses an
+    # Environment's secret over a passed one), and the version job names any that are missing.
+    secrets:
+      ANDROID_KEY_BASE64:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+      ANDROID_KEY_STORE_PASSWORD:
+        required: false
+      PLAY_SERVICE_ACCOUNT_JSON:
+        required: false
+      SENTRY_FRONTEND_DSN:
+        required: false
+
+permissions:
+  contents: read
+  packages: read
+
+# Phone cloud-connect talks to production Portal, as in mobile-build.yml.
+env:
+  CI_CLOUD_URL: https://hub.ci.computer
+  CI_HUB_ENVIRONMENT: production
+  # Version codes are minutes since this moment, the same scheme and epoch as Companion-Memory's
+  # mobile-release.yml. They only go up, a re-cut of the same version gets a new one, and the codes
+  # Play already has for this app (1000 and 1002, from Tauri's major*1000000 + minor*1000 + patch)
+  # are far below the first one this gives.
+  BUILD_NUMBER_EPOCH: '1767225600' # 2026-01-01T00:00:00Z
+
+jobs:
+  version:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    outputs:
+      name: ${{ steps.v.outputs.name }}
+      code: ${{ steps.v.outputs.code }}
+      dry_run: ${{ steps.v.outputs.dry_run }}
+      android: ${{ steps.secrets.outputs.android }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: packages/mobile/src-tauri/tauri.conf.json
+          sparse-checkout-cone-mode: false
+
+      # All five or none. Some but not all is a configuration mistake that would only surface at
+      # signing or upload, after a full Rust and Gradle build, so it fails here and names what is missing.
+      - name: Check the signing and Play secrets
+        id: secrets
+        env:
+          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_STORE_PASSWORD: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set_names=()
+          missing=()
+          for name in ANDROID_KEY_BASE64 ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_KEY_STORE_PASSWORD PLAY_SERVICE_ACCOUNT_JSON; do
+            if [ -n "${!name}" ]; then set_names+=("$name"); else missing+=("$name"); fi
+          done
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+          elif [ "${#set_names[@]}" -eq 0 ]; then
+            echo "android=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No Play signing or upload secrets in the production Environment, so nothing is built or sent to Play."
+          else
+            echo "::error::The Android release lane is half-configured. Missing: ${missing[*]}"
+            exit 1
+          fi
+
+      # The inputs reach the script as variables, never pasted into it: a version_name with a quote
+      # in it would otherwise run as shell in a job that holds the signing secrets.
+      - name: Resolve the version name and code
+        id: v
+        env:
+          VERSION_NAME_INPUT: ${{ inputs.version_name }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          NAME="${VERSION_NAME_INPUT#v}"
+          if [ -z "${NAME}" ]; then
+            NAME=$(jq -r .version packages/mobile/src-tauri/tauri.conf.json)
+          fi
+          # Play shows the name to testers and the release check compares it with the Hub release.
+          if ! [[ "${NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
+            echo "::error::version_name must look like 0.3.18 or 0.3.18-rc.1 (got an unusable value)"
+            exit 1
+          fi
+          CODE=$(( ($(date -u +%s) - BUILD_NUMBER_EPOCH) / 60 ))
+          if [ "${DRY_RUN_INPUT}" = "false" ]; then DRY=false; else DRY=true; fi
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "code=${CODE}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY}" >> "$GITHUB_OUTPUT"
+          echo "Hub phone app ${NAME}, version code ${CODE}, dry_run=${DRY}" >> "$GITHUB_STEP_SUMMARY"
+
+  android:
+    name: Android to Play (internal)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    needs: version
+    if: ${{ needs.version.outputs.android == 'true' }}
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust (stable) + Android targets
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: packages/mobile/src-tauri -> target
+
+      - name: Install JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift \
+            /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk/ndk/2[0-8].* || true
+          sudo docker image prune -af || true
+          df -h /
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend
+        env:
+          NODE_ENV: production
+          VITE_SENTRY_DSN: ${{ secrets.SENTRY_FRONTEND_DSN }}
+          VITE_SENTRY_RELEASE: ci-hub-frontend@${{ github.sha }}
+        run: |
+          pnpm run --filter=@ci-hub/common build
+          pnpm run --filter=frontend build
+
+      # keystore.properties is gitignored; build.gradle.kts picks it up and wires
+      # signingConfigs.release automatically when present.
+      - name: Write release keystore
+        working-directory: packages/mobile/src-tauri/gen/android
+        env:
+          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_STORE_PASSWORD: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEY_BASE64" | base64 --decode > upload.keystore
+          cat > keystore.properties <<EOF
+          storeFile=upload.keystore
+          storePassword=$ANDROID_KEY_STORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+
+      # The name and code go in through --config, which Tauri merges over tauri.conf.json and writes
+      # to gen/android/app/tauri.properties, where build.gradle.kts reads versionName and versionCode.
+      - name: Build Android AAB (signed)
+        id: aab
+        working-directory: packages/mobile
+        env:
+          VERSION_NAME: ${{ needs.version.outputs.name }}
+          VERSION_CODE: ${{ needs.version.outputs.code }}
+        run: |
+          set -euo pipefail
+          export NDK_HOME="${ANDROID_NDK_LATEST_HOME}"
+          config=$(jq -cn --arg v "$VERSION_NAME" --argjson c "$VERSION_CODE" '{version: $v, bundle: {android: {versionCode: $c}}}')
+          pnpm exec tauri android build --aab --target aarch64 armv7 x86_64 --config "$config"
+          props=src-tauri/gen/android/app/tauri.properties
+          grep -qx "tauri.android.versionName=${VERSION_NAME}" "$props" || { echo "::error::$props does not carry versionName ${VERSION_NAME}"; cat "$props"; exit 1; }
+          grep -qx "tauri.android.versionCode=${VERSION_CODE}" "$props" || { echo "::error::$props does not carry versionCode ${VERSION_CODE}"; cat "$props"; exit 1; }
+          mapfile -t found < <(find src-tauri/gen/android/app/build/outputs/bundle -name '*.aab')
+          if [ "${#found[@]}" -ne 1 ]; then
+            echo "::error::expected one .aab, found ${#found[@]}: ${found[*]}"
+            exit 1
+          fi
+          echo "path=packages/mobile/${found[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload .aab artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          retention-days: 14
+          name: companion-hub-android-release-aab-${{ needs.version.outputs.name }}
+          path: ${{ steps.aab.outputs.path }}
+          if-no-files-found: error
+
+      # r0adkll/upload-google-play has no dry-run input; `status: draft` is the non-publishing option:
+      # it exercises the credentials, the package name, the edit and Play's declaration checks, and
+      # commits a release that rolls out to nobody. Pinned to the commit Companion-Memory uses.
+      - name: Validate against Play (draft, no rollout)
+        if: needs.version.outputs.dry_run == 'true'
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.companionintelligence.hub
+          releaseFiles: ${{ steps.aab.outputs.path }}
+          track: internal
+          status: draft
+
+      - name: Upload to Play (internal track)
+        if: needs.version.outputs.dry_run != 'true'
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.companionintelligence.hub
+          releaseFiles: ${{ steps.aab.outputs.path }}
+          track: internal
+          status: completed
