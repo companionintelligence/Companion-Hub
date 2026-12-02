@@ -28,6 +28,11 @@ on:
           - linux-windows
           - all
           - macos-only
+      phone:
+        description: 'Send the Android phone app to Google Play internal testing (production releases only)'
+        required: false
+        default: true
+        type: boolean
 concurrency:
   group: desktop-release
   cancel-in-progress: false
@@ -799,15 +804,40 @@ jobs:
     with:
       tag: ${{ inputs.tag }}
 
+  # The Android phone app goes to Google Play's internal testing track in the same run, the way
+  # Companion-Memory's release sends its phone apps (its release.yml calls mobile-release.yml).
+  # Production releases only, after the GitHub Release exists. mobile-release.yml's jobs run in the
+  # production Environment, whose signing and Play secrets win over the ones passed here; they are
+  # passed because a called workflow accepts only the secrets it declares, as with
+  # publish-package-managers below. Promoting the build to production stays a step in the Play Console.
+  phone-android:
+    name: Phone app (Android)
+    if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone
+    needs: release
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/mobile-release.yml
+    secrets:
+      ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      ANDROID_KEY_STORE_PASSWORD: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      SENTRY_FRONTEND_DSN: ${{ secrets.SENTRY_FRONTEND_DSN }}
+    with:
+      version_name: ${{ inputs.tag }}
+      dry_run: false
+
   # Asks every place a Hub release ships to which version it has (scripts/release-check.mjs) and writes
   # the table to the run page. Production releases only, since a dev or prerelease run doesn't move the
   # Latest release, the feed or the package managers. A place that is behind only warns: the download
-  # page, the CI-OS pin and the phone stores are updated outside this workflow and lag by design. The table
-  # says which. A crash of the script itself (exit 3) fails the job. The CI-OS row shows SKIP here because
+  # page, the CI-OS pin, the App Store and Play's production track are updated outside this workflow and
+  # lag by design (phone-android above sends the Android app to Play internal testing). The table says which. A crash of the script itself (exit 3) fails the job. The CI-OS row shows SKIP here because
   # the workflow token can't read that private repository; run the script locally to see it.
   release-check:
     name: Check every platform
-    needs: [release, upload-r2, finalize-release-page, publish-package-managers]
+    needs: [release, upload-r2, finalize-release-page, publish-package-managers, phone-android]
     if: always() && inputs.environment == 'production' && !inputs.prerelease && needs.release.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15

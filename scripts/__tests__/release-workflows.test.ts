@@ -79,6 +79,34 @@ describe('desktop-release.yml', () => {
     const job = desktopRelease.slice(start, desktopRelease.indexOf('\n\n', start));
     expect(job).toMatch(/needs:\s*\[[^\]]*\bupload-r2\b[^\]]*\]/);
   });
+
+  it('sends the phone app to Play only for a production release that is not a prerelease', () => {
+    // A dev or prerelease run must not put a build in front of Play testers.
+    const job = desktopReleaseJob('phone-android');
+    expect(job).toContain("if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone");
+    expect(job).toMatch(/\n {4}needs: release\n/);
+    expect(job).toContain('uses: ./.github/workflows/mobile-release.yml');
+    expect(job).toMatch(/version_name: \$\{\{ inputs\.tag \}\}/);
+  });
+});
+
+describe('mobile-release.yml', () => {
+  const mobileRelease = readWorkflow('mobile-release.yml');
+
+  it('refuses a real Play upload off dev', () => {
+    // Desktop Release only calls it from dev; a hand dispatch must not ship a branch to testers.
+    expect(mobileRelease).toContain('[ "${DRY_RUN_INPUT}" = "false" ] && [ "${RELEASE_REF}" != "refs/heads/dev" ]');
+  });
+
+  it('runs one Play upload at a time', () => {
+    // Overlapping Play edits invalidate each other. Same-minute runs would also share a version code.
+    expect(mobileRelease).toMatch(/\nconcurrency:\n {2}group: mobile-release-android\n {2}cancel-in-progress: false\n/);
+  });
+
+  it('names each Play release after its version', () => {
+    // scripts/release-check.mjs reads the version from the release name; clock-numbered codes carry none.
+    expect(mobileRelease.match(/releaseName: \$\{\{ needs\.version\.outputs\.name \}\}/g)).toHaveLength(2);
+  });
 });
 
 /** One job of desktop-release.yml, from its name to the next job. */

@@ -100,10 +100,15 @@ export function maxVersion(values) {
   return values.filter(isReleaseVersion).reduce((best, v) => (best == null || compareVersions(v, best) > 0 ? v : best), null);
 }
 
-// Tauri's Android build number is major * 1,000,000 + minor * 1,000 + patch.
+// The first Android builds took Tauri's number, major * 1,000,000 + minor * 1,000 + patch (1000 to 1002 on
+// Play). mobile-release.yml numbers builds by the clock instead, in minutes since 2026-01-01 (over 480,000
+// from its first upload) and names each release after its version. A clock number carries no version, so
+// only numbers below CLOCK_VERSION_CODE_FLOOR are read as Tauri's.
+export const CLOCK_VERSION_CODE_FLOOR = 100_000;
+
 export function tauriVersionFromCode(code) {
   const n = Number(code);
-  if (!Number.isInteger(n) || n <= 0) return null;
+  if (!Number.isInteger(n) || n <= 0 || n >= CLOCK_VERSION_CODE_FLOOR) return null;
   return `${Math.floor(n / 1_000_000)}.${Math.floor(n / 1000) % 1000}.${n % 1000}`;
 }
 
@@ -365,10 +370,11 @@ async function checkHub(requested) {
       }
       for (const release of live) {
         // Play's release name is free text ("Companion Hub" on the first upload), so fall back to the
-        // version Tauri encodes in the build number.
+        // version Tauri encodes in the build number. A clock-numbered build has no such version.
         const built = isReleaseVersion(release.name) ? normalizeVersion(release.name) : tauriVersionFromCode(Math.max(...release.codes.map(Number)));
         const rollout = release.status === 'inProgress' ? 'staged rollout; ' : '';
-        rows.version(`Android (Google Play), ${release.track}`, version, built, `${rollout}build ${release.codes.join(',')}`);
+        const unread = built == null ? `release name "${release.name ?? ''}" is not a version; ` : '';
+        rows.version(`Android (Google Play), ${release.track}`, version, built, `${rollout}${unread}build ${release.codes.join(',')}`);
       }
     });
   } else {

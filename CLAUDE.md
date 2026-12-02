@@ -58,11 +58,11 @@ Tauri 2 in `packages/desktop/`. Run `pnpm run local:desktop` to launch against t
 
 ## Releases
 
-A Hub release is one Desktop Release run (`.github/workflows/desktop-release.yml`) from `dev` with `environment=production`, `prerelease=false` and `platforms=all`. It builds the `ci-hub` image, the installers for six desktop platforms and the `cihub` CLI, uploads them to dl.ci.computer (which moves the auto-update feed) and updates Homebrew and Scoop. Its last job runs `scripts/release-check.mjs` and writes a table to the run page of every place the release should be and what each one has.
+A Hub release is one Desktop Release run (`.github/workflows/desktop-release.yml`) from `dev` with `environment=production`, `prerelease=false` and `platforms=all`. It builds the `ci-hub` image, the installers for six desktop platforms and the `cihub` CLI, uploads them to dl.ci.computer (which moves the auto-update feed), updates Homebrew and Scoop and sends the Android phone app to Google Play's internal testing track (job `phone-android`, which calls `mobile-release.yml`). Its last job runs `scripts/release-check.mjs` and writes a table to the run page of every place the release should be and what each one has.
 
-Run the same check any time with `node scripts/release-check.mjs`. Add `--version 0.3.14` for another release and `PLAY_KEY_FILE=<key.json>` for the Google Play rows. The download page, the CI-OS pin and the phone stores are updated outside Desktop Release, so the table shows them behind until someone does.
+Run the same check any time with `node scripts/release-check.mjs`. Add `--version 0.3.14` for another release and `PLAY_KEY_FILE=<key.json>` for the Google Play rows. The download page, the CI-OS pin, the App Store and Play's production track are updated outside Desktop Release, so the table shows them behind until someone does.
 
-The phone apps build in `mobile-build.yml`. Its signed release jobs show as skipped until their signing secrets are in the production Environment.
+`mobile-build.yml` builds the phone apps for testing (a debug APK and an iOS Simulator app) and the signed iOS IPA, which shows as skipped until its signing secrets are in the production Environment. `mobile-release.yml` builds the signed Android AAB, named after the release with a version code from the clock (minutes since 2026-01-01, as Companion-Memory does). It uploads the AAB to Play's internal track. Dispatch it with `dry_run` to rehearse: the upload is committed as a Play draft that reaches nobody.
 
 ## Packages layout
 

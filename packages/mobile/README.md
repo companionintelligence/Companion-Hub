@@ -185,15 +185,16 @@ pnpm --filter mobile exec tauri ios build --debug --no-sign --ci --target aarch6
 
 The mobile app builds in CI the same way the desktop app does — via
 [`.github/workflows/mobile-build.yml`](../../.github/workflows/mobile-build.yml)
-(the mobile counterpart to `desktop-build.yml`). It has **four** jobs — two that
-always run, and two release lanes that skip cleanly until their signing secrets
-exist:
+(the mobile counterpart to `desktop-build.yml`). It has **three** build jobs. Two
+always run. The iOS release lane skips cleanly until its signing secrets exist.
+The signed Android AAB for Play is built by
+[`mobile-release.yml`](../../.github/workflows/mobile-release.yml) instead (see
+"Release signing" below).
 
 | Job | Runner | Produces | Artifact |
 |-----|--------|----------|----------|
 | **android** | `ubuntu-22.04` | `tauri android build --apk --debug` → installable universal **debug APK** | `companion-hub-android-debug-apk` |
 | **ios** | `macos-latest` | `tauri ios build --target aarch64-sim` → unsigned **iOS Simulator `.app`** | `companion-hub-ios-sim-app` |
-| **android-release** | `ubuntu-22.04` | signed **AAB** for Play — needs the 4 `ANDROID_KEY_*` secrets | `companion-hub-android-release-aab` |
 | **ios-release** | `macos-latest` | signed **IPA** for App Store Connect — needs the production signing cert/password/team and App Store profile | `companion-hub-ios-release-ipa` |
 
 **Triggers**
@@ -231,13 +232,16 @@ The default artifacts are for testing. A distributable build needs release
 signing, which is intentionally left out of the default workflow (no secrets to
 leak):
 
-- **Android AAB** — add a Play upload keystore as repo secrets
+- **Android AAB**: `mobile-release.yml` reads the Play upload keystore
   (`ANDROID_KEY_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`,
-  `ANDROID_KEY_STORE_PASSWORD`). The `android-release` job in
-  `mobile-build.yml` then decodes it, writes `gen/android/keystore.properties`
-  (which `app/build.gradle.kts` picks up to wire `signingConfigs.release`), and
-  runs `tauri android build --aab`. Without the secrets the job skips cleanly.
-  Trigger it from **Actions → Mobile Build → Run workflow**.
+  `ANDROID_KEY_STORE_PASSWORD`) and `PLAY_SERVICE_ACCOUNT_JSON` from the GitHub
+  `production` Environment. It writes `gen/android/keystore.properties` (which
+  `app/build.gradle.kts` picks up to wire `signingConfigs.release`), runs
+  `tauri android build --aab` with the release's version name and a version code
+  from the clock, then uploads the bundle to Play's internal track. Desktop
+  Release calls it for every production release. Dispatch it by hand with
+  `dry_run` to rehearse; the upload is then committed as a Play draft that
+  reaches nobody.
 - **iOS IPA** — `ios-release` reads signing secrets from the GitHub `production`
   Environment. The distribution cert, password, and team ID are already there;
   add `APPLE_PROVISIONING_PROFILE_BASE64` for `computer.ci.app.hub`. It imports

@@ -16,9 +16,10 @@ name: Mobile Build
 #   - companion-hub-android-debug-apk  → installable APK (debug-signed; `adb install`)
 #   - companion-hub-ios-sim-app        → iOS Simulator .app (drag onto a booted simulator)
 #
-# A distributable, store-ready Android AAB / iOS .ipa needs release signing
-# secrets (Google Play upload key / Apple Developer cert + provisioning profile);
-# see the "Release signing" section in packages/mobile/README.md.
+# The store-ready Android AAB is built, signed and sent to Google Play by
+# mobile-release.yml, which Desktop Release calls for every production release.
+# A signed iOS .ipa needs the Apple Developer cert + provisioning profile; see the
+# "Release signing" section in packages/mobile/README.md.
 
 on:
   workflow_dispatch:
@@ -124,12 +125,13 @@ jobs:
           if-no-files-found: error
 
   # ── Release signing check ────────────────────────────────────────────────
-  # Decides whether the two signed release jobs below can run. A release job
+  # Decides whether the signed iOS release job below can run. A release job
   # whose signing secrets are missing is skipped at the job level, so the run
   # page shows it as skipped. It used to run, skip every step and report
   # success: runs 40978916585 and 42537537625 showed green release jobs that
   # built nothing. Runs in the production Environment, where the signing
-  # material lives, like the jobs it gates.
+  # material lives, like the job it gates. (The signed Android AAB is
+  # mobile-release.yml's.)
   release-signing:
     name: Check release signing secrets
     runs-on: ubuntu-latest
@@ -137,17 +139,12 @@ jobs:
     environment: production
     if: ${{ github.event_name == 'workflow_dispatch' }}
     outputs:
-      android: ${{ steps.check.outputs.android }}
       ios: ${{ steps.check.outputs.ios }}
       testflight: ${{ steps.check.outputs.testflight }}
     steps:
-      - name: Check the Android and iOS signing secrets
+      - name: Check the iOS signing secrets
         id: check
         env:
-          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_KEY_STORE_PASSWORD: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
@@ -156,23 +153,6 @@ jobs:
           APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
           APPSTORE_API_PRIVATE_KEY_BASE64: ${{ secrets.APPSTORE_API_PRIVATE_KEY_BASE64 }}
         run: |
-          # All four keystore secrets, or none. Some but not all is a configuration mistake that
-          # would only surface at signing, after a full Rust and Gradle build, so it fails here.
-          android_set=()
-          android_missing=()
-          for name in ANDROID_KEY_BASE64 ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_KEY_STORE_PASSWORD; do
-            if [ -n "${!name}" ]; then android_set+=("$name"); else android_missing+=("$name"); fi
-          done
-          if [ "${#android_missing[@]}" -eq 0 ]; then
-            echo "android=true" >> "$GITHUB_OUTPUT"
-          elif [ "${#android_set[@]}" -eq 0 ]; then
-            echo "android=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::The ANDROID_KEY_* secrets are not set, so the release AAB job is skipped. See packages/mobile/STORE-READINESS.md."
-          else
-            echo "::error::The Android release lane is half-configured. Missing: ${android_missing[*]}"
-            exit 1
-          fi
-
           missing=()
           for name in APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_PROVISIONING_PROFILE_BASE64 APPLE_DEVELOPMENT_TEAM; do
             if [ -z "${!name}" ]; then missing+=("$name"); fi
@@ -192,102 +172,6 @@ jobs:
             echo "testflight=false" >> "$GITHUB_OUTPUT"
             echo "::notice::APPSTORE_API_KEY_ID, APPSTORE_API_ISSUER_ID and APPSTORE_API_PRIVATE_KEY_BASE64 are needed to upload automatically to TestFlight."
           fi
-
-  # ── Android release AAB (Play upload) ────────────────────────────────────
-  # Skipped until the Play upload keystore secrets exist (see release-signing
-  # above), so it never reds the pipeline. Once set, this produces the signed
-  # .aab Play requires. The keystore secrets belong in the production
-  # Environment, next to the iOS and desktop signing material.
-  # See packages/mobile/STORE-READINESS.md for generating the keystore.
-  android-release:
-    name: Build — Android (release AAB)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 45
-    needs: release-signing
-    if: ${{ github.event_name == 'workflow_dispatch' && needs.release-signing.outputs.android == 'true' }}
-    environment: production
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust (stable) + Android targets
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: packages/mobile/src-tauri -> target
-
-      - name: Install JDK 17
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
-
-      - name: Free up disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift \
-            /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk/ndk/2[0-8].* || true
-          sudo docker image prune -af || true
-          df -h /
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-
-      - name: Install Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build frontend
-        env:
-          NODE_ENV: production
-          VITE_SENTRY_DSN: ${{ secrets.SENTRY_FRONTEND_DSN }}
-          VITE_SENTRY_RELEASE: ci-hub-frontend@${{ github.sha }}
-        run: |
-          pnpm run --filter=@ci-hub/common build
-          pnpm run --filter=frontend build
-
-      # keystore.properties is gitignored; build.gradle.kts picks it up and wires
-      # signingConfigs.release automatically when present.
-      - name: Write release keystore
-        working-directory: packages/mobile/src-tauri/gen/android
-        env:
-          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_KEY_STORE_PASSWORD: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
-        run: |
-          echo "$ANDROID_KEY_BASE64" | base64 --decode > upload.keystore
-          cat > keystore.properties <<EOF
-          storeFile=upload.keystore
-          storePassword=$ANDROID_KEY_STORE_PASSWORD
-          keyAlias=$ANDROID_KEY_ALIAS
-          keyPassword=$ANDROID_KEY_PASSWORD
-          EOF
-
-      - name: Build Android AAB (signed)
-        working-directory: packages/mobile
-        run: |
-          export NDK_HOME="${ANDROID_NDK_LATEST_HOME}"
-          pnpm exec tauri android build --aab --target aarch64 armv7 x86_64
-
-      - name: Upload AAB
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          retention-days: 7
-          name: companion-hub-android-release-aab
-          path: packages/mobile/src-tauri/gen/android/app/build/outputs/bundle/**/*.aab
-          if-no-files-found: error
 
   # ── iOS ──────────────────────────────────────────────────────────────────
   # Builds for the iOS Simulator (no code-signing required). The GitHub macOS
@@ -367,7 +251,7 @@ jobs:
 
   # ── iOS release IPA (App Store Connect / TestFlight) ─────────────────────
   # Skipped until the Apple signing secrets exist (see release-signing above),
-  # so it never reds the pipeline. Same shape as `android-release`. Once set, this
+  # so it never reds the pipeline. Same shape as mobile-release.yml's Android job. Once set, this
   # produces the signed .ipa that App Store Connect accepts.
   # See packages/mobile/STORE-READINESS.md for obtaining the cert + profile.
   ios-release:
