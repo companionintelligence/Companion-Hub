@@ -64,8 +64,6 @@ describe('SSEProvider', () => {
       </QueryClientProvider>,
     );
 
-    // Sonner hands back the new toast's id; the "see logs" link closes the toast by it.
-    mockToastError.mockReturnValueOnce('install-error-toast');
     act(() => {
       onEvent?.({ event: 'install_error', appUrn: 'excalidraw:community' });
     });
@@ -83,7 +81,9 @@ describe('SSEProvider', () => {
 
     await userEvent.click(logsLink);
 
-    expect(mockToastDismiss).toHaveBeenCalledWith('install-error-toast');
+    // The toast's id is the app's and the failed command's; the "see logs" link closes the toast by it.
+    expect(mockToastError.mock.calls[0]?.[1]).toEqual({ id: 'app-failure:excalidraw:community:install_error' });
+    expect(mockToastDismiss).toHaveBeenCalledWith('app-failure:excalidraw:community:install_error');
   });
 
   it.each([
@@ -113,7 +113,7 @@ describe('SSEProvider', () => {
       onEvent?.({ event, appUrn: 'kata-test:_user', errorCode });
     });
 
-    expect(mockToastError).toHaveBeenCalledExactlyOnceWith(message);
+    expect(mockToastError).toHaveBeenCalledExactlyOnceWith(message, { id: `app-failure:kata-test:_user:${errorCode}` });
   });
 
   // CI-Hub#2376: only an install named these. A start or restart refused for them said "see logs".
@@ -137,7 +137,6 @@ describe('SSEProvider', () => {
 
     it('says the app needs ROCm and links to where it is set up', async () => {
       const send = renderProvider();
-      mockToastError.mockReturnValueOnce('rocm-toast');
 
       send({ errorCode: 'rocm_kfd_missing', settingsPath: '/settings?tab=ai&section=rocm' });
 
@@ -149,7 +148,7 @@ describe('SSEProvider', () => {
       expect(screen.queryByRole('link', { name: 'see logs' })).toBeNull();
 
       await userEvent.click(settingsLink);
-      expect(mockToastDismiss).toHaveBeenCalledWith('rocm-toast');
+      expect(mockToastDismiss).toHaveBeenCalledWith('app-failure:comfyui:ci-marketplace:rocm_kfd_missing');
     });
 
     it('falls back to the ROCm settings section when the event names no path', () => {
@@ -168,6 +167,7 @@ describe('SSEProvider', () => {
 
       expect(mockToastError).toHaveBeenCalledExactlyOnceWith(
         'comfyui hit a Docker network range conflict. Retry install or start. Hub will pick a fresh internal network.',
+        { id: 'app-failure:comfyui:ci-marketplace:network_overlap' },
       );
     });
 
@@ -178,8 +178,66 @@ describe('SSEProvider', () => {
 
       expect(mockToastError).toHaveBeenCalledExactlyOnceWith(
         "comfyui can't start: it keeps one of its folders inside another folder it can write to. Update the app, or give each folder a place of its own if you added it yourself.",
-        { duration: 10000 },
+        { duration: 10000, id: 'app-failure:comfyui:ci-marketplace:nested_bind_mounts' },
       );
+    });
+  });
+
+  // The Hub retries an app it couldn't start (a restart after an inference change, a proxy refresh), and each
+  // refusal used to raise its own toast: three copies of the same message stacked up.
+  describe('a failure that comes back while its toast is up', () => {
+    const renderProvider = () => {
+      let onEvent: ((data: unknown) => void) | undefined;
+      mockUseSSE.mockImplementation((config: { onEvent: (data: unknown) => void }) => {
+        onEvent = config.onEvent;
+      });
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <SSEProvider>
+              <div>child</div>
+            </SSEProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      return (data: Record<string, unknown>) => act(() => onEvent?.(data));
+    };
+    const toastIds = () => mockToastError.mock.calls.map((call) => (call[1] as { id?: string } | undefined)?.id);
+
+    it('takes the place of the same refusal, whichever command ran into it', () => {
+      const send = renderProvider();
+
+      send({ event: 'start_error', appUrn: 'ci-memory:ci-marketplace', errorCode: 'nested_bind_mounts' });
+      send({ event: 'restart_error', appUrn: 'ci-memory:ci-marketplace', errorCode: 'nested_bind_mounts' });
+      send({ event: 'restart_error', appUrn: 'ci-memory:ci-marketplace', errorCode: 'nested_bind_mounts' });
+
+      expect(new Set(toastIds())).toEqual(new Set(['app-failure:ci-memory:ci-marketplace:nested_bind_mounts']));
+    });
+
+    it('takes the place of the same command failing again', () => {
+      const send = renderProvider();
+      const serviceFailure = { kind: 'restarting', service: 'api', exitCode: 1, logLine: 'boom' };
+
+      send({ event: 'restart_error', appUrn: 'excalidraw:community' });
+      send({ event: 'restart_error', appUrn: 'excalidraw:community', serviceFailure });
+
+      expect(new Set(toastIds())).toEqual(new Set(['app-failure:excalidraw:community:restart_error']));
+    });
+
+    it("keeps another app's failure, and a different failure of the same app, in toasts of their own", () => {
+      const send = renderProvider();
+
+      send({ event: 'start_error', appUrn: 'ci-memory:ci-marketplace', errorCode: 'nested_bind_mounts' });
+      send({ event: 'start_error', appUrn: 'comfyui:ci-marketplace', errorCode: 'nested_bind_mounts' });
+      send({ event: 'start_error', appUrn: 'ci-memory:ci-marketplace', errorCode: 'network_overlap' });
+      send({ event: 'stop_error', appUrn: 'ci-memory:ci-marketplace' });
+
+      expect(toastIds()).toEqual([
+        'app-failure:ci-memory:ci-marketplace:nested_bind_mounts',
+        'app-failure:comfyui:ci-marketplace:nested_bind_mounts',
+        'app-failure:ci-memory:ci-marketplace:network_overlap',
+        'app-failure:ci-memory:ci-marketplace:stop_error',
+      ]);
     });
   });
 
@@ -202,7 +260,7 @@ describe('SSEProvider', () => {
 
     expect(mockToastError).toHaveBeenCalledExactlyOnceWith(
       "comfyui wasn't updated: its new version keeps one of its folders inside another folder it can write to. The installed version is unchanged.",
-      { duration: 10000 },
+      { duration: 10000, id: 'app-failure:comfyui:ci-marketplace:nested_bind_mounts_update' },
     );
   });
 
@@ -247,8 +305,6 @@ describe('SSEProvider', () => {
       </QueryClientProvider>,
     );
 
-    // Sonner hands back the new toast's id; the "see logs" link closes the toast by it.
-    mockToastError.mockReturnValueOnce('start-error-toast');
     act(() => {
       onEvent?.({ event: 'start_error', appUrn: 'excalidraw:community' });
     });
@@ -266,7 +322,7 @@ describe('SSEProvider', () => {
 
     await userEvent.click(logsLink);
 
-    expect(mockToastDismiss).toHaveBeenCalledWith('start-error-toast');
+    expect(mockToastDismiss).toHaveBeenCalledWith('app-failure:excalidraw:community:start_error');
   });
 
   it.each([
@@ -297,7 +353,7 @@ describe('SSEProvider', () => {
     });
 
     expect(mockToastError).toHaveBeenCalledTimes(1);
-    expect(mockToastError).toHaveBeenCalledWith(text, { duration: 10000 });
+    expect(mockToastError).toHaveBeenCalledWith(text, { duration: 10000, id: `app-failure:excalidraw:community:${event}` });
   });
 
   const renderProvider = () => {
@@ -374,7 +430,7 @@ describe('SSEProvider', () => {
         });
       });
 
-      expect(mockToastError).toHaveBeenCalledExactlyOnceWith(text, { duration: 10000 });
+      expect(mockToastError).toHaveBeenCalledExactlyOnceWith(text, { duration: 10000, id: `app-failure:excalidraw:community:${event}` });
       expect(mockToastWarning).toHaveBeenCalledWith(expect.stringMatching(/^excalidraw is now on port 10001 /), expect.anything());
     });
 

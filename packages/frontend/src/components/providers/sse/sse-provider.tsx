@@ -47,6 +47,14 @@ const PUBLIC_DNS_ERROR_KEYS: Record<string, string> = {
   write_failed: 'APP_ERROR_PUBLIC_DNS_TEMPORARY',
 };
 
+/**
+ * The id of an app's failure toast. When the same failure comes back while its toast is still up
+ * (the Hub restarting an app it already couldn't start, say), sonner puts the new one in that toast's
+ * place instead of stacking a copy behind it. A refusal reads the same whichever command ran into
+ * it, so it is keyed by its code; any other failure by the command that failed.
+ */
+const failureToastId = (appUrn: string, key: string) => `app-failure:${appUrn}:${key}`;
+
 /** Whether this is a custom app's page or its edit page. `/apps/<store>/<app>` is a store app's page, even if a custom app has the store's name. */
 const isCustomAppPage = (pathname: string, appId: string) => matchPath('/apps/:appId/edit?', pathname)?.params.appId === appId;
 
@@ -60,8 +68,8 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
   const greetedBefore = useRef(false);
 
   // Shows an error toast whose "see logs" text links to the Settings logs tab.
-  const showLogsErrorToast = (i18nKey: string, appName: string) => {
-    const toastId: string | number = toast.error(
+  const showLogsErrorToast = (i18nKey: string, appName: string, toastId: string) => {
+    toast.error(
       <Trans
         i18nKey={i18nKey}
         values={{ id: appName, logsLabel: t('COMMON_LOGS') }}
@@ -69,6 +77,7 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
           logsLink: <Link to={logsPageHref} className="font-medium underline" onClick={() => toast.dismiss(toastId)} />,
         }}
       />,
+      { id: toastId },
     );
   };
 
@@ -88,10 +97,10 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
     }
   };
 
-  const showHostCapabilityToast = (errorCode: string | undefined): boolean => {
+  const showHostCapabilityToast = (errorCode: string | undefined, appUrn: string): boolean => {
     const key = errorCode ? HOST_CAPABILITY_ERROR_KEYS[errorCode] : undefined;
-    if (key) {
-      toast.error(t(key));
+    if (errorCode && key) {
+      toast.error(t(key), { id: failureToastId(appUrn, errorCode) });
     }
     return Boolean(key);
   };
@@ -101,9 +110,10 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
    * folder the app can write to. Install, start and restart all run the same checks, so all three say
    * what stopped them instead of "see logs" (#2376). Returns whether it showed a toast.
    */
-  const showRefusalToast = (errorCode: string | undefined, appName: string, settingsPath: string | undefined): boolean => {
+  const showRefusalToast = (errorCode: string | undefined, appUrn: string, appName: string, settingsPath: string | undefined): boolean => {
     if (errorCode === 'rocm_kfd_missing') {
-      const toastId: string | number = toast.error(
+      const toastId = failureToastId(appUrn, errorCode);
+      toast.error(
         <Trans
           i18nKey="APP_ERROR_ROCM_KFD_MISSING_TOAST"
           values={{ id: appName }}
@@ -113,23 +123,24 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
             ),
           }}
         />,
+        { id: toastId },
       );
       return true;
     }
     if (errorCode === 'network_overlap') {
-      toast.error(t('APP_ERROR_NETWORK_OVERLAP_TOAST', { id: appName }));
+      toast.error(t('APP_ERROR_NETWORK_OVERLAP_TOAST', { id: appName }), { id: failureToastId(appUrn, errorCode) });
       return true;
     }
     if (errorCode === 'nested_bind_mounts') {
-      toast.error(t('APP_ERROR_NESTED_BIND_MOUNTS_TOAST', { id: appName }), { duration: 10000 });
+      toast.error(t('APP_ERROR_NESTED_BIND_MOUNTS_TOAST', { id: appName }), { duration: 10000, id: failureToastId(appUrn, errorCode) });
       return true;
     }
-    return showHostCapabilityToast(errorCode);
+    return showHostCapabilityToast(errorCode, appUrn);
   };
 
   // The service's name comes from the app's compose file, so it stays plain text: `Trans` would read tags in it.
-  const showServiceFailureToast = (i18nKey: string, appName: string, failure: AppServiceFailure) => {
-    toast.error(t(i18nKey, { id: appName, reason: appServiceFailureText(t, failure) }), { duration: 10000 });
+  const showServiceFailureToast = (i18nKey: string, appName: string, failure: AppServiceFailure, toastId: string) => {
+    toast.error(t(i18nKey, { id: appName, reason: appServiceFailureText(t, failure) }), { duration: 10000, id: toastId });
   };
 
   // What an uninstall or a cancelled install could not remove. With the host paths of the files, one per line (an
@@ -207,6 +218,8 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
       // As its page names it ("Uptime Kuma"), not by its id ("uptime-kuma"), in every toast: a failed
       // install's error and its port notice arrive together.
       const appName = cachedName || appId;
+      // Keyed by the command, for a failure that isn't a refusal (see `failureToastId`).
+      const commandFailureId = failureToastId(appUrn, event);
 
       // A cancelled retry of a failed install leaves the app there, failed, so its page stays.
       const appGone = event === 'uninstall_success' || (event === 'install_cancelled' && payload.appStatus !== 'install_failed');
@@ -230,14 +243,14 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
           showSuccessOrPortMoved('APP_INSTALL_SUCCESS', appName, movedHostPort);
           break;
         case 'install_error':
-          if (showRefusalToast(errorCode, appName, settingsPath)) {
+          if (showRefusalToast(errorCode, appUrn, appName, settingsPath)) {
             break;
           }
           if (serviceFailure) {
-            showServiceFailureToast('APP_ERROR_APP_FAILED_TO_INSTALL_BECAUSE', appName, serviceFailure);
+            showServiceFailureToast('APP_ERROR_APP_FAILED_TO_INSTALL_BECAUSE', appName, serviceFailure, commandFailureId);
             break;
           }
-          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_INSTALL_TOAST', appName);
+          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_INSTALL_TOAST', appName, commandFailureId);
           break;
         case 'install_cancelled':
           if (warningCode === 'APP_INSTALL_CANCELLED_PARTIAL_REMNANT') {
@@ -262,20 +275,20 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
           showSuccessOrPortMoved('APP_START_SUCCESS', appName, movedHostPort);
           break;
         case 'start_error':
-          if (showRefusalToast(errorCode, appName, settingsPath)) {
+          if (showRefusalToast(errorCode, appUrn, appName, settingsPath)) {
             break;
           }
           if (serviceFailure) {
-            showServiceFailureToast('APP_ERROR_APP_FAILED_TO_START_BECAUSE', appName, serviceFailure);
+            showServiceFailureToast('APP_ERROR_APP_FAILED_TO_START_BECAUSE', appName, serviceFailure, commandFailureId);
             break;
           }
-          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_START_TOAST', appName);
+          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_START_TOAST', appName, commandFailureId);
           break;
         case 'stop_success':
           toast.success(t('APP_STOP_SUCCESS', { id: appName }));
           break;
         case 'stop_error':
-          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_STOP_TOAST', appName);
+          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_STOP_TOAST', appName, commandFailureId);
           break;
         case 'uninstall_success':
           // The app is gone, but the delete may have left a remnant it couldn't
@@ -290,7 +303,7 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
           }
           break;
         case 'uninstall_error':
-          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_UNINSTALL_TOAST', appName);
+          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_UNINSTALL_TOAST', appName, commandFailureId);
           break;
         case 'update_success':
           if (warningCode === 'APP_UPDATE_SETTINGS_NOT_REAPPLIED') {
@@ -303,10 +316,13 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
           // The update refused a new version whose folders nest before it touched the installed one. A plain
           // `nested_bind_mounts` here came after the installed version was down, so it gets the logs toast.
           if (errorCode === 'nested_bind_mounts_update') {
-            toast.error(t('APP_ERROR_NESTED_BIND_MOUNTS_UPDATE_TOAST', { id: appName }), { duration: 10000 });
+            toast.error(t('APP_ERROR_NESTED_BIND_MOUNTS_UPDATE_TOAST', { id: appName }), {
+              duration: 10000,
+              id: failureToastId(appUrn, errorCode),
+            });
             break;
           }
-          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_UPDATE_TOAST', appName);
+          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_UPDATE_TOAST', appName, commandFailureId);
           break;
         case 'update_cancelled':
           toast.success(t('APP_UPDATE_CANCELLED', { id: appName }));
@@ -315,32 +331,32 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
           toast.success(t('APP_RESET_SUCCESS', { id: appName }));
           break;
         case 'reset_error':
-          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_RESET_TOAST', appName);
+          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_RESET_TOAST', appName, commandFailureId);
           break;
         case 'restart_success':
           showSuccessOrPortMoved('APP_RESTART_SUCCESS', appName, movedHostPort);
           break;
         case 'restart_error':
-          if (showRefusalToast(errorCode, appName, settingsPath)) {
+          if (showRefusalToast(errorCode, appUrn, appName, settingsPath)) {
             break;
           }
           if (serviceFailure) {
-            showServiceFailureToast('APP_ERROR_APP_FAILED_TO_RESTART_BECAUSE', appName, serviceFailure);
+            showServiceFailureToast('APP_ERROR_APP_FAILED_TO_RESTART_BECAUSE', appName, serviceFailure, commandFailureId);
             break;
           }
-          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_RESTART_TOAST', appName);
+          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_RESTART_TOAST', appName, commandFailureId);
           break;
         case 'backup_success':
           toast.success(t('APP_BACKUP_SUCCESS', { id: appName }));
           break;
         case 'backup_error':
-          showLogsErrorToast('APP_BACKUP_ERROR_TOAST', appName);
+          showLogsErrorToast('APP_BACKUP_ERROR_TOAST', appName, commandFailureId);
           break;
         case 'restore_success':
           toast.success(t('APP_RESTORE_SUCCESS', { id: appName }));
           break;
         case 'restore_error':
-          showLogsErrorToast('APP_RESTORE_ERROR_TOAST', appName);
+          showLogsErrorToast('APP_RESTORE_ERROR_TOAST', appName, commandFailureId);
           break;
         case 'public_dns_error':
           // errorCode carries Companion Portal's failure class. A conflict and an
