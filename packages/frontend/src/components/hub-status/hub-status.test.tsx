@@ -991,6 +991,9 @@ describe('HubStatus startup screens', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Keep waiting' }));
     expect(screen.getByRole('heading', { name: 'Starting Companion Hub' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Restart Hub' })).not.toBeInTheDocument();
+    // The app's own start waits longer too (Companion-Hub#2651). This mock refuses the command like
+    // an older app, which leaves the screen as it is.
+    expect(invoke).toHaveBeenCalledWith('keep_waiting_for_hub_command');
 
     await advance(179_000);
     expect(screen.getByRole('heading', { name: 'Starting Companion Hub' })).toBeInTheDocument();

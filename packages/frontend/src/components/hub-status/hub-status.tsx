@@ -1806,6 +1806,9 @@ export function HubStatus({ children }: HubStatusProps) {
   const handleKeepWaiting = useCallback(() => {
     const elapsed = startupStartRef.current === null ? 0 : Math.floor((Date.now() - startupStartRef.current) / 1000);
     setStuckAfterSeconds(elapsed + STUCK_AFTER_SECONDS);
+    // The desktop app's own start gives up on the Hub too: tell it to wait longer. An older app
+    // without the command only moves this screen's clock.
+    void getTauriInvoke()?.('keep_waiting_for_hub_command').catch(() => undefined);
   }, []);
 
   const holdStuckDeadline = useCallback((elapsedSeconds: number) => {
