@@ -355,6 +355,9 @@ export class ExposureSyncService implements OnModuleDestroy {
    */
   private readonly failedPublicDomainMoveRestarts = new Set<AppUrn>();
 
+  /** Apps whose cached copies at Cloudflare go once they run with their new Hub login. See {@link purgeEdgeCache}. */
+  private readonly edgeCachePurgesDue = new Set<AppUrn>();
+
   /** Cloudflare passes currently running. See {@link isCloudflareSyncInFlight}. */
   private cloudflareSyncDepth = 0;
 
@@ -959,6 +962,83 @@ export class ExposureSyncService implements OnModuleDestroy {
   /** Why the last answered sync refused `appUrn` a public address, for a refusal that stands until someone acts. */
   public publicDnsRefusalFor(appUrn: AppUrn): PublicDnsFailureReason | null {
     return this.currentStandingRefusals.get(appUrn) ?? null;
+  }
+
+  /**
+   * Note that `appUrn`'s copies in Cloudflare's cache must go once it runs with its new Hub login.
+   * See {@link purgeEdgeCache}; {@link purgeEdgeCacheIfDue} sends it.
+   */
+  public markEdgeCachePurgeDue(appUrn: AppUrn): void {
+    this.edgeCachePurgesDue.add(appUrn);
+  }
+
+  /** Whether {@link markEdgeCachePurgeDue} noted a purge for `appUrn` that has not gone yet. */
+  public isEdgeCachePurgeDue(appUrn: AppUrn): boolean {
+    return this.edgeCachePurgesDue.has(appUrn);
+  }
+
+  /**
+   * Takes the purge noted for `appUrn`, if one is noted, for a restart that runs with the new Hub
+   * login to send once it settles. A restart dispatched before the save doesn't take it.
+   */
+  public takeEdgeCachePurgeDue(appUrn: AppUrn): boolean {
+    return this.edgeCachePurgesDue.delete(appUrn);
+  }
+
+  /** Sends the purge {@link markEdgeCachePurgeDue} noted for `appUrn`, if one is noted. */
+  public async purgeEdgeCacheIfDue(appUrn: AppUrn): Promise<void> {
+    if (!this.takeEdgeCachePurgeDue(appUrn)) {
+      return;
+    }
+    await this.purgeEdgeCache(appUrn);
+  }
+
+  /**
+   * Asks Companion Portal to drop Cloudflare's cached copies of `appUrn`'s public address.
+   *
+   * With the Hub login off, an app's answers go out with the app's own caching headers, and
+   * Cloudflare keeps them for as long as those say (often hours). Turning the login back on changes
+   * what the Hub answers, not what Cloudflare already holds: it went on handing those copies to
+   * anyone who asked for the same address. This Hub can't reach Cloudflare's cache, so the Portal
+   * purges it. Sent after the app runs with the login, so nothing it served before can be cached
+   * again. An app that leaves Public web needs none of this: the Portal purges a name when it
+   * releases its record.
+   *
+   * Never throws. A purge that fails leaves the copies to expire on their own, and says so in the log.
+   */
+  public async purgeEdgeCache(appUrn: AppUrn): Promise<void> {
+    try {
+      const orgInfo = await this.registrationService.getDeviceRegistrationInfo();
+      const app = await this.appRepository.getAppByUrn(appUrn);
+      if (!orgInfo || !app) {
+        return;
+      }
+      const subdomain = app.localSubdomain || `${app.appName}-${app.appStoreSlug}`;
+      const result = await this.cloudflareClientService.purgeAppEdgeCache(orgInfo.id, [subdomain]);
+      if (result.ok) {
+        if (result.failed.length > 0) {
+          this.logger.warn(
+            `[Cloudflare] Companion Portal could not clear Cloudflare's cached copies of ${appUrn} (${result.failed.join(', ')}); they expire on their own`,
+          );
+        } else if (result.purged.length === 0 && result.unknown.length > 0) {
+          this.logger.warn(
+            `[Cloudflare] Companion Portal has no record of ${result.unknown.join(', ')} for ${appUrn}, so it cleared nothing; cached copies expire on their own`,
+          );
+        } else {
+          this.logger.info(
+            `[Cloudflare] Cleared Cloudflare's cached copies of ${appUrn}${result.purged.length > 0 ? ` (${result.purged.join(', ')})` : ''}`,
+          );
+        }
+      } else if (result.unsupported) {
+        this.logger.info(`[Cloudflare] Companion Portal can't clear Cloudflare's cached copies of ${appUrn} yet; they expire on their own`);
+      } else {
+        this.logger.warn(`[Cloudflare] Could not ask Companion Portal to clear Cloudflare's cached copies of ${appUrn}: ${result.message}`);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `[Cloudflare] Could not ask Companion Portal to clear Cloudflare's cached copies of ${appUrn}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   onModuleDestroy() {

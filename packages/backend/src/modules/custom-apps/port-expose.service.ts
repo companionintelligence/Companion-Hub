@@ -261,6 +261,12 @@ export class PortExposeService {
       await this.syncPortExposeRoutes();
       await this.exposureSyncService.syncExposurePublic();
 
+      // The login on a Public web port now covers what Cloudflare may have cached without it. The
+      // route is in port-expose.yml, which Traefik has just reloaded, so the purge goes now.
+      if (previousExposureMode === 'cloudflare' && exposureMode === 'cloudflare' && app.enableAuth === false && dto.enableAuth === true) {
+        void this.exposureSyncService.purgeEdgeCache(appUrn);
+      }
+
       if (nextNeedsPortal) {
         await this.syncPortalRegistry(appUrn, 'upsert');
       }

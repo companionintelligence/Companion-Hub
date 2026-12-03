@@ -3,6 +3,7 @@ import {
   canServeOnCustomDomain,
   didPublicRoutingIdentityChange,
   guestPublicUrl,
+  hubLoginCoversMore,
   publishesCloudflarePublicRoute,
   requiresHubLogin,
   resolveRoutingSubdomain,
@@ -237,5 +238,27 @@ describe('canServeOnCustomDomain', () => {
     ['a form that is not public', { exposedLocal: false, openPort: false }],
   ])('refuses %s', (_name, form) => {
     expect(canServeOnCustomDomain(form)).toBe(false);
+  });
+});
+
+describe('hubLoginCoversMore', () => {
+  it.each([
+    ['the login switched back on', { enableAuth: false }, { enableAuth: true }],
+    ['the login on by default after being off', { enableAuth: false }, {}],
+    ['a path taken off the login-free list', { publicPaths: ['/assets', '/attachments'] }, { publicPaths: ['/assets/'] }],
+    ['a path narrowed to one under it', { publicPaths: ['/assets'] }, { publicPaths: ['/assets/icons'] }],
+  ])('is true for %s', (_name, before, after) => {
+    expect(hubLoginCoversMore(before, after)).toBe(true);
+  });
+
+  it.each([
+    ['the login switched off', { enableAuth: true }, { enableAuth: false }],
+    ['the login staying off', { enableAuth: false }, { enableAuth: false, publicPaths: [] }],
+    ['nothing changed', { enableAuth: true, publicPaths: ['/assets'] }, { enableAuth: true, publicPaths: ['/assets'] }],
+    ['a path added to the login-free list', { publicPaths: ['/assets'] }, { publicPaths: ['/assets', '/files'] }],
+    ['a path widened to the one above it', { publicPaths: ['/assets/icons'] }, { publicPaths: ['/assets/'] }],
+    ['an app with no form yet', null, {}],
+  ])('is false for %s', (_name, before, after) => {
+    expect(hubLoginCoversMore(before, after)).toBe(false);
   });
 });

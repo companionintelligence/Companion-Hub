@@ -74,7 +74,9 @@ import { canonicalJson } from '../queue/message-signing';
 import {
   canServeOnCustomDomain,
   didPublicRoutingIdentityChange,
+  hubLoginCoversMore,
   publicRoutingSnapshotOf,
+  publishesCloudflarePublicRoute,
   type AppPublicRoutingSnapshot,
 } from '../apps/app-public-routing.helpers';
 import { DockerService } from '../docker/docker.service';
@@ -2535,6 +2537,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     }
 
     if (params.onlyIfUp && this.stoppedWhileWaiting(appUrn, app.status)) {
+      // A stopped app serves nothing, so a purge a config save left due goes now. See `updateAppConfig`.
+      void this.exposureSyncService.purgeEdgeCacheIfDue(appUrn);
       // Names no operation: nothing was queued.
       return { requestId: crypto.randomUUID() };
     }
@@ -2561,6 +2565,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     const requestId = crypto.randomUUID();
     this.registerDispatchedCommand(appUrn, requestId, 'restart');
     const form = this.lifecycleCommandForm(app.config, { skipPull, stopIfNotUp: params.actor.kind !== 'system' });
+    // Taken here, not when it settles: a restart dispatched before the save runs the old login, and its purge would come too early.
+    const purgeEdgeCacheWhenSettled = this.exposureSyncService.takeEdgeCachePurgeDue(appUrn);
     this.publishRegistered(appUrn, requestId, { command: 'restart', appUrn, requestId, form })
       .then(async (raw) => {
         const { success, message, errorCode, errorDetail, settingsPath, serviceFailure, movedHostPort, rolledBack } = raw as z.output<
@@ -2605,6 +2611,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
           });
         }
       })
+      // Settled either way: with the new Hub login, or stopped. See `updateAppConfig`.
+      .finally(() => (purgeEdgeCacheWhenSettled ? this.exposureSyncService.purgeEdgeCache(appUrn) : undefined))
       .catch((err) => this.logLifecycleHandlerError('restart', appUrn, err));
 
     return { requestId };
@@ -3412,16 +3420,41 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     this.logger.info(`[Cloudflare] Config updated for ${appUrn}. Triggering state sync.`);
     await this.syncExposureAfterRoutingChange(appUrn, routingChanged);
 
+    /*
+     * The Hub login now covers what the app's public address served without it. Cloudflare may still
+     * hold copies of those answers and hand them to anyone, so they are purged once the app runs with
+     * the login: before that, the old container could fill the cache again. A stopped app serves
+     * nothing, so its purge goes now.
+     */
+    const purgeEdgeCache =
+      publishesCloudflarePublicRoute(publicRoutingSnapshotOf(app as AppPublicRoutingSnapshot)) &&
+      publishesCloudflarePublicRoute(parsedForm) &&
+      hubLoginCoversMore(app.config as Parameters<typeof hubLoginCoversMore>[0], parsedForm);
+
     // If the app is currently running, automatically restart it so the new
     // environment variables take effect immediately. The restart is fire-and-
     // forget — the config write has already succeeded at this point.
     const runningStatuses = ['running', 'starting', 'restarting'] as const;
     if (runningStatuses.includes(app.status as (typeof runningStatuses)[number])) {
       this.logger.info(`App ${appUrn} is running — triggering automatic restart after config update`);
+      if (purgeEdgeCache) {
+        this.exposureSyncService.markEdgeCachePurgeDue(appUrn);
+      }
       // Part of the save the caller was authorized for: the app only picks up the config they saved.
-      this.fireAndForgetLifecycle('restart-after-config-update', appUrn, () =>
-        this.restartApp({ appUrn, skipPull: true, actor: { kind: 'system', reason: 'restart-after-config-update' } }),
-      );
+      this.fireAndForgetLifecycle('restart-after-config-update', appUrn, async () => {
+        try {
+          return await this.restartApp({ appUrn, skipPull: true, actor: { kind: 'system', reason: 'restart-after-config-update' } });
+        } catch (error) {
+          // No restart went out, so the old container may still serve without the login. Purge now,
+          // and keep the purge due for the restart that finally puts the login in front of it.
+          if (this.exposureSyncService.isEdgeCachePurgeDue(appUrn)) {
+            await this.exposureSyncService.purgeEdgeCache(appUrn);
+          }
+          throw error;
+        }
+      });
+    } else if (purgeEdgeCache) {
+      this.fireAndForgetLifecycle('purge-edge-cache-after-config-update', appUrn, () => this.exposureSyncService.purgeEdgeCache(appUrn));
     }
 
     return { requestId };

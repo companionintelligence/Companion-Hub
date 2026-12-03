@@ -312,6 +312,23 @@ describe('PortExposeService', () => {
       expect(exposureSyncService.syncExposurePublic).toHaveBeenCalled();
     });
 
+    it.each([
+      ['purges', { exposureMode: 'cloudflare', enableAuth: false }, { exposureMode: 'cloudflare', enableAuth: true }, true],
+      ['purges nothing', { exposureMode: 'cloudflare', enableAuth: true }, { exposureMode: 'cloudflare', enableAuth: true }, false],
+      ['purges nothing', { exposureMode: 'local', enableAuth: false }, { exposureMode: 'cloudflare', enableAuth: true }, false],
+    ] as const)("%s Cloudflare's copies when the save goes from %o to %o", async (_label, before, after, purged) => {
+      appsRepository.getAppByUrn.mockResolvedValue({ ...existingApp, ...before } as any);
+      appsRepository.getAppsByLocalSubdomain.mockResolvedValue([]);
+
+      await service.updatePortExposeApp('my-workload:_user', { port: 8080, localSubdomain: 'my-workload', ...after });
+
+      if (purged) {
+        expect(exposureSyncService.purgeEdgeCache).toHaveBeenCalledWith('my-workload:_user');
+      } else {
+        expect(exposureSyncService.purgeEdgeCache).not.toHaveBeenCalled();
+      }
+    });
+
     it('keeps the Hub login as it is when the update leaves it out', async () => {
       await service.updatePortExposeApp('my-workload:_user', { port: 9090, exposureMode: 'local' });
 
