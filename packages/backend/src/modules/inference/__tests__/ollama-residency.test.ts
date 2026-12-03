@@ -96,6 +96,44 @@ describe('OllamaBackend.listResident', () => {
     expect(result.models?.[0]?.expiresAt).toBeNull();
   });
 
+  it('treats the far-future expires_at of a forever keep-alive as no expiry', async () => {
+    // What ollama 0.22.0 and 0.40.19 send for `keep_alive: -1`: now plus Go's largest
+    // duration, about 292 years out. `ollama ps` prints "Forever" for it.
+    vi.mocked(axios.get).mockResolvedValue({
+      data: {
+        models: [
+          { name: 'gemma3:270m', size: 1, size_vram: 1, expires_at: '2319-03-15T12:36:01.24962757+03:00' },
+          { name: 'qwen3.8:27b', size: 1, size_vram: 1, expires_at: '2319-03-14T07:53:27-07:00' },
+        ],
+      },
+    });
+
+    const result = await makeBackend().listResident();
+
+    expect(result.models?.map((m) => m.expiresAt)).toEqual([null, null]);
+  });
+
+  it('keeps a long but finite keep-alive as a date', async () => {
+    const inAYear = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+    vi.mocked(axios.get).mockResolvedValue({
+      data: { models: [{ name: 'gemma3:1b', size: 1, size_vram: 1, expires_at: inAYear }] },
+    });
+
+    const result = await makeBackend().listResident();
+
+    expect(result.models?.[0]?.expiresAt).toBe(inAYear);
+  });
+
+  it('treats an expires_at it cannot read as no expiry', async () => {
+    vi.mocked(axios.get).mockResolvedValue({
+      data: { models: [{ name: 'gemma3:1b', size: 1, size_vram: 1, expires_at: 'not a time' }] },
+    });
+
+    const result = await makeBackend().listResident();
+
+    expect(result.models?.[0]?.expiresAt).toBeNull();
+  });
+
   it('reports missing sizes as null rather than zero', async () => {
     vi.mocked(axios.get).mockResolvedValue({ data: { models: [{ name: 'odd:1b' }] } });
 
