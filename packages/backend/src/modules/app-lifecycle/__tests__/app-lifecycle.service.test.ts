@@ -539,6 +539,54 @@ describe('AppLifecycleService', () => {
       expect(portExpose.syncAllPortalRegistryEntries).toHaveBeenCalledTimes(2);
     });
 
+    /*
+     * The Portal's list of Private VPN apps was sent only on an app's stop, so an install was listed and
+     * an uninstall removed only once some app was stopped (#2667). Removals go before the tunnel sync so a
+     * public app on the same slug keeps its row, and new entries after it so none pins a row it releases.
+     */
+    it("sends the Portal's Private VPN apps on every exposure sync, removals before the tunnel sync and the rest after", async () => {
+      const order: string[] = [];
+      const portExpose = {
+        syncAllPortalRegistryEntries: vi.fn().mockResolvedValue(undefined),
+        syncTailnetRegistry: vi.fn(async (options?: { removalsOnly?: boolean }) => {
+          order.push(options?.removalsOnly ? 'removals' : 'registry');
+        }),
+      };
+      vi.mocked((exposureSyncService as any).moduleRef.get).mockImplementation((token: unknown) =>
+        token === PortExposeService ? portExpose : undefined,
+      );
+      registrationService.getDeviceRegistrationInfo.mockResolvedValue({ id: 'org-id', tunnelId: 'tunnel-id', slug: 'acme' } as any);
+      appsRepository.getApps.mockResolvedValue([]);
+      configService.getConfig.mockReturnValue({ userSettings: { localDomain: 'lan' } } as any);
+      cloudflareClientService.syncState.mockImplementation(async () => {
+        order.push('tunnel');
+        return { ok: true, failed: [], failures: [], synced: 0 };
+      });
+
+      await service.syncExposurePublic();
+
+      expect(order).toEqual(['removals', 'tunnel', 'registry']);
+    });
+
+    it('still runs the tunnel sync when the Private VPN apps could not be sent', async () => {
+      const portExpose = {
+        syncAllPortalRegistryEntries: vi.fn().mockResolvedValue(undefined),
+        syncTailnetRegistry: vi.fn().mockRejectedValue(new Error('boom')),
+      };
+      vi.mocked((exposureSyncService as any).moduleRef.get).mockImplementation((token: unknown) =>
+        token === PortExposeService ? portExpose : undefined,
+      );
+      registrationService.getDeviceRegistrationInfo.mockResolvedValue({ id: 'org-id', tunnelId: 'tunnel-id', slug: 'acme' } as any);
+      appsRepository.getApps.mockResolvedValue([]);
+      configService.getConfig.mockReturnValue({ userSettings: { localDomain: 'lan' } } as any);
+      cloudflareClientService.syncState.mockResolvedValue({ ok: true, failed: [], failures: [], synced: 0 });
+
+      await service.syncExposurePublic();
+
+      expect(cloudflareClientService.syncState).toHaveBeenCalledTimes(1);
+      expect(portExpose.syncTailnetRegistry).toHaveBeenCalledTimes(2);
+    });
+
     it('should not include Hub route when hubSubdomain is not set', async () => {
       const data = { appUrn: 'test-app', action: 'install', form: {} } as any;
       const reply = vi.fn();

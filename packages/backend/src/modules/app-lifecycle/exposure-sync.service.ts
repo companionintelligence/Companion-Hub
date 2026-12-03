@@ -426,7 +426,29 @@ export class ExposureSyncService implements OnModuleDestroy {
    * each trigger owns its own diagnostics and recovery behavior.
    */
   private async syncExposure(options?: ExposureSyncOptions) {
+    await this.syncTailnetRegistry({ removalsOnly: true });
     await Promise.allSettled([this.triggerCloudflareSync(options), this.triggerTailscaleSync()]);
+    await this.syncTailnetRegistry();
+  }
+
+  /**
+   * Brings the Portal's list of Private VPN apps in step (`PortExposeService.syncTailnetRegistry`). It ran
+   * only on an app's stop, so an install was listed and an uninstall removed only once some app was
+   * stopped (#2667). Removals go before the tunnel sync and the rest after it; see there why.
+   *
+   * Not while a factory reset runs, for the reason the tunnel sync skips it. Looked up when needed:
+   * `PortExposeService` lives in a module that imports this one.
+   */
+  private async syncTailnetRegistry(options?: { removalsOnly?: boolean }): Promise<void> {
+    if (this.factoryResetHolds > 0) {
+      return;
+    }
+    try {
+      const { PortExposeService } = await import('../custom-apps/port-expose.service');
+      await this.moduleRef.get(PortExposeService, { strict: false })?.syncTailnetRegistry(options);
+    } catch (error) {
+      this.logger.warn(`[Portal] Could not sync the Private VPN apps to Companion Portal: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /**

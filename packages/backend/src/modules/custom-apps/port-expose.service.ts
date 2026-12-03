@@ -26,7 +26,9 @@ import { ExposureSyncService } from '../app-lifecycle/exposure-sync.service';
 import { DeviceRegistrationRepository } from '../registration/device-registration.repository';
 import type { PortalDeviceApplication } from '../cloudflare/cloudflare-client.service';
 import { TraefikConfigService, type PortExposeRoute } from '../docker/traefik-config.service';
-import { planTailnetRegistry, type TailnetCandidate, type TailnetRegistryEntry } from './tailnet-registry';
+import { CloudflareClientService } from '../cloudflare/cloudflare-client.service';
+import { hasPairingAppCheck, hasRestoreIntent, readRehydrationState } from '../app-lifecycle/registration-recovery-state';
+import { planTailnetRegistry, seedTailnetRegistry, type TailnetRegistryEntry } from './tailnet-registry';
 import type { CreatePortExposeAppDto, UpdatePortExposeAppDto } from './dto/custom-apps.dto';
 import { assertHubCanReachPort } from './port-expose-reachability';
 
@@ -46,10 +48,17 @@ export class PortExposeService {
     private readonly exposureSyncService: ExposureSyncService,
     private readonly portalClient: PortalClientService,
     private readonly deviceRegistrationRepository: DeviceRegistrationRepository,
+    private readonly cloudflareClientService: CloudflareClientService,
   ) {}
 
-  /** What the Portal registry holds for the Private VPN apps this Hub has sent. */
+  /** What the Portal registry holds for the Private VPN apps, as this Hub sent it or read it back (`seedTailnetRegistry`). */
   private tailnetRegistry = new Map<string, TailnetRegistryEntry>();
+  /** The registration `tailnetRegistry` was built for. Another one starts it over, so no removal goes to another device. */
+  private tailnetRegistryFor: string | null = null;
+  /** `tailnetRegistry` holds what Companion Portal listed for this registration. Read once per start. */
+  private tailnetRegistrySeeded = false;
+  /** One registry send at a time, each from the apps as they are when it runs. */
+  private tailnetRegistryQueue: Promise<void> = Promise.resolve();
 
   async createPortExposeApp(dto: CreatePortExposeAppDto): Promise<{ appUrn: AppUrn; appName: string; storeId: string }> {
     if (this.configService.get('demoMode')) {
@@ -347,28 +356,72 @@ export class PortExposeService {
     }
 
     await this.traefikConfigService.syncPortExposeRoutes(routes);
-    await this.syncTailnetRegistry(apps);
   }
 
   /**
-   * Keeps the Portal's registry in step with the installed apps exposed on the Private VPN. Only what
-   * changed is sent. A failed send keeps the old state, so the next route sync retries it, and it is
-   * logged rather than raised: the registry never holds up the start or stop that triggered it.
+   * Keeps the Portal's registry in step with the installed apps exposed on the Private VPN (#2667).
+   * `ExposureSyncService` runs it on every exposure sync, so an install, an uninstall, a move on or off
+   * the Private VPN and the periodic pass all reach Companion Portal. It sends `removalsOnly` before the
+   * tunnel sync and the rest after it. A removal sent after the tunnel sync published an app moved to
+   * Public web would take that app's row with it, and a pinned entry sent before the tunnel sync let go
+   * of an app moved off Public web would keep its public record.
+   *
+   * Only what changed is sent. A failed send keeps the old state, so the next sync retries it, and it is
+   * logged rather than raised: the registry never holds up the change that triggered it.
    */
-  private async syncTailnetRegistry(apps: readonly TailnetCandidate[]): Promise<void> {
+  syncTailnetRegistry(options: { removalsOnly?: boolean } = {}): Promise<void> {
+    const run = this.tailnetRegistryQueue.then(() => this.sendTailnetRegistry(options));
+    this.tailnetRegistryQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async sendTailnetRegistry({ removalsOnly = false }: { removalsOnly?: boolean }): Promise<void> {
     const org = await this.deviceRegistrationRepository.getFirstDeviceRegistration();
     if (!org?.id) {
       return;
     }
 
-    const plan = planTailnetRegistry(this.tailnetRegistry, apps);
+    // Held like the tunnel sync (`ExposureSyncService.triggerCloudflareSync`): until a pairing's apps check
+    // has restored what the Portal lists, those rows are the apps to bring back, not leftovers to remove.
+    if (await registryHeldForPairing()) {
+      return;
+    }
+
+    const registration = `${org.id}/${org.tunnelId ?? ''}`;
+    if (this.tailnetRegistryFor !== registration) {
+      this.tailnetRegistryFor = registration;
+      this.tailnetRegistry = new Map();
+      this.tailnetRegistrySeeded = false;
+    }
+
+    const apps = await this.appsRepository.getApps();
+    // Not in the pass before the tunnel sync, which a slow Portal would hold up. Rows no app here
+    // answers to share no row with a public app, so removing them after it is safe.
+    if (!this.tailnetRegistrySeeded && !removalsOnly) {
+      try {
+        this.tailnetRegistry = seedTailnetRegistry(this.tailnetRegistry, await this.cloudflareClientService.getDeviceApplications(), apps);
+        this.tailnetRegistrySeeded = true;
+      } catch (error) {
+        // Tried again on the next sync. Meanwhile only what this Hub sent since it started can be removed.
+        this.logger.warn(
+          `[Portal] Could not read the Private VPN apps Companion Portal lists for this device: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+
+    const plan = planTailnetRegistry(this.tailnetRegistry, apps, { removalsOnly });
     if (plan.changes.length === 0) {
       return;
     }
 
     try {
-      await this.portalClient.postDeviceApplicationsRegistry({ organizationId: org.id, apps: plan.changes });
+      this.warnAboutRefusedEntries(await this.portalClient.postDeviceApplicationsRegistry({ organizationId: org.id, apps: plan.changes }));
       this.tailnetRegistry = plan.next;
+      this.logger.info(
+        `[Portal] Updated the Private VPN apps Companion Portal lists for this device: ${plan.changes
+          .map((entry) => `${entry.name} (${entry.remove ? 'removed' : 'listed'})`)
+          .join(', ')}`,
+      );
     } catch (error) {
       this.logger.warn(`[Portal] Failed to sync tailnet apps to the registry: ${describeNetworkError(error)}`);
     }
@@ -663,6 +716,14 @@ function assertNotHubHostLabel(label: string): void {
 
 export function portExposeNeedsPortalRegistry(exposureMode: string | null | undefined): boolean {
   return exposureMode === 'local' || exposureMode === 'tailscale';
+}
+
+/** A pairing's apps check stands, or the restore it started has not finished. */
+async function registryHeldForPairing(): Promise<boolean> {
+  if (await hasPairingAppCheck()) {
+    return true;
+  }
+  return (await hasRestoreIntent()) && !(await readRehydrationState())?.completedAt;
 }
 
 /** A port the registry takes: it refuses the whole request over one outside 1 to 65535. */

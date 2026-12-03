@@ -8,6 +8,7 @@ import { TraefikConfigService } from '@/modules/docker/traefik-config.service';
 import { ExposureSyncService } from '@/modules/app-lifecycle/exposure-sync.service';
 import { PortalClientService } from '@/core/portal/portal-client.service';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
+import { CloudflareClientService } from '@/modules/cloudflare/cloudflare-client.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { PORT_EXPOSE_KIND } from '@ci-hub/common/schemas';
 import { mock, MockProxy } from 'vitest-mock-extended';
@@ -18,7 +19,14 @@ vi.mock('../port-expose-reachability', () => ({
   assertHubCanReachPort: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock('@/modules/app-lifecycle/registration-recovery-state', () => ({
+  hasPairingAppCheck: vi.fn().mockResolvedValue(false),
+  hasRestoreIntent: vi.fn().mockResolvedValue(false),
+  readRehydrationState: vi.fn().mockResolvedValue(null),
+}));
+
 import { assertHubCanReachPort } from '../port-expose-reachability';
+import { hasPairingAppCheck, hasRestoreIntent, readRehydrationState } from '@/modules/app-lifecycle/registration-recovery-state';
 
 describe('PortExposeService', () => {
   let service: PortExposeService;
@@ -30,6 +38,7 @@ describe('PortExposeService', () => {
   let exposureSyncService: MockProxy<ExposureSyncService>;
   let portalClient: MockProxy<PortalClientService>;
   let deviceRegistrationRepository: MockProxy<DeviceRegistrationRepository>;
+  let cloudflareClient: MockProxy<CloudflareClientService>;
   let logger: MockProxy<LoggerService>;
 
   beforeEach(async () => {
@@ -41,6 +50,7 @@ describe('PortExposeService', () => {
     exposureSyncService = mock<ExposureSyncService>();
     portalClient = mock<PortalClientService>();
     deviceRegistrationRepository = mock<DeviceRegistrationRepository>();
+    cloudflareClient = mock<CloudflareClientService>();
     logger = mock<LoggerService>();
 
     configService.get.mockImplementation((key) => {
@@ -76,6 +86,7 @@ describe('PortExposeService', () => {
         { provide: ExposureSyncService, useValue: exposureSyncService },
         { provide: PortalClientService, useValue: portalClient },
         { provide: DeviceRegistrationRepository, useValue: deviceRegistrationRepository },
+        { provide: CloudflareClientService, useValue: cloudflareClient },
         { provide: LoggerService, useValue: logger },
       ],
     }).compile();
@@ -740,6 +751,143 @@ describe('PortExposeService', () => {
 
       expect(released).toEqual([]);
       expect(portalClient.postDeviceApplicationsRegistry).not.toHaveBeenCalled();
+    });
+  });
+  /*
+   * The Portal's list of Private VPN apps was sent only on an app's stop, and what the Hub had sent lived
+   * only in memory, so after a restart an uninstalled app's row was never removed (#2667).
+   */
+  describe('syncTailnetRegistry', () => {
+    const tailnetApp = (appName: string, extra: Record<string, unknown> = {}) =>
+      ({ appName, appStoreSlug: 'ci-marketplace', localSubdomain: appName, exposureMode: 'tailscale', port: 18850, ...extra }) as any;
+    const portalRow = (name: string, extra: Record<string, unknown> = {}) =>
+      ({
+        id: `id-${name}`,
+        name,
+        slug: name,
+        port: 18850,
+        publicDomain: null,
+        pinned: true,
+        kind: PORT_EXPOSE_KIND,
+        exposureMode: 'tailscale',
+        ...extra,
+      }) as any;
+    const listed = (name: string, port = 18850) => ({ name, slug: name, port, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' });
+    const removed = (name: string, port = 18850) => ({ name, slug: name, port, remove: true });
+
+    beforeEach(() => {
+      deviceRegistrationRepository.getFirstDeviceRegistration.mockResolvedValue({ id: 'org-1', tunnelId: 'tunnel-1' } as any);
+      cloudflareClient.getDeviceApplications.mockResolvedValue([]);
+      portalClient.postDeviceApplicationsRegistry.mockResolvedValue({ success: true });
+      vi.mocked(hasPairingAppCheck).mockResolvedValue(false);
+      vi.mocked(hasRestoreIntent).mockResolvedValue(false);
+      vi.mocked(readRehydrationState).mockResolvedValue(null);
+    });
+
+    it('lists an app installed on the Private VPN, and removes it once it is uninstalled', async () => {
+      appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef')]);
+      await service.syncTailnetRegistry();
+
+      appsRepository.getApps.mockResolvedValue([]);
+      await service.syncTailnetRegistry({ removalsOnly: true });
+
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenNthCalledWith(1, { organizationId: 'org-1', apps: [listed('cyberchef')] });
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenNthCalledWith(2, { organizationId: 'org-1', apps: [removed('cyberchef')] });
+    });
+
+    it('removes a row the Portal kept from before a restart when no app here answers to it', async () => {
+      appsRepository.getApps.mockResolvedValue([tailnetApp('wiki', { port: 18848 })]);
+      cloudflareClient.getDeviceApplications.mockResolvedValue([portalRow('cyberchef'), portalRow('wiki', { port: 18848 })]);
+
+      await service.syncTailnetRegistry();
+      await service.syncTailnetRegistry();
+
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledTimes(1);
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({ organizationId: 'org-1', apps: [removed('cyberchef')] });
+      expect(cloudflareClient.getDeviceApplications).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the Portal's other rows alone: not pinned, not an exposed port, not on the Private VPN, or held by an app here", async () => {
+      appsRepository.getApps.mockResolvedValue([tailnetApp('blog', { exposureMode: 'cloudflare' })]);
+      cloudflareClient.getDeviceApplications.mockResolvedValue([
+        portalRow('wordpress', { pinned: false, kind: null, exposureMode: 'cloudflare' }),
+        portalRow('notes', { exposureMode: 'local' }),
+        portalRow('memory', { kind: null }),
+        portalRow('blog'),
+      ]);
+
+      await service.syncTailnetRegistry();
+
+      expect(portalClient.postDeviceApplicationsRegistry).not.toHaveBeenCalled();
+    });
+
+    it('does not read the Portal in the pass before the tunnel sync', async () => {
+      appsRepository.getApps.mockResolvedValue([]);
+      cloudflareClient.getDeviceApplications.mockResolvedValue([portalRow('cyberchef')]);
+
+      await service.syncTailnetRegistry({ removalsOnly: true });
+      expect(cloudflareClient.getDeviceApplications).not.toHaveBeenCalled();
+
+      await service.syncTailnetRegistry();
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({ organizationId: 'org-1', apps: [removed('cyberchef')] });
+    });
+
+    it('still sends what it can when the Portal cannot be read, and reads it again next time', async () => {
+      appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef')]);
+      cloudflareClient.getDeviceApplications.mockRejectedValueOnce(new Error('Portal down')).mockResolvedValue([portalRow('old')]);
+
+      await service.syncTailnetRegistry();
+      await service.syncTailnetRegistry();
+
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenNthCalledWith(1, { organizationId: 'org-1', apps: [listed('cyberchef')] });
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenNthCalledWith(2, { organizationId: 'org-1', apps: [removed('old')] });
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not read the Private VPN apps'));
+    });
+
+    // Until a pairing's restore has run, the Portal's rows are the apps to bring back.
+    it.each([
+      ['a pairing apps check stands', () => vi.mocked(hasPairingAppCheck).mockResolvedValue(true)],
+      ['a restore has not finished', () => vi.mocked(hasRestoreIntent).mockResolvedValue(true)],
+    ])('sends and reads nothing while %s', async (_label, hold) => {
+      hold();
+      appsRepository.getApps.mockResolvedValue([]);
+      cloudflareClient.getDeviceApplications.mockResolvedValue([portalRow('cyberchef')]);
+
+      await service.syncTailnetRegistry();
+
+      expect(cloudflareClient.getDeviceApplications).not.toHaveBeenCalled();
+      expect(portalClient.postDeviceApplicationsRegistry).not.toHaveBeenCalled();
+    });
+
+    it('starts over for another registration, so no removal goes to another device', async () => {
+      appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef')]);
+      await service.syncTailnetRegistry();
+
+      deviceRegistrationRepository.getFirstDeviceRegistration.mockResolvedValue({ id: 'org-2', tunnelId: 'tunnel-2' } as any);
+      appsRepository.getApps.mockResolvedValue([]);
+      await service.syncTailnetRegistry();
+
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledTimes(1);
+      expect(cloudflareClient.getDeviceApplications).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps what it had when the send fails, so the next sync sends it again', async () => {
+      appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef')]);
+      portalClient.postDeviceApplicationsRegistry.mockRejectedValueOnce(new Error('socket hang up'));
+
+      await service.syncTailnetRegistry();
+      await service.syncTailnetRegistry();
+
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledTimes(2);
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenLastCalledWith({ organizationId: 'org-1', apps: [listed('cyberchef')] });
+    });
+
+    it('runs one send at a time', async () => {
+      appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef')]);
+
+      await Promise.all([service.syncTailnetRegistry(), service.syncTailnetRegistry()]);
+
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledTimes(1);
     });
   });
 });
