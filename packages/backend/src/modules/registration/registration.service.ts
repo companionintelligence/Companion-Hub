@@ -25,6 +25,7 @@ import { TailscaleService } from '../tailscale/tailscale.service';
 import { HOST_OS_READER, type HostOsReader } from '@/common/helpers/host-os';
 import { HOST_RESOURCES_READER, type HostResourcesReader } from '@/common/helpers/host-resources';
 import { withTimeout } from '@/common/helpers/with-timeout';
+import { resolveHubBuildInfo } from '@/core/build-info/hub-build-info';
 import {
   type ProvisioningPhase,
   type DegradedReason,
@@ -323,6 +324,11 @@ function portalRefusalCode(data: unknown): { code?: string; organizationName?: s
 export class RegistrationService implements OnApplicationBootstrap, OnApplicationShutdown {
   private _currentPhase: ProvisioningPhase = 'unregistered';
   private _degradedReasons: DegradedReason[] = [];
+  /**
+   * The version the running image was built as, which the check-in reports to Portal. Read once,
+   * as `GET /api/hub/build` reads it: the stamp cannot change without the process restarting.
+   */
+  private readonly buildVersion = resolveHubBuildInfo().version;
   /**
    * Whether this process has read its registration back: `syncPhaseFromDb` read it, a read found no
    * registration at all, or the phase has moved since. A read that fails doesn't count. Until then `_currentPhase` holds only its
@@ -1178,6 +1184,7 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
         `${this.config.getOutboundCiCloudUrl()}/api/devices/check-in`,
         buildCheckInPayload({
           deviceId,
+          buildVersion: this.buildVersion,
           hubVersion: version,
           phase: this._currentPhase,
           degradedReasons: this._degradedReasons,

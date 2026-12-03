@@ -4,6 +4,7 @@ import { Injectable } from '@nestjs/common';
 
 import { DATA_DIR } from '@/common/constants';
 import { createAppUrn } from '@/common/helpers/app-helpers';
+import { resolveHubBuildInfo } from '@/core/build-info/hub-build-info';
 import { LoggerService } from '@/core/logger/logger.service';
 import { gpuRuntimeReady, type InferenceStatus } from '@ci-hub/common/types';
 import { AppsReadService } from '../apps/apps-read.service';
@@ -42,6 +43,12 @@ export function statusReportPath(dataDir: string = DATA_DIR): string {
  */
 @Injectable()
 export class StatusReportService {
+  /**
+   * The version the running image was built as, read once: the stamp cannot change without the
+   * process restarting. Null for an image with no stamp, which falls back to the env file's value.
+   */
+  private readonly buildVersion = resolveHubBuildInfo().version;
+
   constructor(
     private readonly logger: LoggerService,
     private readonly apps: AppsReadService,
@@ -79,7 +86,7 @@ export class StatusReportService {
 
     return {
       generatedAt: now.toISOString(),
-      hubVersion: process.env.TIPI_VERSION ?? process.env.CI_HUB_VERSION ?? null,
+      hubVersion: this.buildVersion ?? process.env.TIPI_VERSION ?? process.env.CI_HUB_VERSION ?? null,
       connection,
       system,
       backends: inference?.backends ?? null,
