@@ -1,5 +1,5 @@
 import { CircleCheck, CircleX, Info, TriangleAlert } from 'lucide-react';
-import type { CSSProperties } from 'react';
+import { type CSSProperties, useSyncExternalStore } from 'react';
 import { Toaster as Sonner, type ToasterProps } from 'sonner';
 import { useTheme } from '@/components/providers/theme/theme-provider';
 
@@ -22,6 +22,19 @@ const TOKEN_STYLE = {
   fontFamily: 'var(--font-sans)',
 } as CSSProperties;
 
+/*
+ * Sonner measures a toast once, when it mounts, so a toast raised in the 0×0 page of a desktop window
+ * that has never been shown (a login start leaves it in the tray) stays thousands of pixels tall once
+ * the window opens. The toaster renders only while the page has a width, and sonner replays the toasts
+ * still open when it mounts (docs/system/frontend.md, "Toasts before the desktop window is shown").
+ */
+const subscribeToPageWidth = (onChange: () => void) => {
+  window.addEventListener('resize', onChange);
+  return () => window.removeEventListener('resize', onChange);
+};
+
+const pageHasWidth = () => window.innerWidth > 0;
+
 const ICON_CLASS = 'size-5';
 
 const ICONS: ToasterProps['icons'] = {
@@ -33,6 +46,11 @@ const ICONS: ToasterProps['icons'] = {
 
 export const Toaster = (props: ToasterProps) => {
   const { theme } = useTheme();
+  const hasWidth = useSyncExternalStore(subscribeToPageWidth, pageHasWidth, () => true);
+
+  if (!hasWidth) {
+    return null;
+  }
 
   return (
     <Sonner
