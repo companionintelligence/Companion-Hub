@@ -552,7 +552,7 @@ pub struct StartupProgress {
     /// When the last start failed, in Unix milliseconds.
     pub start_failed_at_ms: Option<u64>,
     pub docker_access: DockerAccessCheck,
-    /// The Hub API answers its liveness check.
+    /// The Hub API answers its liveness check. Probed whether or not Docker answers this user.
     pub hub_api_live: bool,
     /// The engine the Hub runs on (`wsl-engine`, `desktop`, ...), when known. The startup
     /// screens explain the WSL engine stopping instead of offering Docker Desktop's steps.
