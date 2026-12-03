@@ -689,10 +689,42 @@ fn wait_for_named_container_healthy(
     display_name: &str,
     timeout_secs: u64,
 ) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    wait_for_named_container_healthy_until(names, display_name, timeout_secs, || None)
+}
+
+/// When Keep waiting on a startup screen moved the current Hub wait's end, the new end.
+static HUB_WAIT_EXTENDED_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The later of a wait's own end and the end Keep waiting asked for.
+pub(crate) fn later_deadline(own: Instant, extended: Option<Instant>) -> Instant {
+    extended.map_or(own, |extended| extended.max(own))
+}
+
+/// Keep waiting on a startup screen: the start that is waiting for the Hub to turn healthy waits
+/// [`HUB_START_HEALTHY_TIMEOUT_SECS`] from now, unless it would have waited longer anyway. Without
+/// this, only the screen's own clock moved and the start gave up seconds later. Returns the new end.
+pub fn keep_waiting_for_hub() -> Instant {
+    let wanted = Instant::now() + Duration::from_secs(HUB_START_HEALTHY_TIMEOUT_SECS);
+    let mut extended = lock_recovering(&HUB_WAIT_EXTENDED_UNTIL);
+    let until = later_deadline(wanted, *extended);
+    *extended = Some(until);
+    until
+}
+
+fn hub_wait_extended_until() -> Option<Instant> {
+    *lock_recovering(&HUB_WAIT_EXTENDED_UNTIL)
+}
+
+fn wait_for_named_container_healthy_until(
+    names: &[&str],
+    display_name: &str,
+    timeout_secs: u64,
+    extended_until: impl Fn() -> Option<Instant>,
+) -> Result<(), String> {
+    let own_deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let mut last_status = String::new();
 
-    while Instant::now() < deadline {
+    while Instant::now() < later_deadline(own_deadline, extended_until()) {
         let inspected: Vec<(&str, String)> = names
             .iter()
             .map(|name| (*name, inspect_container_state_health(name)))
@@ -756,7 +788,15 @@ pub(crate) fn start_apps_stopped_with_hub(data_dir: &Path) {
 }
 
 pub(crate) fn wait_for_hub_healthy() -> Result<(), String> {
-    wait_for_named_container_healthy(HUB_CONTAINER_NAMES, "Hub", HUB_START_HEALTHY_TIMEOUT_SECS)
+    // A Keep waiting from an earlier start is history. One pressed before this wait began is
+    // covered by the wait's own end, which is later.
+    *lock_recovering(&HUB_WAIT_EXTENDED_UNTIL) = None;
+    wait_for_named_container_healthy_until(
+        HUB_CONTAINER_NAMES,
+        "Hub",
+        HUB_START_HEALTHY_TIMEOUT_SECS,
+        hub_wait_extended_until,
+    )
 }
 
 pub(crate) fn wait_for_queue_healthy() -> Result<(), String> {

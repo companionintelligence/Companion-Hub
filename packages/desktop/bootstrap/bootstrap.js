@@ -1043,6 +1043,9 @@
   el.restartHub.addEventListener('click', () => void runStart('restart_hub_command'));
   el.keepWaiting.addEventListener('click', () => {
     page.deadline = Date.now() + STUCK_AFTER_MS;
+    // The app's own start gives up on the Hub too: tell it to wait longer. If the command fails,
+    // only this page's clock moves.
+    void invoke('keep_waiting_for_hub_command').catch(() => undefined);
     render();
   });
   el.installDocker.addEventListener('click', () => void installDocker());

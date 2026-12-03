@@ -441,6 +441,28 @@ fn get_stack_change_state_command() -> hub_manager::StackChangeState {
     hub_manager::stack_change_state()
 }
 
+/// Keep waiting on "hasn't finished starting": the start in progress waits longer for the Hub.
+/// Async so the log write runs off the main thread, which a sync command would block.
+#[tauri::command]
+async fn keep_waiting_for_hub_command(
+    state: tauri::State<'_, hub_manager::HubPaths>,
+) -> Result<(), String> {
+    let until = hub_manager::keep_waiting_for_hub();
+    if hub_manager::stack_change_state().start_in_progress {
+        let secs = until
+            .saturating_duration_since(std::time::Instant::now())
+            .as_secs();
+        let _ = hub_manager::append_desktop_log_for(
+            &state.data_dir,
+            "hub.start",
+            &format!(
+                "Keep waiting: the wait for a healthy Hub now ends no sooner than {secs} s from now."
+            ),
+        );
+    }
+    Ok(())
+}
+
 /// Get per-service startup progress for the frontend loading screen.
 #[tauri::command]
 async fn get_startup_progress_command() -> hub_manager::StartupProgress {
@@ -781,6 +803,7 @@ pub fn run() {
             get_hub_status_command,
             get_stack_change_state_command,
             get_startup_progress_command,
+            keep_waiting_for_hub_command,
             read_desktop_logs_command,
             open_logs_dir_command,
             open_path_command,
