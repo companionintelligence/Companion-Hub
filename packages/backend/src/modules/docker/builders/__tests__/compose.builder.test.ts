@@ -222,22 +222,36 @@ describe('DockerComposeBuilder', () => {
       await expect(composeBuilder.getDockerCompose([service], {}, urn, subnet)).rejects.toThrow(/host-privileged access/);
     });
 
-    it('refuses an allowlisted NAME from a store that is not the official one', async () => {
+    it.each<[string, string, ServiceInput, string]>([
+      ['privileged', 'steam-headless', { name: 'steam', image: 'image', internalPort: 8083, privileged: true }, 'privileged: true'],
+      [
+        'the host network',
+        'home-assistant',
+        { name: 'homeassistant', image: 'image', internalPort: 8123, networkMode: 'host' },
+        'network_mode: host',
+      ],
+    ])('refuses an allowlisted NAME from a store that is not the official one (%s)', async (_grant, appName, service, rendered) => {
       /*
        * ⚠ THE GRANT USED TO BE KEYED ON THE BARE APP NAME. So any user-added
        * store — and `_user`, the custom-app path — could claim `privileged:
-       * true` or a `/var/run/docker.sock` bind simply by naming its app
-       * `home-assistant` or `netdata`. The allowlist is an audited set of holes
-       * in the sandbox for specific, reviewed first-party apps; a name is not
-       * evidence that this is one of them.
+       * true`, the host network or a `/var/run/docker.sock` bind simply by
+       * naming its app `steam-headless`, `home-assistant` or `netdata`. The
+       * allowlist is an audited set of holes in the sandbox for specific,
+       * reviewed first-party apps; a name is not evidence that this is one of them.
        *
        * `CI_MARKETPLACE_STORE_SLUG` is the same provenance signal
        * `isOfficialStoreApp` rests on: the store segment is recorded by the Hub
        * at install time and cannot be claimed by a manifest.
+       *
+       * The official listing must be allowed the very same service, or the
+       * refusal proves nothing about the store. This test once claimed
+       * `privileged` for `home-assistant`, and it kept passing after the
+       * allowlist took that grant away, with no store check left to test.
        */
-      const impostor = createAppUrn('home-assistant', 'some-user-added-store');
-      const service: ServiceInput = { name: 'homeassistant', image: 'image', internalPort: 8123, privileged: true };
+      const official = createAppUrn(appName, CI_MARKETPLACE_STORE_SLUG);
+      await expect(composeBuilder.getDockerCompose([service], {}, official, subnet)).resolves.toContain(rendered);
 
+      const impostor = createAppUrn(appName, 'some-user-added-store');
       await expect(composeBuilder.getDockerCompose([service], {}, impostor, subnet)).rejects.toThrow(/host-privileged access/);
     });
 
