@@ -97,6 +97,14 @@ type AppOutcomeSseEvent = Extract<Extract<SSE, { topic: 'app' }>['data'], { appU
  */
 const STATUSES_MEANING_NOT_RUNNING: ReadonlySet<string> = new Set(['stopped', 'stopping', 'missing', 'install_failed', 'uninstalling']);
 
+/**
+ * The statuses a start or restart leaves an app in until the command answers. Only the Hub process
+ * that sent the command settles them, so after the Hub restarts nothing does: a boot starts each such
+ * app again, as it does a running one. Left alone, one caught between its restart's `down` and `up`
+ * had no containers and the status sync settled it as stopped.
+ */
+export const STATUSES_A_HUB_RESTART_INTERRUPTS: ReadonlySet<string> = new Set(['starting', 'restarting']);
+
 /** What a command refused for an app with another operation under way tells the caller, by that operation. */
 const OPERATION_BUSY_MESSAGES: Record<OperationCommand, keyof typeof messages> = {
   install: 'APP_ERROR_INSTALL_IN_PROGRESS',
@@ -3688,6 +3696,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
 
   /**
    * Brings every running app in line with what this Hub version generates, after a version change.
+   * An app the old version was starting or restarting when it stopped counts as running
+   * ({@link STATUSES_A_HUB_RESTART_INTERRUPTS}).
    *
    * Each app's compose file and `app.env` are regenerated, then compose runs `up` WITHOUT
    * `--force-recreate`. Compose recreates a service only when its resolved definition differs
@@ -3709,14 +3719,14 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
   async restartRunningApps() {
     const apps = await this.appRepository.getApps();
     type AppFromDb = Awaited<ReturnType<typeof this.appRepository.getApps>>[number];
-    const runningApps = apps.filter((app: AppFromDb) => app.status === 'running');
+    const runningApps = apps.filter((app: AppFromDb) => app.status === 'running' || STATUSES_A_HUB_RESTART_INTERRUPTS.has(app.status));
 
     (async () => {
       // A boot can come before RabbitMQ has connected, and every start is refused until it has. Wait for it
       // rather than fail each start at once. If it never connects, the apps are left as they are.
       if (runningApps.length > 0 && !(await this.waitForAppEventsQueue(QUEUE_RECONNECT_WAIT_MS))) {
         this.logger.warn(
-          `RabbitMQ did not connect within ${QUEUE_RECONNECT_WAIT_MS / 60_000} minutes, so ${runningApps.length} running app(s) were not restarted.`,
+          `RabbitMQ did not connect within ${QUEUE_RECONNECT_WAIT_MS / 60_000} minutes, so ${runningApps.length} running, starting or restarting app(s) were not restarted.`,
         );
         return;
       }
