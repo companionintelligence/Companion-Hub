@@ -20,7 +20,7 @@ import { TailscaleService } from '../../tailscale/tailscale.service';
 import { HOST_OS_READER, type HostOsReader } from '@/common/helpers/host-os';
 import { HOST_RESOURCES_READER, type HostResourcesReader } from '@/common/helpers/host-resources';
 import { mock, MockProxy } from 'vitest-mock-extended';
-import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { vi, describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import * as si from 'systeminformation';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -2113,6 +2113,40 @@ describe('RegistrationService', () => {
 
       const body = mockedAxios.post.mock.calls[0]?.[1];
       expect(body).toMatchObject({ tunnel_health: 'down', hub_version: '0.2.67', tailscale_connected: true });
+    });
+
+    describe('on an image that carries a build stamp', () => {
+      // The service reads the stamp when it is constructed, in the outer beforeEach. A beforeAll in
+      // this block runs before that, so the stamp is in place when each test's service is built.
+      const previousStamp = process.env.CI_HUB_BUILD_VERSION;
+      beforeAll(() => {
+        process.env.CI_HUB_BUILD_VERSION = 'v0.3.18';
+      });
+      afterAll(() => {
+        if (previousStamp === undefined) delete process.env.CI_HUB_BUILD_VERSION;
+        else process.env.CI_HUB_BUILD_VERSION = previousStamp;
+      });
+
+      it("reports the version the image was built as, not the env file's older CI_HUB_VERSION", async () => {
+        // What a Hub moved by `cihub pool update` looks like: the image is 0.3.18 and the env file
+        // still says 0.3.17, which is what Portal showed until this reported the stamp.
+        configService.getConfig.mockReturnValue({
+          ciCloudUrl: 'http://cloud.api',
+          ciHubApiKey: 'test-api-key',
+          version: '0.3.17',
+          userSettings: { domain: 'example.com' },
+        } as any);
+        await service.setPhase('paired');
+        await service.setPhase('provisioning');
+        await service.setPhase('locally_ready');
+
+        vi.spyOn(service as any, 'hasTunnelToken').mockReturnValue(true);
+        mockedAxios.post.mockResolvedValue({ status: 200 } as any);
+
+        await (service as any).validateRegistrationWithCloud();
+
+        expect(mockedAxios.post.mock.calls[0]?.[1]).toMatchObject({ hub_version: '0.3.18' });
+      });
     });
 
     it('omits tunnel_health while the tunnel probe has no conclusive reading', async () => {

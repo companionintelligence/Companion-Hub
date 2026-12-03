@@ -104,10 +104,21 @@ describe('buildCheckInPayload', () => {
     expect(buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready' })).not.toHaveProperty('tailscale_connected');
   });
 
-  it('reports the Hub version, and omits it when the build never stamped one', () => {
-    expect(buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', hubVersion: '0.2.67' }).hub_version).toBe('0.2.67');
-    expect(buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', hubVersion: '' })).not.toHaveProperty('hub_version');
-    expect(buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready' })).not.toHaveProperty('hub_version');
+  it("reports the version the image was built as, over the env file's older CI_HUB_VERSION", () => {
+    // `cihub pool update` repins the image and leaves CI_HUB_VERSION alone, so after an update the
+    // env file can still name the build before. The stamp is the build that is running.
+    const stamped = { deviceId: 'device-1', phase: 'locally_ready' as const, buildVersion: '0.3.18' };
+    expect(buildCheckInPayload({ ...stamped, hubVersion: '0.3.17' }).hub_version).toBe('0.3.18');
+    expect(buildCheckInPayload(stamped).hub_version).toBe('0.3.18');
+  });
+
+  it('falls back to CI_HUB_VERSION for an image with no build stamp, and omits a version neither gives', () => {
+    const unstamped = { deviceId: 'device-1', phase: 'locally_ready' as const };
+    expect(buildCheckInPayload({ ...unstamped, hubVersion: '0.2.67' }).hub_version).toBe('0.2.67');
+    expect(buildCheckInPayload({ ...unstamped, buildVersion: null, hubVersion: '0.2.67' }).hub_version).toBe('0.2.67');
+    expect(buildCheckInPayload({ ...unstamped, buildVersion: '', hubVersion: '0.2.67' }).hub_version).toBe('0.2.67');
+    expect(buildCheckInPayload({ ...unstamped, buildVersion: '', hubVersion: '' })).not.toHaveProperty('hub_version');
+    expect(buildCheckInPayload(unstamped)).not.toHaveProperty('hub_version');
   });
 
   it('keeps the existing tailscale_dns behaviour unchanged', () => {
@@ -168,6 +179,7 @@ describe('buildCheckInPayload', () => {
       phase: 'locally_ready',
       nodeFqdn: null,
       tailscaleConnected: null,
+      buildVersion: null,
       hubVersion: null,
       tunnelHealth: 'unknown',
       degradedReasons: [],

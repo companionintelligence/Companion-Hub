@@ -94,7 +94,15 @@ export interface CheckInFacts {
   nodeFqdn?: string | null;
   /** Whether the Tailscale daemon reports itself connected to the tailnet right now. */
   tailscaleConnected?: boolean | null;
-  /** `CI_HUB_VERSION` for this appliance, so a fleet view can spot a Hub that never updated. */
+  /**
+   * The version the running image was built as (`CI_HUB_BUILD_VERSION`, see
+   * `core/build-info/hub-build-info.ts`), so a fleet view can spot a Hub that never updated.
+   */
+  buildVersion?: string | null;
+  /**
+   * `CI_HUB_VERSION` from the install's env file. Reported only for an image with no build stamp,
+   * because not every update rewrites it: `cihub pool update` repins `CI_HUB_IMAGE` alone.
+   */
   hubVersion?: string | null;
   /** The in-memory provisioning phase. Always known, so always reported. */
   phase: ProvisioningPhase;
@@ -127,11 +135,14 @@ export function buildCheckInPayload(facts: CheckInFacts): CheckInPayload {
     payload.tailscale_dns = facts.nodeFqdn;
   }
 
-  // `hubVersion` is read from configuration, which leaves it undefined in environments that never
-  // set `CI_HUB_VERSION` (dev shells, tests). An empty string is not a version, so it is omitted
-  // rather than reported as one.
-  if (facts.hubVersion) {
-    payload.hub_version = facts.hubVersion;
+  // The image stamp names the build that is running. The env file's `CI_HUB_VERSION` can name the
+  // build before: after `cihub pool update` moved Hubs to 0.3.18, Portal still showed 0.3.17. It
+  // stands in only when the image carries no stamp (dev shells, tests, a local `docker build`), and
+  // configuration leaves it undefined where `CI_HUB_VERSION` was never set. An empty string is not
+  // a version, so it is omitted rather than reported as one.
+  const hubVersion = facts.buildVersion || facts.hubVersion;
+  if (hubVersion) {
+    payload.hub_version = hubVersion;
   }
 
   // The phase is held in memory and is the single most useful field here: it is what turns
