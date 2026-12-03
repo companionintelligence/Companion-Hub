@@ -800,6 +800,45 @@ describe('TailscaleService', () => {
     await expect(service.startAuth()).rejects.toThrow('Failed to start Tailscale auth. Check server logs for details.');
   });
 
+  describe('getServicesNodeStatus', () => {
+    type ExecCallback = (err: Error | null, stdout?: string, stderr?: string) => void;
+
+    it("reads a Hub without the Services container as not installed, and doesn't warn", async () => {
+      // What `docker exec` answers on a Hub that uses the host's Tailscale: no container, nothing on stdout.
+      execFileMock.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: ExecCallback) => {
+        process.nextTick(() => cb(new Error('Error response from daemon: No such container: hub-tailscale'), '', ''));
+      });
+      const warned = vi.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+
+      const node = await service.getServicesNodeStatus();
+
+      expect(node).toMatchObject({ installed: false, connected: false, nodeFqdn: null });
+      expect(warned).not.toHaveBeenCalled();
+    });
+
+    it('still reads the JSON `tailscale status` prints while it exits 1, signed out', async () => {
+      execFileMock.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: ExecCallback) => {
+        process.nextTick(() => cb(new Error('exit status 1'), JSON.stringify({ BackendState: 'NeedsLogin', Version: '1.98.2' }), ''));
+      });
+
+      const node = await service.getServicesNodeStatus();
+
+      expect(node).toMatchObject({ installed: true, connected: false, backendState: 'NeedsLogin' });
+    });
+
+    it('warns about output it cannot read', async () => {
+      execFileMock.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: ExecCallback) => {
+        process.nextTick(() => cb(null, '{"BackendState": ', ''));
+      });
+      const warned = vi.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+
+      const node = await service.getServicesNodeStatus();
+
+      expect(node).toMatchObject({ installed: true, connected: false });
+      expect(warned).toHaveBeenCalledWith(expect.stringContaining('Failed to parse tailscale status JSON'));
+    });
+  });
+
   describe('waitForSidecarDaemon', () => {
     it('returns immediately when daemon responds (including non-zero exits like NeedsLogin)', async () => {
       execFileMock.mockImplementation(
