@@ -9,11 +9,11 @@ import { Test } from '@nestjs/testing';
 import type { AppInfo } from '@ci-hub/common/schemas';
 import { type AppUrn, buildOriginServerName } from '@ci-hub/common/types';
 import { fromPartial } from '@total-typescript/shoehorn';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
 import { type MockProxy, mock } from 'vitest-mock-extended';
 import { PortalClientService } from '@/core/portal/portal-client.service';
 import { AppFilesManager } from '../app-files-manager';
-import { AppHelpers, isPlatformIdentityUrlFor } from '../app.helpers';
+import { AppHelpers, isPlatformIdentityUrlFor, isPrivateVpnUrlFor } from '../app.helpers';
 import { AppsRepository } from '../apps.repository';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
 import { InferenceEnvResolver } from '../../inference/inference-env-resolver';
@@ -22,6 +22,8 @@ import { MemoryConnectionService } from '@/modules/memory-connect/memory-connect
 import { ForwardAuthSecretResolver } from '@/modules/auth/forward-auth-secret.resolver';
 import { ProxyTrustService } from '@/modules/network/proxy-trust.service';
 import { SubnetManagerService } from '@/modules/network/subnet-manager.service';
+import { TailscaleService } from '@/modules/tailscale/tailscale.service';
+import { tailscaleServicesStore } from '@/modules/tailscale/tailscale-services.store';
 
 // APP_DATA_DIR is a host path built with Node's platform-aware path.join, so it uses
 // `\` on Windows. Normalize to POSIX separators before asserting so these path tests
@@ -878,6 +880,204 @@ describe('AppHelpers', () => {
           await appHelpers.generateEnvFile(OFFICIAL_MEMORY_URN, exposedForm);
 
           expect(written().get('APP_BASE_URL')).toBe('https://ci-memory-ci-marketplace-core2-acme.example.com');
+        });
+      });
+
+      describe('on the Private VPN', () => {
+        /*
+         * core-2, 2026-12-03: CI Memory on the Private VPN got `APP_BASE_URL` on its platform hostname,
+         * which has no DNS record. Tailscale Serve published it at the node's tailnet name and its port,
+         * so "Sign in with Companion account" failed from every address.
+         */
+        const privateVpnForm = { exposureMode: 'tailscale', exposedLocal: false } as const;
+        const NODE_FQDN = 'core-2.tailxyz.ts.net';
+        const VPN_URL = `https://${NODE_FQDN}:9091`;
+        const MEMORY_PLATFORM_URL = 'https://ci-memory-ci-marketplace-core2-acme.example.com';
+
+        let tailscaleStatus: { connected: boolean; httpsAvailable: boolean; nodeFqdn: string | null };
+        let getStatus: ReturnType<typeof vi.fn>;
+        let moduleRefGet: MockInstance;
+
+        const withAppBaseUrlField = (content: string, required = false) => {
+          appFilesManager.getInstalledAppInfo.mockResolvedValue({
+            ...mockAppInfo,
+            form_fields: [{ type: 'app_base_url', label: 'Public URL', env_variable: 'APP_BASE_URL', required }],
+          } as AppInfo);
+          appFilesManager.getAppEnv.mockResolvedValue({ path: '/data/app.env', content });
+        };
+
+        const asCiMemory = (content: string) => {
+          appFilesManager.getInstalledAppInfo.mockResolvedValue({ ...mockAppInfo, id: 'ci-memory', urn: OFFICIAL_MEMORY_URN });
+          appFilesManager.getAppEnv.mockResolvedValue({ path: '/data/app.env', content });
+        };
+
+        beforeEach(() => {
+          bind(null);
+          // Tailscale reports the name with its trailing dot.
+          tailscaleStatus = { connected: true, httpsAvailable: true, nodeFqdn: `${NODE_FQDN}.` };
+          getStatus = vi.fn(async () => tailscaleStatus);
+          moduleRefGet = vi
+            .spyOn(moduleRefForHelpers, 'get')
+            .mockImplementation((token: unknown) => (token === TailscaleService ? { getStatus } : undefined));
+        });
+
+        afterEach(() => {
+          moduleRefGet.mockRestore();
+          vi.unstubAllEnvs();
+          vi.restoreAllMocks();
+        });
+
+        it('gives CI Memory its tailnet address as its base URL, not a public name nothing serves', async () => {
+          asCiMemory(`APP_BASE_URL=${MEMORY_PLATFORM_URL}\nAPP_BASE_HOST=ci-memory-ci-marketplace-core2-acme.example.com\n`);
+
+          await appHelpers.generateEnvFile(OFFICIAL_MEMORY_URN, privateVpnForm);
+
+          const env = written();
+          expect(env.get('APP_EXPOSED')).toBe('false');
+          // Its port answers on 127.0.0.1, as before: the local address is not its base URL.
+          expect(env.get('APP_URL')).toBe('http://127.0.0.1:9091');
+          expect(env.get('APP_BASE_URL')).toBe(VPN_URL);
+          expect(env.get('APP_BASE_HOST')).toBe(`${NODE_FQDN}:9091`);
+          expect(env.get('APP_BASE_WSS_ORIGIN')).toBe(`wss://${NODE_FQDN}:9091`);
+          // The one Tailscale read serves CI_HUB_ORIGINS too.
+          expect(env.get('CI_HUB_ORIGINS')).toContain(`https://${NODE_FQDN}`);
+          expect(getStatus).toHaveBeenCalledTimes(1);
+        });
+
+        it('gives the app the tailnet address on the port it was given', async () => {
+          await appHelpers.generateEnvFile(testAppUrn, { ...privateVpnForm, port: 10000 });
+
+          expect(written().get('APP_BASE_URL')).toBe(`https://${NODE_FQDN}:10000`);
+        });
+
+        it("gives the app its own Tailscale Service's address when the Hub put it on one", async () => {
+          vi.spyOn(tailscaleServicesStore, 'publishedServices').mockReturnValue(
+            new Map([[testAppUrn, { name: 'svc:test-app', fqdn: 'test-app.tailxyz.ts.net' }]]),
+          );
+
+          await appHelpers.generateEnvFile(testAppUrn, privateVpnForm);
+
+          expect(written().get('APP_BASE_URL')).toBe('https://test-app.tailxyz.ts.net');
+          expect(written().get('APP_BASE_HOST')).toBe('test-app.tailxyz.ts.net');
+        });
+
+        it('gives the app no base URL while the tailnet has no HTTPS certificates, so it signs browsers in where they reached it', async () => {
+          // Serve publishes the port with --https only, so the tailnet address would not open.
+          tailscaleStatus = { ...tailscaleStatus, httpsAvailable: false };
+          asCiMemory(`APP_BASE_URL=${MEMORY_PLATFORM_URL}\n`);
+
+          await appHelpers.generateEnvFile(OFFICIAL_MEMORY_URN, privateVpnForm);
+
+          const env = written();
+          expect(env.has('APP_BASE_URL')).toBe(false);
+          expect(env.has('APP_BASE_HOST')).toBe(false);
+          expect(env.has('APP_BASE_WSS_ORIGIN')).toBe(false);
+        });
+
+        it('gives the app no base URL while Tailscale is disconnected or cannot be read', async () => {
+          tailscaleStatus = { ...tailscaleStatus, connected: false };
+          await appHelpers.generateEnvFile(testAppUrn, privateVpnForm);
+          expect(written().has('APP_BASE_URL')).toBe(false);
+
+          getStatus.mockRejectedValue(new Error('tailscaled is not running'));
+          await appHelpers.generateEnvFile(testAppUrn, privateVpnForm);
+          expect(written().has('APP_BASE_URL')).toBe(false);
+        });
+
+        it('gives the app no base URL when the operator turned Tailscale Serve off', async () => {
+          // The Hub publishes nothing then, so it has no address to vouch for.
+          vi.stubEnv('TAILSCALE_SERVE_USER_DISABLED', 'true');
+
+          await appHelpers.generateEnvFile(testAppUrn, privateVpnForm);
+
+          expect(written().has('APP_BASE_URL')).toBe(false);
+        });
+
+        it('moves a base URL field off the public address the app had on Public web', async () => {
+          // The install dialog filled the field with the public URL. The stored form replays it.
+          withAppBaseUrlField(`APP_PUBLIC_URL=${PLATFORM_URL}\nAPP_BASE_URL=${PLATFORM_URL}\n`);
+
+          await appHelpers.generateEnvFile(testAppUrn, { ...privateVpnForm, APP_BASE_URL: PLATFORM_URL });
+
+          expect(written().get('APP_BASE_URL')).toBe(VPN_URL);
+        });
+
+        it('drops a public address from a base URL field when there is no tailnet address to give', async () => {
+          tailscaleStatus = { ...tailscaleStatus, httpsAvailable: false };
+          withAppBaseUrlField(`APP_BASE_URL=${PLATFORM_URL}\n`);
+
+          await appHelpers.generateEnvFile(testAppUrn, { ...privateVpnForm, APP_BASE_URL: PLATFORM_URL });
+
+          expect(written().has('APP_BASE_URL')).toBe(false);
+          expect(written().has('APP_BASE_HOST')).toBe(false);
+        });
+
+        it('keeps the value of a required base URL field when there is no tailnet address, so the app still starts', async () => {
+          tailscaleStatus = { ...tailscaleStatus, httpsAvailable: false };
+          withAppBaseUrlField(`APP_BASE_URL=${PLATFORM_URL}\n`, true);
+
+          await appHelpers.generateEnvFile(testAppUrn, { ...privateVpnForm, APP_BASE_URL: PLATFORM_URL });
+
+          expect(written().get('APP_BASE_URL')).toBe(PLATFORM_URL);
+        });
+
+        it('moves the localhost address the install dialog filled in for This machine only', async () => {
+          withAppBaseUrlField('APP_BASE_URL=http://localhost:9091\n');
+
+          await appHelpers.generateEnvFile(testAppUrn, { ...privateVpnForm, APP_BASE_URL: 'http://localhost:9091' });
+
+          expect(written().get('APP_BASE_URL')).toBe(VPN_URL);
+        });
+
+        it('replaces the http address the install dialog suggests before the tailnet has HTTPS certificates', async () => {
+          withAppBaseUrlField('');
+
+          await appHelpers.generateEnvFile(testAppUrn, { ...privateVpnForm, APP_BASE_URL: `http://${NODE_FQDN}:9091` });
+
+          expect(written().get('APP_BASE_URL')).toBe(VPN_URL);
+        });
+
+        it('follows a node rename and a port move', async () => {
+          // The last env build gave the app port 9091 under the node's old name. Its form now asks for 9095.
+          withAppBaseUrlField('APP_PORT=9091\nAPP_BASE_URL=https://bench-1.tailxyz.ts.net:9091\n');
+
+          await appHelpers.generateEnvFile(testAppUrn, { ...privateVpnForm, port: 9095 });
+
+          expect(written().get('APP_BASE_URL')).toBe(`https://${NODE_FQDN}:9095`);
+        });
+
+        it('keeps a base URL the operator entered', async () => {
+          withAppBaseUrlField('');
+
+          for (const pinned of ['https://memory.acme.org', `https://${NODE_FQDN}:8443`, `https://${NODE_FQDN}:9091/app`]) {
+            await appHelpers.generateEnvFile(testAppUrn, { ...privateVpnForm, APP_BASE_URL: pinned });
+
+            expect(written().get('APP_BASE_URL')).toBe(pinned);
+          }
+        });
+
+        it('gives the app its public address again when it goes back to Public web', async () => {
+          // The tailnet address the Hub wrote into the field, replayed by the stored form.
+          withAppBaseUrlField(`APP_BASE_URL=${VPN_URL}\n`);
+
+          await appHelpers.generateEnvFile(testAppUrn, { ...exposedForm, APP_BASE_URL: VPN_URL });
+
+          expect(written().get('APP_BASE_URL')).toBe(PLATFORM_URL);
+        });
+
+        it('gives the app its local address when it moves to This machine only', async () => {
+          withAppBaseUrlField(`APP_BASE_URL=${VPN_URL}\n`);
+
+          await appHelpers.generateEnvFile(testAppUrn, { exposureMode: 'local', exposedLocal: false, openPort: true, APP_BASE_URL: VPN_URL });
+
+          expect(written().get('APP_BASE_URL')).toBe('http://127.0.0.1:9091');
+        });
+
+        it('leaves an app on Public web as it was, without asking Tailscale', async () => {
+          await appHelpers.generateEnvFile(testAppUrn, exposedForm);
+
+          expect(written().get('APP_BASE_URL')).toBe(PLATFORM_URL);
+          expect(getStatus).not.toHaveBeenCalled();
         });
       });
     });
@@ -2682,5 +2882,35 @@ describe('isPlatformIdentityUrlFor', () => {
     expect(isPlatformIdentityUrlFor('https://ci-hermes-ci-marketplace-acme.ci.computer#top', hermes)).toBe(false);
     expect(isPlatformIdentityUrlFor('https://user@ci-hermes-ci-marketplace-acme.ci.computer', hermes)).toBe(false);
     expect(isPlatformIdentityUrlFor('https://ci-hermes-ci-marketplace-acme.ci.computer', { defaultSubdomain: '' })).toBe(false);
+  });
+});
+
+describe('isPrivateVpnUrlFor', () => {
+  const memory = { ports: [10000, 9091], serviceUrl: 'https://ci-memory.tailxyz.ts.net' };
+
+  it('matches a tailnet name on one of the app ports, over HTTPS or the http the install dialog suggests', () => {
+    expect(isPrivateVpnUrlFor('https://core-2.tailxyz.ts.net:10000', memory)).toBe(true);
+    expect(isPrivateVpnUrlFor('https://core-2.tailxyz.ts.net:10000/', memory)).toBe(true);
+    // A previous port, or the name the node had before a rename.
+    expect(isPrivateVpnUrlFor('https://bench-1.tailxyz.ts.net:9091', memory)).toBe(true);
+    expect(isPrivateVpnUrlFor('http://core-2.tailxyz.ts.net:10000', memory)).toBe(true);
+  });
+
+  it("matches the app's own Tailscale Service, and only that one", () => {
+    expect(isPrivateVpnUrlFor('https://ci-memory.tailxyz.ts.net', memory)).toBe(true);
+    expect(isPrivateVpnUrlFor('https://ci-hermes.tailxyz.ts.net', memory)).toBe(false);
+    expect(isPrivateVpnUrlFor('http://ci-memory.tailxyz.ts.net', memory)).toBe(false);
+    expect(isPrivateVpnUrlFor('https://ci-memory.tailxyz.ts.net', { ports: [10000] })).toBe(false);
+  });
+
+  it('does not match a port the app never had, a name outside ts.net, or anything a person typed', () => {
+    expect(isPrivateVpnUrlFor('https://core-2.tailxyz.ts.net:8443', memory)).toBe(false);
+    expect(isPrivateVpnUrlFor('https://core-2.example.com:10000', memory)).toBe(false);
+    expect(isPrivateVpnUrlFor('https://core-2.tailxyz.ts.net.evil.com:10000', memory)).toBe(false);
+    expect(isPrivateVpnUrlFor('https://core-2.tailxyz.ts.net:10000/app', memory)).toBe(false);
+    expect(isPrivateVpnUrlFor('https://core-2.tailxyz.ts.net:10000?x=1', memory)).toBe(false);
+    expect(isPrivateVpnUrlFor('https://user@core-2.tailxyz.ts.net:10000', memory)).toBe(false);
+    expect(isPrivateVpnUrlFor('http://100.64.0.7:10000', memory)).toBe(false);
+    expect(isPrivateVpnUrlFor('not a url', memory)).toBe(false);
   });
 });

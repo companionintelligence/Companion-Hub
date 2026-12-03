@@ -4,6 +4,7 @@ import { getAppDataHostPath } from '@/common/helpers/app-data-path.helper';
 import { extractAppUrn } from '@/common/helpers/app-helpers';
 import { resolveBrowserHost } from '@/common/helpers/browser-host';
 import { buildHubLocalOrigin, buildHubPublicOrigin, buildHubTailnetOrigin, isUntrustedLoopbackOrigin } from '@/common/helpers/hub-origin';
+import { isTailscaleServeEnabled } from '@/common/helpers/private-vpn';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { FilesystemService } from '@/core/filesystem/filesystem.service';
 import { LoggerService } from '@/core/logger/logger.service';
@@ -28,7 +29,8 @@ import { EnvUtils } from '../env/env.utils';
 import type { AppEventFormInput } from '../queue/entities/app-events';
 import { getEffectiveExposureMode } from './app-exposure.helpers';
 import { cloudflareOriginHostnameFor, publishesCloudflarePublicRoute } from './app-public-routing.helpers';
-import { GATEWAY_ALLOWED_HOSTS_ENV_KEY, gatewayAllowedHosts } from './gateway-allowed-hosts';
+import { GATEWAY_ALLOWED_HOSTS_ENV_KEY, gatewayAllowedHosts, TAILNET_HOST_SUFFIX } from './gateway-allowed-hosts';
+import { tailscaleServicesStore } from '../tailscale/tailscale-services.store';
 import { AppFilesManager } from './app-files-manager';
 import { AppsRepository } from './apps.repository';
 import { DeviceRegistrationRepository } from '../registration/device-registration.repository';
@@ -355,6 +357,59 @@ export function isPlatformIdentityUrlFor(url: string, shape: PlatformIdentitySha
   return Boolean(routingSubdomain && deviceSlug && continuesPast(`${routingSubdomain}-${deviceSlug}-`));
 }
 
+/** What a Private VPN address of this app looks like. See {@link isPrivateVpnUrlFor}. */
+export interface PrivateVpnAddressShape {
+  /** The ports Tailscale Serve may publish the app on: its port now, and the one its last env build gave it. */
+  ports: readonly number[];
+  /** `https://<label>.<tailnet>.ts.net`, the app's own Tailscale Service, when the Hub published one. */
+  serviceUrl?: string | null;
+}
+
+/**
+ * Whether `url` is a Private VPN address of this app: a bare origin on a `ts.net` name with one of
+ * the app's ports, the address Tailscale Serve publishes it on, or its own Tailscale Service. The
+ * Hub writes the first as a Private VPN app's base URL, and the install dialog fills a base URL
+ * field with it, over `http` when the tailnet has no HTTPS certificates yet. Serve answers there only
+ * over HTTPS, and only while the app is on the Private VPN under this node's current name, so a match
+ * is replaced with the app's current address.
+ *
+ * Read narrowly, like {@link isPlatformIdentityUrlFor}: a path, credentials, a query, a port the app
+ * never had, or a name outside `ts.net` was typed by a person.
+ */
+export function isPrivateVpnUrlFor(url: string, shape: PrivateVpnAddressShape): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+
+  if (
+    !['https:', 'http:'].includes(parsed.protocol) ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    parsed.pathname !== '/' ||
+    !parsed.hostname.endsWith(TAILNET_HOST_SUFFIX)
+  ) {
+    return false;
+  }
+
+  if (parsed.port) {
+    return shape.ports.includes(Number(parsed.port));
+  }
+
+  if (!shape.serviceUrl || parsed.protocol !== 'https:') {
+    return false;
+  }
+  try {
+    return parsed.origin === new URL(shape.serviceUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether `url` is a bare `http` origin on loopback (`localhost`, `127.0.0.1` or `[::1]`), on any port.
  * Only a browser on the Hub itself can follow one, so it is never the address of an app on Public web.
@@ -418,9 +473,49 @@ export class AppHelpers {
       return buildHubTailnetOrigin({ connected: status.connected, httpsAvailable: status.httpsAvailable, nodeFqdn: status.nodeFqdn });
     } catch (err) {
       // Omit the tailnet entry but retain a diagnostic because Companion Memory
-      // rejects VPN callbacks when this origin is missing.
-      this.logger.debug(`[AppHelpers] tailnet origin unavailable for CI_HUB_ORIGINS: ${err instanceof Error ? err.message : String(err)}`);
+      // rejects VPN callbacks when this origin is missing, and a Private VPN app
+      // gets no base URL without it.
+      this.logger.debug(
+        `[AppHelpers] tailnet origin unavailable for CI_HUB_ORIGINS and Private VPN base URLs: ${err instanceof Error ? err.message : String(err)}`,
+      );
 
+      return null;
+    }
+  }
+
+  /**
+   * The address Tailscale Serve publishes a Private VPN app on, or `null` when the Hub has none to
+   * vouch for. That is the app's own Tailscale Service when the Hub put it on one, otherwise this
+   * node's tailnet name and the app's port, `https://<node>.<tailnet>.ts.net:<port>`: the address the
+   * app's page opens (`AppsService.probeAppAvailability`) and the install dialog suggests. Serve
+   * publishes the port with `--https`, so it needs a connected node with HTTPS certificates
+   * ({@link hubTailnetOrigin}). An operator who turned Serve off (`TAILSCALE_SERVE_USER_DISABLED`)
+   * gets none, because the Hub publishes nothing then.
+   */
+  private async appPrivateVpnUrl(
+    port: number | undefined,
+    tailscaleServiceUrl: string | null,
+    hubTailnetOrigin: () => Promise<string | null>,
+  ): Promise<string | null> {
+    if (!isTailscaleServeEnabled()) {
+      return null;
+    }
+    if (tailscaleServiceUrl) {
+      return tailscaleServiceUrl;
+    }
+    if (!port) {
+      return null;
+    }
+    const nodeOrigin = await hubTailnetOrigin();
+    return nodeOrigin ? `${nodeOrigin}:${port}` : null;
+  }
+
+  /** `https://<label>.<tailnet>.ts.net`, the app's own Tailscale Service, when the Hub published one. */
+  private publishedTailscaleServiceUrl(appUrn: AppUrn): string | null {
+    try {
+      const fqdn = tailscaleServicesStore.publishedServices().get(appUrn)?.fqdn?.trim().toLowerCase().replace(/\.+$/, '');
+      return fqdn ? `https://${fqdn}` : null;
+    } catch {
       return null;
     }
   }
@@ -1002,11 +1097,30 @@ export class AppHelpers {
      * dead name (#2545). Its base URL is its local address, as on a Hub that
      * isn't paired. The platform URL is still worked out above, because
      * `isAutoBaseUrl` reads it to move a value it wrote before.
+     *
+     * Nor has an app on the Private VPN. Tailscale Serve publishes it on this
+     * node's tailnet name and its port, or on its own Tailscale Service
+     * (`appPrivateVpnUrl`), and that is its base URL. core-2's CI Memory got the
+     * platform hostname, which has no DNS record, so "Sign in with Companion
+     * account" failed from every address. When the Hub can vouch for no tailnet
+     * address (Tailscale down, no HTTPS certificates, Serve turned off), the app
+     * gets no base URL and signs a browser in on the address it came in on. Its
+     * local address would not do: Serve holds its port on the tailnet, and the
+     * app answers on 127.0.0.1 only.
      */
-    const onThisMachineOnly = getEffectiveExposureMode(form) === 'local';
-    const suggestedPublicUrl = isExposed && syncedCustomDomain ? publicUrl : onThisMachineOnly ? undefined : platformPublicUrl;
+    const exposureMode = getEffectiveExposureMode(form);
+    const onThisMachineOnly = exposureMode === 'local';
+    const onPrivateVpn = exposureMode === 'tailscale' && !isExposed;
+    const appPort = Number(form.port ? form.port : config.port);
+    const servePort = Number.isInteger(appPort) && appPort > 0 ? appPort : undefined;
+    const tailscaleServiceUrl = this.publishedTailscaleServiceUrl(appUrn);
+    // Read once: CI Memory's `CI_HUB_ORIGINS` below needs the same answer.
+    let tailnetOrigin: Promise<string | null> | undefined;
+    const hubTailnetOrigin = () => (tailnetOrigin ??= this.hubTailnetOrigin());
+    const privateVpnUrl = onPrivateVpn ? await this.appPrivateVpnUrl(servePort, tailscaleServiceUrl, hubTailnetOrigin) : null;
+    const suggestedPublicUrl = isExposed && syncedCustomDomain ? publicUrl : onThisMachineOnly || onPrivateVpn ? undefined : platformPublicUrl;
 
-    const defaultAppBaseUrl = (suggestedPublicUrl ?? hubAppUrl ?? '').replace(/\/+$/, '');
+    const defaultAppBaseUrl = (onPrivateVpn ? (privateVpnUrl ?? '') : (suggestedPublicUrl ?? hubAppUrl ?? '')).replace(/\/+$/, '');
 
     /*
      * Preserve an existing base URL when an operator pinned it. A value equal to
@@ -1020,17 +1134,24 @@ export class AppHelpers {
      * So does the app's own local address, which is what an app on This machine
      * only gets. It counts on the current port and on the port the last env build
      * gave the app, so a port change does not leave it behind. The app then takes
-     * its public address again when it goes back to Public web. On Public web a
-     * loopback address on any port qualifies too. The install dialog fills a base
-     * URL field with `http://localhost:<port>` for This machine only and the stored
-     * form replays it, even after the app moved to another port. A LAN `APP_URL`
-     * created while the Hub was unregistered on another address matches none of
-     * these and remains unchanged.
+     * its public address again when it goes back to Public web. On Public web and
+     * on the Private VPN a loopback address on any port qualifies too. The install
+     * dialog fills a base URL field with `http://localhost:<port>` for This machine
+     * only and the stored form replays it, even after the app moved to another
+     * port. So does a Private VPN address on this app's port (`isPrivateVpnUrlFor`),
+     * which the dialog fills in for the Private VPN and the Hub writes itself, so
+     * a node rename, a port move or another exposure does not leave it behind. A
+     * LAN `APP_URL` created while the Hub was unregistered on another address
+     * matches none of these and remains unchanged.
      */
     const localAppUrl = internalAuthority ? `http://${internalAuthority}` : undefined;
     const previousAppPort = existingAppEnvMap.get('APP_PORT')?.trim();
     const previousLocalAppUrl = previousAppPort ? `http://${browserHost}:${previousAppPort}` : undefined;
-    const onPublicWeb = getEffectiveExposureMode(form) === 'cloudflare';
+    const onPublicWeb = exposureMode === 'cloudflare';
+    const privateVpnShape: PrivateVpnAddressShape = {
+      ports: [servePort, Number(previousAppPort)].filter((port): port is number => Number.isInteger(port) && (port as number) > 0),
+      serviceUrl: tailscaleServiceUrl,
+    };
     const supersededAutoBaseUrls = new Set(
       [existingAppEnvMap.get('APP_PUBLIC_URL'), platformPublicUrl, localAppUrl, previousLocalAppUrl]
         .filter((url): url is string => typeof url === 'string' && url.trim().length > 0)
@@ -1058,7 +1179,8 @@ export class AppHelpers {
     };
     const isAutoBaseUrl = (baseUrl: string): boolean =>
       supersededAutoBaseUrls.has(baseUrl) ||
-      (onPublicWeb && isLoopbackOrigin(baseUrl)) ||
+      ((onPublicWeb || onPrivateVpn) && isLoopbackOrigin(baseUrl)) ||
+      isPrivateVpnUrlFor(baseUrl, privateVpnShape) ||
       (Boolean(platformPublicUrl) && isPlatformIdentityUrlFor(baseUrl, platformIdentityShape));
 
     /*
@@ -1074,8 +1196,21 @@ export class AppHelpers {
      * An automatically derived value follows the exposed identity regardless of
      * its source. A value entered by the operator fails `isAutoBaseUrl` and
      * remains unchanged.
+     *
+     * A Private VPN app the Hub has no tailnet address for loses an automatic
+     * value instead: it names an address nothing serves the app on, so the app
+     * signs browsers in where they reached it. A required field keeps it, because
+     * the app does not start without one.
      */
-    const followExposedIdentity = (baseUrl: string): string => (defaultAppBaseUrl && isAutoBaseUrl(baseUrl) ? defaultAppBaseUrl : baseUrl);
+    const followExposedIdentity = (baseUrl: string, required: boolean | undefined): string | undefined => {
+      if (!isAutoBaseUrl(baseUrl)) {
+        return baseUrl;
+      }
+      if (defaultAppBaseUrl) {
+        return defaultAppBaseUrl;
+      }
+      return onPrivateVpn && !required ? undefined : baseUrl;
+    };
 
     for (const field of config.form_fields) {
       if (field.type !== 'app_base_url') {
@@ -1096,9 +1231,9 @@ export class AppHelpers {
       let resolvedBaseUrl: string | undefined;
 
       if (hasValidFormValue) {
-        resolvedBaseUrl = followExposedIdentity(String(formValue).replace(/\/+$/, ''));
+        resolvedBaseUrl = followExposedIdentity(String(formValue).replace(/\/+$/, ''), field.required);
       } else if (carriesValue) {
-        resolvedBaseUrl = followExposedIdentity(String(existingAppEnvMap.get(envVar)).replace(/\/+$/, ''));
+        resolvedBaseUrl = followExposedIdentity(String(existingAppEnvMap.get(envVar)).replace(/\/+$/, ''), field.required);
       } else if (field.default !== undefined && String(field.default).trim() !== '' && manifestDefaultMayDecide(field)) {
         resolvedBaseUrl = String(field.default).replace(/\/+$/, '');
       } else if (defaultAppBaseUrl) {
@@ -1495,7 +1630,7 @@ export class AppHelpers {
       const hubOrigins = [
         buildHubPublicOrigin({ hubSubdomain: org?.hubSubdomain, domain }),
         buildHubLocalOrigin({ internalIp: userSettings.internalIp, port: userSettings.port }),
-        await this.hubTailnetOrigin(),
+        await hubTailnetOrigin(),
       ].filter((origin): origin is string => origin != null && origin !== '' && !isUntrustedLoopbackOrigin(origin));
 
       if (hubOrigins.length > 0) {
