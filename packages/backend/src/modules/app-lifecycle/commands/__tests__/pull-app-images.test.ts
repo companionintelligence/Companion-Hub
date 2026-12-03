@@ -365,7 +365,7 @@ describe('pullAppImagesRecorded', () => {
       const image = 'homeassistant/home-assistant:stable';
       compose = {
         schemaVersion: 2,
-        services: [{ name: 'web', image, isMain: true, internalPort: 80, privileged: true }],
+        services: [{ name: 'web', image, isMain: true, internalPort: 80, networkMode: 'host' }],
       };
 
       await recordComposeUpPulls(

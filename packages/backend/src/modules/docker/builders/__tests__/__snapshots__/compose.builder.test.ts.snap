@@ -114,7 +114,7 @@ exports[`DockerComposeBuilder > should correctly format a complex docker-compose
     command: node index.js
     restart: unless-stopped
     networks:
-      home-assistant_ci-marketplace_network:
+      steam-headless_ci-marketplace_network:
         gw_priority: 0
     extra_hosts:
       - host1
@@ -141,9 +141,9 @@ exports[`DockerComposeBuilder > should correctly format a complex docker-compose
       - service2
     labels:
       ci-hub.managed: true
-      ci-hub.appurn: home-assistant:ci-marketplace
+      ci-hub.appurn: steam-headless:ci-marketplace
       ci-os-hub.managed: true
-      ci-os-hub.appurn: home-assistant:ci-marketplace
+      ci-os-hub.appurn: steam-headless:ci-marketplace
     cap_add:
       - SYS_ADMIN
       - NET_ADMIN
@@ -193,25 +193,25 @@ exports[`DockerComposeBuilder > should correctly format a complex docker-compose
     image: image2
     restart: unless-stopped
     networks:
-      home-assistant_ci-marketplace_network:
+      steam-headless_ci-marketplace_network:
         gw_priority: 0
     labels:
       ci-hub.managed: true
-      ci-hub.appurn: home-assistant:ci-marketplace
+      ci-hub.appurn: steam-headless:ci-marketplace
       ci-os-hub.managed: true
-      ci-os-hub.appurn: home-assistant:ci-marketplace
+      ci-os-hub.appurn: steam-headless:ci-marketplace
 networks:
-  home-assistant_ci-marketplace_network:
-    name: home-assistant_ci-marketplace_network
+  steam-headless_ci-marketplace_network:
+    name: steam-headless_ci-marketplace_network
     external: false
     ipam:
       config:
         - subnet: 10.128.1.0/24
     labels:
       ci-hub.managed: true
-      ci-hub.appurn: home-assistant:ci-marketplace
+      ci-hub.appurn: steam-headless:ci-marketplace
       ci-os-hub.managed: true
-      ci-os-hub.appurn: home-assistant:ci-marketplace
+      ci-os-hub.appurn: steam-headless:ci-marketplace
 "
 `;
 
