@@ -367,12 +367,20 @@ export class ExposureSyncService implements OnModuleDestroy {
    * A pass that fails on the network leaves a new or changed app with no DNS record, and a
    * browser that looks the name up in that window caches the miss (resolvers keep NXDOMAIN for
    * the zone's negative TTL, up to 30 minutes). The 5-minute background poll is too slow to
-   * prevent that, so a failed pass retries on its own, quickly at first, then gives the poll
-   * the rest.
+   * prevent that, so a failed pass retries on its own, quickly at first, then every 2 minutes.
+   *
+   * One retry is booked at a time. A pass that fails while it waits (a Stop, a Start, the poll)
+   * leaves it where it is and only updates the options it runs with, so the delays come in order
+   * however many other passes fail. Once the list is used up the last delay repeats until a pass
+   * is answered: the next retry after Companion Portal comes back syncs, not the next poll. A
+   * refusal the Portal repeats until someone acts (a 4xx, say) ends the run there instead, and
+   * the poll keeps asking.
    */
-  private static readonly CLOUDFLARE_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 120_000];
+  private static readonly CLOUDFLARE_RETRY_LAST_DELAY_MS = 120_000;
+  private static readonly CLOUDFLARE_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, ExposureSyncService.CLOUDFLARE_RETRY_LAST_DELAY_MS];
   private cloudflareRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private cloudflareRetryAttempt = 0;
+  private cloudflareRetryOptions: ExposureSyncOptions | undefined;
 
   /**
    * Counts the custom-domain bindings `reconcileCustomDomains` has written, and the count the last
@@ -1124,31 +1132,51 @@ export class ExposureSyncService implements OnModuleDestroy {
 
   /**
    * Ends the retry run after a pass Companion Portal answered, or books the next attempt after
-   * one it did not. A pass that was refused for an app-specific reason counts as answered: it
-   * would refuse again, and it is reported to the person through the toasts instead.
+   * one it did not, unless an attempt is already booked. A pass that was refused for an
+   * app-specific reason counts as answered: it would refuse again, and it is reported to the
+   * person through the toasts instead. A failure that is not `transient` (the Portal's 4xx, which
+   * it repeats until someone acts) still runs through the delay list but does not repeat the last one.
    */
-  private settleCloudflareRetry(answered: boolean, options?: ExposureSyncOptions) {
-    this.clearCloudflareRetry();
+  private settleCloudflareRetry(answered: boolean, options?: ExposureSyncOptions, transient = true) {
     if (answered) {
-      this.cloudflareRetryAttempt = 0;
+      this.endCloudflareRetryRun();
       return;
     }
 
-    const delay = ExposureSyncService.CLOUDFLARE_RETRY_DELAYS_MS[this.cloudflareRetryAttempt];
-    if (delay === undefined) {
-      this.cloudflareRetryAttempt = 0;
+    // The latest failed pass says what to send, as it did when each failure booked its own retry.
+    this.cloudflareRetryOptions = options;
+    if (this.cloudflareRetryTimer) {
       return;
     }
+
+    const listed = ExposureSyncService.CLOUDFLARE_RETRY_DELAYS_MS[this.cloudflareRetryAttempt];
+    if (listed === undefined && !transient) {
+      this.endCloudflareRetryRun();
+      return;
+    }
+    const delay = listed ?? ExposureSyncService.CLOUDFLARE_RETRY_LAST_DELAY_MS;
     this.cloudflareRetryAttempt += 1;
     this.logger.info(`[Cloudflare] Public DNS sync did not complete; retrying in ${delay / 1000}s`);
+    this.bookCloudflareRetry(delay);
+  }
+
+  private bookCloudflareRetry(delay: number) {
     this.cloudflareRetryTimer = setTimeout(() => {
       this.cloudflareRetryTimer = null;
       if (this.isCloudflareSyncInFlight()) {
+        // A pass already past its answer would settle nothing, so wait it out instead of dropping the retry.
+        this.bookCloudflareRetry(delay);
         return;
       }
-      void this.triggerCloudflareSync(options);
+      void this.triggerCloudflareSync(this.cloudflareRetryOptions);
     }, delay);
     this.cloudflareRetryTimer.unref?.();
+  }
+
+  private endCloudflareRetryRun() {
+    this.clearCloudflareRetry();
+    this.cloudflareRetryAttempt = 0;
+    this.cloudflareRetryOptions = undefined;
   }
 
   /**
@@ -1217,6 +1245,9 @@ export class ExposureSyncService implements OnModuleDestroy {
 
   public async triggerCloudflareSync(options?: ExposureSyncOptions) {
     this.cloudflareSyncDepth += 1;
+    // A pass that stops before it asks the Portal (a hold, no pairing) settles no retry, so the run would
+    // keep its attempt count and the next one would start at the longest delay.
+    let settlesRetry = false;
     try {
       if (this.factoryResetHolds > 0) {
         this.logger.debug('[Cloudflare] Skipping sync while a factory reset runs');
@@ -1360,8 +1391,9 @@ export class ExposureSyncService implements OnModuleDestroy {
        */
       const customDomainApps = await this.buildCustomDomainApplyReport(apps, toPublicHostname);
 
+      settlesRetry = true;
       const result = await this.cloudflareClientService.syncState(orgInfo.id, exposedApps, orgInfo.tunnelId || undefined, customDomainApps);
-      this.settleCloudflareRetry(result.ok, options);
+      this.settleCloudflareRetry(result.ok, options, result.transient !== false);
       if (result.ok && customDomainApps !== undefined) {
         this.reportedCustomDomainGeneration = Math.max(this.reportedCustomDomainGeneration, generationInReport);
       }
@@ -1586,9 +1618,14 @@ export class ExposureSyncService implements OnModuleDestroy {
       } else {
         this.logger.error(`[Cloudflare] Sync failed: ${String(error)}`);
       }
+      settlesRetry = true;
       this.settleCloudflareRetry(false, options);
     } finally {
       this.cloudflareSyncDepth -= 1;
+      if (!settlesRetry && !this.cloudflareRetryTimer) {
+        this.cloudflareRetryAttempt = 0;
+        this.cloudflareRetryOptions = undefined;
+      }
     }
   }
 
