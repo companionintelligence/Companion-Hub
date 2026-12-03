@@ -21,11 +21,11 @@ const OLLAMA_DEFAULT_KEEP_ALIVE = '5m';
 
 /**
  * Whether `/api/ps` says the model is held until told otherwise (`keep_alive: -1`). Ollama 0.22.0
- * reports that as an expiry in 2319; older releases sent a zero-value time, which `listResident`
- * turns into null. A century out is neither a real expiry nor a typo.
+ * reports that as an expiry in 2319; older releases sent a zero-value time. `listResident` turns
+ * both into null. A century out is neither a real expiry nor a typo.
  */
 function heldForever(expiresAt: string | null | undefined): boolean {
-  if (!expiresAt) return true;
+  if (!expiresAt || expiresAt.startsWith('0001-01-01')) return true;
   const at = Date.parse(expiresAt);
   return !Number.isFinite(at) || at - Date.now() > 100 * 365 * 24 * 60 * 60 * 1000;
 }
@@ -563,8 +563,9 @@ export class OllamaBackend implements InferenceBackend {
           id: entry.name ?? entry.model ?? 'unknown',
           engineGpuBytes: typeof entry.size_vram === 'number' ? entry.size_vram : null,
           totalBytes: typeof entry.size === 'number' ? entry.size : null,
-          // Ollama sends a zero-value timestamp for a model pinned with keep_alive: -1.
-          expiresAt: entry.expires_at && !entry.expires_at.startsWith('0001-01-01') ? entry.expires_at : null,
+          // A pinned model (`keep_alive: -1`) has no expiry: older Ollama sends the zero time,
+          // 0.22.0 and later a date in 2319. Passed on, the far date reads "Unloads in 106751 d".
+          expiresAt: entry.expires_at && !heldForever(entry.expires_at) ? entry.expires_at : null,
           contextLength: typeof entry.context_length === 'number' ? entry.context_length : null,
           quantization: entry.details?.quantization_level ?? null,
         })),
