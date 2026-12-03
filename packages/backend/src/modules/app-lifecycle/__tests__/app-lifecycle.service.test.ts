@@ -4024,6 +4024,16 @@ describe('AppLifecycleService', () => {
         await vi.waitFor(() => expect(appEventsQueue.publish).toHaveBeenCalledWith(expect.objectContaining({ command: 'start', appUrn })));
       });
 
+      // Only the Hub that sent a restart settles it, so one the old version was in the middle of is never finished otherwise.
+      it.each(['restarting', 'starting'])('starts an app the old version left %s when it boots on a new version', async (status) => {
+        vi.mocked((service as any).moduleRef.get).mockReturnValue(undefined);
+        appsRepository.getApps.mockResolvedValue([{ ...installed, status }] as any);
+
+        await service.restartRunningApps();
+
+        await vi.waitFor(() => expect(appEventsQueue.publish).toHaveBeenCalledWith(expect.objectContaining({ command: 'start', appUrn })));
+      });
+
       it('lets compose recreate only changed services when it boots on a new version, so unchanged apps keep running', async () => {
         // beta-max, 2026-09-17: the boot on 0.2.71 force-recreated all ten ci-memory containers and OpenClaw.
         vi.mocked((service as any).moduleRef.get).mockReturnValue(undefined);

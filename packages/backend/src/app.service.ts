@@ -16,7 +16,7 @@ import { ConfigurationService, newHubLocalKey } from './core/config/configuratio
 import { DatabaseService } from './core/database/database.service';
 import { FilesystemService } from './core/filesystem/filesystem.service';
 import { LoggerService } from './core/logger/logger.service';
-import { AppLifecycleService } from './modules/app-lifecycle/app-lifecycle.service';
+import { AppLifecycleService, STATUSES_A_HUB_RESTART_INTERRUPTS } from './modules/app-lifecycle/app-lifecycle.service';
 import { AppStoreService } from './modules/app-stores/app-store.service';
 import { MarketplaceService } from './modules/marketplace/marketplace.service';
 import { RepoEventsQueue } from './modules/queue/entities/repo-events';
@@ -233,7 +233,7 @@ export class AppService implements OnApplicationShutdown {
         await this.appLifecycleService.restartRunningApps();
         this.logger.info('Finished restarting running apps');
       } else if (__prod__) {
-        await this.startRunningAppsWithoutContainers();
+        await this.startAppsLeftDownAtBoot();
       }
 
       // Only now, so the first sync finds an app started above `starting`, not `running` with no
@@ -708,22 +708,30 @@ export class AppService implements OnApplicationShutdown {
   }
 
   /**
-   * Starts each app whose row says `running` but that has no container at all, on a boot that keeps
-   * the version and so skips `restartRunningApps`. Uninstalling the desktop app with its data kept
-   * removes every app container and leaves the cache, so after a reinstall of the same version those
-   * apps stayed down and the first status sync reported each one as a crash.
+   * Starts each app whose row says `running` but that has no container at all, and each app left
+   * `starting` or `restarting`, on a boot that keeps the version and so skips `restartRunningApps`.
+   * Uninstalling the desktop app with its data kept removes every app container and leaves the cache,
+   * so after a reinstall of the same version those apps stayed down and the first status sync reported
+   * each one as a crash.
    *
-   * A stopped app stays stopped. So does an app with any container left, running or not: the
+   * An app the Hub went down in the middle of starting or restarting is started again whatever
+   * containers it has: nothing else finishes that command, and its status stays `starting` or
+   * `restarting` until it is settled (see `STATUSES_A_HUB_RESTART_INTERRUPTS`). It comes back as a
+   * start, so a restart the Hub went down on before its `down` leaves unchanged containers running.
+   *
+   * A stopped app stays stopped. So does a running app with any container left, running or not: the
    * desktop's Stop Hub leaves exited containers, and the status sync reads what they say. A start the
    * queue refuses because it is not up yet is tried once more when it is. A start that fails
    * otherwise, or again, settles the app as `stopped`, so the next boot does not try it again.
    */
-  private async startRunningAppsWithoutContainers() {
+  private async startAppsLeftDownAtBoot() {
     let containers: Dockerode.ContainerInfo[];
-    let running: Awaited<ReturnType<AppsRepository['getApps']>>;
+    let candidates: Awaited<ReturnType<AppsRepository['getApps']>>;
     try {
-      running = (await this.appsRepository.getApps()).filter((app) => app.status === 'running' && !isPortExposeApp(app.config));
-      if (running.length === 0) return;
+      candidates = (await this.appsRepository.getApps()).filter(
+        (app) => (app.status === 'running' || STATUSES_A_HUB_RESTART_INTERRUPTS.has(app.status)) && !isPortExposeApp(app.config),
+      );
+      if (candidates.length === 0) return;
       // Bounded like the network prune above: the boot waits on this before it listens, and a
       // dockerode call that hangs on Desktop would keep /api/health/live down.
       containers = await withTimeout(
@@ -732,21 +740,24 @@ export class AppService implements OnApplicationShutdown {
         `Docker did not list the app containers within ${BOOT_CONTAINER_LIST_TIMEOUT_MS / 1000}s`,
       );
     } catch (error) {
-      this.logger.warn(`Could not look for running apps without containers: ${error instanceof Error ? error.message : String(error)}`);
+      this.logger.warn(`Could not look for apps to start at boot: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
 
     const withContainers = new Set(containers.map((container) => appUrnFromLabels(container.Labels)));
     const refused: Array<{ id: number; appUrn: AppUrn }> = [];
-    for (const app of running) {
+    for (const app of candidates) {
       const appUrn = createAppUrn(app.appName, app.appStoreSlug);
-      if (withContainers.has(appUrn)) continue;
-
-      this.logger.warn(`App ${appUrn} is marked running but has no containers; starting it so compose creates them again`);
+      if (app.status === 'running') {
+        if (withContainers.has(appUrn)) continue;
+        this.logger.warn(`App ${appUrn} is marked running but has no containers; starting it so compose creates them again`);
+      } else {
+        this.logger.warn(`App ${appUrn} was ${app.status} when the Hub stopped; starting it again so the command finishes`);
+      }
       try {
         // Not left `running`: a start the queue never took puts back the status it read, and the
         // status sync reports a `running` app with no containers as a crash.
-        if (!(await this.appsRepository.updateAppByIdIfStatus(app.id, 'running', { status: 'starting' }))) continue;
+        if (!(await this.appsRepository.updateAppByIdIfStatus(app.id, app.status, { status: 'starting' }))) continue;
         await this.startAppAtBoot(appUrn);
       } catch (error) {
         if (error instanceof TranslatableError && error.message === 'APP_ERROR_QUEUE_UNAVAILABLE') {

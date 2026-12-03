@@ -808,6 +808,35 @@ describe('AppService', () => {
     });
 
     /*
+     * Only the Hub that sent a start or restart settles it. One caught between a restart's `down` and
+     * `up` by a Hub restart had no containers, and the status sync settled it as stopped for good.
+     */
+    it('starts an app the Hub stopped in the middle of a start or restart, with or without containers', async () => {
+      appsRepository.getApps.mockResolvedValue([
+        { id: 5, appName: 'openclaw', appStoreSlug: 'ci-marketplace', status: 'restarting', config: {} },
+        { id: 6, appName: 'flatnotes', appStoreSlug: 'ci-marketplace', status: 'starting', config: {} },
+      ] as never);
+      dockerode.listContainers.mockImplementation((async (options?: Dockerode.ContainerListOptions) =>
+        options?.filters && JSON.stringify(options.filters).includes('ci-hub.managed=true')
+          ? [
+              {
+                Id: 'f1',
+                State: 'running',
+                Status: 'Up 2 minutes',
+                Labels: { 'ci-hub.managed': 'true', 'ci-hub.appurn': 'flatnotes:ci-marketplace' },
+              },
+            ]
+          : []) as never);
+
+      await appService.bootstrap();
+
+      expect(appsRepository.updateAppByIdIfStatus).toHaveBeenCalledWith(5, 'restarting', { status: 'starting' });
+      expect(appsRepository.updateAppByIdIfStatus).toHaveBeenCalledWith(6, 'starting', { status: 'starting' });
+      expect(appLifecycleService.startApp).toHaveBeenCalledWith(expect.objectContaining({ appUrn: 'openclaw:ci-marketplace' }));
+      expect(appLifecycleService.startApp).toHaveBeenCalledWith(expect.objectContaining({ appUrn: 'flatnotes:ci-marketplace' }));
+    });
+
+    /*
      * A start the queue never took puts back the status it read. Left `running` with no containers,
      * the app was what the first status sync reports as a crash.
      */
