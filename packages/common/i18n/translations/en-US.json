@@ -2538,6 +2538,8 @@
   "HUB_STATUS_COMMAND_COPIED": "Command copied",
   "HUB_STATUS_DOCKER_REFUSED_TITLE": "Companion Hub can't use Docker",
   "HUB_STATUS_DOCKER_REFUSED_LINE": "Your account isn't allowed to use Docker. Add it to the docker group, then log out and back in.",
+  "HUB_STATUS_DOCKER_REFUSED_HUB_UP_LINE": "The Hub is running and you can open it. To start, stop or update it from this app, add your account to the docker group, then log out and back in.",
+  "HUB_STATUS_OPEN_HUB": "Open Companion Hub",
   "HUB_STATUS_START_USUALLY_QUICK": "Starting usually takes under a minute.",
   "MEMORY_CONNECT_DESC": "Let this app remember your context across sessions by connecting it to your CI Memory.",
   "MEMORY_CONNECT_DISCONNECT_DESC": "Stop this app from remembering your context by disconnecting it from your CI Memory.",
