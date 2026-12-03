@@ -230,6 +230,10 @@ export function resolvePortalAppToUrn(portalApp: PortalDeviceApplication, storeS
  * A row the tunnel sync wrote is not pinned and was public. A row the registry wrote is pinned and was
  * This Machine Only or on the Private VPN. Anything else is not an exposed port to the restore. Nor is a
  * row from a Portal that predates these details.
+ *
+ * Only the kind makes a row an exposed port. A store app the registry recorded on the Private VPN has
+ * the mode and no kind, so it is a store app here, installed from its store rather than put back as a
+ * forward to its port.
  */
 export function exposedPortTarget(portalApp: PortalDeviceApplication): ExposedPortTarget | null {
   if (portalApp.kind !== PORT_EXPOSE_KIND) {

@@ -237,6 +237,16 @@ describe('app-rehydration', () => {
       expect(exposedPortTarget({ ...publicGame, pinned: undefined })).toBeNull();
     });
 
+    // The registry keeps where a store app this Hub put off the public web is reached, with no kind.
+    it('is no exposed port for a store app the registry recorded on the Private VPN or This Machine Only', () => {
+      const memory: PortalDeviceApplication = { ...vpnNotes, name: 'ci-memory', slug: 'ci-memory', port: 10000, kind: null, upstreamPort: null };
+
+      expect(exposedPortTarget(memory)).toBeNull();
+      expect(exposedPortTarget({ ...memory, exposureMode: 'local' })).toBeNull();
+      // Even with the upstream port an older Portal could have kept: only the kind makes an exposed port.
+      expect(exposedPortTarget({ ...memory, upstreamPort: 10000 })).toBeNull();
+    });
+
     it('is no exposed port to a Portal that predates the details, or for anything else', () => {
       const { kind: _kind, upstreamPort: _port, exposureMode: _mode, pinned: _pinned, ...olderPortal } = publicGame;
       expect(exposedPortTarget(olderPortal)).toBeNull();

@@ -423,6 +423,32 @@ describe('AppRehydrationService.executeRehydrate', () => {
       expect(result.skipped).toEqual([expect.objectContaining({ name: 'game', code: 'unlisted' })]);
     });
 
+    /*
+     * A store app this Hub put on the Private VPN, as the registry records it now: the mode and no kind.
+     * Sent with the port-expose kind, CI Memory came back as a forward to its port instead of the app.
+     */
+    it('installs a store app the registry recorded on the Private VPN from its store, not as an exposed port', async () => {
+      const onVpn = {
+        id: 'id-immich',
+        name: 'immich',
+        slug: 'immich',
+        port: 10000,
+        publicDomain: null,
+        pinned: true,
+        kind: null,
+        upstreamPort: null,
+        exposureMode: 'tailscale',
+      };
+      cloudflare.getDeviceApplications.mockResolvedValue([onVpn] as never);
+
+      const result = await service.executeRehydrate({ actor: SYSTEM });
+
+      expect(buildRehydrationPlan).toHaveBeenCalledWith(expect.objectContaining({ portalApps: [onVpn] }));
+      expect(portExpose.createPortExposeApp).not.toHaveBeenCalled();
+      expect(lifecycle.installApp).toHaveBeenCalledWith(expect.objectContaining({ appUrn }));
+      expect(result).toMatchObject({ queued: [appUrn], started: [], skipped: [] });
+    });
+
     // A row marked as an exposed port is never a store app, even when a store lists an app of its name.
     it('does not install a store app in place of an exposed port it cannot rebuild', async () => {
       cloudflare.getDeviceApplications.mockResolvedValue([{ ...game, name: 'immich', slug: 'immich', pinned: true }] as never);

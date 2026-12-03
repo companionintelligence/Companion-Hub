@@ -28,7 +28,7 @@ import type { PortalDeviceApplication } from '../cloudflare/cloudflare-client.se
 import { TraefikConfigService, type PortExposeRoute } from '../docker/traefik-config.service';
 import { CloudflareClientService } from '../cloudflare/cloudflare-client.service';
 import { hasPairingAppCheck, hasRestoreIntent, readRehydrationState } from '../app-lifecycle/registration-recovery-state';
-import { planTailnetRegistry, seedTailnetRegistry, type TailnetRegistryEntry } from './tailnet-registry';
+import { planTailnetRegistry, seedTailnetRegistry, type TailnetCandidate, type TailnetRegistryEntry } from './tailnet-registry';
 import type { CreatePortExposeAppDto, UpdatePortExposeAppDto } from './dto/custom-apps.dto';
 import { assertHubCanReachPort } from './port-expose-reachability';
 
@@ -435,7 +435,8 @@ export class PortExposeService {
       this.tailnetRegistrySeeded = false;
     }
 
-    const apps = await this.appsRepository.getApps();
+    // The pass before the tunnel sync sends only removals, which carry no kind, so it reads no config.json.
+    const apps = removalsOnly ? await this.appsRepository.getApps() : await this.tailnetCandidates();
     if (!this.tailnetRegistrySeeded && portalRows?.registration === registration) {
       this.tailnetRegistry = seedTailnetRegistry(this.tailnetRegistry, portalRows.rows, apps);
       this.tailnetRegistrySeeded = true;
@@ -462,6 +463,24 @@ export class PortExposeService {
     } catch (error) {
       this.logger.warn(`[Portal] Failed to sync tailnet apps to the registry: ${describeNetworkError(error)}`);
     }
+  }
+
+  /** The installed apps, each marked when it is a port made with "Expose a port": only its entry carries the kind. */
+  private async tailnetCandidates(): Promise<TailnetCandidate[]> {
+    const candidates: TailnetCandidate[] = [];
+    for (const app of await this.appsRepository.getApps()) {
+      // Asked only for an app the plan can register: the answer may read its config.json.
+      candidates.push({ ...app, portExpose: app.exposureMode === 'tailscale' && (await this.isPortExposeWorkload(app)) });
+    }
+    return candidates;
+  }
+
+  /** Whether `app` is a port made with "Expose a port". */
+  private async isPortExposeWorkload(app: AppFromDb): Promise<boolean> {
+    // A save through the generic config route rewrites the stored form without `kind`, so config.json is asked too.
+    return (
+      isPortExposeApp(app.config) || isPortExposeApp(await this.appFilesManager.getInstalledAppInfo(createAppUrn(app.appName, app.appStoreSlug)))
+    );
   }
 
   private async syncPortalRegistry(appUrn: AppUrn, action: 'upsert' | 'remove'): Promise<void> {
@@ -529,11 +548,7 @@ export class PortExposeService {
       if (app.appName && isHubReservedSubdomain(registryEntryFor(app).slug)) {
         continue;
       }
-      // A save through the generic config route rewrites the stored form without `kind`, so config.json is asked too.
-      if (
-        isPortExposeApp(app.config) ||
-        isPortExposeApp(await this.appFilesManager.getInstalledAppInfo(createAppUrn(app.appName, app.appStoreSlug)))
-      ) {
+      if (await this.isPortExposeWorkload(app)) {
         apps.push(app);
       }
     }

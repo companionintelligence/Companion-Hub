@@ -179,6 +179,8 @@ function restoredNothing(state: RehydrationStateFile): boolean {
  * The Portal's apps for this device, told apart: the ports it exposed (#2131), the rows marked as one that
  * the restore cannot rebuild (`exposedPortTarget`) and the rest, which a store may list. A marked row is
  * never a store app. Matched against the stores, it installed a store app that happened to share its name.
+ * The mark is the port-expose kind alone: a store app the registry recorded on the Private VPN has a mode
+ * and no kind, and is a store app.
  */
 function splitExposedPorts(portalApps: PortalDeviceApplication[]): {
   storeApps: PortalDeviceApplication[];
