@@ -18,6 +18,7 @@ import axios from 'axios';
 import { PortalClientService } from '@/core/portal/portal-client.service';
 import { TailscaleService } from '../../tailscale/tailscale.service';
 import { HOST_OS_READER, type HostOsReader } from '@/common/helpers/host-os';
+import { HOST_RESOURCES_READER, type HostResourcesReader } from '@/common/helpers/host-resources';
 import { mock, MockProxy } from 'vitest-mock-extended';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as si from 'systeminformation';
@@ -2200,6 +2201,63 @@ describe('RegistrationService', () => {
         }
         expect(mockedAxios.post).toHaveBeenCalledTimes(2);
         expect(service.getRegistrationStatus().phase).toBe('locally_ready');
+      });
+    });
+
+    describe("the host's CPU, storage and GPU", () => {
+      /** Hands the service a reader the way the app does: through `ModuleRef`, not the constructor. */
+      const withReader = (reader: HostResourcesReader) => {
+        const moduleRef = (service as unknown as { moduleRef: { get: (token: unknown, options?: unknown) => unknown } }).moduleRef;
+        const get = moduleRef.get.bind(moduleRef);
+        moduleRef.get = (token, options) => (token === HOST_RESOURCES_READER ? reader : get(token, options));
+      };
+
+      beforeEach(async () => {
+        await service.setPhase('paired');
+        await service.setPhase('provisioning');
+        await service.setPhase('locally_ready');
+        vi.spyOn(service as any, 'hasTunnelToken').mockReturnValue(true);
+        mockedAxios.post.mockResolvedValue({ status: 200 } as any);
+      });
+
+      it('reports the reading on the check-in', async () => {
+        withReader({
+          readHostResources: async () => ({
+            cpu: { loadPercent: 41.2, cores: 8, model: 'Ryzen 7' },
+            storage: { usedGb: 120, totalGb: 500 },
+            gpu: null,
+          }),
+        });
+
+        await (service as any).validateRegistrationWithCloud();
+
+        expect(mockedAxios.post.mock.calls[0]?.[1]).toMatchObject({
+          host_resources: { cpu: { load_percent: 41, cores: 8, model: 'Ryzen 7' }, storage: { used_gb: 120, total_gb: 500 }, gpu: null },
+        });
+      });
+
+      it('still checks in without it, and counts no failure, when the reading fails', async () => {
+        withReader({ readHostResources: async () => Promise.reject(new Error('si exploded')) });
+
+        await expect((service as any).validateRegistrationWithCloud()).resolves.toBe('active');
+
+        expect(mockedAxios.post.mock.calls[0]?.[1]).toEqual({ device_id: 'test-device', phase: 'locally_ready' });
+        expect(service.getRegistrationStatus().phase).toBe('locally_ready');
+      });
+
+      it('goes without a reading that misses its deadline, instead of holding the check-in', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          withReader({ readHostResources: () => new Promise(() => {}) });
+
+          const result = (service as any).validateRegistrationWithCloud();
+          await vi.advanceTimersByTimeAsync(2_500);
+
+          await expect(result).resolves.toBe('active');
+          expect(mockedAxios.post.mock.calls[0]?.[1]).toEqual({ device_id: 'test-device', phase: 'locally_ready' });
+        } finally {
+          vi.useRealTimers();
+        }
       });
     });
 

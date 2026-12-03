@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildCheckInPayload } from '../check-in-payload';
+import type { HostResources } from '../../../common/helpers/host-resources';
 
 /**
  * These tests are the wire contract, not implementation detail.
@@ -171,6 +172,7 @@ describe('buildCheckInPayload', () => {
       tunnelHealth: 'unknown',
       degradedReasons: [],
       hostOs: null,
+      hostResources: null,
     });
 
     expect(payload).toEqual({ device_id: 'device-1', phase: 'locally_ready' });
@@ -192,5 +194,80 @@ describe('buildCheckInPayload', () => {
     const payload = buildCheckInPayload({ deviceId: 'dev', phase: 'locally_ready', pushKey: null });
     expect(payload).not.toHaveProperty('hub_push_key_prefix');
     expect(payload).not.toHaveProperty('hub_push_key');
+  });
+});
+
+describe('buildCheckInPayload host_resources', () => {
+  const withResources = (hostResources: HostResources | null | undefined) =>
+    buildCheckInPayload({ deviceId: 'device-1', phase: 'publicly_ready', hostResources });
+
+  it('reports CPU, storage and GPU in the units Portal stores, rounded to what a meter shows', () => {
+    const payload = withResources({
+      cpu: { loadPercent: 37.6, cores: 16, model: ' AMD Ryzen 9 7950X ' },
+      storage: { usedGb: 412.345, totalGb: 1863.02 },
+      gpu: { name: 'NVIDIA GeForce RTX 4090', memoryTotalMb: 24564.4, memoryUsedMb: 9120.6, unifiedMemory: false },
+    });
+
+    expect(payload.host_resources).toEqual({
+      cpu: { load_percent: 38, cores: 16, model: 'AMD Ryzen 9 7950X' },
+      storage: { used_gb: 412.3, total_gb: 1863 },
+      gpu: { name: 'NVIDIA GeForce RTX 4090', memory_total_mb: 24564, memory_used_mb: 9121, unified_memory: false },
+    });
+  });
+
+  it('pulls a figure out of range back into range instead of passing it on', () => {
+    expect(withResources({ cpu: { loadPercent: 140, cores: 4, model: '' } }).host_resources?.cpu?.load_percent).toBe(100);
+    expect(withResources({ cpu: { loadPercent: -3, cores: 4, model: '' } }).host_resources?.cpu?.load_percent).toBe(0);
+    expect(withResources({ storage: { usedGb: 600, totalGb: 500 } }).host_resources?.storage).toEqual({ used_gb: 500, total_gb: 500 });
+    expect(withResources({ gpu: { name: 'Radeon', memoryTotalMb: 8192, memoryUsedMb: 9000, unifiedMemory: false } }).host_resources?.gpu).toEqual({
+      name: 'Radeon',
+      memory_total_mb: 8192,
+      memory_used_mb: 8192,
+      unified_memory: false,
+    });
+  });
+
+  it('reports "no GPU" as null, which is an answer, unlike an absent gpu', () => {
+    expect(withResources({ gpu: null }).host_resources).toEqual({ gpu: null });
+    expect(withResources({ cpu: { loadPercent: 5, cores: 2, model: 'x' } }).host_resources).not.toHaveProperty('gpu');
+  });
+
+  it('leaves out a GPU memory figure that could not be measured, and a used figure with no total', () => {
+    expect(
+      withResources({ gpu: { name: 'Apple M4 Max', memoryTotalMb: 98304, memoryUsedMb: null, unifiedMemory: true } }).host_resources?.gpu,
+    ).toEqual({ name: 'Apple M4 Max', memory_total_mb: 98304, unified_memory: true });
+    expect(withResources({ gpu: { name: 'Intel Arc', memoryTotalMb: null, memoryUsedMb: 512, unifiedMemory: false } }).host_resources?.gpu).toEqual({
+      name: 'Intel Arc',
+      unified_memory: false,
+    });
+  });
+
+  it('drops each part that says nothing, alone', () => {
+    const payload = withResources({
+      cpu: { loadPercent: Number.NaN, cores: 8, model: 'x' },
+      storage: { usedGb: 10, totalGb: 0 },
+      gpu: { name: '  ', memoryTotalMb: 1, memoryUsedMb: 1, unifiedMemory: false },
+    });
+    expect(payload).not.toHaveProperty('host_resources');
+
+    expect(withResources({ cpu: { loadPercent: 20, cores: 0, model: 'x' }, storage: { usedGb: 1, totalGb: 2 } }).host_resources).toEqual({
+      storage: { used_gb: 1, total_gb: 2 },
+    });
+  });
+
+  it('omits host_resources when no reading was taken', () => {
+    expect(withResources(null)).not.toHaveProperty('host_resources');
+    expect(withResources(undefined)).not.toHaveProperty('host_resources');
+    expect(withResources({})).not.toHaveProperty('host_resources');
+  });
+
+  it('caps a CPU or GPU name at 120 characters, and leaves a blank CPU model out', () => {
+    const long = 'x'.repeat(300);
+    const payload = withResources({
+      cpu: { loadPercent: 1, cores: 1, model: '   ' },
+      gpu: { name: long, memoryTotalMb: null, memoryUsedMb: null, unifiedMemory: false },
+    });
+    expect(payload.host_resources?.cpu).toEqual({ load_percent: 1, cores: 1 });
+    expect(payload.host_resources?.gpu?.name).toHaveLength(120);
   });
 });

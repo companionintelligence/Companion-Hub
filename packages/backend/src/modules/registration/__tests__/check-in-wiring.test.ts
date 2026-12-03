@@ -1,9 +1,11 @@
 import 'reflect-metadata';
 import { describe, expect, it } from 'vitest';
 import { HOST_OS_READER } from '@/common/helpers/host-os';
+import { HOST_RESOURCES_READER } from '@/common/helpers/host-resources';
 import { CloudflareModule } from '../../cloudflare/cloudflare.module';
 import { TunnelHealthService } from '../../cloudflare/tunnel-health.service';
 import { HardwareInspectorService } from '../../inference/hardware-inspector.service';
+import { HostResourcesService } from '../../inference/host-resources.service';
 import { InferenceModule } from '../../inference/inference.module';
 import { RegistrationModule } from '../registration.module';
 
@@ -52,5 +54,21 @@ describe('check-in host OS wiring', () => {
     // `useExisting` is not checked against `HostOsReader`, and the check-in's catch would turn a
     // missing method into the same quiet omission.
     expect(typeof HardwareInspectorService.prototype.knownHostOs).toBe('function');
+  });
+});
+
+/** And for the host's CPU, storage and GPU reading, which the meters on Portal's Home draw. */
+describe('check-in host resources wiring', () => {
+  it('binds HOST_RESOURCES_READER in InferenceModule to HostResourcesService, and provides and exports it', () => {
+    const providers = (Reflect.getMetadata('providers', InferenceModule) ?? []) as unknown[];
+    const exports = (Reflect.getMetadata('exports', InferenceModule) ?? []) as unknown[];
+
+    expect(providers).toContain(HostResourcesService);
+    expect(providers).toContainEqual({ provide: HOST_RESOURCES_READER, useExisting: HostResourcesService });
+    expect(exports).toContain(HOST_RESOURCES_READER);
+  });
+
+  it('is satisfied by the service having the method the check-in calls', () => {
+    expect(typeof HostResourcesService.prototype.readHostResources).toBe('function');
   });
 });

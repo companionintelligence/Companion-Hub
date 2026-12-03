@@ -23,6 +23,8 @@ import { RepoEventsQueue } from '../queue/entities/repo-events';
 import { AgentNotifyService } from '../agent-notify/agent-notify.service';
 import { TailscaleService } from '../tailscale/tailscale.service';
 import { HOST_OS_READER, type HostOsReader } from '@/common/helpers/host-os';
+import { HOST_RESOURCES_READER, type HostResourcesReader } from '@/common/helpers/host-resources';
+import { withTimeout } from '@/common/helpers/with-timeout';
 import {
   type ProvisioningPhase,
   type DegradedReason,
@@ -93,6 +95,11 @@ export const PERIODIC_VALIDATION_INTERVAL_MS = 15 * 60 * 1000;
  */
 const PERIODIC_VALIDATION_SKIP_WITHIN_MS = PERIODIC_VALIDATION_INTERVAL_MS - CLOUD_VALIDATION_THROTTLE_MS;
 const BOOTSTRAP_VALIDATION_TIMEOUT_MS = 10 * 1000;
+/**
+ * How long a check-in waits for the host's CPU, storage and GPU reading before it goes without it.
+ * Well inside the bootstrap budget above, and the reading costs one check-in's meters when missed.
+ */
+const CHECK_IN_RESOURCES_TIMEOUT_MS = 2_500;
 const PHASE_READ_CACHE_TTL_MS = 30 * 1000;
 /** Per step of each registration-time probe, which retries every second for a minute. */
 const REGISTRATION_PROBE_TIMEOUT_MS = 2 * 1000;
@@ -427,6 +434,15 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
   private hostOsReader(): HostOsReader | null {
     try {
       return this.moduleRef?.get<HostOsReader>(HOST_OS_READER, { strict: false }) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Lazily, and optional, as {@link hostOsReader}: see {@link HOST_RESOURCES_READER}. */
+  private hostResourcesReader(): HostResourcesReader | null {
+    try {
+      return this.moduleRef?.get<HostResourcesReader>(HOST_RESOURCES_READER, { strict: false }) ?? null;
     } catch {
       return null;
     }
@@ -1323,11 +1339,14 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
    * `buildCheckInPayload` drops from the wire — the check-in then simply reports less than usual
    * instead of reporting something false.
    *
-   * Every source is a cache read by design (Tailscale 30s, tunnel health 60s, and the hardware
-   * profile, which this never detects), so this costs no blocking I/O on a path with a 5s HTTP
-   * budget that also runs during bootstrap.
+   * Every source but one is a cache read by design (Tailscale 30s, tunnel health 60s, and the
+   * hardware profile, which the host-OS read never detects), so this costs no blocking I/O on a path
+   * with a 5s HTTP budget that also runs during bootstrap. The exception is the host's resources,
+   * which are measured now and so get their own {@link CHECK_IN_RESOURCES_TIMEOUT_MS} deadline.
    */
-  private async collectCheckInDiagnostics(): Promise<Pick<CheckInFacts, 'nodeFqdn' | 'tailscaleConnected' | 'tunnelHealth' | 'hostOs'>> {
+  private async collectCheckInDiagnostics(): Promise<
+    Pick<CheckInFacts, 'nodeFqdn' | 'tailscaleConnected' | 'tunnelHealth' | 'hostOs' | 'hostResources'>
+  > {
     let nodeFqdn: string | null | undefined;
     let tailscaleConnected: boolean | null | undefined;
     try {
@@ -1368,7 +1387,19 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
       this.logger.debug(`Check-in diagnostics: host OS unavailable, omitting the field: ${describeRegistrationError(error)}`);
     }
 
-    return { nodeFqdn, tailscaleConnected, tunnelHealth, hostOs };
+    // The one read here that is not a cache: a CPU sample, the disk, and what the engines hold. It
+    // gets a short deadline of its own, and a reading that misses it is simply left off this check-in.
+    let hostResources: CheckInFacts['hostResources'];
+    const resourcesReader = this.hostResourcesReader();
+    if (resourcesReader) {
+      try {
+        hostResources = await withTimeout(resourcesReader.readHostResources(), CHECK_IN_RESOURCES_TIMEOUT_MS, 'host resources timed out');
+      } catch (error) {
+        this.logger.debug(`Check-in diagnostics: host resources unavailable, omitting the field: ${describeRegistrationError(error)}`);
+      }
+    }
+
+    return { nodeFqdn, tailscaleConnected, tunnelHealth, hostOs, hostResources };
   }
 
   /**
