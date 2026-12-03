@@ -95,10 +95,12 @@ export class AgentNotifyService implements OnApplicationBootstrap, OnModuleDestr
 
   /**
    * Reconstructs an app's wake URL and secret from installed files. Returns null when the
-   * app declares no wake capability. The URL names the app's compose service as its host, for
-   * the log; each wake goes to that service's address instead (`dialableUrl`).
+   * app declares no wake capability, or holds no wake secret: the Hub writes one only for an app
+   * given access to its tools, and the app turns its wake hook on only with one, so a wake would
+   * meet a 404. The URL names the app's compose service as its host, for the log; each wake goes
+   * to that service's address instead (`dialableUrl`).
    */
-  async resolveWebhookTarget(appUrn: string): Promise<{ url: string; token?: string; service: string } | null> {
+  async resolveWebhookTarget(appUrn: string): Promise<{ url: string; token: string; service: string } | null> {
     const appFilesManager = this.moduleRef.get(AppFilesManager, { strict: false });
 
     const appInfo = await appFilesManager.getInstalledAppInfo(appUrn as AppUrn);
@@ -113,6 +115,14 @@ export class AgentNotifyService implements OnApplicationBootstrap, OnModuleDestr
     const declaresEndpoint = Boolean(hubIntegration.wake_endpoint) && hubIntegration.wake_endpoint !== LEGACY_PLUGIN_WAKE_ENDPOINT;
     if (!declaresEndpoint && !hubIntegration.wake_port) {
       this.logger.debug(`No wake endpoint declared for ${appUrn}; it uses Hub tools but cannot be woken`);
+      return null;
+    }
+
+    const envUtils = this.moduleRef.get(EnvUtils, { strict: false });
+    const agentEnv = await appFilesManager.getAppEnv(appUrn as AppUrn);
+    const token = envUtils.envStringToMap(agentEnv.content).get('HUB_WAKE_SECRET');
+    if (!token) {
+      this.logger.debug(`${appUrn} holds no wake secret, as it has no access to the Hub's tools; it is not woken`);
       return null;
     }
 
@@ -135,10 +145,6 @@ export class AgentNotifyService implements OnApplicationBootstrap, OnModuleDestr
       this.logger.debug(`Could not parse compose for ${appUrn}; falling back to "${serviceName}"`);
     }
 
-    const envUtils = this.moduleRef.get(EnvUtils, { strict: false });
-    const agentEnv = await appFilesManager.getAppEnv(appUrn as AppUrn);
-    const token = envUtils.envStringToMap(agentEnv.content).get('HUB_WAKE_SECRET');
-
     return { url: `http://${serviceName}:${wakePort}${wakeEndpoint}`, token, service: serviceName };
   }
 
@@ -146,6 +152,25 @@ export class AgentNotifyService implements OnApplicationBootstrap, OnModuleDestr
     if (this.cleanupInterval) {
       clearInterval(this.cleanupInterval);
     }
+  }
+
+  /**
+   * Brings the app's entry in line with its files: registered with the URL and secret they hold now,
+   * or removed when they hold none. Called whenever the Hub rewrites the app's env, which is when its
+   * wake secret appears or goes (access given or taken away). The entry kept from before would carry
+   * the old secret, or none, and every wake would fail until the Hub restarted.
+   */
+  async refreshWebhook(appUrn: string): Promise<void> {
+    const target = await this.resolveWebhookTarget(appUrn);
+    if (!target) {
+      this.unregisterWebhook(appUrn);
+      return;
+    }
+    const current = this.webhooks.get(appUrn);
+    if (current?.url === target.url && current.token === target.token && current.service === target.service) {
+      return;
+    }
+    this.registerWebhook(appUrn, target.url, target.token, target.service);
   }
 
   registerWebhook(appUrn: string, url: string, token?: string, service?: string): void {

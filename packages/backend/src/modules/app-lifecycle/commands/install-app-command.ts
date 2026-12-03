@@ -459,11 +459,7 @@ export class InstallAppCommand extends AppLifecycleCommand {
       // The target is resolved by AgentNotifyService from what is on disk. Install and the startup
       // rehydration call the same code, so they cannot drift apart.
       try {
-        const agentNotifyService = this.moduleRef.get(AgentNotifyService, { strict: false });
-        const target = await agentNotifyService?.resolveWebhookTarget(appUrn);
-        if (target) {
-          agentNotifyService.registerWebhook(appUrn, target.url, target.token, target.service);
-        }
+        await this.moduleRef.get(AgentNotifyService, { strict: false })?.refreshWebhook(appUrn);
       } catch (hookErr) {
         logger.warn(`Failed to register agent webhook for ${appUrn}: ${hookErr}`);
       }
