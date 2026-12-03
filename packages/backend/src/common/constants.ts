@@ -31,8 +31,10 @@ export function resolveDataDir(env: NodeJS.ProcessEnv = process.env, hasContaine
   // to `CIHUB_DATA_DIR` by substring — a name nothing has ever set — so an upgraded appliance's
   // explicit data directory was silently ignored and DATA_DIR fell through to ROOT_FOLDER_HOST
   // or ~/.ci-hub. Both spellings are accepted; see scripts/LEGACY_MIGRATION.md.
-  const explicit = env.CI_HUB_DATA_DIR || env.TIPI_DATA_DIR || env.CIHUB_DATA_DIR;
-  if (explicit) return explicit;
+  const explicit = [env.CI_HUB_DATA_DIR, env.TIPI_DATA_DIR, env.CIHUB_DATA_DIR]
+    .map((value) => value?.trim())
+    .find((value): value is string => Boolean(value));
+  if (explicit) return path.isAbsolute(explicit) ? explicit : path.resolve(explicit);
   if (hasContainerDataRoot()) return '/data';
   return env.ROOT_FOLDER_HOST || path.join(os.homedir(), '.ci-hub');
 }

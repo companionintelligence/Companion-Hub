@@ -10,7 +10,19 @@
       }
     },
     "spec/index.md": {
-      "@document": "c1e1bf17e4e12f313e669f43684bb23123c0412443ef344358ce37472db7aba7"
+      "@document": "f6a8d4d58837d85b8229a3fe469083b18f33e92961b78a6d739ddb1c8cd2cbab"
+    },
+    "spec/pool/index.md": {
+      "@document": "eb6a4fbc8b0a8734454415b549bfc493c0b27d48b6575d753f92f0958a9c8b23",
+      "## Story: Fail-closed pool inference routing and readiness gating": "8b9d02e7d2cb1f92486454e48f0d8e581519c5e51c1f044a844c14d0b9f5c7bb",
+      "Story: Fail-closed pool inference routing and readiness gating / Fail closed when local and pool backends are down and cloud fallback is off": {
+        "prose": "c769641dce85ce3a7f832662a673ec3cf8e45846384f45532fc135b4648f7e70",
+        "quint": "e9d9fca05d7c804fd12dc01e82ff9c3f00eb09bc88c7865631790c8373caec1d"
+      },
+      "Story: Fail-closed pool inference routing and readiness gating / Unverified LAN discoveries and unreachable or disabled peers never receive work": {
+        "prose": "1a4730b80d35bdbfa6f2a6fb61e2914f6d9718193d2d29db73cb97197d7011b4",
+        "quint": "0f3c8d0be7c467c77caa8ddd92681d665dfe7b7aa55c187db260877ecd42f465"
+      }
     }
   },
   "contracts": {},

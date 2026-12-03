@@ -1377,7 +1377,7 @@ describe('collectServiceSecurityViolations (install-sink app sandbox)', () => {
   });
 
   it('does not let a privileged grant widen the host-path reject-list', () => {
-    // Grants are per-field and per-path: `home-assistant` is granted `privileged`, not `/` or the
+    // Grants are per-field and per-path: `steam-headless` is granted `privileged`, not `/` or the
     // docker socket. Skipping the bind checks for a privileged app would hand it both.
     const grants = { privileged: true };
     expect(collectServiceSecurityViolations({ privileged: true, volumes: [{ hostPath: '/' }] }, grants).map((v) => v.message)).toContain(
@@ -1583,14 +1583,20 @@ describe('collectServiceSecurityViolations (install-sink app sandbox)', () => {
     // violations for exactly the access it is granted, and nothing else.
     expect(Object.keys(TRUSTED_APP_SECURITY_ALLOWLIST).sort()).toEqual([
       'anything-llm',
+      'billion-mail',
       'changedetection',
       'coder',
       'comfyui',
       'coolify',
+      'cronmaster',
       'dnsmasq',
+      'doco-cd',
+      'dozzle',
       'duix-avatar',
       'falco',
+      'gladys-assistant',
       'gluetun',
+      'harness',
       'home-assistant',
       'hunyuan3d-rocm',
       'librenms',
@@ -1603,6 +1609,7 @@ describe('collectServiceSecurityViolations (install-sink app sandbox)', () => {
       'pi-hole',
       'proxmox-backup',
       'refly',
+      'signoz',
       'steam-headless',
       'strix',
       'sunshine',
@@ -1615,10 +1622,16 @@ describe('collectServiceSecurityViolations (install-sink app sandbox)', () => {
       'wireguard',
       'zerotier-one',
       'zigbee2mqtt',
+      'zoneminder',
       'zwave-js-ui',
     ]);
+    expect(collectServiceSecurityViolations({ networkMode: 'host' }, TRUSTED_APP_SECURITY_ALLOWLIST['home-assistant'])).toHaveLength(0);
+    expect(collectServiceSecurityViolations({ privileged: true }, TRUSTED_APP_SECURITY_ALLOWLIST['home-assistant'])).toHaveLength(1);
     expect(
-      collectServiceSecurityViolations({ privileged: true, networkMode: 'host' }, TRUSTED_APP_SECURITY_ALLOWLIST['home-assistant']),
+      collectServiceSecurityViolations(
+        { privileged: true, pid: 'host', volumes: [{ hostPath: '/var/run/docker.sock' }] },
+        TRUSTED_APP_SECURITY_ALLOWLIST.cronmaster,
+      ),
     ).toHaveLength(0);
     expect(
       collectServiceSecurityViolations(
