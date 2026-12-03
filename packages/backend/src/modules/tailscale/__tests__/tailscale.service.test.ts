@@ -20,7 +20,13 @@ vi.mock('@/modules/custom-apps/port-expose-reachability', async (importOriginal)
 import { access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isServePermissionDenied, servePermissionCommand, servePermissionRemedy, TailscaleService } from '../tailscale.service';
+import {
+  HOST_TAILSCALE_SOCKETS,
+  isServePermissionDenied,
+  servePermissionCommand,
+  servePermissionRemedy,
+  TailscaleService,
+} from '../tailscale.service';
 import { CORE_6_SERVE_STATUS, CORE_17_SERVE_STATUS_AFTER_MANUAL_REPAIR, HUB_SERVE_COMMAND, SERVE_CONFIG_DENIED_STDERR } from './serve-captures';
 
 const runningStatusJson = JSON.stringify({
@@ -136,6 +142,59 @@ describe('TailscaleService', () => {
     expect(upCall).toBeDefined();
     expect(upCall[1]).not.toContain('--reset');
     expect(upCall[1]).not.toContain('--json');
+  });
+
+  describe("where the host's tailscaled socket is", () => {
+    type ExecCallback = (err: Error | null, stdout?: string, stderr?: string) => void;
+
+    /** A host tailscaled reachable only at `socket`; every CLI call lands in `execFileMock.mock.calls`. */
+    function hostSocketAt(socket: string) {
+      vi.mocked(access).mockImplementation(async (file) => {
+        if (file !== '/usr/bin/tailscale' && file !== socket) {
+          throw new Error('ENOENT');
+        }
+      });
+      execFileMock.mockImplementation((cmd: string, args: string[], _opts: unknown, cb: ExecCallback) => {
+        if (cmd !== '/usr/bin/tailscale') {
+          process.nextTick(() => cb(new Error('unexpected'), '', ''));
+          return;
+        }
+        const sub = args.filter((arg) => !arg.startsWith('--socket='));
+        process.nextTick(() => cb(null, sub[0] === 'version' ? '1.98.2\n' : runningStatusJson, ''));
+      });
+    }
+
+    const hostCalls = () =>
+      execFileMock.mock.calls.filter(([cmd]: [string]) => cmd === '/usr/bin/tailscale').map(([, args]: [string, string[]]) => args);
+
+    it("points the CLI at the socket under the parent folder when the folder's own mount is gone", async () => {
+      // The compose file mounts /var/run at /host/run, so a tailscaled restart's new folder shows up there.
+      hostSocketAt('/host/run/tailscale/tailscaled.sock');
+
+      const status = await service.getStatus();
+
+      expect(status.connected).toBe(true);
+      expect(hostCalls()).toEqual([
+        ['--socket=/host/run/tailscale/tailscaled.sock', 'version'],
+        ['--socket=/host/run/tailscale/tailscaled.sock', 'status', '--json'],
+      ]);
+    });
+
+    it("leaves the CLI on its default socket under an older compose file's mount", async () => {
+      hostSocketAt(HOST_TAILSCALE_SOCKETS[0]);
+
+      const status = await service.getStatus();
+
+      expect(status.connected).toBe(true);
+      expect(hostCalls()).toEqual([['version'], ['status', '--json']]);
+    });
+
+    it('reads the Hub as without Tailscale when neither socket is there', async () => {
+      hostSocketAt('/nowhere/tailscaled.sock');
+
+      expect(await service.isSocketAvailable()).toBe(false);
+      expect(await service.isCliAvailable()).toBe(false);
+    });
   });
 
   describe("on the host's own tailscaled", () => {

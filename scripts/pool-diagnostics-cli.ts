@@ -1645,9 +1645,9 @@ export function checkComposeDrift(input: ComposeDriftInput, env: string): PoolCh
         ...(missingMounts.length > 0 ? [`Mounts declared but not present: ${missingMounts.map((target) => sanitizeForBox(target)).join(', ')}`] : []),
         ...(missingVars.length > 0 ? [`Variables declared but not set: ${missingVars.map((name) => sanitizeForBox(name)).join(', ')}`] : []),
         'The container predates its own compose file: it was created before these lines were added and',
-        'has not been recreated since. Missing /var/run/tailscale or /usr/bin/tailscale is the measured',
-        'case — `/identify` then returns nodeFqdn:null and pairing can never complete, with the',
-        'container reporting healthy throughout.',
+        'has not been recreated since. Missing /host/run (/var/run/tailscale in older files) or',
+        '/usr/bin/tailscale is the measured case. `/identify` then returns nodeFqdn:null and pairing',
+        'can never complete, with the container reporting healthy throughout.',
       ],
       commands: [`cihub up ${env}`],
     };

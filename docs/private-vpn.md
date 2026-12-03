@@ -257,7 +257,7 @@ This workflow is ideal for remote maintenance, operator access, and private demo
 - Treat **`TAILSCALE_AUTHKEY`** like a secret. Do not paste it into screenshots, tickets, or chat messages.
 - Review which users and devices are approved in the Tailscale admin console.
 - Advertise no subnet route unless you need one (see [Subnet routes](#subnet-routes)). If you set one in **`HUB_TAILSCALE_EXTRA_ARGS`**, keep it to the networks you mean every approved device to reach.
-- If you use the host Tailscale client instead of the sidecar, make sure the Hub only has access to the socket intentionally.
+- If you use the host Tailscale client instead of the sidecar, the Hub reaches its socket through a read-only view of the host's `/var/run` (top level only, at `/host/run` in the container). That view also holds the host's other sockets, such as D-Bus. The Hub already has the Docker socket, which gives it as much.
 
 ## Troubleshooting
 

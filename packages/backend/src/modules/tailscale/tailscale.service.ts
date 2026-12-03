@@ -167,10 +167,22 @@ function normalizeDnsName(value: string | null | undefined): string | null {
   return trimmed.replace(/\.+$/, '') || null;
 }
 
+/**
+ * Where the Hub container finds the host's tailscaled socket, first match wins.
+ *
+ * The first is the CLI's own default, where compose files before CI-Hub#2659 mounted the socket's
+ * folder. That mount goes stale for good when tailscaled restarts, because systemd deletes the folder
+ * and makes a new one. The current compose file mounts the folder's parent at `/host/run` instead,
+ * where the new folder shows up. The CLI is pointed at it with `--socket`.
+ */
+export const HOST_TAILSCALE_SOCKETS = ['/var/run/tailscale/tailscaled.sock', '/host/run/tailscale/tailscaled.sock'] as const;
+
 @Injectable()
 export class TailscaleService {
   private readonly logger = new Logger(TailscaleService.name);
   private readonly binaryPath = '/usr/bin/tailscale';
+  /** The host socket {@link isSocketAvailable} last found, when it is not the CLI's default. */
+  private hostSocketFlag: string | null = null;
   /** Docker sidecar for Tailscale (`hub-tailscale`, `private-vpn` profile) when the host has no Tailscale socket */
   private readonly sidecarContainer = process.env.TAILSCALE_SIDECAR_CONTAINER ?? 'hub-tailscale';
   /** Upstream for `tailscale serve` when using sidecar (Traefik service name:port) */
@@ -203,8 +215,9 @@ export class TailscaleService {
   private servePermissionDeniedSince: Date | null = null;
 
   private execHost(args: string[], timeoutMs = 15000): Promise<{ stdout: string; stderr: string }> {
+    const argv = this.hostSocketFlag ? [this.hostSocketFlag, ...args] : args;
     return new Promise((resolve, reject) => {
-      execFile(this.binaryPath, args, { timeout: timeoutMs }, (err, stdout, stderr) => {
+      execFile(this.binaryPath, argv, { timeout: timeoutMs }, (err, stdout, stderr) => {
         if (err) {
           const execErr = err as ExecError;
           execErr.stdout = stdout;
@@ -463,13 +476,18 @@ export class TailscaleService {
     }
   }
 
+  /** Whether the host's tailscaled socket is reachable, at either place in {@link HOST_TAILSCALE_SOCKETS}. */
   async isSocketAvailable(): Promise<boolean> {
-    try {
-      await access('/var/run/tailscale/tailscaled.sock', constants.R_OK | constants.W_OK);
-      return true;
-    } catch {
-      return false;
+    for (const socket of HOST_TAILSCALE_SOCKETS) {
+      try {
+        await access(socket, constants.R_OK | constants.W_OK);
+        this.hostSocketFlag = socket === HOST_TAILSCALE_SOCKETS[0] ? null : `--socket=${socket}`;
+        return true;
+      } catch {
+        // Not at this one; try the next.
+      }
     }
+    return false;
   }
 
   private parseStatusJson(stdout: string, installed: boolean): TailscaleStatus {
