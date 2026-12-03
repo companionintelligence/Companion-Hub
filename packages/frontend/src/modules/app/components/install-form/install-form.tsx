@@ -332,11 +332,16 @@ export const InstallForm: React.FC<IProps> = ({
     return publicWebPreview?.publicUrl?.replace(/\/+$/, '') ?? '';
   }, [watchExposureMode, publicDomain, publicWebPreview, tailscalePreviewHost, tailscaleHttpsEnabled, localPreviewHost]);
 
+  /*
+   * On the Private VPN, only the app's port on the Hub's tailnet node. With no node name (Tailscale
+   * Serve turned off, or Tailscale down) or no port there is no address to show: a `tailnet:<port>`
+   * stand-in or the bare node name read as one, with a copy button (CI-Hub#2654).
+   */
   const previewHostname =
     watchExposureMode === 'cloudflare'
       ? (publicDomain && publicWebPreview?.hostname) || ''
       : watchExposureMode === 'tailscale'
-        ? tailscalePreviewHost || `${tailscaleNodeFqdn || 'tailnet'}${watchPort ? `:${watchPort}` : ''}`
+        ? tailscalePreviewHost
         : localPreviewHost;
 
   /*
@@ -1105,7 +1110,9 @@ export const InstallForm: React.FC<IProps> = ({
          * subdomain field builds — so sitting below the picker read as though it
          * were previewing the chosen custom domain, which it never is.
          */}
-        <HostnamePreviewCard hostname={previewHostname} onCopy={copyToClipboard} title={t('COMMON_HOSTNAME')} />
+        {watchExposureMode === 'tailscale' && !previewHostname ? null : (
+          <HostnamePreviewCard hostname={previewHostname} onCopy={copyToClipboard} title={t('COMMON_HOSTNAME')} />
+        )}
         {/*
          * Only under Cloudflare exposure. A custom domain is delivered by cloning
          * this app's tunnel ingress rule, so an app that publishes no public

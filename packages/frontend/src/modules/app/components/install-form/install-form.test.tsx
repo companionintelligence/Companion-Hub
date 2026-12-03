@@ -3513,6 +3513,28 @@ describe('InstallForm - the exposure mode of an app already installed', () => {
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ exposureMode: 'tailscale', exposedLocal: false }));
   });
 
+  it("shows no Hostname for a Private VPN app while the Hub has no tailnet address, not a 'tailnet' stand-in", () => {
+    // Tailscale Serve turned off: the Hub offers no Private VPN and sends no node name.
+    renderForm({ port: 18850, exposureMode: 'tailscale' });
+
+    expect(selectedMode()).toEqual([VPN]);
+    expect(screen.queryByText('COMMON_HOSTNAME')).toBeNull();
+    expect(screen.queryByText(/tailnet/)).toBeNull();
+  });
+
+  it("shows a Private VPN app's address on the Hub's tailnet node", () => {
+    vi.mocked(useAppContext).mockReturnValue({
+      ...vi.mocked(useAppContext)(),
+      tailscaleAvailable: true,
+      tailscaleNodeFqdn: 'hub-node.example.ts.net',
+    } as unknown as ReturnType<typeof useAppContext>);
+
+    renderForm({ port: 18850, exposureMode: 'tailscale' });
+
+    expect(screen.getByText('COMMON_HOSTNAME')).toBeInTheDocument();
+    expect(screen.getByText('hub-node.example.ts.net:18850')).toBeInTheDocument();
+  });
+
   it('keeps a Public Web app on Public Web while the tunnel is down, rather than taking it off', async () => {
     hubOffers({ cloudflareAvailable: false });
     const { container, onSubmit } = renderForm({ port: 9898, exposureMode: 'cloudflare', localSubdomain: 'exp-test', publicDomain: 'example.com' });
