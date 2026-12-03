@@ -73,11 +73,14 @@ const telemetryAppPointSchema = z.object({
 
 /**
  * One telemetry row. With `?minutes=` the endpoint serves averages over equal buckets instead of raw
- * rows, and those carry only the time, CPU and memory, so everything after them is optional.
+ * rows, and those carry only the time, CPU (with its highest reading) and memory, so everything after
+ * them is optional. `cpuLoadMax` comes only with `?minutes=`.
  */
 const hostTelemetrySampleSchema = z.object({
   sampledAt: z.string(),
   cpuLoad: z.number().nullable(),
+  /** With `?minutes=`, the highest CPU reading in the bucket (`cpuLoad` is their average). */
+  cpuLoadMax: z.number().nullable().optional(),
   memoryUsed: z.number().nullable(),
   memoryTotal: z.number().nullable(),
   cpuCores: z.number().nullable().optional(),

@@ -59,6 +59,19 @@ describe('Host telemetry window', () => {
     expect(window.points.find((point) => point.cpuLoad === 50)?.memoryUsed).toBe(50);
   });
 
+  it("keeps each bucket's highest CPU reading beside its average", async () => {
+    // Readings at 100% between quiet ones, in a 24-hour window of 240-second buckets. They alternate
+    // and the first and last are quiet, so wherever a bucket edge falls (it follows the clock), every
+    // bucket holds a quiet reading and no bucket's average reaches 100.
+    const readings = Array.from({ length: 13 }, (_, i) => row(5_000 * (i + 1), i % 2 === 0 ? 2 : 100, 40));
+    await db.insert(hostTelemetrySample).values(readings);
+
+    const window = await service.getWindow(24 * 60);
+
+    expect(Math.max(...window.points.map((point) => point.cpuLoadMax ?? 0))).toBe(100);
+    expect(Math.max(...window.points.map((point) => point.cpuLoad ?? 0))).toBeLessThan(100);
+  });
+
   it('serves at most 360 points when every bucket holds a reading', async () => {
     // A reading every 5 seconds for 31 minutes, and one a minute for 6 hours and 10 minutes.
     await db.insert(hostTelemetrySample).values(Array.from({ length: 31 * 12 }, (_, i) => row(5_000 * i, 10, 40)));
@@ -78,6 +91,7 @@ describe('Host telemetry window', () => {
     expect(window.minutes).toBe(48 * 60);
     expect(window.points).toHaveLength(1);
     expect(window.points[0]?.cpuLoad).toBe(8);
+    expect(window.points[0]?.cpuLoadMax).toBe(8);
     expect(window.points[0]?.memoryTotal).toBe(64);
   });
 });
