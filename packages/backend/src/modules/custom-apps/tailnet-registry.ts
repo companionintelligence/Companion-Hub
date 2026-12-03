@@ -1,4 +1,5 @@
 import { PORT_EXPOSE_KIND } from '@ci-hub/common/schemas';
+import { isHubReservedSubdomain } from '@ci-hub/common/types';
 
 /**
  * One registry entry for an installed app exposed on the Private VPN. The Portal's home row can
@@ -21,7 +22,15 @@ export type TailnetCandidate = {
   localSubdomain?: string | null;
   port?: number | null;
   exposureMode?: string | null;
+  status?: string | null;
 };
+
+/**
+ * Not listed in these states. A first install that failed never ran, and listing it had a later
+ * pairing offer it back. An app being uninstalled is on its way out (`syncAllPortalRegistryEntries`
+ * leaves it out for the same reason).
+ */
+const UNLISTED_STATUSES: ReadonlySet<string> = new Set(['install_failed', 'uninstalling']);
 
 /** Keys the registry by app URN, so two stores can hold an app with the same name. */
 export function tailnetKey(app: Pick<TailnetCandidate, 'appName' | 'appStoreSlug'>): string {
@@ -45,25 +54,30 @@ export function planTailnetRegistry(
 ): { next: Map<string, TailnetRegistryEntry>; changes: TailnetRegistryEntry[] } {
   const wanted = new Map<string, TailnetRegistryEntry>();
   for (const app of apps) {
-    if (app.exposureMode !== 'tailscale' || !isRegistryPort(app.port)) {
+    if (app.exposureMode !== 'tailscale' || !isRegistryPort(app.port) || (app.status && UNLISTED_STATUSES.has(app.status))) {
+      continue;
+    }
+    const slug = app.localSubdomain || app.appName;
+    // Never the Hub's own row (CI-Portal#1091): an entry or a removal there took the Hub's address with it.
+    if (isHubReservedSubdomain(slug)) {
       continue;
     }
     wanted.set(tailnetKey(app), {
       name: app.appName,
-      slug: app.localSubdomain || app.appName,
+      slug,
       port: app.port,
       kind: PORT_EXPOSE_KIND,
       exposureMode: 'tailscale',
     });
   }
 
-  const removals: TailnetRegistryEntry[] = [];
+  const removals: Array<[key: string, entry: TailnetRegistryEntry]> = [];
   const upserts: TailnetRegistryEntry[] = [];
   const next = new Map(lastSent);
   for (const [key, entry] of lastSent) {
     const want = wanted.get(key);
     if (!want || want.slug !== entry.slug) {
-      removals.push(removalOf(entry));
+      removals.push([key, entry]);
       next.delete(key);
     }
   }
@@ -75,9 +89,27 @@ export function planTailnetRegistry(
   }
 
   if (removalsOnly) {
-    return { next, changes: removals };
+    return { next, changes: removals.map(([, entry]) => removalOf(entry)) };
   }
-  return { next: wanted, changes: [...removals, ...upserts] };
+
+  /*
+   * A removal still due here (the pass before the tunnel sync failed or did not run) goes after the
+   * tunnel sync. If an app here off the Private VPN uses that slug, that sync may have published it on
+   * the same row, and the removal would take its address down. It waits for the next removals pass.
+   */
+  const heldElsewhere = new Set(
+    apps.filter((app) => app.exposureMode !== 'tailscale').map((app) => (app.localSubdomain || app.appName).toLowerCase()),
+  );
+  const fullNext = new Map(wanted);
+  const sent: TailnetRegistryEntry[] = [];
+  for (const [key, entry] of removals) {
+    if (heldElsewhere.has(entry.slug.toLowerCase())) {
+      fullNext.set(wanted.has(key) ? `portal:${entry.slug.toLowerCase()}` : key, entry);
+      continue;
+    }
+    sent.push(removalOf(entry));
+  }
+  return { next: fullNext, changes: [...sent, ...upserts] };
 }
 
 /**
@@ -109,7 +141,8 @@ export function seedTailnetRegistry(
     }
     const slug = row.slug.toLowerCase();
     const name = row.name.toLowerCase();
-    if (sentSlugs.has(slug)) {
+    // Never the Hub's own row (CI-Portal#1091), which a port named Hub could leave pinned.
+    if (sentSlugs.has(slug) || isHubReservedSubdomain(row.slug)) {
       continue;
     }
     const entry: TailnetRegistryEntry = { name: row.name, slug: row.slug, port: row.port, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' };

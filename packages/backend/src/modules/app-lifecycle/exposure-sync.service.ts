@@ -1088,6 +1088,11 @@ export class ExposureSyncService implements OnModuleDestroy {
     };
   }
 
+  /** A factory reset runs. Read by a registry send that was queued before it began (`PortExposeService.syncTailnetRegistry`). */
+  public isHeldForFactoryReset(): boolean {
+    return this.factoryResetHolds > 0;
+  }
+
   /**
    * Tell Companion Portal this Hub serves no apps, so it releases every app it lists for the device.
    * Their rows and DNS records go. A custom domain bound to one of them is parked, kept by the

@@ -369,13 +369,48 @@ export class PortExposeService {
    * Only what changed is sent. A failed send keeps the old state, so the next sync retries it, and it is
    * logged rather than raised: the registry never holds up the change that triggered it.
    */
-  syncTailnetRegistry(options: { removalsOnly?: boolean } = {}): Promise<void> {
-    const run = this.tailnetRegistryQueue.then(() => this.sendTailnetRegistry(options));
+  async syncTailnetRegistry(options: { removalsOnly?: boolean } = {}): Promise<void> {
+    // Read before joining the queue, and never for the pass before the tunnel sync: a slow Portal must
+    // not hold up the removals that sync waits on. The rows it removes share no row with a public app
+    // (`seedTailnetRegistry`), so removing them after the tunnel sync is safe.
+    const portalRows = options.removalsOnly ? undefined : await this.readTailnetPortalRows();
+    const run = this.tailnetRegistryQueue.then(() => this.sendTailnetRegistry(options, portalRows));
     this.tailnetRegistryQueue = run.catch(() => undefined);
     return run;
   }
 
-  private async sendTailnetRegistry({ removalsOnly = false }: { removalsOnly?: boolean }): Promise<void> {
+  /** Companion Portal's rows for this device, while they have not been read for this registration. */
+  private async readTailnetPortalRows(): Promise<{ registration: string; rows: PortalDeviceApplication[] } | undefined> {
+    const org = await this.deviceRegistrationRepository.getFirstDeviceRegistration();
+    if (!org?.id) {
+      return undefined;
+    }
+    const registration = registrationKey(org);
+    if ((this.tailnetRegistrySeeded && this.tailnetRegistryFor === registration) || (await registryHeldForPairing())) {
+      return undefined;
+    }
+    try {
+      return { registration, rows: await this.cloudflareClientService.getDeviceApplications() };
+    } catch (error) {
+      // The client logs the failure. Read again on the next sync; until then only what this Hub sent
+      // since it started can be removed.
+      this.logger.debug(
+        `[Portal] Could not read the Private VPN apps Companion Portal lists for this device: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
+  }
+
+  private async sendTailnetRegistry(
+    { removalsOnly = false }: { removalsOnly?: boolean },
+    portalRows?: { registration: string; rows: PortalDeviceApplication[] },
+  ): Promise<void> {
+    // Checked again here: a send queued behind a slow one can run after a factory reset began, and it
+    // would remove the rows of the apps the reset has deleted so far, which the person chose to keep.
+    if (this.exposureSyncService.isHeldForFactoryReset()) {
+      return;
+    }
+
     const org = await this.deviceRegistrationRepository.getFirstDeviceRegistration();
     if (!org?.id) {
       return;
@@ -387,7 +422,7 @@ export class PortExposeService {
       return;
     }
 
-    const registration = `${org.id}/${org.tunnelId ?? ''}`;
+    const registration = registrationKey(org);
     if (this.tailnetRegistryFor !== registration) {
       this.tailnetRegistryFor = registration;
       this.tailnetRegistry = new Map();
@@ -395,18 +430,9 @@ export class PortExposeService {
     }
 
     const apps = await this.appsRepository.getApps();
-    // Not in the pass before the tunnel sync, which a slow Portal would hold up. Rows no app here
-    // answers to share no row with a public app, so removing them after it is safe.
-    if (!this.tailnetRegistrySeeded && !removalsOnly) {
-      try {
-        this.tailnetRegistry = seedTailnetRegistry(this.tailnetRegistry, await this.cloudflareClientService.getDeviceApplications(), apps);
-        this.tailnetRegistrySeeded = true;
-      } catch (error) {
-        // Tried again on the next sync. Meanwhile only what this Hub sent since it started can be removed.
-        this.logger.warn(
-          `[Portal] Could not read the Private VPN apps Companion Portal lists for this device: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+    if (!this.tailnetRegistrySeeded && portalRows?.registration === registration) {
+      this.tailnetRegistry = seedTailnetRegistry(this.tailnetRegistry, portalRows.rows, apps);
+      this.tailnetRegistrySeeded = true;
     }
 
     const plan = planTailnetRegistry(this.tailnetRegistry, apps, { removalsOnly });
@@ -415,11 +441,16 @@ export class PortExposeService {
     }
 
     try {
-      this.warnAboutRefusedEntries(await this.portalClient.postDeviceApplicationsRegistry({ organizationId: org.id, apps: plan.changes }));
+      const refused = this.warnAboutRefusedEntries(
+        await this.portalClient.postDeviceApplicationsRegistry({ organizationId: org.id, apps: plan.changes }),
+      );
       this.tailnetRegistry = plan.next;
       this.logger.info(
         `[Portal] Updated the Private VPN apps Companion Portal lists for this device: ${plan.changes
-          .map((entry) => `${entry.name} (${entry.remove ? 'removed' : 'listed'})`)
+          .map((entry) => {
+            const wasRefused = refused.has(entry.name.toLowerCase()) || refused.has(entry.slug.toLowerCase());
+            return `${entry.name} (${wasRefused ? 'not kept' : entry.remove ? 'removed' : 'listed'})`;
+          })
           .join(', ')}`,
       );
     } catch (error) {
@@ -513,11 +544,17 @@ export class PortExposeService {
    * Names each port Companion Portal answered for but did not keep. The Portal lists only what it kept,
    * so a reinstall can't put such a port back. Before this nothing on the Hub said so (#2553).
    */
-  private warnAboutRefusedEntries(answer: Awaited<ReturnType<PortalClientService['postDeviceApplicationsRegistry']>> | undefined): void {
+  private warnAboutRefusedEntries(answer: Awaited<ReturnType<PortalClientService['postDeviceApplicationsRegistry']>> | undefined): Set<string> {
+    const refusedNames = new Set<string>();
     for (const refusal of Array.isArray(answer?.refused) ? answer.refused : []) {
       // A malformed entry must not throw. The post itself succeeded, so a throw here would read as a failed sync.
       if (!refusal || typeof refusal !== 'object') {
         continue;
+      }
+      for (const value of [refusal.app, refusal.slug]) {
+        if (typeof value === 'string' && value.trim() !== '') {
+          refusedNames.add(value.trim().toLowerCase());
+        }
       }
       const name = [refusal.app, refusal.slug].find((value) => typeof value === 'string' && value.trim() !== '') ?? 'unknown';
       const reason = typeof refusal.reason === 'string' && refusal.reason ? ` (${refusal.reason})` : '';
@@ -528,6 +565,7 @@ export class PortExposeService {
           'It is not in the list a reinstalled Hub restores from.',
       );
     }
+    return refusedNames;
   }
 
   /**
@@ -716,6 +754,11 @@ function assertNotHubHostLabel(label: string): void {
 
 export function portExposeNeedsPortalRegistry(exposureMode: string | null | undefined): boolean {
   return exposureMode === 'local' || exposureMode === 'tailscale';
+}
+
+/** The registration what the registry holds belongs to. Another one is another device's list. */
+function registrationKey(org: { id: string; tunnelId?: string | null }): string {
+  return `${org.id}/${org.tunnelId ?? ''}`;
 }
 
 /** A pairing's apps check stands, or the restore it started has not finished. */

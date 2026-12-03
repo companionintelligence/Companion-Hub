@@ -60,11 +60,36 @@ describe('planTailnetRegistry', () => {
     expect(plan.next.size).toBe(0);
   });
 
-  it('removes an app that is installed but no longer exposed on the tailnet', () => {
+  it('removes an app that is installed but no longer exposed on the tailnet, in the pass before the tunnel sync', () => {
     const first = planTailnetRegistry(new Map(), [pi]);
-    const plan = planTailnetRegistry(first.next, [{ ...pi, exposureMode: 'local' }]);
+    const plan = planTailnetRegistry(first.next, [{ ...pi, exposureMode: 'local' }], { removalsOnly: true });
 
     expect(plan.changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30141, remove: true }]);
+  });
+
+  // The tunnel sync before the full pass may have published the app on that row: the removal would take it down.
+  it('holds a removal for a slug an app off the Private VPN now uses until the next removals pass', () => {
+    const first = planTailnetRegistry(new Map(), [pi]);
+    const moved = [{ ...pi, exposureMode: 'cloudflare' }];
+    const full = planTailnetRegistry(first.next, moved);
+
+    expect(full.changes).toEqual([]);
+    expect(planTailnetRegistry(full.next, moved, { removalsOnly: true }).changes).toEqual([
+      { name: 'pi-web', slug: 'pi-web', port: 30141, remove: true },
+    ]);
+  });
+
+  it('never lists an app whose first install failed or that is being uninstalled', () => {
+    const plan = planTailnetRegistry(new Map(), [
+      { ...pi, status: 'install_failed' },
+      { ...pi, appName: 'notes', status: 'uninstalling' },
+    ]);
+
+    expect(plan.changes).toEqual([]);
+  });
+
+  it("never sends an entry under the Hub's own slug", () => {
+    expect(planTailnetRegistry(new Map(), [{ ...pi, appName: 'hub' }]).changes).toEqual([]);
   });
 
   it('keys apps by store, so two stores can hold an app with the same name', () => {
@@ -166,6 +191,10 @@ describe('seedTailnetRegistry', () => {
     );
 
     expect(seeded.size).toBe(0);
+  });
+
+  it("leaves the Hub's own row, which a port named Hub could leave pinned", () => {
+    expect(seedTailnetRegistry(new Map(), [row('hub')], []).size).toBe(0);
   });
 
   it('keeps what it already sent over what the Portal lists', () => {

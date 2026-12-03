@@ -795,6 +795,16 @@ describe('PortExposeService', () => {
       expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenNthCalledWith(2, { organizationId: 'org-1', apps: [removed('cyberchef')] });
     });
 
+    // A send queued before a factory reset began must not remove the rows of the apps the reset deleted.
+    it('sends nothing while a factory reset runs', async () => {
+      exposureSyncService.isHeldForFactoryReset.mockReturnValue(true);
+      appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef')]);
+
+      await service.syncTailnetRegistry();
+
+      expect(portalClient.postDeviceApplicationsRegistry).not.toHaveBeenCalled();
+    });
+
     it('removes a row the Portal kept from before a restart when no app here answers to it', async () => {
       appsRepository.getApps.mockResolvedValue([tailnetApp('wiki', { port: 18848 })]);
       cloudflareClient.getDeviceApplications.mockResolvedValue([portalRow('cyberchef'), portalRow('wiki', { port: 18848 })]);
@@ -841,7 +851,7 @@ describe('PortExposeService', () => {
 
       expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenNthCalledWith(1, { organizationId: 'org-1', apps: [listed('cyberchef')] });
       expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenNthCalledWith(2, { organizationId: 'org-1', apps: [removed('old')] });
-      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not read the Private VPN apps'));
+      expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('Could not read the Private VPN apps'));
     });
 
     // Until a pairing's restore has run, the Portal's rows are the apps to bring back.
@@ -880,6 +890,24 @@ describe('PortExposeService', () => {
 
       expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledTimes(2);
       expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenLastCalledWith({ organizationId: 'org-1', apps: [listed('cyberchef')] });
+    });
+
+    it('does not hold the pass before the tunnel sync behind a slow read of the Portal', async () => {
+      let answer: (rows: any[]) => void = () => undefined;
+      cloudflareClient.getDeviceApplications
+        .mockRejectedValueOnce(new Error('Portal down'))
+        .mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef')]);
+      await service.syncTailnetRegistry();
+      portalClient.postDeviceApplicationsRegistry.mockClear();
+
+      const full = service.syncTailnetRegistry();
+      appsRepository.getApps.mockResolvedValue([]);
+      await service.syncTailnetRegistry({ removalsOnly: true });
+
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({ organizationId: 'org-1', apps: [removed('cyberchef')] });
+      answer([]);
+      await full;
     });
 
     it('runs one send at a time', async () => {
