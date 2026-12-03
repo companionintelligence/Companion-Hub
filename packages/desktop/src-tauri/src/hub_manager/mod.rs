@@ -220,7 +220,15 @@ const HOST_CLI_FILENAME: &str = "cihub.exe";
 #[cfg(not(target_os = "windows"))]
 const HOST_CLI_FILENAME: &str = "cihub";
 const LEGACY_DOCKER_CONFIG_PATHS: &[&str] = &["docker-config.json", ".internal/docker-config.json"];
-const HUB_START_HEALTHY_TIMEOUT_SECS: u64 = 180;
+/// The startup screens ask "Keep waiting?" once the Hub has been starting this long
+/// (`STUCK_AFTER_MS` in bootstrap.js, `STUCK_AFTER_SECONDS` in hub-status.tsx).
+const STARTUP_SCREEN_STUCK_AFTER_SECS: u64 = 180;
+/// How long that question stays answerable: a start must not give up while it is on screen.
+const KEEP_WAITING_ANSWER_SECS: u64 = 120;
+/// How long a start waits for a healthy Hub, and how much longer each Keep waiting buys: the
+/// screen asks again after another three minutes, and the answer still has two minutes to come.
+const HUB_START_HEALTHY_TIMEOUT_SECS: u64 =
+    STARTUP_SCREEN_STUCK_AFTER_SECS + KEEP_WAITING_ANSWER_SECS;
 const DB_START_HEALTHY_TIMEOUT_SECS: u64 = 180;
 
 #[cfg(any(test, target_os = "windows"))]
@@ -544,7 +552,7 @@ pub struct StartupProgress {
     /// When the last start failed, in Unix milliseconds.
     pub start_failed_at_ms: Option<u64>,
     pub docker_access: DockerAccessCheck,
-    /// The Hub API answers its liveness check.
+    /// The Hub API answers its liveness check. Probed whether or not Docker answers this user.
     pub hub_api_live: bool,
     /// The engine the Hub runs on (`wsl-engine`, `desktop`, ...), when known. The startup
     /// screens explain the WSL engine stopping instead of offering Docker Desktop's steps.

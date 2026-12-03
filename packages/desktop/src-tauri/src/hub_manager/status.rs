@@ -600,7 +600,8 @@ pub fn get_startup_progress() -> StartupProgress {
             .as_ref()
             .and_then(|_| start_failed_at_ms(&data_dir)),
         start_error,
-        hub_api_live: docker_available && probe_hub_api_live(),
+        // Asked even when Docker refuses this user: the Hub's containers can be running all the same.
+        hub_api_live: probe_hub_api_live(),
         docker_access,
         docker_engine: hub_docker_engine(&data_dir).map(|engine| engine.kind.as_str().to_string()),
         wsl_engine_set_up: !docker_available && wsl_engine_set_up(),

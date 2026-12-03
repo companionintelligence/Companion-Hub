@@ -1,5 +1,5 @@
 import type { TailscaleStatusDto } from '@/api-client/types.gen';
-import { type DiscoverablePoolPeer, type PoolPeer, type PoolStatus, isUnverifiedCandidate, mergePoolModels } from '../../helpers/hub-pool-shared';
+import { type DiscoverablePoolPeer, type PoolPeer, type PoolStatus, isUnverifiedCandidate, mergePoolModels } from '../../helpers/hub-pool-shared.ts';
 
 /*
  * The Hub Pool setup guide's logic, with no React and no I/O so every rule is testable on its own.

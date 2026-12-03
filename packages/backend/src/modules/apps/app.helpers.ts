@@ -3,7 +3,7 @@ import { HUB_ENV_KEYS_INHERITED_BY_APPS, HUB_ENV_KEYS_INHERITED_BY_FIRST_PARTY_M
 import { getAppDataHostPath } from '@/common/helpers/app-data-path.helper';
 import { extractAppUrn } from '@/common/helpers/app-helpers';
 import { resolveBrowserHost } from '@/common/helpers/browser-host';
-import { buildHubLocalOrigin, buildHubPublicOrigin, buildHubTailnetOrigin } from '@/common/helpers/hub-origin';
+import { buildHubLocalOrigin, buildHubPublicOrigin, buildHubTailnetOrigin, isUntrustedLoopbackOrigin } from '@/common/helpers/hub-origin';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { FilesystemService } from '@/core/filesystem/filesystem.service';
 import { LoggerService } from '@/core/logger/logger.service';
@@ -46,6 +46,7 @@ import { isMemoryProviderApp } from '../memory-connect/memory-provider.predicate
 import { ProxyTrustService } from '../network/proxy-trust.service';
 import { SubnetManagerService } from '../network/subnet-manager.service';
 import { FORWARD_AUTH_IDENTITY_SECRET_ENV, FORWARD_AUTH_SECRET_ENV, ForwardAuthSecretResolver } from '../auth/forward-auth-secret.resolver';
+import { AgentNotifyService } from '../agent-notify/agent-notify.service';
 import { mergeFormFieldDefaults } from '@ci-hub/common/validation';
 
 /**
@@ -1495,7 +1496,7 @@ export class AppHelpers {
         buildHubPublicOrigin({ hubSubdomain: org?.hubSubdomain, domain }),
         buildHubLocalOrigin({ internalIp: userSettings.internalIp, port: userSettings.port }),
         await this.hubTailnetOrigin(),
-      ].filter((origin): origin is string => origin != null && origin !== '' && !/^https?:\/\/(127\.0\.0\.1|\[::1\])(:|$)/.test(origin));
+      ].filter((origin): origin is string => origin != null && origin !== '' && !isUntrustedLoopbackOrigin(origin));
 
       if (hubOrigins.length > 0) {
         envMap.set('CI_HUB_ORIGINS', hubOrigins.join(','));
@@ -1526,7 +1527,30 @@ export class AppHelpers {
     // previous one, so a key added here is used from the next request on rather than up to a
     // cache lifetime later, when the container started with it may already be serving.
     this.invalidateForwardAuthKeys(appUrn);
+
+    // The wake secret lives in this file too, and appears or goes with the app's access to the Hub's
+    // tools. Wakes are sent with what was registered, so bring that in line now. The app holds the
+    // same secret from its next container start (a stop writes this file too, with no start after).
+    await this.refreshAgentWake(appUrn);
   };
+
+  /** Looked up lazily: AgentNotifyService reads app files through this module. A failure costs wakes, never the env. */
+  private async refreshAgentWake(appUrn: AppUrn): Promise<void> {
+    let agentNotify: AgentNotifyService | undefined;
+    try {
+      agentNotify = this.moduleRef.get(AgentNotifyService, { strict: false });
+    } catch {
+      // No agent wakes in this context (tests, CLI).
+      return;
+    }
+    try {
+      await agentNotify?.refreshWebhook(appUrn);
+    } catch (error) {
+      this.logger.warn(
+        `[AppHelpers] could not refresh the agent wake target for ${appUrn}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
 
   /** Looked up lazily, like ProxyTrustService: AuthModule imports AppsModule, and a miss is harmless. */
   private invalidateForwardAuthKeys(appUrn: AppUrn): void {

@@ -539,6 +539,54 @@ describe('AppLifecycleService', () => {
       expect(portExpose.syncAllPortalRegistryEntries).toHaveBeenCalledTimes(2);
     });
 
+    /*
+     * The Portal's list of Private VPN apps was sent only on an app's stop, so an install was listed and
+     * an uninstall removed only once some app was stopped (#2667). Removals go before the tunnel sync so a
+     * public app on the same slug keeps its row, and new entries after it so none pins a row it releases.
+     */
+    it("sends the Portal's Private VPN apps on every exposure sync, removals before the tunnel sync and the rest after", async () => {
+      const order: string[] = [];
+      const portExpose = {
+        syncAllPortalRegistryEntries: vi.fn().mockResolvedValue(undefined),
+        syncTailnetRegistry: vi.fn(async (options?: { removalsOnly?: boolean }) => {
+          order.push(options?.removalsOnly ? 'removals' : 'registry');
+        }),
+      };
+      vi.mocked((exposureSyncService as any).moduleRef.get).mockImplementation((token: unknown) =>
+        token === PortExposeService ? portExpose : undefined,
+      );
+      registrationService.getDeviceRegistrationInfo.mockResolvedValue({ id: 'org-id', tunnelId: 'tunnel-id', slug: 'acme' } as any);
+      appsRepository.getApps.mockResolvedValue([]);
+      configService.getConfig.mockReturnValue({ userSettings: { localDomain: 'lan' } } as any);
+      cloudflareClientService.syncState.mockImplementation(async () => {
+        order.push('tunnel');
+        return { ok: true, failed: [], failures: [], synced: 0 };
+      });
+
+      await service.syncExposurePublic();
+
+      expect(order).toEqual(['removals', 'tunnel', 'registry']);
+    });
+
+    it('still runs the tunnel sync when the Private VPN apps could not be sent', async () => {
+      const portExpose = {
+        syncAllPortalRegistryEntries: vi.fn().mockResolvedValue(undefined),
+        syncTailnetRegistry: vi.fn().mockRejectedValue(new Error('boom')),
+      };
+      vi.mocked((exposureSyncService as any).moduleRef.get).mockImplementation((token: unknown) =>
+        token === PortExposeService ? portExpose : undefined,
+      );
+      registrationService.getDeviceRegistrationInfo.mockResolvedValue({ id: 'org-id', tunnelId: 'tunnel-id', slug: 'acme' } as any);
+      appsRepository.getApps.mockResolvedValue([]);
+      configService.getConfig.mockReturnValue({ userSettings: { localDomain: 'lan' } } as any);
+      cloudflareClientService.syncState.mockResolvedValue({ ok: true, failed: [], failures: [], synced: 0 });
+
+      await service.syncExposurePublic();
+
+      expect(cloudflareClientService.syncState).toHaveBeenCalledTimes(1);
+      expect(portExpose.syncTailnetRegistry).toHaveBeenCalledTimes(2);
+    });
+
     it('should not include Hub route when hubSubdomain is not set', async () => {
       const data = { appUrn: 'test-app', action: 'install', form: {} } as any;
       const reply = vi.fn();
@@ -4024,6 +4072,16 @@ describe('AppLifecycleService', () => {
         await vi.waitFor(() => expect(appEventsQueue.publish).toHaveBeenCalledWith(expect.objectContaining({ command: 'start', appUrn })));
       });
 
+      // Only the Hub that sent a restart settles it, so one the old version was in the middle of is never finished otherwise.
+      it.each(['restarting', 'starting'])('starts an app the old version left %s when it boots on a new version', async (status) => {
+        vi.mocked((service as any).moduleRef.get).mockReturnValue(undefined);
+        appsRepository.getApps.mockResolvedValue([{ ...installed, status }] as any);
+
+        await service.restartRunningApps();
+
+        await vi.waitFor(() => expect(appEventsQueue.publish).toHaveBeenCalledWith(expect.objectContaining({ command: 'start', appUrn })));
+      });
+
       it('lets compose recreate only changed services when it boots on a new version, so unchanged apps keep running', async () => {
         // beta-max, 2026-09-17: the boot on 0.2.71 force-recreated all ten ci-memory containers and OpenClaw.
         vi.mocked((service as any).moduleRef.get).mockReturnValue(undefined);
@@ -7382,6 +7440,87 @@ describe('AppLifecycleService', () => {
       expect(restartSpy).toHaveBeenCalledWith({ appUrn, skipPull: true, actor: { kind: 'system', reason: 'restart-after-config-update' } });
     });
 
+    describe("purging Cloudflare's copies when the Hub login covers more", () => {
+      const publicWeb = { port: 8080, exposureMode: 'cloudflare', exposedLocal: true, openPort: false };
+      const flushMicrotasks = () => new Promise<void>((r) => setTimeout(r, 0));
+
+      it('purges after the restart that puts the login on a public app back in front of it', async () => {
+        appsRepository.getAppByUrn.mockResolvedValue({ id: 1, status: 'running', config: { ...publicWeb, enableAuth: false } } as any);
+        vi.spyOn(service, 'restartApp').mockResolvedValue({ requestId: crypto.randomUUID() });
+        const mark = vi.spyOn(exposureSyncService, 'markEdgeCachePurgeDue');
+        const purge = vi.spyOn(exposureSyncService, 'purgeEdgeCache').mockResolvedValue(undefined);
+
+        await service.updateAppConfig({ actor: TEST_ACTOR, appUrn, form: { ...publicWeb, enableAuth: true } });
+        await flushMicrotasks();
+
+        // Not before the restart settles: the old container could fill the cache again.
+        expect(mark).toHaveBeenCalledWith(appUrn);
+        expect(purge).not.toHaveBeenCalled();
+      });
+
+      it('purges a stopped public app at once', async () => {
+        appsRepository.getAppByUrn.mockResolvedValue({ id: 1, status: 'stopped', config: { ...publicWeb, enableAuth: false } } as any);
+        const purge = vi.spyOn(exposureSyncService, 'purgeEdgeCache').mockResolvedValue(undefined);
+
+        await service.updateAppConfig({ actor: TEST_ACTOR, appUrn, form: { ...publicWeb, enableAuth: true } });
+        await flushMicrotasks();
+
+        expect(purge).toHaveBeenCalledWith(appUrn);
+      });
+
+      it('purges when a path leaves the login-free list', async () => {
+        appsRepository.getAppByUrn.mockResolvedValue({
+          id: 1,
+          status: 'stopped',
+          config: { ...publicWeb, enableAuth: true, publicPaths: ['/assets', '/attachments'] },
+        } as any);
+        const purge = vi.spyOn(exposureSyncService, 'purgeEdgeCache').mockResolvedValue(undefined);
+
+        await service.updateAppConfig({ actor: TEST_ACTOR, appUrn, form: { ...publicWeb, enableAuth: true, publicPaths: ['/assets'] } });
+        await flushMicrotasks();
+
+        expect(purge).toHaveBeenCalledWith(appUrn);
+      });
+
+      it.each([
+        ['the login goes off', { ...publicWeb, enableAuth: true }, { ...publicWeb, enableAuth: false }],
+        ['a path is added to the login-free list', { ...publicWeb, enableAuth: true }, { ...publicWeb, enableAuth: true, publicPaths: ['/assets'] }],
+        [
+          'the app was not on the public web',
+          { ...publicWeb, exposureMode: 'local', exposedLocal: false, enableAuth: false },
+          { ...publicWeb, enableAuth: true },
+        ],
+        [
+          'the app leaves the public web',
+          { ...publicWeb, enableAuth: false },
+          { ...publicWeb, exposureMode: 'local', exposedLocal: false, enableAuth: true },
+        ],
+      ])('purges nothing when %s', async (_label, before, after) => {
+        appsRepository.getAppByUrn.mockResolvedValue({ id: 1, status: 'stopped', config: before } as any);
+        const mark = vi.spyOn(exposureSyncService, 'markEdgeCachePurgeDue');
+        const purge = vi.spyOn(exposureSyncService, 'purgeEdgeCache').mockResolvedValue(undefined);
+
+        await service.updateAppConfig({ actor: TEST_ACTOR, appUrn, form: after });
+        await flushMicrotasks();
+
+        expect(mark).not.toHaveBeenCalled();
+        expect(purge).not.toHaveBeenCalled();
+      });
+
+      it('still purges when the restart is refused', async () => {
+        appsRepository.getAppByUrn.mockResolvedValue({ id: 1, status: 'running', config: { ...publicWeb, enableAuth: false } } as any);
+        vi.spyOn(service, 'restartApp').mockRejectedValue(new Error('another operation is running'));
+        const purge = vi.spyOn(exposureSyncService, 'purgeEdgeCache').mockResolvedValue(undefined);
+
+        await service.updateAppConfig({ actor: TEST_ACTOR, appUrn, form: { ...publicWeb, enableAuth: true } });
+        await flushMicrotasks();
+
+        expect(purge).toHaveBeenCalledWith(appUrn);
+        // The old container still runs without the login: the restart that replaces it purges again.
+        expect(exposureSyncService.isEdgeCachePurgeDue(appUrn)).toBe(true);
+      });
+    });
+
     it.each(['running', 'starting', 'restarting'] as const)(
       'does NOT trigger restartApp when app status is "%s" but config is unchanged',
       async (status) => {
@@ -7972,6 +8111,40 @@ describe('AppLifecycleService', () => {
       await flushMicrotasks();
 
       expectEventAfterNthUpdate('restart_success', 1);
+    });
+
+    it.each([
+      ['succeeds', { success: true, message: 'OK' }],
+      ['fails', { success: false, message: 'fail' }],
+    ])('restartApp sends the purge a config save left due once the restart %s', async (_label, outcome) => {
+      appEventsQueue.publish.mockResolvedValue(outcome as any);
+      const purge = vi.spyOn(exposureSyncService, 'purgeEdgeCache').mockResolvedValue(undefined);
+      exposureSyncService.markEdgeCachePurgeDue(appUrn);
+
+      await service.restartApp({ actor: TEST_ACTOR, appUrn });
+      await flushMicrotasks();
+
+      expect(purge).toHaveBeenCalledTimes(1);
+      expect(purge).toHaveBeenCalledWith(appUrn);
+
+      // Sent once: the next restart has nothing due.
+      await service.restartApp({ actor: TEST_ACTOR, appUrn });
+      await flushMicrotasks();
+      expect(purge).toHaveBeenCalledTimes(1);
+    });
+
+    it('restartApp dispatched before a config save leaves its purge to the restart that runs the new login', async () => {
+      let settle!: (value: unknown) => void;
+      appEventsQueue.publish.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)) as any);
+      const purge = vi.spyOn(exposureSyncService, 'purgeEdgeCache').mockResolvedValue(undefined);
+
+      await service.restartApp({ actor: TEST_ACTOR, appUrn });
+      exposureSyncService.markEdgeCachePurgeDue(appUrn);
+      settle({ success: true, message: 'OK' });
+      await flushMicrotasks();
+
+      expect(purge).not.toHaveBeenCalled();
+      expect(exposureSyncService.isEdgeCachePurgeDue(appUrn)).toBe(true);
     });
 
     it('restartApp error: DB committed before SSE', async () => {

@@ -19,6 +19,8 @@ export type TelemetrySpan = (typeof TELEMETRY_SPANS)[number];
 export interface TelemetryPoint {
   sampledAt: string;
   cpuLoad: number | null;
+  /** The highest reading in the point's bucket; `cpuLoad` is their average. Missing from a Hub older than this field. */
+  cpuLoadMax?: number | null;
   memoryUsed: number | null;
   memoryTotal: number | null;
 }

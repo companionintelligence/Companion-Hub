@@ -165,6 +165,40 @@ describe('CloudflareClientService', () => {
     });
   });
 
+  describe('purgeAppEdgeCache', () => {
+    it('names the apps by subdomain and reports what Companion Portal purged', async () => {
+      portalClient.postDeviceApplicationsPurgeCache.mockResolvedValue({
+        status: 200,
+        data: { purged: ['cyberchef-dev-org.example.com', 7], failed: [], unknown: [] },
+      });
+
+      const result = await service.purgeAppEdgeCache('org-id', ['cyberchef']);
+
+      expect(portalClient.postDeviceApplicationsPurgeCache).toHaveBeenCalledWith({ organizationId: 'org-id', slugs: ['cyberchef'] });
+      expect(result).toEqual({ ok: true, purged: ['cyberchef-dev-org.example.com'], failed: [], unknown: [] });
+    });
+
+    it('tells a Portal without the route from a refusal', async () => {
+      portalClient.postDeviceApplicationsPurgeCache.mockResolvedValue({ status: 404, data: {} });
+      expect(await service.purgeAppEdgeCache('org-id', ['cyberchef'])).toEqual(expect.objectContaining({ ok: false, unsupported: true }));
+
+      portalClient.postDeviceApplicationsPurgeCache.mockResolvedValue({
+        status: 403,
+        data: { error: 'Device is not registered to this organization' },
+      });
+      expect(await service.purgeAppEdgeCache('org-id', ['cyberchef'])).toEqual({
+        ok: false,
+        message: 'Device is not registered to this organization',
+      });
+    });
+
+    it('does not throw when Companion Portal cannot be reached', async () => {
+      portalClient.postDeviceApplicationsPurgeCache.mockRejectedValue(new Error('connect ECONNREFUSED 127.0.0.1:443'));
+
+      expect(await service.purgeAppEdgeCache('org-id', ['cyberchef'])).toEqual(expect.objectContaining({ ok: false }));
+    });
+  });
+
   describe('syncState', () => {
     it('should post apps to cloud', async () => {
       portalClient.postTunnelState.mockResolvedValue({ success: true });

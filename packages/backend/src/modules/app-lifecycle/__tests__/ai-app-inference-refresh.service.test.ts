@@ -18,6 +18,8 @@ import { AppLifecycleService } from '../app-lifecycle.service';
 import { InferenceEnvStalenessService } from '@/modules/apps/inference-env-staleness.service';
 import { AppCredentialsService } from '@/modules/inference/app-credentials.service';
 import { InferenceEndpointService } from '@/modules/inference/inference-endpoint.service';
+import { ModelPullerService } from '@/modules/inference/model-puller.service';
+import { ModelRegistryService } from '@/modules/inference/model-registry.service';
 import { settingsSchema } from '@/app.dto';
 import {
   AUTOMATIC_RESTART_COOLDOWN_MS,
@@ -59,6 +61,8 @@ describe('AiAppInferenceRefreshService', () => {
   let endpoints: MockProxy<InferenceEndpointService>;
   let configuration: MockProxy<ConfigurationService>;
   let dockerRead: MockProxy<DockerReadFacade>;
+  let modelPuller: MockProxy<ModelPullerService>;
+  let modelRegistry: MockProxy<ModelRegistryService>;
   let restarted: AppUrn[];
   let results: Map<AppUrn, InferenceEnvStaleness | Error>;
 
@@ -71,6 +75,19 @@ describe('AiAppInferenceRefreshService', () => {
     configuration.getHubPoolPreferences.mockReturnValue({ poolHealthPollSeconds: 30 } as never);
     dockerRead = mock<DockerReadFacade>();
     dockerRead.readRunningAppFile.mockResolvedValue(null);
+    configuration.getInferencePreferences.mockReturnValue({
+      preferredModel: null,
+      preferredEmbeddingModel: null,
+      preferredVisionModel: null,
+    } as never);
+    modelPuller = mock<ModelPullerService>();
+    modelPuller.isPullPending.mockReturnValue(false);
+    modelRegistry = mock<ModelRegistryService>();
+    modelRegistry.getCuratedModel.mockImplementation((id) =>
+      id === 'gemma4-12b'
+        ? ({ id, backendModelId: 'gemma4:12b', runtime: { contextWindow: 131_072 }, metadata: { capabilities: { tools: false } } } as never)
+        : undefined,
+    );
 
     restarted = [];
     results = new Map();
@@ -86,7 +103,17 @@ describe('AiAppInferenceRefreshService', () => {
       return result;
     });
 
-    service = new AiAppInferenceRefreshService(mock<LoggerService>(), lifecycle, stalenessService, credentials, endpoints, configuration, dockerRead);
+    service = new AiAppInferenceRefreshService(
+      mock<LoggerService>(),
+      lifecycle,
+      stalenessService,
+      credentials,
+      endpoints,
+      configuration,
+      dockerRead,
+      modelPuller,
+      modelRegistry,
+    );
   });
 
   afterEach(() => {
@@ -193,6 +220,178 @@ describe('AiAppInferenceRefreshService', () => {
       service.requestRefresh('pool membership changed', { automatic: true });
       await service.flush();
       expect(restarted).toEqual([]);
+    });
+
+    describe('while the chosen chat model is still downloading', () => {
+      // The setup wizard saves Gemma 4 12B as the chat model once its download starts. Until it lands, a
+      // regeneration hands Companion Memory the installed Qwen 3.6 35B the person unticked.
+      const swap = (overrides: Partial<InferenceEnvStaleness> = {}) =>
+        staleness(MEMORY, {
+          stale: true,
+          differences: ['LLM_DEFAULT_CHAT_MODEL'],
+          reasons: ['chat model: gemma3:270m -> qwen3.6:35b'],
+          generated: { routedThroughPool: false, chatModel: 'gemma3:270m', error: null },
+          current: { routedThroughPool: false, chatModel: 'qwen3.6:35b', error: null },
+          ...overrides,
+        });
+
+      beforeEach(() => {
+        configuration.getInferencePreferences.mockReturnValue({
+          preferredModel: 'gemma4-12b',
+          preferredEmbeddingModel: 'nomic-embed-text',
+          preferredVisionModel: null,
+        } as never);
+        modelPuller.isPullPending.mockImplementation((id) => id === 'gemma4-12b');
+        endpoints.poolInventory.mockResolvedValue({
+          backends: [{ node: 'this Hub', local: true, backend: 'ollama', models: ['gemma3:270m', 'qwen3.6:35b'] }],
+        });
+      });
+
+      it('keeps an app on the chat model it has instead of moving it to a fallback, even on an operator save', async () => {
+        results.set(MEMORY, swap());
+
+        service.requestRefresh('inference preferences changed');
+        const decisions = await service.flush();
+
+        expect(restarted).toEqual([]);
+        expect(decisions.find((d) => d.appUrn === MEMORY)?.why).toContain('the chosen chat model gemma4-12b is still downloading');
+      });
+
+      it('still hands a model to an app that has none, and still restarts one whose chat model stays', async () => {
+        results.set(
+          MEMORY,
+          swap({ generated: { routedThroughPool: false, chatModel: null, error: null }, reasons: ['chat model: none -> qwen3.6:35b'] }),
+        );
+        results.set(HERMES, staleness(HERMES, { stale: true, differences: ['CI_VISION_MODEL'], reasons: ['1 inference setting(s) changed'] }));
+
+        service.requestRefresh('inference preferences changed');
+        await service.flush();
+
+        expect(restarted).toEqual([HERMES, MEMORY]);
+      });
+
+      it('holds an app the pool proxy routes on this node too, as long as the model it would get is not the chosen one', async () => {
+        const routed = { routedThroughPool: true, error: null };
+        results.set(MEMORY, swap({ generated: { ...routed, chatModel: 'gemma3:270m' }, current: { ...routed, chatModel: 'qwen3.6:35b' } }));
+
+        service.requestRefresh('inference preferences changed');
+        await service.flush();
+
+        expect(restarted).toEqual([]);
+      });
+
+      it('moves an app whose model is no longer served', async () => {
+        endpoints.poolInventory.mockResolvedValue({ backends: [{ node: 'this Hub', local: true, backend: 'ollama', models: ['qwen3.6:35b'] }] });
+        results.set(MEMORY, swap());
+
+        service.requestRefresh('inference preferences changed');
+        await service.flush();
+
+        expect(restarted).toEqual([MEMORY]);
+      });
+
+      it('moves an app whose route changes, since the route it has may be gone', async () => {
+        // The peer that served it left: the pool proxy it points at has nothing to send its model to.
+        results.set(
+          MEMORY,
+          swap({
+            generated: { routedThroughPool: true, chatModel: 'gemma3:270m', error: null },
+            reasons: ['routing: pool -> direct', 'chat model: gemma3:270m -> qwen3.6:35b'],
+          }),
+        );
+
+        service.requestRefresh('pool membership changed', { automatic: true });
+        await service.flush();
+
+        expect(restarted).toEqual([MEMORY]);
+      });
+
+      it('moves an app the chosen model cannot serve, since it would never be moved to it', async () => {
+        results.set(CI_OPENCLAW, swap());
+
+        service.requestRefresh('inference preferences changed');
+        await service.flush();
+
+        expect(restarted).toEqual([CI_OPENCLAW]);
+      });
+
+      it('moves an app to the chosen model when a pool peer already serves it', async () => {
+        results.set(
+          MEMORY,
+          swap({
+            current: { routedThroughPool: true, chatModel: 'gemma4:12b', error: null },
+            reasons: ['routing: direct -> pool', 'chat model: gemma3:270m -> gemma4:12b'],
+          }),
+        );
+
+        service.requestRefresh('inference preferences changed');
+        await service.flush();
+
+        expect(restarted).toEqual([MEMORY]);
+      });
+
+      it('moves the app once the chosen model lands, without waiting out an automatic restart cooldown', async () => {
+        vi.useFakeTimers();
+        service.onModuleInit();
+        const landed = modelPuller.onPullLanded.mock.calls[0]?.[0];
+        expect(landed).toBeTypeOf('function');
+
+        // An automatic sweep restarted Companion Memory a minute ago, for something else.
+        results.set(MEMORY, staleness(MEMORY, { stale: true, reasons: ['routing: pool -> direct'] }));
+        service.requestRefresh('pool membership changed', { automatic: true });
+        await service.flush();
+        expect(restarted).toEqual([MEMORY]);
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        // Still on its own model, and the chosen one has landed.
+        modelPuller.isPullPending.mockReturnValue(false);
+        results.set(
+          MEMORY,
+          swap({ reasons: ['chat model: gemma3:270m -> gemma4:12b'], current: { routedThroughPool: false, chatModel: 'gemma4:12b', error: null } }),
+        );
+        landed?.('gemma4-12b');
+        await vi.advanceTimersByTimeAsync(REFRESH_DEBOUNCE_MS);
+
+        expect(restarted).toEqual([MEMORY, MEMORY]);
+        expect(lifecycle.restartAiApps).toHaveBeenLastCalledWith(
+          expect.objectContaining({ trigger: 'chosen chat model gemma4-12b finished downloading' }),
+        );
+      });
+
+      it('does not take back an OpenClaw pick when a chosen model lands', async () => {
+        service.onModuleInit();
+        const landed = modelPuller.onPullLanded.mock.calls[0]?.[0];
+        modelPuller.isPullPending.mockReturnValue(false);
+        dockerRead.readRunningAppFile.mockResolvedValue(openClawConfig('ollama/qwen3.6:35b'));
+        results.set(CI_OPENCLAW, staleness(CI_OPENCLAW, { stale: false }));
+
+        landed?.('gemma4-12b');
+        await service.flush();
+
+        expect(restarted).toEqual([]);
+      });
+
+      it('sweeps for a chosen embedding or vision model too, and not for a model nobody chose', async () => {
+        service.onModuleInit();
+        const landed = modelPuller.onPullLanded.mock.calls[0]?.[0];
+
+        landed?.('qwen3-1-7b');
+        expect(credentials.invalidateCache).not.toHaveBeenCalled();
+
+        landed?.('nomic-embed-text');
+        await service.flush();
+        expect(lifecycle.restartAiApps).toHaveBeenCalledWith(
+          expect.objectContaining({ trigger: 'chosen embedding model nomic-embed-text finished downloading' }),
+        );
+      });
+
+      it('stops listening when the module goes down', () => {
+        const stop = vi.fn();
+        modelPuller.onPullLanded.mockReturnValue(stop);
+        service.onModuleInit();
+        service.onModuleDestroy();
+        expect(stop).toHaveBeenCalledTimes(1);
+      });
     });
 
     describe('when OpenClaw keeps /data in a named volume (an app-data folder that cannot hold POSIX permissions)', () => {

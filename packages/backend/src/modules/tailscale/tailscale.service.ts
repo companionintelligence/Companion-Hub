@@ -167,6 +167,24 @@ function normalizeDnsName(value: string | null | undefined): string | null {
   return trimmed.replace(/\.+$/, '') || null;
 }
 
+/** The status of a tailscaled the Hub cannot reach. */
+function notInstalledStatus(): TailscaleStatus {
+  return {
+    installed: false,
+    connected: false,
+    version: null,
+    hostname: null,
+    nodeFqdn: null,
+    tailnet: null,
+    ip: null,
+    supportsServices: false,
+    httpsAvailable: false,
+    backendState: null,
+    authUrl: null,
+    peers: [],
+  };
+}
+
 /**
  * Where the Hub container finds the host's tailscaled socket, first match wins.
  *
@@ -491,20 +509,7 @@ export class TailscaleService {
   }
 
   private parseStatusJson(stdout: string, installed: boolean): TailscaleStatus {
-    const notInstalled: TailscaleStatus = {
-      installed: false,
-      connected: false,
-      version: null,
-      hostname: null,
-      nodeFqdn: null,
-      tailnet: null,
-      ip: null,
-      supportsServices: false,
-      httpsAvailable: false,
-      backendState: null,
-      authUrl: null,
-      peers: [],
-    };
+    const notInstalled = notInstalledStatus();
 
     try {
       const status = JSON.parse(stdout) as Record<string, unknown>;
@@ -571,20 +576,7 @@ export class TailscaleService {
   }
 
   async getStatus(): Promise<TailscaleStatus> {
-    const notInstalled: TailscaleStatus = {
-      installed: false,
-      connected: false,
-      version: null,
-      hostname: null,
-      nodeFqdn: null,
-      tailnet: null,
-      ip: null,
-      supportsServices: false,
-      httpsAvailable: false,
-      backendState: null,
-      authUrl: null,
-      peers: [],
-    };
+    const notInstalled = notInstalledStatus();
 
     const strategy = await this.resolveStrategy();
     if (strategy === null) {
@@ -661,19 +653,7 @@ export class TailscaleService {
   }
 
   private async getStatusForStrategy(strategy: ExecStrategy, suppressErrors = true): Promise<TailscaleStatus> {
-    const notInstalled: TailscaleStatus = {
-      installed: false,
-      connected: false,
-      version: null,
-      hostname: null,
-      nodeFqdn: null,
-      tailnet: null,
-      ip: null,
-      supportsServices: false,
-      httpsAvailable: false,
-      backendState: null,
-      authUrl: null,
-    };
+    const notInstalled = notInstalledStatus();
 
     try {
       const execFn = strategy === 'host' ? this.execHost.bind(this) : this.execDocker.bind(this);
@@ -1026,7 +1006,11 @@ export class TailscaleService {
       // `tailscale status` exits 1 while signed out but still prints the JSON.
       const stdout = (error as ExecError)?.stdout?.toString() ?? '';
       if (stdout.trim().startsWith('{')) return this.parseStatusJson(stdout, true);
-      return this.parseStatusJson('', false);
+      // Nothing answered, as on every Hub that uses the host's Tailscale and so has no container: no
+      // JSON to parse. Parsing '' logged a warning each time Settings > Network asked (CI-Hub#2653).
+      // A timeout or a Docker error lands here too, so keep the reason at debug level.
+      this.logger.debug(`Services node did not answer tailscale status: ${error}`);
+      return notInstalledStatus();
     }
   }
 

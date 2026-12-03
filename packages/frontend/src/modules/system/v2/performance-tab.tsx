@@ -163,6 +163,23 @@ export function smoothCpu(points: TelemetryPoint[], bucketSeconds: number | null
   });
 }
 
+/**
+ * The highest CPU reading in the span, for "Peak in this range". It comes from each bucket's own
+ * highest reading, not from the line: the line is an average of averages, so a short burst at 100%
+ * read 75% over half an hour and 43% over 12 hours. A Hub that serves no `cpuLoadMax` falls back
+ * to its bucket averages.
+ */
+export function peakCpu(points: TelemetryPoint[]): number {
+  let peak = 0;
+  for (const point of points) {
+    // A point the line leaves out (no readable time) doesn't count toward its peak either.
+    if (!Number.isFinite(parseHubTimestamp(point.sampledAt))) continue;
+    const value = point.cpuLoadMax ?? point.cpuLoad;
+    if (value !== null && Number.isFinite(value)) peak = Math.max(peak, value);
+  }
+  return peak;
+}
+
 export interface PerformanceTabProps {
   load: SystemLoad | undefined;
   loadState: QueryState;
@@ -297,7 +314,9 @@ export function PerformanceTab(props: PerformanceTabProps) {
   const active = tiles.some((tile) => tile.key === selected) ? selected : 'cpu';
 
   const cpuSeries = smoothCpu(telemetry, bucketSeconds);
-  const cpuPeak = Math.max(0, ...cpuSeries.filter((value): value is number => value !== null));
+  const cpuPeak = peakCpu(telemetry);
+  // The chart's scale follows the line it draws, which a short burst barely moves.
+  const cpuLineTop = Math.max(0, ...cpuSeries.filter((value): value is number => value !== null));
   const busiest = [...apps].sort((a, b) => b.cpuPercent - a.cpuPercent)[0];
 
   // Unknown when `/inference/memory` has not answered; "Everything else" then holds the models too.
@@ -370,7 +389,7 @@ export function PerformanceTab(props: PerformanceTabProps) {
               <AreaChart
                 label={t('RESOURCES_CPU_CHART', { span: spanLabel(span) })}
                 series={[{ key: 'cpu', label: t('RESOURCES_CPU'), colorClass: 'text-chart-1', values: cpuSeries }]}
-                max={Math.min(100, niceCeiling(cpuPeak, 10))}
+                max={Math.min(100, niceCeiling(cpuLineTop, 10))}
                 unit="%"
                 start={clock(telemetry[0]?.sampledAt, span)}
                 end={t('RESOURCES_NOW')}

@@ -10,6 +10,7 @@ import {
   samplesFromHostGpuProcessesFile,
 } from '@/modules/inference/gpu-process-sampler.service';
 import { gpuRuntimeReady, type HardwareProfile, type HardwareTier } from '@ci-hub/common/types';
+import type { HostOsReader } from '@/common/helpers/host-os';
 import si from 'systeminformation';
 import os from 'node:os';
 import { exec } from 'node:child_process';
@@ -122,9 +123,33 @@ function splitEngineOs(operatingSystem: string, osVersion: string): { name: stri
   return { name: full, version: '' };
 }
 
+/**
+ * Where a profile's `os` came from. Only the first three describe the host: inside the Hub
+ * container `si.osInfo()` reads the image's own `/etc/os-release`, which says "Alpine Linux" on
+ * every machine, and Portal must not be told that is the host's system.
+ */
+type OsSource =
+  /** A macOS or Windows host probe: the only view of that host from inside Docker Desktop's VM. */
+  | 'host-probe'
+  /** `docker info` from an engine on this host, which names the host's distribution. */
+  | 'docker-engine'
+  /** `si.osInfo()` in a backend that runs on the host itself. */
+  | 'os-info'
+  /** `si.osInfo()` inside the Hub container: the image's system. */
+  | 'hub-image'
+  /** Nothing named a system (`si.osInfo()` failed or could not read one), so the name is a stand-in. */
+  | 'platform';
+
+const HOST_OS_SOURCES: ReadonlySet<OsSource> = new Set<OsSource>(['host-probe', 'docker-engine', 'os-info']);
+
 @Injectable()
-export class HardwareInspectorService {
+export class HardwareInspectorService implements HostOsReader {
   private cachedProfile: HardwareProfile | null = null;
+  /**
+   * Each detected profile's {@link OsSource}, keyed by the object `detect()` returned, so the
+   * provenance read for the cached profile is always that detection's and never a later one's.
+   */
+  private readonly osSources = new WeakMap<HardwareProfile, OsSource>();
   private lastIncompleteDiscreteGpuRefreshAt = 0;
   private hostProbeRefreshResolved = false;
   private lastHostProbeRefreshCheckAt = 0;
@@ -181,6 +206,29 @@ export class HardwareInspectorService {
   /** Force a re-scan of hardware */
   async rescan(): Promise<HardwareProfile> {
     return this.withLiveRam(this.updateCachedProfile(await this.detect()));
+  }
+
+  /**
+   * The host's operating system for the Portal check-in, or `null` when this process has no answer
+   * that describes the host.
+   *
+   * Reads the cached profile and never detects one. A check-in must not wait on `docker info` and
+   * the GPU probes, and it needs no answer this time: an absent `host_os` leaves Portal's value
+   * alone, and the status report detects the profile within 15 minutes for a later check-in.
+   */
+  knownHostOs(): { platform: string; name: string; version: string } | null {
+    const profile = this.cachedProfile;
+    const source = profile ? this.osSources.get(profile) : undefined;
+    if (!profile?.os || !source || !HOST_OS_SOURCES.has(source)) {
+      return null;
+    }
+    const { platform, name, version } = profile.os;
+    if (source !== 'os-info') {
+      return { platform, name, version };
+    }
+    // systeminformation says 'Windows' for Node's 'win32' and 'unknown' for a release it could not
+    // read. The profile keeps its words; the check-in sends Node's platform and no placeholder.
+    return { platform: platform === 'Windows' ? 'win32' : platform, name, version: version === 'unknown' ? '' : version };
   }
 
   /**
@@ -456,13 +504,13 @@ export class HardwareInspectorService {
         : ramInfo.availableMb;
 
     const tier = this.computeTier(gpu, ramInfo);
-    const os = await this.detectOs(platform, hostPlatform === 'darwin' || hostPlatform === 'win32', {
+    const { os, source: osSource } = await this.detectOs(platform, hostPlatform === 'darwin' || hostPlatform === 'win32', {
       containerHostKind,
       engineOs,
       inContainer: this.runsInContainer(),
     });
 
-    return {
+    const profile: HardwareProfile = {
       gpu,
       npu: { available: false, model: '' },
       ram: {
@@ -475,6 +523,8 @@ export class HardwareInspectorService {
       effectiveInferenceMemoryMb,
       tier,
     };
+    this.osSources.set(profile, osSource);
+    return profile;
   }
 
   /**
@@ -487,6 +537,8 @@ export class HardwareInspectorService {
    * reports the host's distribution in `docker info` ("Ubuntu 26.04 LTS"), so that is the answer
    * there. Docker Desktop names itself instead and a socktainer engine names nothing, so neither
    * is used. A backend running on the host keeps si.osInfo(): its engine may be somewhere else.
+   * Where none of these reach the host, the image's answer stays on the profile and its
+   * {@link OsSource} says so.
    */
   private async detectOs(
     platform: NodeJS.Platform | 'darwin',
@@ -496,23 +548,28 @@ export class HardwareInspectorService {
       engineOs?: { name: string; version: string };
       inContainer: boolean;
     },
-  ): Promise<{ platform: string; name: string; version: string }> {
+  ): Promise<{ os: { platform: string; name: string; version: string }; source: OsSource }> {
     if (fromVmHostProbe && platform === 'darwin') {
-      return { platform: 'darwin', name: 'macOS', version: '' };
+      return { os: { platform: 'darwin', name: 'macOS', version: '' }, source: 'host-probe' };
     }
     if (fromVmHostProbe && platform === 'win32') {
-      return { platform: 'win32', name: 'Windows', version: '' };
+      return { os: { platform: 'win32', name: 'Windows', version: '' }, source: 'host-probe' };
     }
     const engineIsOnThisHost = engine.containerHostKind === 'native-linux' || engine.containerHostKind === 'wsl-engine';
     if (engine.inContainer && engineIsOnThisHost && engine.engineOs) {
-      return { platform: 'linux', ...engine.engineOs };
+      return { os: { platform: 'linux', ...engine.engineOs }, source: 'docker-engine' };
     }
     try {
       const info = await si.osInfo();
       const name = info.distro || (platform === 'darwin' ? 'macOS' : String(platform));
-      return { platform: info.platform || String(platform), name, version: info.codename || info.release || '' };
+      // 'unknown' is systeminformation's default for a distribution it could not read.
+      const named = Boolean(info.distro) && info.distro !== 'unknown';
+      return {
+        os: { platform: info.platform || String(platform), name, version: info.codename || info.release || '' },
+        source: named ? (engine.inContainer ? 'hub-image' : 'os-info') : 'platform',
+      };
     } catch {
-      return { platform: String(platform), name: platform === 'darwin' ? 'macOS' : String(platform), version: '' };
+      return { os: { platform: String(platform), name: platform === 'darwin' ? 'macOS' : String(platform), version: '' }, source: 'platform' };
     }
   }
 

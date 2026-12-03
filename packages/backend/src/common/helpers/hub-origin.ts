@@ -78,6 +78,15 @@ export function buildHubLocalOrigin(input: { internalIp?: string | null; port?: 
 }
 
 /**
+ * Whether the Hub keeps this origin out of `CI_HUB_ORIGINS`: a loopback one, which from ci-memory's
+ * container is ci-memory itself. CI Memory refuses to return to an origin missing from that list, so a
+ * connect flow must never be started on one.
+ */
+export function isUntrustedLoopbackOrigin(origin: string): boolean {
+  return /^https?:\/\/(127\.0\.0\.1|\[::1\])(:|\/|$)/.test(origin);
+}
+
+/**
  * Builds the Private VPN origin only when Tailscale Serve can provide HTTPS. Serve
  * terminates TLS on port 443 for the node FQDN; otherwise null prevents advertising
  * an unreachable launcher.

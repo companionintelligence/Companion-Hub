@@ -355,6 +355,9 @@ export class ExposureSyncService implements OnModuleDestroy {
    */
   private readonly failedPublicDomainMoveRestarts = new Set<AppUrn>();
 
+  /** Apps whose cached copies at Cloudflare go once they run with their new Hub login. See {@link purgeEdgeCache}. */
+  private readonly edgeCachePurgesDue = new Set<AppUrn>();
+
   /** Cloudflare passes currently running. See {@link isCloudflareSyncInFlight}. */
   private cloudflareSyncDepth = 0;
 
@@ -364,12 +367,20 @@ export class ExposureSyncService implements OnModuleDestroy {
    * A pass that fails on the network leaves a new or changed app with no DNS record, and a
    * browser that looks the name up in that window caches the miss (resolvers keep NXDOMAIN for
    * the zone's negative TTL, up to 30 minutes). The 5-minute background poll is too slow to
-   * prevent that, so a failed pass retries on its own, quickly at first, then gives the poll
-   * the rest.
+   * prevent that, so a failed pass retries on its own, quickly at first, then every 2 minutes.
+   *
+   * One retry is booked at a time. A pass that fails while it waits (a Stop, a Start, the poll)
+   * leaves it where it is and only updates the options it runs with, so the delays come in order
+   * however many other passes fail. Once the list is used up the last delay repeats until a pass
+   * is answered: the next retry after Companion Portal comes back syncs, not the next poll. A
+   * refusal the Portal repeats until someone acts (a 4xx, say) ends the run there instead, and
+   * the poll keeps asking.
    */
-  private static readonly CLOUDFLARE_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 120_000];
+  private static readonly CLOUDFLARE_RETRY_LAST_DELAY_MS = 120_000;
+  private static readonly CLOUDFLARE_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, ExposureSyncService.CLOUDFLARE_RETRY_LAST_DELAY_MS];
   private cloudflareRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private cloudflareRetryAttempt = 0;
+  private cloudflareRetryOptions: ExposureSyncOptions | undefined;
 
   /**
    * Counts the custom-domain bindings `reconcileCustomDomains` has written, and the count the last
@@ -426,7 +437,29 @@ export class ExposureSyncService implements OnModuleDestroy {
    * each trigger owns its own diagnostics and recovery behavior.
    */
   private async syncExposure(options?: ExposureSyncOptions) {
+    await this.syncTailnetRegistry({ removalsOnly: true });
     await Promise.allSettled([this.triggerCloudflareSync(options), this.triggerTailscaleSync()]);
+    await this.syncTailnetRegistry();
+  }
+
+  /**
+   * Brings the Portal's list of Private VPN apps in step (`PortExposeService.syncTailnetRegistry`). It ran
+   * only on an app's stop, so an install was listed and an uninstall removed only once some app was
+   * stopped (#2667). Removals go before the tunnel sync and the rest after it; see there why.
+   *
+   * Not while a factory reset runs, for the reason the tunnel sync skips it. Looked up when needed:
+   * `PortExposeService` lives in a module that imports this one.
+   */
+  private async syncTailnetRegistry(options?: { removalsOnly?: boolean }): Promise<void> {
+    if (this.factoryResetHolds > 0) {
+      return;
+    }
+    try {
+      const { PortExposeService } = await import('../custom-apps/port-expose.service');
+      await this.moduleRef.get(PortExposeService, { strict: false })?.syncTailnetRegistry(options);
+    } catch (error) {
+      this.logger.warn(`[Portal] Could not sync the Private VPN apps to Companion Portal: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /**
@@ -961,6 +994,83 @@ export class ExposureSyncService implements OnModuleDestroy {
     return this.currentStandingRefusals.get(appUrn) ?? null;
   }
 
+  /**
+   * Note that `appUrn`'s copies in Cloudflare's cache must go once it runs with its new Hub login.
+   * See {@link purgeEdgeCache}; {@link purgeEdgeCacheIfDue} sends it.
+   */
+  public markEdgeCachePurgeDue(appUrn: AppUrn): void {
+    this.edgeCachePurgesDue.add(appUrn);
+  }
+
+  /** Whether {@link markEdgeCachePurgeDue} noted a purge for `appUrn` that has not gone yet. */
+  public isEdgeCachePurgeDue(appUrn: AppUrn): boolean {
+    return this.edgeCachePurgesDue.has(appUrn);
+  }
+
+  /**
+   * Takes the purge noted for `appUrn`, if one is noted, for a restart that runs with the new Hub
+   * login to send once it settles. A restart dispatched before the save doesn't take it.
+   */
+  public takeEdgeCachePurgeDue(appUrn: AppUrn): boolean {
+    return this.edgeCachePurgesDue.delete(appUrn);
+  }
+
+  /** Sends the purge {@link markEdgeCachePurgeDue} noted for `appUrn`, if one is noted. */
+  public async purgeEdgeCacheIfDue(appUrn: AppUrn): Promise<void> {
+    if (!this.takeEdgeCachePurgeDue(appUrn)) {
+      return;
+    }
+    await this.purgeEdgeCache(appUrn);
+  }
+
+  /**
+   * Asks Companion Portal to drop Cloudflare's cached copies of `appUrn`'s public address.
+   *
+   * With the Hub login off, an app's answers go out with the app's own caching headers, and
+   * Cloudflare keeps them for as long as those say (often hours). Turning the login back on changes
+   * what the Hub answers, not what Cloudflare already holds: it went on handing those copies to
+   * anyone who asked for the same address. This Hub can't reach Cloudflare's cache, so the Portal
+   * purges it. Sent after the app runs with the login, so nothing it served before can be cached
+   * again. An app that leaves Public web needs none of this: the Portal purges a name when it
+   * releases its record.
+   *
+   * Never throws. A purge that fails leaves the copies to expire on their own, and says so in the log.
+   */
+  public async purgeEdgeCache(appUrn: AppUrn): Promise<void> {
+    try {
+      const orgInfo = await this.registrationService.getDeviceRegistrationInfo();
+      const app = await this.appRepository.getAppByUrn(appUrn);
+      if (!orgInfo || !app) {
+        return;
+      }
+      const subdomain = app.localSubdomain || `${app.appName}-${app.appStoreSlug}`;
+      const result = await this.cloudflareClientService.purgeAppEdgeCache(orgInfo.id, [subdomain]);
+      if (result.ok) {
+        if (result.failed.length > 0) {
+          this.logger.warn(
+            `[Cloudflare] Companion Portal could not clear Cloudflare's cached copies of ${appUrn} (${result.failed.join(', ')}); they expire on their own`,
+          );
+        } else if (result.purged.length === 0 && result.unknown.length > 0) {
+          this.logger.warn(
+            `[Cloudflare] Companion Portal has no record of ${result.unknown.join(', ')} for ${appUrn}, so it cleared nothing; cached copies expire on their own`,
+          );
+        } else {
+          this.logger.info(
+            `[Cloudflare] Cleared Cloudflare's cached copies of ${appUrn}${result.purged.length > 0 ? ` (${result.purged.join(', ')})` : ''}`,
+          );
+        }
+      } else if (result.unsupported) {
+        this.logger.info(`[Cloudflare] Companion Portal can't clear Cloudflare's cached copies of ${appUrn} yet; they expire on their own`);
+      } else {
+        this.logger.warn(`[Cloudflare] Could not ask Companion Portal to clear Cloudflare's cached copies of ${appUrn}: ${result.message}`);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `[Cloudflare] Could not ask Companion Portal to clear Cloudflare's cached copies of ${appUrn}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   onModuleDestroy() {
     this.clearCloudflareRetry();
     if (this.customDomainReportTimer) {
@@ -1022,31 +1132,51 @@ export class ExposureSyncService implements OnModuleDestroy {
 
   /**
    * Ends the retry run after a pass Companion Portal answered, or books the next attempt after
-   * one it did not. A pass that was refused for an app-specific reason counts as answered: it
-   * would refuse again, and it is reported to the person through the toasts instead.
+   * one it did not, unless an attempt is already booked. A pass that was refused for an
+   * app-specific reason counts as answered: it would refuse again, and it is reported to the
+   * person through the toasts instead. A failure that is not `transient` (the Portal's 4xx, which
+   * it repeats until someone acts) still runs through the delay list but does not repeat the last one.
    */
-  private settleCloudflareRetry(answered: boolean, options?: ExposureSyncOptions) {
-    this.clearCloudflareRetry();
+  private settleCloudflareRetry(answered: boolean, options?: ExposureSyncOptions, transient = true) {
     if (answered) {
-      this.cloudflareRetryAttempt = 0;
+      this.endCloudflareRetryRun();
       return;
     }
 
-    const delay = ExposureSyncService.CLOUDFLARE_RETRY_DELAYS_MS[this.cloudflareRetryAttempt];
-    if (delay === undefined) {
-      this.cloudflareRetryAttempt = 0;
+    // The latest failed pass says what to send, as it did when each failure booked its own retry.
+    this.cloudflareRetryOptions = options;
+    if (this.cloudflareRetryTimer) {
       return;
     }
+
+    const listed = ExposureSyncService.CLOUDFLARE_RETRY_DELAYS_MS[this.cloudflareRetryAttempt];
+    if (listed === undefined && !transient) {
+      this.endCloudflareRetryRun();
+      return;
+    }
+    const delay = listed ?? ExposureSyncService.CLOUDFLARE_RETRY_LAST_DELAY_MS;
     this.cloudflareRetryAttempt += 1;
     this.logger.info(`[Cloudflare] Public DNS sync did not complete; retrying in ${delay / 1000}s`);
+    this.bookCloudflareRetry(delay);
+  }
+
+  private bookCloudflareRetry(delay: number) {
     this.cloudflareRetryTimer = setTimeout(() => {
       this.cloudflareRetryTimer = null;
       if (this.isCloudflareSyncInFlight()) {
+        // A pass already past its answer would settle nothing, so wait it out instead of dropping the retry.
+        this.bookCloudflareRetry(delay);
         return;
       }
-      void this.triggerCloudflareSync(options);
+      void this.triggerCloudflareSync(this.cloudflareRetryOptions);
     }, delay);
     this.cloudflareRetryTimer.unref?.();
+  }
+
+  private endCloudflareRetryRun() {
+    this.clearCloudflareRetry();
+    this.cloudflareRetryAttempt = 0;
+    this.cloudflareRetryOptions = undefined;
   }
 
   /**
@@ -1064,6 +1194,11 @@ export class ExposureSyncService implements OnModuleDestroy {
       resumed = true;
       this.factoryResetHolds -= 1;
     };
+  }
+
+  /** A factory reset runs. Read by a registry send that was queued before it began (`PortExposeService.syncTailnetRegistry`). */
+  public isHeldForFactoryReset(): boolean {
+    return this.factoryResetHolds > 0;
   }
 
   /**
@@ -1110,6 +1245,9 @@ export class ExposureSyncService implements OnModuleDestroy {
 
   public async triggerCloudflareSync(options?: ExposureSyncOptions) {
     this.cloudflareSyncDepth += 1;
+    // A pass that stops before it asks the Portal (a hold, no pairing) settles no retry, so the run would
+    // keep its attempt count and the next one would start at the longest delay.
+    let settlesRetry = false;
     try {
       if (this.factoryResetHolds > 0) {
         this.logger.debug('[Cloudflare] Skipping sync while a factory reset runs');
@@ -1253,8 +1391,9 @@ export class ExposureSyncService implements OnModuleDestroy {
        */
       const customDomainApps = await this.buildCustomDomainApplyReport(apps, toPublicHostname);
 
+      settlesRetry = true;
       const result = await this.cloudflareClientService.syncState(orgInfo.id, exposedApps, orgInfo.tunnelId || undefined, customDomainApps);
-      this.settleCloudflareRetry(result.ok, options);
+      this.settleCloudflareRetry(result.ok, options, result.transient !== false);
       if (result.ok && customDomainApps !== undefined) {
         this.reportedCustomDomainGeneration = Math.max(this.reportedCustomDomainGeneration, generationInReport);
       }
@@ -1479,9 +1618,14 @@ export class ExposureSyncService implements OnModuleDestroy {
       } else {
         this.logger.error(`[Cloudflare] Sync failed: ${String(error)}`);
       }
+      settlesRetry = true;
       this.settleCloudflareRetry(false, options);
     } finally {
       this.cloudflareSyncDepth -= 1;
+      if (!settlesRetry && !this.cloudflareRetryTimer) {
+        this.cloudflareRetryAttempt = 0;
+        this.cloudflareRetryOptions = undefined;
+      }
     }
   }
 

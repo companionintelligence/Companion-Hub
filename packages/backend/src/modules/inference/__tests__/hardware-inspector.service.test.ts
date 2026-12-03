@@ -3,6 +3,7 @@ import { HardwareInspectorService } from '../hardware-inspector.service';
 import { HostMetricsService } from '@/modules/system/host-metrics.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { FilesystemService } from '@/core/filesystem/filesystem.service';
+import { buildCheckInPayload } from '@/modules/registration/check-in-payload';
 import { mock, type MockProxy } from 'vitest-mock-extended';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import si from 'systeminformation';
@@ -2087,6 +2088,119 @@ describe('HardwareInspectorService', () => {
 
       expect((await service.detect()).os.name).toBe('Alpine Linux');
       expect(si.osInfo).toHaveBeenCalled();
+    });
+
+    // `knownHostOs()` is what the Portal check-in sends as `host_os`. The profile may keep the
+    // image's own answer for the OS tile; the check-in must only ever carry the host's.
+    describe('knownHostOs, the host system the Portal check-in reports', () => {
+      const hostProbe = (platform: 'darwin' | 'win32') =>
+        JSON.stringify({
+          schemaVersion: 1,
+          platform,
+          cpuArch: platform === 'darwin' ? 'arm64' : 'x86_64',
+          source: platform === 'darwin' ? 'desktop-host-macos' : 'init-host-probe',
+          probedAt: '2026-01-01T00:00:00.000Z',
+          host: {
+            totalRamMb: 32768,
+            availableRamMb: 16384,
+            cpuCores: 12,
+            cpuModel: platform === 'darwin' ? 'Apple M4 Pro' : 'Intel Core i7-12700K',
+            diskTotalGb: 1024,
+            diskUsedGb: 512,
+            diskMount: platform === 'darwin' ? '/' : 'C:',
+          },
+        });
+
+      it('SHALL answer null until a profile is detected, and SHALL NOT detect one to answer', () => {
+        expect(service.knownHostOs()).toBeNull();
+        expect(si.osInfo).not.toHaveBeenCalled();
+        expect(execAsyncMock).not.toHaveBeenCalled();
+      });
+
+      it('SHALL hand over the distribution the Docker engine on this host names', async () => {
+        dockerInfo('Ubuntu 26.04 LTS', '26.04');
+        vi.spyOn(service as any, 'runsInContainer').mockReturnValue(true);
+
+        await service.getProfile();
+
+        expect(service.knownHostOs()).toEqual({ platform: 'linux', name: 'Ubuntu', version: '26.04 LTS' });
+      });
+
+      it("SHALL NOT hand over the Hub image's system, which is all a container on Docker Desktop's engine can read", async () => {
+        dockerInfo('Docker Desktop', '', '6.10.14-linuxkit');
+        vi.spyOn(service as any, 'runsInContainer').mockReturnValue(true);
+
+        const profile = await service.getProfile();
+
+        // The OS tile keeps the profile's answer as before; only the check-in leaves it out.
+        expect(profile.os?.name).toBe('Alpine Linux');
+        expect(service.knownHostOs()).toBeNull();
+        expect(buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', hostOs: service.knownHostOs() })).not.toHaveProperty('host_os');
+      });
+
+      it("SHALL NOT hand over the Hub image's system when no Docker engine answers", async () => {
+        execAsyncMock.mockRejectedValue(new Error('docker daemon unreachable'));
+        vi.spyOn(service as any, 'runsInContainer').mockReturnValue(true);
+
+        await service.getProfile();
+
+        expect(service.knownHostOs()).toBeNull();
+      });
+
+      it('SHALL hand over a macOS or Windows host probe, the host seen from inside Docker Desktop', async () => {
+        let probe = hostProbe('darwin');
+        filesystemService.readTextFile.mockImplementation(async (filePath: string) => {
+          if (filePath === '/data/state/hardware/host_metrics.json') return probe;
+          if (filePath === '/host/proc/meminfo') return 'MemTotal: 8388608\nMemAvailable: 4194304';
+          return null;
+        });
+        dockerInfo('Docker Desktop', '', '6.10.14-linuxkit');
+        vi.spyOn(service as any, 'runsInContainer').mockReturnValue(true);
+
+        await service.getProfile();
+        expect(service.knownHostOs()).toEqual({ platform: 'darwin', name: 'macOS', version: '' });
+
+        probe = hostProbe('win32');
+        await service.rescan();
+        expect(service.knownHostOs()).toEqual({ platform: 'win32', name: 'Windows', version: '' });
+      });
+
+      it('SHALL hand over si.osInfo() when the backend runs on the host itself', async () => {
+        (si.osInfo as any) = vi.fn().mockResolvedValue({ platform: 'linux', distro: 'Debian GNU/Linux', release: '13', codename: 'trixie' });
+        dockerInfo('Ubuntu 26.04 LTS', '26.04');
+        vi.spyOn(service as any, 'runsInContainer').mockReturnValue(false);
+
+        await service.getProfile();
+
+        expect(service.knownHostOs()).toEqual({ platform: 'linux', name: 'Debian GNU/Linux', version: 'trixie' });
+      });
+
+      it("SHALL send Node's platform and no placeholder where si.osInfo() uses words of its own", async () => {
+        vi.spyOn(service as any, 'runsInContainer').mockReturnValue(false);
+
+        (si.osInfo as any) = vi
+          .fn()
+          .mockResolvedValue({ platform: 'Windows', distro: 'Microsoft Windows 11 Pro', release: '10.0.26100', codename: '' });
+        await service.rescan();
+        expect(service.knownHostOs()).toEqual({ platform: 'win32', name: 'Microsoft Windows 11 Pro', version: '10.0.26100' });
+
+        // Arch's os-release carries no version, which systeminformation reports as 'unknown'.
+        (si.osInfo as any) = vi.fn().mockResolvedValue({ platform: 'linux', distro: 'Arch Linux', release: 'unknown', codename: '' });
+        await service.rescan();
+        expect(service.knownHostOs()).toEqual({ platform: 'linux', name: 'Arch Linux', version: '' });
+      });
+
+      it('SHALL NOT hand over a name the platform stood in for because nothing named the system', async () => {
+        vi.spyOn(service as any, 'runsInContainer').mockReturnValue(false);
+
+        (si.osInfo as any) = vi.fn().mockResolvedValue({ platform: 'linux', distro: 'unknown', release: 'unknown', codename: '' });
+        await service.rescan();
+        expect(service.knownHostOs()).toBeNull();
+
+        (si.osInfo as any) = vi.fn().mockRejectedValue(new Error('os-release unreadable'));
+        await service.rescan();
+        expect(service.knownHostOs()).toBeNull();
+      });
     });
   });
 

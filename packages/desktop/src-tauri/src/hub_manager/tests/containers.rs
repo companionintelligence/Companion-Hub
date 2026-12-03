@@ -451,3 +451,49 @@ fn hub_node_arch_missing_from_the_list_of_node_arches_is_still_a_mismatch() {
         assert!(!log.contains("Hub Node arch not read"), "log: {log}");
     }
 }
+
+#[test]
+fn a_hub_wait_ends_at_the_later_of_its_own_end_and_keep_waiting() {
+    let now = std::time::Instant::now();
+    let own = now + Duration::from_secs(60);
+
+    assert_eq!(later_deadline(own, None), own);
+    assert_eq!(later_deadline(own, Some(now)), own);
+    assert_eq!(
+        later_deadline(own, Some(own + Duration::from_secs(1))),
+        own + Duration::from_secs(1)
+    );
+}
+
+#[test]
+fn keep_waiting_buys_another_question_and_time_to_answer_it() {
+    let pressed = std::time::Instant::now();
+    let until = keep_waiting_for_hub();
+
+    // The screen asks again after another three minutes; the start must still be waiting then,
+    // with time left for the answer.
+    assert!(
+        until
+            >= pressed
+                + Duration::from_secs(STARTUP_SCREEN_STUCK_AFTER_SECS + KEEP_WAITING_ANSWER_SECS)
+    );
+    // Pressing again never brings the end closer.
+    assert!(keep_waiting_for_hub() >= until);
+}
+
+#[test]
+fn a_start_outlasts_the_keep_waiting_question_on_both_startup_screens() {
+    let bootstrap = include_str!("../../../../bootstrap/bootstrap.js");
+    let app = include_str!("../../../../../frontend/src/components/hub-status/hub-status.tsx");
+    assert_eq!(STARTUP_SCREEN_STUCK_AFTER_SECS, 180);
+    assert!(bootstrap.contains("const STUCK_AFTER_MS = 3 * 60 * 1000;"));
+    assert!(app.contains("const STUCK_AFTER_SECONDS = 180;"));
+
+    // Checked when the tests compile: the start outlasts the question and the time to answer it.
+    const _: () = assert!(
+        HUB_START_HEALTHY_TIMEOUT_SECS
+            >= STARTUP_SCREEN_STUCK_AFTER_SECS + KEEP_WAITING_ANSWER_SECS
+    );
+    assert!(bootstrap.contains("keep_waiting_for_hub_command"));
+    assert!(app.contains("keep_waiting_for_hub_command"));
+}

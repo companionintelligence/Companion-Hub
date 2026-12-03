@@ -44,6 +44,7 @@ export class ModelPullerService {
   private readonly pullQueue: string[] = [];
   private readonly pullActiveIds = new Set<string>();
   private pullWorkerPromise: Promise<void> | null = null;
+  private readonly landedListeners = new Set<(catalogId: string) => void>();
 
   constructor(
     private readonly logger: LoggerService,
@@ -369,8 +370,29 @@ export class ModelPullerService {
     await this.waitForPullCompletion(catalogId);
   }
 
+  /**
+   * Call `listener` each time a queued pull lands, once the model is no longer pending: downloaded, or
+   * found already installed when its turn came. Not for a failed or refused pull, and not for one
+   * `startPull` never queued. Returns the unsubscribe.
+   */
+  onPullLanded(listener: (catalogId: string) => void): () => void {
+    this.landedListeners.add(listener);
+    return () => this.landedListeners.delete(listener);
+  }
+
+  private notifyPullLanded(catalogId: string): void {
+    for (const listener of this.landedListeners) {
+      try {
+        listener(catalogId);
+      } catch (err) {
+        this.logger.warn(`[ModelPuller] a listener for ${catalogId} landing failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
   /** Pull a model by catalog ID — queue worker only; use startPull or pullAndWait externally. */
   async pullModel(catalogId: string, onProgress?: (progress: PullProgress) => void, tier?: HardwareTier): Promise<void> {
+    let landed = false;
     try {
       const curated = this.modelRegistry.getCuratedModel(catalogId);
       if (!curated) {
@@ -381,6 +403,7 @@ export class ModelPullerService {
       if (evaluation.alreadyInstalled) {
         this.markAlreadyInstalled(catalogId);
         this.logger.info(`[ModelPuller] ${catalogId} already installed in ${curated.backend} — skipping download`);
+        landed = true;
         return;
       }
 
@@ -415,6 +438,7 @@ export class ModelPullerService {
 
       this.modelRegistry.updateModelState(catalogId, 'pulled');
       this.logger.info(`[ModelPuller] Successfully pulled ${catalogId}`);
+      landed = true;
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Pull blocked')) {
         throw err;
@@ -427,6 +451,7 @@ export class ModelPullerService {
       throw err;
     } finally {
       this.pullActiveIds.delete(catalogId);
+      if (landed) this.notifyPullLanded(catalogId);
     }
   }
 

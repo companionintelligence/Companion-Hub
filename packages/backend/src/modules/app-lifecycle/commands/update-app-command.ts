@@ -344,11 +344,7 @@ export class UpdateAppCommand extends AppLifecycleCommand {
       // captured at install time — so a manifest that moves the endpoint would never take
       // effect on an app that is already installed.
       try {
-        const agentNotifyService = this.moduleRef.get(AgentNotifyService, { strict: false });
-        const target = await agentNotifyService?.resolveWebhookTarget(appUrn);
-        if (target) {
-          agentNotifyService.registerWebhook(appUrn, target.url, target.token, target.service);
-        }
+        await this.moduleRef.get(AgentNotifyService, { strict: false })?.refreshWebhook(appUrn);
       } catch (hookErr) {
         logger.warn(`Failed to refresh the agent webhook for ${appUrn}: ${hookErr}`);
       }
@@ -444,6 +440,8 @@ export class UpdateAppCommand extends AppLifecycleCommand {
         logger.warn(`No backup or volume snapshot available to roll back ${appUrn}; recreating the current containers instead`);
       }
 
+      await this.refreshWakeOfPreviousVersion(appUrn);
+
       // The files of the previous version are back by now. A tag of theirs that moved since brings in a new image here.
       await recordComposeUpPulls(this.moduleRef, appUrn, () => dockerService.composeApp(appUrn, 'pull'), { forced: true });
       await dockerService.composeApp(appUrn, 'up --detach --force-recreate --remove-orphans');
@@ -453,6 +451,21 @@ export class UpdateAppCommand extends AppLifecycleCommand {
     } catch (rollbackErr) {
       logger.error(`Failed to bring ${appUrn} back up after auto-rollback: ${rollbackErr}`);
       return false;
+    }
+  }
+
+  /**
+   * The env written for the new version registered the wake target its files declare. Once the previous
+   * files and app.env are back, register what they declare, or wakes go to the new version's endpoint,
+   * with its secret (or to none), until the Hub restarts. A failure costs wakes, never the rollback.
+   */
+  private async refreshWakeOfPreviousVersion(appUrn: AppUrn): Promise<void> {
+    try {
+      await this.moduleRef.get(AgentNotifyService, { strict: false })?.refreshWebhook(appUrn);
+    } catch (hookErr) {
+      this.moduleRef
+        .get(LoggerService, { strict: false })
+        .warn(`Could not restore the agent webhook of the previous version of ${appUrn}: ${hookErr}`);
     }
   }
 
@@ -589,6 +602,8 @@ export class UpdateAppCommand extends AppLifecycleCommand {
           logger.warn(`Could not build app.env for the previous version of ${appUrn} again: ${envErr}`);
         }
       }
+
+      await this.refreshWakeOfPreviousVersion(appUrn);
 
       if (this.wasRunning && (state.tookDown || state.stoppedForBackup)) {
         await dockerService.composeApp(appUrn, 'up --detach --force-recreate --remove-orphans');

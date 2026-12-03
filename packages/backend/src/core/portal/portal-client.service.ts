@@ -487,6 +487,20 @@ export class PortalClientService {
     return this.requestWithStatus('post', '/custom-domains/device/unbind', payload);
   }
 
+  /**
+   * Ask Companion Portal to drop Cloudflare's cached copies of some of this device's public apps.
+   *
+   * Like the custom-domain routes, the body names the apps' subdomains (what the tunnel-state
+   * payload carries) and never a hostname: the Portal builds the names from its own rows for this
+   * device. A 404 means a Portal that predates the route.
+   */
+  async postDeviceApplicationsPurgeCache(payload: { organizationId: string; slugs: string[] }): Promise<{
+    status: number;
+    data: { purged?: unknown; failed?: unknown; unknown?: unknown; error?: string };
+  }> {
+    return this.requestWithStatus('post', '/devices/applications/purge-cache', payload);
+  }
+
   async postDeviceCheckIn(payload: Record<string, unknown>): Promise<unknown> {
     return this.postJson('/devices/check-in', payload, { authenticated: true });
   }

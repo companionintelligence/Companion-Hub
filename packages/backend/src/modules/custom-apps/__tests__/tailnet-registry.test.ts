@@ -1,7 +1,7 @@
 import { PORT_EXPOSE_KIND } from '@ci-hub/common/schemas';
 import { describe, expect, it } from 'vitest';
 
-import { planTailnetRegistry, tailnetKey, type TailnetCandidate, type TailnetRegistryEntry } from '../tailnet-registry';
+import { planTailnetRegistry, seedTailnetRegistry, tailnetKey, type TailnetCandidate, type TailnetRegistryEntry } from '../tailnet-registry';
 
 const pi: TailnetCandidate = {
   appName: 'pi-web',
@@ -60,11 +60,36 @@ describe('planTailnetRegistry', () => {
     expect(plan.next.size).toBe(0);
   });
 
-  it('removes an app that is installed but no longer exposed on the tailnet', () => {
+  it('removes an app that is installed but no longer exposed on the tailnet, in the pass before the tunnel sync', () => {
     const first = planTailnetRegistry(new Map(), [pi]);
-    const plan = planTailnetRegistry(first.next, [{ ...pi, exposureMode: 'local' }]);
+    const plan = planTailnetRegistry(first.next, [{ ...pi, exposureMode: 'local' }], { removalsOnly: true });
 
     expect(plan.changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30141, remove: true }]);
+  });
+
+  // The tunnel sync before the full pass may have published the app on that row: the removal would take it down.
+  it('holds a removal for a slug an app off the Private VPN now uses until the next removals pass', () => {
+    const first = planTailnetRegistry(new Map(), [pi]);
+    const moved = [{ ...pi, exposureMode: 'cloudflare' }];
+    const full = planTailnetRegistry(first.next, moved);
+
+    expect(full.changes).toEqual([]);
+    expect(planTailnetRegistry(full.next, moved, { removalsOnly: true }).changes).toEqual([
+      { name: 'pi-web', slug: 'pi-web', port: 30141, remove: true },
+    ]);
+  });
+
+  it('never lists an app whose first install failed or that is being uninstalled', () => {
+    const plan = planTailnetRegistry(new Map(), [
+      { ...pi, status: 'install_failed' },
+      { ...pi, appName: 'notes', status: 'uninstalling' },
+    ]);
+
+    expect(plan.changes).toEqual([]);
+  });
+
+  it("never sends an entry under the Hub's own slug", () => {
+    expect(planTailnetRegistry(new Map(), [{ ...pi, appName: 'hub' }]).changes).toEqual([]);
   });
 
   it('keys apps by store, so two stores can hold an app with the same name', () => {
@@ -72,5 +97,113 @@ describe('planTailnetRegistry', () => {
 
     expect(plan.next.size).toBe(2);
     expect(plan.changes).toHaveLength(2);
+  });
+
+  // The registry keys rows by slug: an upsert under the new one left the old row on the Portal.
+  it('removes the row under the old slug when the local subdomain changes', () => {
+    const first = planTailnetRegistry(new Map(), [pi]);
+    const plan = planTailnetRegistry(first.next, [{ ...pi, localSubdomain: 'pi' }]);
+
+    expect(plan.changes).toEqual([
+      { name: 'pi-web', slug: 'pi-web', port: 30141, remove: true },
+      { name: 'pi-web', slug: 'pi', port: 30141, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' },
+    ]);
+  });
+
+  it('sends only the removals when asked, and keeps the rest for the next pass', () => {
+    const first = planTailnetRegistry(new Map(), [pi]);
+    const other = { ...pi, appName: 'notes', port: 8091 };
+    const plan = planTailnetRegistry(first.next, [{ ...pi, localSubdomain: 'pi' }, other], { removalsOnly: true });
+
+    expect(plan.changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30141, remove: true }]);
+    expect(plan.next.size).toBe(0);
+    expect(planTailnetRegistry(plan.next, [{ ...pi, localSubdomain: 'pi' }, other]).changes).toHaveLength(2);
+  });
+});
+
+describe('seedTailnetRegistry', () => {
+  const row = (name: string, extra: Record<string, unknown> = {}) => ({
+    name,
+    slug: name,
+    port: 30141,
+    pinned: true,
+    kind: PORT_EXPOSE_KIND,
+    exposureMode: 'tailscale',
+    ...extra,
+  });
+
+  it('keys a row no app here answers to by its slug, so the plan removes it', () => {
+    const seeded = seedTailnetRegistry(new Map(), [row('cyberchef', { port: 18850 })], []);
+
+    expect(planTailnetRegistry(seeded, []).changes).toEqual([{ name: 'cyberchef', slug: 'cyberchef', port: 18850, remove: true }]);
+  });
+
+  it('keys a row to the Private VPN app that answers to it, so an unchanged app is not sent again', () => {
+    const seeded = seedTailnetRegistry(new Map(), [row('PI-WEB')], [pi]);
+
+    expect(seeded.has(tailnetKey(pi))).toBe(true);
+    expect(planTailnetRegistry(seeded, [pi]).changes).toEqual([]);
+  });
+
+  it('sends an app again when the Portal lists it on another port', () => {
+    const seeded = seedTailnetRegistry(new Map(), [row('pi-web', { port: 80 })], [pi]);
+
+    expect(planTailnetRegistry(seeded, [pi]).changes).toEqual([
+      { name: 'pi-web', slug: 'pi-web', port: 30141, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' },
+    ]);
+  });
+
+  it('removes the row of an app that left the Private VPN', () => {
+    const seeded = seedTailnetRegistry(new Map(), [row('pi-web')], [{ ...pi, exposureMode: 'local', localSubdomain: 'other' }]);
+
+    expect(seeded.size).toBe(0);
+  });
+
+  it('leaves a row an app here holds some other way: by name, by its store name or by its subdomain', () => {
+    const apps: TailnetCandidate[] = [
+      { ...pi, appName: 'blog', exposureMode: 'cloudflare' },
+      { ...pi, appName: 'wiki', appStoreSlug: 'ci-marketplace', exposureMode: 'local' },
+      { ...pi, appName: 'notes', localSubdomain: 'mynotes', exposureMode: 'cloudflare' },
+    ];
+
+    const seeded = seedTailnetRegistry(
+      new Map(),
+      [row('blog'), row('wikipin', { slug: 'wiki-ci-marketplace' }), row('notespin', { slug: 'mynotes' })],
+      apps,
+    );
+
+    expect(seeded.size).toBe(0);
+  });
+
+  it('takes only pinned exposed-port rows on the Private VPN with a usable port', () => {
+    const seeded = seedTailnetRegistry(
+      new Map(),
+      [
+        row('a', { pinned: false }),
+        row('b', { pinned: undefined }),
+        row('c', { kind: null }),
+        row('d', { exposureMode: 'local' }),
+        row('e', { exposureMode: 'cloudflare' }),
+        row('f', { port: 0 }),
+        row('', {}),
+      ],
+      [],
+    );
+
+    expect(seeded.size).toBe(0);
+  });
+
+  it("leaves the Hub's own row, which a port named Hub could leave pinned", () => {
+    expect(seedTailnetRegistry(new Map(), [row('hub')], []).size).toBe(0);
+  });
+
+  it('keeps what it already sent over what the Portal lists', () => {
+    const lastSent = new Map<string, TailnetRegistryEntry>([
+      [tailnetKey(pi), { name: 'pi-web', slug: 'pi-web', port: 30141, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' }],
+    ]);
+
+    const seeded = seedTailnetRegistry(lastSent, [row('pi-web', { port: 80 })], []);
+
+    expect([...seeded.entries()]).toEqual([...lastSent.entries()]);
   });
 });

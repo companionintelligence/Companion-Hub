@@ -7,6 +7,7 @@ import {
   isLocalDevDomain,
   isPrivateHostname,
   isTailnetHostname,
+  isUntrustedLoopbackOrigin,
   resolveHubLocalDomainRoot,
   resolveHubPublicDomainRoot,
 } from '../hub-origin';
@@ -67,6 +68,18 @@ describe('buildHubLocalOrigin', () => {
 
   it('brackets an IPv6 literal', () => {
     expect(buildHubLocalOrigin({ internalIp: 'fd00::1', port: 8080 })).toBe('http://[fd00::1]:8080');
+  });
+});
+
+// CI_HUB_ORIGINS and the connect flow's return origin both go through this one test, so the Hub can't start
+// a flow on an origin CI Memory was never told to trust (CI-Hub#2655).
+describe('isUntrustedLoopbackOrigin', () => {
+  it.each(['http://127.0.0.1', 'http://127.0.0.1:5002', 'http://[::1]', 'http://[::1]:5002', 'http://127.0.0.1/'])('is true for %s', (origin) => {
+    expect(isUntrustedLoopbackOrigin(origin)).toBe(true);
+  });
+
+  it.each(['http://192.168.1.9', 'https://hub-x.example.com', 'http://127.0.0.10', 'http://127.0.0.1.example.com'])('is false for %s', (origin) => {
+    expect(isUntrustedLoopbackOrigin(origin)).toBe(false);
   });
 });
 

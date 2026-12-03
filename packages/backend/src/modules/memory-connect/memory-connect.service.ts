@@ -7,7 +7,14 @@ import { TranslatableError } from '@/common/error/translatable-error';
 import { extractAppUrn } from '@/common/helpers/app-helpers';
 import { resolveBrowserHost } from '@/common/helpers/browser-host';
 import { parseDbTimestampMs } from '@/common/helpers/db-timestamp';
-import { buildHubLocalOrigin, buildHubPublicOrigin, buildHubTailnetOrigin, isPrivateHostname, isTailnetHostname } from '@/common/helpers/hub-origin';
+import {
+  buildHubLocalOrigin,
+  buildHubPublicOrigin,
+  buildHubTailnetOrigin,
+  isPrivateHostname,
+  isTailnetHostname,
+  isUntrustedLoopbackOrigin,
+} from '@/common/helpers/hub-origin';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import type { AppStatus } from '@/core/database/drizzle/types';
 import { LoggerService } from '@/core/logger/logger.service';
@@ -980,7 +987,10 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
     return buildHubPublicOrigin({ hubSubdomain: org?.hubSubdomain, domain });
   }
 
-  /** The LAN fallback must also appear in `CI_HUB_ORIGINS` so CI Memory accepts its callback. */
+  /**
+   * The LAN fallback must also appear in `CI_HUB_ORIGINS` so CI Memory accepts its callback. A loopback one
+   * never does, so a flow is never returned to it (see `resolveFlowOrigin`).
+   */
   private hubLocalOrigin(): string | null {
     const { userSettings } = this.config.getConfig();
 
@@ -1118,8 +1128,10 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
       };
     }
 
-    // Never offer the LAN fallback to a caller that cannot route to it.
-    if (callerIsLocal && localOrigin && this.localOriginReachableBy(localOrigin, input.origin?.host)) {
+    // Never offer the LAN fallback to a caller that cannot route to it. A loopback LAN origin is no fallback
+    // either: `start` never returns there (CI Memory doesn't trust it), so the flow would end on the public
+    // origin this branch just found unusable, or on "no origin to return to" (CI-Hub#2655).
+    if (callerIsLocal && localOrigin && !isUntrustedLoopbackOrigin(localOrigin) && this.localOriginReachableBy(localOrigin, input.origin?.host)) {
       this.logger.info(
         `[MemoryConnect] ${input.appUrn}: public origin unusable (tunnel ${health}); offering the LAN launcher ${localOrigin} to a local caller`,
       );
@@ -1362,10 +1374,15 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
   /**
    * Preserve the browser's origin only when it matches one the Hub serves, preventing a spoofed Host from becoming a redirect.
    * LAN remains the fallback so an unregistered appliance can complete the flow locally.
+   *
+   * A loopback LAN origin is never used: `CI_HUB_ORIGINS` leaves it out, so CI Memory would refuse the
+   * return with "not from a trusted source". A browser on `127.0.0.1:5002` (the desktop app's own address)
+   * goes through the public origin instead, as one on `localhost:5002` always has (CI-Hub#2655).
    */
   private async resolveFlowOrigin(origin?: RequestOriginContext): Promise<string | null> {
     const publicOrigin = await this.hubOrigin();
-    const localOrigin = this.hubLocalOrigin();
+    const lanOrigin = this.hubLocalOrigin();
+    const localOrigin = lanOrigin && !isUntrustedLoopbackOrigin(lanOrigin) ? lanOrigin : null;
     const requestHostname = this.hostnameOf(origin?.host);
     // Resolve VPN status only when the request host indicates a tailnet caller.
     const tailnetOrigin = requestHostname && isTailnetHostname(requestHostname) ? await this.hubTailnetOrigin() : null;

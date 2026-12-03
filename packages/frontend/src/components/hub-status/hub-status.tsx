@@ -642,7 +642,7 @@ function WslEngineGuide({ cannotStart = null }: { cannotStart?: string | null })
 /** Docker states Start engine can't fix: the Docker CLI is missing, or Docker refuses this user. */
 const NOT_AN_ENGINE_STOP: ReadonlySet<DockerAccessState> = new Set<DockerAccessState>(['not_installed', 'permission_denied']);
 
-type DockerRead = Pick<StartupProgress, 'docker_engine' | 'docker_access' | 'wsl_engine_set_up' | 'wsl_engine_cannot_start'>;
+type DockerRead = Pick<StartupProgress, 'docker_engine' | 'docker_access' | 'wsl_engine_set_up' | 'wsl_engine_cannot_start' | 'hub_api_live'>;
 
 /** The parts of a startup-progress read the gate keeps (an unchanged one doesn't re-render it). */
 function dockerReadOf(raw: StartupProgress): DockerRead {
@@ -651,6 +651,7 @@ function dockerReadOf(raw: StartupProgress): DockerRead {
     docker_access: raw.docker_access,
     wsl_engine_set_up: raw.wsl_engine_set_up,
     wsl_engine_cannot_start: raw.wsl_engine_cannot_start,
+    hub_api_live: raw.hub_api_live,
   };
 }
 
@@ -659,7 +660,8 @@ function sameDockerRead(a: DockerRead, b: DockerRead): boolean {
     a.docker_engine === b.docker_engine &&
     a.docker_access === b.docker_access &&
     a.wsl_engine_set_up === b.wsl_engine_set_up &&
-    a.wsl_engine_cannot_start === b.wsl_engine_cannot_start
+    a.wsl_engine_cannot_start === b.wsl_engine_cannot_start &&
+    a.hub_api_live === b.hub_api_live
   );
 }
 
@@ -798,6 +800,12 @@ const STUCK_AFTER_SECONDS = 180;
 /** After this long, a View logs link joins the starting screen. */
 const LOGS_LINK_AFTER_SECONDS = 90;
 const STARTUP_PROGRESS_POLL_MS = 2000;
+/**
+ * A Hub opened while Docker refuses this user stays open through a missed liveness probe or two.
+ * The probe gives up after 800 ms, so a busy Hub can miss one, and closing the app then would throw
+ * away everything on screen.
+ */
+const OPENED_WITHOUT_DOCKER_GRACE_MS = 5000;
 const COPIED_FEEDBACK_MS = 2000;
 
 type ServiceState = 'pending' | 'starting' | 'ready' | 'failed' | 'stopped' | 'not_started';
@@ -1183,6 +1191,8 @@ interface StartupScreenProps {
   /** Push the stuck deadline out to at least this elapsed second. */
   onHoldStuckDeadline: (elapsedSeconds: number) => void;
   onViewLogs: () => void;
+  /** Docker refuses this user but the Hub answers: go on to the Hub anyway. */
+  onOpenHub?: () => void;
 }
 
 /**
@@ -1201,6 +1211,7 @@ function StartupScreen({
   onKeepWaiting,
   onHoldStuckDeadline,
   onViewLogs,
+  onOpenHub,
 }: StartupScreenProps) {
   const { t } = useTranslation();
   const polled = useStartupProgress();
@@ -1268,6 +1279,8 @@ function StartupScreen({
   const errorToCopy = [...new Set([failedService?.detail, errorText].filter((text): text is string => Boolean(text)))].join('\n\n');
   // The group command is for Linux. Elsewhere the line says what to do.
   const command = view === 'docker_refused' && detectPlatform() === 'linux' ? DOCKER_GROUP_COMMAND : null;
+  // The Hub's containers can run on although this user can't reach Docker; then it can be opened.
+  const hubUpWithoutDocker = view === 'docker_refused' && progress?.hub_api_live === true;
 
   let title: string;
   let line: string;
@@ -1313,7 +1326,7 @@ function StartupScreen({
     }
     case 'docker_refused':
       title = t('HUB_STATUS_DOCKER_REFUSED_TITLE');
-      line = t('HUB_STATUS_DOCKER_REFUSED_LINE');
+      line = t(hubUpWithoutDocker ? 'HUB_STATUS_DOCKER_REFUSED_HUB_UP_LINE' : 'HUB_STATUS_DOCKER_REFUSED_LINE');
       timeText = '';
       break;
     default:
@@ -1446,6 +1459,14 @@ function StartupScreen({
           </div>
         )}
 
+        {hubUpWithoutDocker && onOpenHub && (
+          <div className="flex justify-center">
+            <Button type="button" className={ACTION_BUTTON_CLASS} onClick={onOpenHub}>
+              {t('HUB_STATUS_OPEN_HUB')}
+            </Button>
+          </div>
+        )}
+
         {view === 'starting' && elapsedSeconds > LOGS_LINK_AFTER_SECONDS && (
           <div className="flex justify-center">
             <QuietAction onClick={onViewLogs}>{t('HUB_STATUS_VIEW_LOGS')}</QuietAction>
@@ -1538,6 +1559,19 @@ export function HubStatus({ children }: HubStatusProps) {
   // Docker installed from this page refuses this user too until they log in again. The install
   // guide stays then: it holds the install's own result, or its error.
   const dockerRefused = status === 'DockerNotAvailable' && !dockerInstallRanHere && dockerRead?.docker_access === 'permission_denied';
+  /** On the refused screen the user chose to open the Hub, which answers although Docker refuses them. */
+  const [openedWithoutDocker, setOpenedWithoutDocker] = useState(false);
+  const hubApiLiveWithoutDocker = dockerRead?.hub_api_live === true;
+  /** The Hub opened without Docker has stopped answering for longer than a missed probe or two. */
+  const [hubGoneWhileOpen, setHubGoneWhileOpen] = useState(false);
+  useEffect(() => {
+    if (!openedWithoutDocker || hubApiLiveWithoutDocker) {
+      setHubGoneWhileOpen(false);
+      return;
+    }
+    const id = setTimeout(() => setHubGoneWhileOpen(true), OPENED_WITHOUT_DOCKER_GRACE_MS);
+    return () => clearTimeout(id);
+  }, [openedWithoutDocker, hubApiLiveWithoutDocker]);
   const resolvedTheme = useResolvedTheme();
   const renderedLogs = useMemo(() => {
     if (!logs) {
@@ -1760,6 +1794,8 @@ export function HubStatus({ children }: HubStatusProps) {
     }
     // Docker answered since the install: if it stops again, that install is history.
     if (status !== null && status !== 'DockerNotAvailable') setDockerInstallRanHere(false);
+    // Likewise the choice to open the Hub without Docker: it holds for this stretch only.
+    if (status !== 'DockerNotAvailable') setOpenedWithoutDocker(false);
   }, [status]);
 
   // Track the wait while Starting: elapsed seconds, and how long a start this page ran lasted
@@ -1806,6 +1842,9 @@ export function HubStatus({ children }: HubStatusProps) {
   const handleKeepWaiting = useCallback(() => {
     const elapsed = startupStartRef.current === null ? 0 : Math.floor((Date.now() - startupStartRef.current) / 1000);
     setStuckAfterSeconds(elapsed + STUCK_AFTER_SECONDS);
+    // The desktop app's own start gives up on the Hub too: tell it to wait longer. An older app
+    // without the command only moves this screen's clock.
+    void getTauriInvoke()?.('keep_waiting_for_hub_command').catch(() => undefined);
   }, []);
 
   const holdStuckDeadline = useCallback((elapsedSeconds: number) => {
@@ -1884,6 +1923,12 @@ export function HubStatus({ children }: HubStatusProps) {
     return <>{children}</>;
   }
 
+  // Docker refuses this user, but the Hub's containers run on and its API answers. The user chose
+  // to go on; back to the refused screen if the Hub stops answering for longer than a missed probe.
+  if (dockerRefused && openedWithoutDocker && !hubGoneWhileOpen) {
+    return <>{children}</>;
+  }
+
   // During stack recreate, show the startup gate — not stale app UI with a dead API.
   if (isStackUpdatePending()) {
     // fall through to Starting / Stopped gate screens below
@@ -1925,6 +1970,16 @@ export function HubStatus({ children }: HubStatusProps) {
             onKeepWaiting={handleKeepWaiting}
             onHoldStuckDeadline={holdStuckDeadline}
             onViewLogs={() => void handleViewLogs()}
+            // Offered only while the gate's own read agrees the Hub answers, so the click always opens it.
+            onOpenHub={
+              hubApiLiveWithoutDocker
+                ? () => {
+                    // The Running path points the API client at the answering port on every poll; this one doesn't poll.
+                    void probeHealthyHubApiPort(true);
+                    setOpenedWithoutDocker(true);
+                  }
+                : undefined
+            }
           />
         )}
 

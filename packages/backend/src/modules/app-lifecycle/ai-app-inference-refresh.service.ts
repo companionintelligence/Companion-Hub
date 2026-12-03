@@ -3,10 +3,14 @@ import { extractAppUrn } from '@/common/helpers/app-helpers';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import type { AppUrn } from '@ci-hub/common/types';
-import { InferenceEnvStalenessService } from '../apps/inference-env-staleness.service';
+import { inventoryListsModel } from '@/common/helpers/hub-pool';
+import { type InferenceEnvStaleness, InferenceEnvStalenessService } from '../apps/inference-env-staleness.service';
 import { DockerReadFacade } from '../docker/docker-read.facade';
 import { AppCredentialsService } from '../inference/app-credentials.service';
+import { appInferenceRequirements, checkModelRequirements } from '../inference/app-inference-requirements';
 import { InferenceEndpointService } from '../inference/inference-endpoint.service';
+import { ModelPullerService } from '../inference/model-puller.service';
+import { ModelRegistryService } from '../inference/model-registry.service';
 import { AppLifecycleService } from './app-lifecycle.service';
 
 /**
@@ -87,6 +91,8 @@ interface PendingReason {
   reason: string;
   /** Raised by the membership watcher rather than by an operator's write. */
   automatic: boolean;
+  /** Restart a stale app even inside {@link AUTOMATIC_RESTART_COOLDOWN_MS}. */
+  ignoreCooldown: boolean;
 }
 
 /** One app's outcome from a sweep, for logs and tests. */
@@ -118,6 +124,7 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
   private lastRestartAt = new Map<AppUrn, number>();
   private recheckTimer: NodeJS.Timeout | null = null;
   private recheckAt = 0;
+  private stopListeningForPulls: (() => void) | null = null;
 
   private watchTimer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -133,14 +140,19 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
     private readonly endpoints: InferenceEndpointService,
     private readonly configuration: ConfigurationService,
     private readonly dockerRead: DockerReadFacade,
+    private readonly modelPuller: ModelPullerService,
+    private readonly modelRegistry: ModelRegistryService,
   ) {}
 
   onModuleInit(): void {
     this.scheduleMembershipPoll();
+    this.stopListeningForPulls = this.modelPuller.onPullLanded((catalogId) => this.chosenModelLanded(catalogId));
   }
 
   onModuleDestroy(): void {
     this.stopped = true;
+    this.stopListeningForPulls?.();
+    this.stopListeningForPulls = null;
     for (const timer of [this.watchTimer, this.debounceTimer, this.recheckTimer]) {
       if (timer) clearTimeout(timer);
     }
@@ -154,9 +166,9 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
    * The credentials cache is dropped now rather than then, so an app that bootstraps inside the
    * debounce window already gets the new answer.
    */
-  requestRefresh(reason: string, options?: { automatic?: boolean }): void {
+  requestRefresh(reason: string, options?: { automatic?: boolean; ignoreCooldown?: boolean }): void {
     this.appCredentials.invalidateCache();
-    this.pending.push({ reason, automatic: options?.automatic === true });
+    this.pending.push({ reason, automatic: options?.automatic === true, ignoreCooldown: options?.ignoreCooldown === true });
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
     }
@@ -192,12 +204,13 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
     const trigger = [...new Set(batch.map((entry) => entry.reason))].join('; ');
     // Any operator write in the batch makes it an operator sweep: they asked for the change.
     const automatic = batch.every((entry) => entry.automatic);
+    const cooldown = automatic && !batch.some((entry) => entry.ignoreCooldown);
     const decisions: AiAppRefreshDecision[] = [];
 
     await this.appLifecycle.restartAiApps({
       trigger,
       shouldRestart: async (appUrn) => {
-        const decision = await this.decide(appUrn, automatic);
+        const decision = await this.decide(appUrn, automatic, cooldown);
         decisions.push(decision);
         if (decision.restart) {
           this.lastRestartAt.set(appUrn, Date.now());
@@ -211,7 +224,7 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
     return decisions;
   }
 
-  private async decide(appUrn: AppUrn, automatic: boolean): Promise<AiAppRefreshDecision> {
+  private async decide(appUrn: AppUrn, automatic: boolean, cooldown: boolean): Promise<AiAppRefreshDecision> {
     try {
       const result = await this.staleness.check(appUrn);
       if (!result.aiApp) {
@@ -229,13 +242,21 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
         }
         return { appUrn, restart: false, why: 'its inference config is already current' };
       }
+      const downloading = await this.chosenChatModelDownloading(appUrn, result);
+      if (downloading) {
+        return {
+          appUrn,
+          restart: false,
+          why: `stale (${result.reasons.join('; ') || 'stale'}), but the chosen chat model ${downloading} is still downloading; keeping the model it has until it lands`,
+        };
+      }
       if (automatic && (result.wouldRemoveEndpoint || result.wouldRemoveChatModel)) {
         const loses = result.wouldRemoveEndpoint ? 'its inference endpoint' : 'its chat model';
         return { appUrn, restart: false, why: `stale (${result.reasons.join('; ')}), but regenerating now would remove ${loses}` };
       }
       const why = result.reasons.join('; ') || 'stale';
       const last = this.lastRestartAt.get(appUrn);
-      const waitMs = automatic && last !== undefined ? last + AUTOMATIC_RESTART_COOLDOWN_MS - Date.now() : 0;
+      const waitMs = cooldown && last !== undefined ? last + AUTOMATIC_RESTART_COOLDOWN_MS - Date.now() : 0;
       if (waitMs > 0) {
         this.scheduleRecheck(waitMs);
         const ago = Math.round((Date.now() - (last ?? 0)) / 1000);
@@ -253,6 +274,67 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
       return automatic
         ? { appUrn, restart: false, why: `staleness check failed (${message}); not restarting automatically` }
         : { appUrn, restart: true, why: `staleness check failed (${message}); restarting because a setting changed` };
+    }
+  }
+
+  /**
+   * The chosen chat model's catalog id when it is still downloading and a restart would move this app
+   * from the chat model it runs on to another one, which can only be a fallback: a model the person
+   * may have unticked, and one the app's first request then loads into memory. The app keeps its
+   * model, and {@link chosenModelLanded} moves it once the download is done. Not for an app with no
+   * chat model, which is better off with the fallback than with nothing, and not for a move to the
+   * chosen model itself, which a pool peer may already serve. Not when the route changes either, nor
+   * when the model the app has is no longer served (its peer left, or it was deleted): keeping it
+   * would leave the app failing every request until the download lands. And not for an app whose
+   * requirements the chosen model does not meet, which would never be moved to it.
+   */
+  private async chosenChatModelDownloading(appUrn: AppUrn, result: InferenceEnvStaleness): Promise<string | null> {
+    const { generated, current } = result;
+    if (!generated?.chatModel || !current || current.chatModel === generated.chatModel) return null;
+    if (generated.routedThroughPool !== current.routedThroughPool) return null;
+    const chosen = this.configuration.getInferencePreferences().preferredModel;
+    if (!chosen || !this.modelPuller.isPullPending(chosen)) return null;
+    const curated = this.modelRegistry.getCuratedModel(chosen);
+    if (current.chatModel === chosen || current.chatModel === curated?.backendModelId) return null;
+    if (checkModelRequirements(curated, appInferenceRequirements(extractAppUrn(appUrn).appName)).verdict === 'fails') return null;
+    return (await this.stillServed(generated.chatModel, generated.routedThroughPool)) ? chosen : null;
+  }
+
+  /** Whether the route an app holds still reaches `model`: this node's backends, plus its peers' when it goes through the pool. */
+  private async stillServed(model: string, routedThroughPool: boolean): Promise<boolean> {
+    try {
+      const inventory = await this.endpoints.poolInventory('InferenceRefresh');
+      return inventory.backends.some((backend) => (routedThroughPool || backend.local) && inventoryListsModel(backend.models, model));
+    } catch (err) {
+      this.logger.debug(`[InferenceRefresh] could not read what this node serves: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  }
+
+  /**
+   * A model the person chose finished downloading. Nothing else would move the apps to it: the sweep
+   * their save started ran while it was still on its way, and handed out what was on disk or kept a
+   * held app where it was. It is that save taking effect, so the cooldown does not hold it back.
+   * Otherwise it sweeps as an automatic one does: a landing is not a save, so it does not take back
+   * an OpenClaw pick or restart an app whose staleness check failed. A failed download sweeps
+   * nothing: a held app keeps the model it has, which works, rather than moving to the fallback.
+   */
+  private chosenModelLanded(catalogId: string): void {
+    if (this.stopped) return;
+    const preferences = this.configuration.getInferencePreferences();
+    const role =
+      catalogId === preferences.preferredModel
+        ? 'chat'
+        : catalogId === preferences.preferredEmbeddingModel
+          ? 'embedding'
+          : catalogId === preferences.preferredVisionModel
+            ? 'vision'
+            : null;
+    if (role) {
+      this.requestRefresh(`chosen ${role} model ${catalogId} finished downloading`, {
+        automatic: true,
+        ignoreCooldown: true,
+      });
     }
   }
 

@@ -613,6 +613,30 @@ describe('ModelPullerService.startPull', () => {
 
     expect(order).toEqual(['phi4-mini', 'llama3.3:70b']);
   });
+
+  it('tells its listeners when a download lands, once the model is no longer pending, and not when one fails', async () => {
+    const pendingWhenTold: boolean[] = [];
+    const landed: string[] = [];
+    const stop = service.onPullLanded((catalogId) => {
+      landed.push(catalogId);
+      pendingWhenTold.push(service.isPullPending(catalogId));
+    });
+
+    await service.startPull('phi-4-mini');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(landed).toEqual(['phi-4-mini']);
+    expect(pendingWhenTold).toEqual([false]);
+
+    ollamaBackend.pullModel.mockRejectedValueOnce(new Error('pull model manifest: file does not exist'));
+    await service.startPull('phi-4-mini');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(landed).toEqual(['phi-4-mini']);
+
+    stop();
+    await service.startPull('phi-4-mini');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(landed).toEqual(['phi-4-mini']);
+  });
 });
 
 // The real catalog and registry, sized with the fleet's discrete cards. beta-red's figures are its

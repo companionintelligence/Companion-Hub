@@ -30,8 +30,13 @@ const PERMISSION_DETAIL =
   'permission denied while trying to connect to the docker API at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.54/info": dial unix /var/run/docker.sock: connect: permission denied';
 
 /** The desktop app on Linux while Docker doesn't answer this user, for the reason `dockerAccess`. */
-function renderDockerUnavailable(dockerAccess: string, userAgent = 'Mozilla/5.0 (X11; Linux x86_64)', { progressHangs = false } = {}) {
+function renderDockerUnavailable(
+  dockerAccess: string,
+  userAgent = 'Mozilla/5.0 (X11; Linux x86_64)',
+  { progressHangs = false, hubApiLive = false } = {},
+) {
   let access = dockerAccess;
+  let apiLive = hubApiLive;
   const invoke = vi.fn<(cmd: string) => Promise<unknown>>(async (cmd: string) => {
     if (cmd === 'get_startup_progress_command' && progressHangs) return new Promise<never>(() => undefined);
     switch (cmd) {
@@ -49,8 +54,8 @@ function renderDockerUnavailable(dockerAccess: string, userAgent = 'Mozilla/5.0 
           image_total: 4,
           image_pull_pct: 0,
           all_ready: false,
-          // The shell only probes the Hub API while Docker answers.
-          hub_api_live: false,
+          // The Hub's containers can run on while Docker refuses this user.
+          hub_api_live: apiLive,
           // `docker info` prints the client's version after the error.
           docker_access: { state: access, detail: `${PERMISSION_DETAIL}\nClient: Docker Engine - Community\n Version:    29.6.0` },
           docker_engine: null,
@@ -73,7 +78,12 @@ function renderDockerUnavailable(dockerAccess: string, userAgent = 'Mozilla/5.0 
     </HubStatus>,
   );
 
-  return { invoke };
+  return {
+    invoke,
+    setHubApiLive: (live: boolean) => {
+      apiLive = live;
+    },
+  };
 }
 
 beforeEach(() => {
@@ -105,6 +115,52 @@ describe('HubStatus when Docker refuses this user (Companion-Hub#2535)', () => {
     expect(screen.queryByRole('heading', { name: 'Docker Engine Required' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Auto-Install Docker' })).not.toBeInTheDocument();
     expect(screen.queryByText(/get\.docker\.com/)).not.toBeInTheDocument();
+  });
+
+  it('offers no way on while the Hub does not answer', async () => {
+    renderDockerUnavailable('permission_denied');
+
+    expect(await screen.findByRole('heading', { name: "Companion Hub can't use Docker" }, SCREEN_TIMEOUT)).toBeInTheDocument();
+    expect(await screen.findByText('Not running')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open Companion Hub' })).not.toBeInTheDocument();
+  });
+
+  it('says the Hub answers and opens it when only Docker refuses this user (Companion-Hub#2650)', async () => {
+    renderDockerUnavailable('permission_denied', undefined, { hubApiLive: true });
+
+    expect(await screen.findByRole('heading', { name: "Companion Hub can't use Docker" }, SCREEN_TIMEOUT)).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        'The Hub is running and you can open it. To start, stop or update it from this app, add your account to the docker group, then log out and back in.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Answering')).toBeInTheDocument();
+    expect(screen.queryByText('Not running')).not.toBeInTheDocument();
+    expect(screen.getByText('sudo usermod -aG docker $USER')).toBeInTheDocument();
+    expect(screen.queryByText('Hub child')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Companion Hub' }));
+
+    expect(await screen.findByText('Hub child')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: "Companion Hub can't use Docker" })).not.toBeInTheDocument();
+  });
+
+  it('goes back to the Docker screen when the Hub opened without Docker stops answering', async () => {
+    const { setHubApiLive } = renderDockerUnavailable('permission_denied', undefined, { hubApiLive: true });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Companion Hub' }, SCREEN_TIMEOUT));
+    expect(await screen.findByText('Hub child')).toBeInTheDocument();
+
+    setHubApiLive(false);
+
+    // One missed probe (a poll comes every 2s) doesn't close the app.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+    });
+    expect(screen.getByText('Hub child')).toBeInTheDocument();
+
+    expect(await screen.findByRole('heading', { name: "Companion Hub can't use Docker" }, { timeout: 10_000 })).toBeInTheDocument();
+    expect(screen.queryByText('Hub child')).not.toBeInTheDocument();
   });
 
   it('copies the command', async () => {

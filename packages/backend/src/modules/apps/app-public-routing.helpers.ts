@@ -29,6 +29,27 @@ export function publishesCloudflarePublicRoute(snapshot: AppFormHostPortFields):
   return publishesPublicWebRoute(snapshot);
 }
 
+type HubLoginFields = { enableAuth?: boolean | null; publicPaths?: readonly string[] | null } | null | undefined;
+
+/**
+ * Whether a save makes the Hub login cover something it left open before: the login switched back
+ * on, or a path taken off the login-free list (`publicPaths`) while it stays on. What the app's
+ * public address served without the login may still sit in Cloudflare's cache, so the caller has it
+ * purged (`ExposureSyncService.purgeEdgeCache`).
+ */
+export function hubLoginCoversMore(before: HubLoginFields, after: HubLoginFields): boolean {
+  if (!requiresHubLogin(after)) {
+    return false;
+  }
+  if (!requiresHubLogin(before)) {
+    return true;
+  }
+  const trim = (path: string) => path.replace(/\/+$/, '');
+  // An exempt path lets everything under it through, so a path widened to its parent stays open.
+  const stillOpen = (after?.publicPaths ?? []).map(trim);
+  return (before?.publicPaths ?? []).map(trim).some((path) => !stillOpen.some((open) => path === open || path.startsWith(`${open}/`)));
+}
+
 /**
  * The Host the tunnel sends an app's requests to Traefik with, which Traefik's router for it names and
  * passes on to the app: `<app>-<device>-<org>.<local domain>`. Undefined when the app has no tunnel
