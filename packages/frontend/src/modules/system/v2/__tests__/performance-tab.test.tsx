@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { PerformanceTab, type PerformanceTabProps, smoothCpu } from '../performance-tab';
+import { PerformanceTab, type PerformanceTabProps, peakCpu, smoothCpu } from '../performance-tab';
 
 const ready = { pending: false, failed: false };
 const GB = 1024;
@@ -108,6 +108,30 @@ describe('Performance tab', () => {
 
     expect(smoothCpu(raw, 5)).toEqual([0, 6]);
     expect(smoothCpu(averaged, 240)).toEqual([0, 0, 0]);
+  });
+
+  it('shows the highest reading as the peak, however long the range', () => {
+    // A 20-second burst at 100% in a quiet 12 hours: the Hub serves 120-second buckets whose average
+    // is 18%, and the 30-second line flattens nothing further. The peak is still the reading.
+    const at = (seconds: number) => new Date(Date.parse('2026-11-12T04:00:00Z') + seconds * 1000).toISOString();
+    const telemetry = Array.from({ length: 360 }, (_, i) => ({
+      sampledAt: at(i * 120),
+      cpuLoad: i === 200 ? 18 : 2,
+      cpuLoadMax: i === 200 ? 100 : 3,
+      memoryUsed: null,
+      memoryTotal: null,
+    }));
+
+    render(<PerformanceTab {...props({ telemetry, bucketSeconds: 120, span: 720 })} />);
+
+    expect(screen.getByText('Peak in this range').nextSibling?.textContent).toBe('100%');
+  });
+
+  it("falls back to the bucket averages from a Hub that doesn't send each bucket's highest reading", () => {
+    const points = [12, 40, 7].map((cpuLoad, i) => ({ sampledAt: `2026-11-12T04:0${i}:00Z`, cpuLoad, memoryUsed: null, memoryTotal: null }));
+
+    expect(peakCpu(points)).toBe(40);
+    expect(peakCpu([])).toBe(0);
   });
 
   it('leaves a gap where the Hub took no reading, rather than closing it up or calling it 0%', () => {

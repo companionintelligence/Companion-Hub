@@ -53,10 +53,12 @@ export type HostTelemetryHistorySample = {
   source: string;
 };
 
-/** One point of a {@link HostTelemetryService.getWindow} series: the averages over its bucket. */
+/** One point of a {@link HostTelemetryService.getWindow} series: the averages over its bucket, and its highest CPU reading. */
 export type HostTelemetryWindowPoint = {
   sampledAt: string;
   cpuLoad: number | null;
+  /** The highest single CPU reading in the bucket. A 20-second burst at 100% averages away; this keeps it. */
+  cpuLoadMax: number | null;
   memoryUsed: number | null;
   memoryTotal: number | null;
 };
@@ -229,7 +231,8 @@ export class HostTelemetryService implements OnModuleInit, OnModuleDestroy {
   /**
    * Host CPU and memory over the last `minutes`, averaged into equal buckets so the series has at
    * most {@link HOST_TELEMETRY_WINDOW_POINTS} points whatever the span. Thirty minutes keeps the
-   * collector's own 5-second points; 48 hours is 8-minute averages.
+   * collector's own 5-second points; 48 hours is 8-minute averages. Each point also carries its
+   * bucket's highest CPU reading, so the span's peak is a reading and not an average of them.
    *
    * `sampled_at` holds UTC wall-clock time with no zone (see {@link toUtcIso}), so the window is
    * measured against `now()` read in UTC, never against the session's own zone. It starts at the
@@ -241,9 +244,16 @@ export class HostTelemetryService implements OnModuleInit, OnModuleDestroy {
     const step = HOST_TELEMETRY_INTERVAL_MS / 1000;
     const bucketSeconds = Math.max(step, Math.ceil((span * 60) / HOST_TELEMETRY_WINDOW_POINTS / step) * step);
     const table = hostTelemetrySample;
-    const result = await this.db.execute<{ bucket: string; cpu_load: number | null; memory_used: number | null; memory_total: number | null }>(sql`
+    const result = await this.db.execute<{
+      bucket: string;
+      cpu_load: number | null;
+      cpu_load_max: number | null;
+      memory_used: number | null;
+      memory_total: number | null;
+    }>(sql`
       SELECT to_char(date_bin(make_interval(secs => ${bucketSeconds}), ${table.sampledAt}, TIMESTAMP '2000-01-01'), 'YYYY-MM-DD"T"HH24:MI:SS') AS bucket,
              avg(${table.cpuLoad})::float8 AS cpu_load,
+             max(${table.cpuLoad})::float8 AS cpu_load_max,
              avg(${table.memoryUsed})::float8 AS memory_used,
              max(${table.memoryTotal}) AS memory_total
         FROM ${table}
@@ -254,6 +264,7 @@ export class HostTelemetryService implements OnModuleInit, OnModuleDestroy {
     const points = result.rows.map((row) => ({
       sampledAt: toUtcIso(row.bucket),
       cpuLoad: row.cpu_load === null ? null : Number(row.cpu_load),
+      cpuLoadMax: row.cpu_load_max === null ? null : Number(row.cpu_load_max),
       memoryUsed: row.memory_used === null ? null : Number(row.memory_used),
       memoryTotal: row.memory_total === null ? null : Number(row.memory_total),
     }));

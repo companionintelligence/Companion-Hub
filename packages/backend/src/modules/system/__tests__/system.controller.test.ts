@@ -280,7 +280,7 @@ describe('SystemController', () => {
 
     it('serves averaged points without app figures when asked for a span', async () => {
       hostTelemetry.getWindow.mockResolvedValue({
-        points: [{ sampledAt: '2026-08-18T12:00:00.000Z', cpuLoad: 12.5, memoryUsed: 20, memoryTotal: 32 }],
+        points: [{ sampledAt: '2026-08-18T12:00:00.000Z', cpuLoad: 12.5, cpuLoadMax: 40, memoryUsed: 20, memoryTotal: 32 }],
         bucketSeconds: 60,
         minutes: 360,
       });
@@ -289,7 +289,7 @@ describe('SystemController', () => {
 
       expect(hostTelemetry.getWindow).toHaveBeenCalledWith(360);
       expect(hostTelemetry.getRecentSamples).not.toHaveBeenCalled();
-      expect(result).toEqual({ samples: [expect.objectContaining({ cpuLoad: 12.5 })], minutes: 360, bucketSeconds: 60 });
+      expect(result).toEqual({ samples: [expect.objectContaining({ cpuLoad: 12.5, cpuLoadMax: 40 })], minutes: 360, bucketSeconds: 60 });
     });
   });
 });
