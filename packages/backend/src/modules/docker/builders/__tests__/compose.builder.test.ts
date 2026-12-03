@@ -253,10 +253,17 @@ describe('DockerComposeBuilder', () => {
       await expect(composeBuilder.getDockerCompose([service], {}, custom, subnet)).rejects.toThrow(/host-privileged access/);
     });
 
-    it('allows a privileged service from an allowlisted app (home-assistant)', async () => {
+    it('allows a privileged service from an allowlisted app (steam-headless)', async () => {
+      const steamUrn = createAppUrn('steam-headless', CI_MARKETPLACE_STORE_SLUG);
+      const service: ServiceInput = { name: 'steam', image: 'image', internalPort: 8083, privileged: true };
+      await expect(composeBuilder.getDockerCompose([service], {}, steamUrn, subnet)).resolves.toContain('privileged: true');
+    });
+
+    it('allows home-assistant the host network it is granted, and no longer privileged', async () => {
       const haUrn = createAppUrn('home-assistant', CI_MARKETPLACE_STORE_SLUG);
-      const service: ServiceInput = { name: 'homeassistant', image: 'image', internalPort: 8123, privileged: true, networkMode: 'host' };
-      await expect(composeBuilder.getDockerCompose([service], {}, haUrn, subnet)).resolves.toContain('privileged: true');
+      const service: ServiceInput = { name: 'homeassistant', image: 'image', internalPort: 8123, networkMode: 'host' };
+      await expect(composeBuilder.getDockerCompose([service], {}, haUrn, subnet)).resolves.toContain('network_mode: host');
+      await expect(composeBuilder.getDockerCompose([{ ...service, privileged: true }], {}, haUrn, subnet)).rejects.toThrow(/host-privileged access/);
     });
 
     it('allows granted host-path binds from an allowlisted app (netdata) but not ungranted ones', async () => {
@@ -538,7 +545,8 @@ describe('DockerComposeBuilder', () => {
 
     // service1 exercises privileged formatting, so run it under an app that is granted
     // privileged in TRUSTED_APP_SECURITY_ALLOWLIST (the sandbox rejects privileged otherwise).
-    const complexUrn = createAppUrn('home-assistant', CI_MARKETPLACE_STORE_SLUG);
+    // home-assistant was that app until its grant was cut to the host network alone.
+    const complexUrn = createAppUrn('steam-headless', CI_MARKETPLACE_STORE_SLUG);
     const compose = await composeBuilder.getDockerCompose([service1, service2], {}, complexUrn, subnet);
 
     expect(compose).toMatchSnapshot();

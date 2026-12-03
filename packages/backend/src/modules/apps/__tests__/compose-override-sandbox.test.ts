@@ -52,7 +52,7 @@ describe('collectComposeOverrideViolations', () => {
       expect(check(service('volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]'), '', OFFICIAL_APP('netdata'))).toEqual([]);
       expect(rules(service('volumes: ["/etc:/config"]'), '', OFFICIAL_APP('netdata'))).toContain('CUSTOM_APP_ERROR_HOST_PATH_DENIED');
       expect(check(service('cap_add: [NET_ADMIN]'), '', OFFICIAL_APP('wireguard'))).toEqual([]);
-      expect(check(service('privileged: true\ncap_add: [NET_ADMIN]'), '', OFFICIAL_APP('home-assistant'))).toEqual([]);
+      expect(check(service('privileged: true\ncap_add: [NET_ADMIN]'), '', OFFICIAL_APP('steam-headless'))).toEqual([]);
     });
 
     it('does not extend an official app’s grant to a custom app of the same name', () => {

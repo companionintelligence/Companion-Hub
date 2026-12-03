@@ -32,7 +32,7 @@ describe('securityGrantsFor', () => {
   });
 
   it('gives an official app with no allowlist entry no grant', () => {
-    expect(securityGrantsFor('dozzle:ci-marketplace').hostPaths).toBeUndefined();
+    expect(securityGrantsFor('jellyfin:ci-marketplace').hostPaths).toBeUndefined();
   });
 
   it('gives a malformed URN no grant and the listing rule', () => {
