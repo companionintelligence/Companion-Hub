@@ -1,7 +1,10 @@
 import 'reflect-metadata';
 import { describe, expect, it } from 'vitest';
+import { HOST_OS_READER } from '@/common/helpers/host-os';
 import { CloudflareModule } from '../../cloudflare/cloudflare.module';
 import { TunnelHealthService } from '../../cloudflare/tunnel-health.service';
+import { HardwareInspectorService } from '../../inference/hardware-inspector.service';
+import { InferenceModule } from '../../inference/inference.module';
 import { RegistrationModule } from '../registration.module';
 
 /**
@@ -29,5 +32,25 @@ describe('check-in tunnel-health wiring', () => {
     const imports = ((Reflect.getMetadata('imports', RegistrationModule) ?? []) as unknown[]).map(resolveModuleRef);
 
     expect(imports).toContain(CloudflareModule);
+  });
+});
+
+/**
+ * The same silence, for the host's system. The check-in resolves `HOST_OS_READER` through
+ * `ModuleRef` with `strict: false` and treats a failed lookup as "no answer", because a Hub whose
+ * inference never came up must still check in. Unbinding the token therefore breaks nothing that
+ * logs: every check-in just omits `host_os`, and Portal draws every device with no system's mark.
+ */
+describe('check-in host OS wiring', () => {
+  it('binds HOST_OS_READER in InferenceModule to the hardware inspector, which holds the detected profile', () => {
+    const providers = (Reflect.getMetadata('providers', InferenceModule) ?? []) as unknown[];
+
+    expect(providers).toContainEqual({ provide: HOST_OS_READER, useExisting: HardwareInspectorService });
+  });
+
+  it('is satisfied by the inspector having the accessor the check-in calls', () => {
+    // `useExisting` is not checked against `HostOsReader`, and the check-in's catch would turn a
+    // missing method into the same quiet omission.
+    expect(typeof HardwareInspectorService.prototype.knownHostOs).toBe('function');
   });
 });

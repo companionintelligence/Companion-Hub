@@ -22,6 +22,7 @@ import { DeviceRegistrationRepository } from './device-registration.repository';
 import { RepoEventsQueue } from '../queue/entities/repo-events';
 import { AgentNotifyService } from '../agent-notify/agent-notify.service';
 import { TailscaleService } from '../tailscale/tailscale.service';
+import { HOST_OS_READER, type HostOsReader } from '@/common/helpers/host-os';
 import {
   type ProvisioningPhase,
   type DegradedReason,
@@ -49,7 +50,7 @@ import {
   writePairingAppCheck,
   writeRestoreIntent,
 } from '../app-lifecycle/registration-recovery-state';
-import { buildCheckInPayload } from './check-in-payload';
+import { buildCheckInPayload, type CheckInFacts } from './check-in-payload';
 import {
   type CheckInOutcome,
   type CheckInRegistration,
@@ -414,6 +415,18 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
   private portalPushKey(): PortalPushKeyService | null {
     try {
       return this.moduleRef?.get(PortalPushKeyService, { strict: false }) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Lazily, and optional: see {@link HOST_OS_READER} for why this is a token and not the hardware
+   * inspector itself. A Hub whose inference never came up must still check in.
+   */
+  private hostOsReader(): HostOsReader | null {
+    try {
+      return this.moduleRef?.get<HostOsReader>(HOST_OS_READER, { strict: false }) ?? null;
     } catch {
       return null;
     }
@@ -1310,10 +1323,11 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
    * `buildCheckInPayload` drops from the wire — the check-in then simply reports less than usual
    * instead of reporting something false.
    *
-   * Both sources are cache reads by design (Tailscale 30s, tunnel health 60s), so this costs no
-   * blocking I/O on a path with a 5s HTTP budget that also runs during bootstrap.
+   * Every source is a cache read by design (Tailscale 30s, tunnel health 60s, and the hardware
+   * profile, which this never detects), so this costs no blocking I/O on a path with a 5s HTTP
+   * budget that also runs during bootstrap.
    */
-  private async collectCheckInDiagnostics(): Promise<{ nodeFqdn?: string | null; tailscaleConnected?: boolean | null; tunnelHealth?: TunnelHealth }> {
+  private async collectCheckInDiagnostics(): Promise<Pick<CheckInFacts, 'nodeFqdn' | 'tailscaleConnected' | 'tunnelHealth' | 'hostOs'>> {
     let nodeFqdn: string | null | undefined;
     let tailscaleConnected: boolean | null | undefined;
     try {
@@ -1347,7 +1361,14 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
       this.logger.debug(`Check-in diagnostics: tunnel health unavailable, omitting the field: ${describeRegistrationError(error)}`);
     }
 
-    return { nodeFqdn, tailscaleConnected, tunnelHealth };
+    let hostOs: CheckInFacts['hostOs'];
+    try {
+      hostOs = this.hostOsReader()?.knownHostOs();
+    } catch (error) {
+      this.logger.debug(`Check-in diagnostics: host OS unavailable, omitting the field: ${describeRegistrationError(error)}`);
+    }
+
+    return { nodeFqdn, tailscaleConnected, tunnelHealth, hostOs };
   }
 
   /**

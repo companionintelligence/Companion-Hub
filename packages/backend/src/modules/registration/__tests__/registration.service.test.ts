@@ -17,6 +17,7 @@ import { RepoEventsQueue } from '../../queue/entities/repo-events';
 import axios from 'axios';
 import { PortalClientService } from '@/core/portal/portal-client.service';
 import { TailscaleService } from '../../tailscale/tailscale.service';
+import { HOST_OS_READER, type HostOsReader } from '@/common/helpers/host-os';
 import { mock, MockProxy } from 'vitest-mock-extended';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as si from 'systeminformation';
@@ -2149,6 +2150,57 @@ describe('RegistrationService', () => {
       const body = mockedAxios.post.mock.calls[0]?.[1];
       expect(body).toEqual({ device_id: 'test-device', phase: 'locally_ready' });
       expect(service.getRegistrationStatus().phase).toBe('locally_ready');
+    });
+
+    describe("the host's system", () => {
+      /** Hands the service an inspector the way the app does: through `ModuleRef`, not the constructor. */
+      const withInspector = (inspector: HostOsReader) => {
+        const moduleRef = (service as unknown as { moduleRef: { get: (token: unknown, options?: unknown) => unknown } }).moduleRef;
+        const get = moduleRef.get.bind(moduleRef);
+        moduleRef.get = (token, options) => (token === HOST_OS_READER ? inspector : get(token, options));
+      };
+
+      beforeEach(async () => {
+        await service.setPhase('paired');
+        await service.setPhase('provisioning');
+        await service.setPhase('locally_ready');
+        vi.spyOn(service as any, 'hasTunnelToken').mockReturnValue(true);
+        mockedAxios.post.mockResolvedValue({ status: 200 } as any);
+      });
+
+      it('reports the system the hardware inspector knows the host runs', async () => {
+        withInspector({ knownHostOs: () => ({ platform: 'linux', name: 'Companion OS', version: '1.4' }) });
+
+        await (service as any).validateRegistrationWithCloud();
+
+        expect(mockedAxios.post.mock.calls[0]?.[1]).toMatchObject({ host_os: { platform: 'linux', name: 'Companion OS', version: '1.4' } });
+      });
+
+      it("omits host_os when the inspector has only the Hub image's answer, or no profile yet", async () => {
+        withInspector({ knownHostOs: () => null });
+
+        await (service as any).validateRegistrationWithCloud();
+
+        expect(mockedAxios.post.mock.calls[0]?.[1]).toEqual({ device_id: 'test-device', phase: 'locally_ready' });
+      });
+
+      it('still checks in, and counts no failure, when the inspector throws or is not there at all', async () => {
+        // No inspector: the testing module provides none, so the lookup itself throws.
+        await expect((service as any).validateRegistrationWithCloud()).resolves.toBe('active');
+
+        withInspector({
+          knownHostOs: () => {
+            throw new Error('inspector exploded');
+          },
+        });
+        await expect((service as any).validateRegistrationWithCloud()).resolves.toBe('active');
+
+        for (const [, body] of mockedAxios.post.mock.calls) {
+          expect(body).toEqual({ device_id: 'test-device', phase: 'locally_ready' });
+        }
+        expect(mockedAxios.post).toHaveBeenCalledTimes(2);
+        expect(service.getRegistrationStatus().phase).toBe('locally_ready');
+      });
     });
 
     it('transitions to degraded when tunnel token is missing', async () => {

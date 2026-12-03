@@ -116,6 +116,49 @@ describe('buildCheckInPayload', () => {
     expect(buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', nodeFqdn: null })).not.toHaveProperty('tailscale_dns');
   });
 
+  it("reports the host's system with exactly the platform, name and version Portal stores", () => {
+    const payload = buildCheckInPayload({
+      deviceId: 'device-1',
+      phase: 'locally_ready',
+      hostOs: { platform: 'linux', name: 'Ubuntu', version: '26.04 LTS' },
+    });
+
+    expect(payload.host_os).toEqual({ platform: 'linux', name: 'Ubuntu', version: '26.04 LTS' });
+  });
+
+  it('trims the host system, and keeps a blank version, which a macOS host seen through Docker Desktop has', () => {
+    expect(
+      buildCheckInPayload({
+        deviceId: 'device-1',
+        phase: 'locally_ready',
+        hostOs: { platform: ' linux ', name: ' Companion OS\n', version: ' 1.4 ' },
+      }).host_os,
+    ).toEqual({ platform: 'linux', name: 'Companion OS', version: '1.4' });
+    expect(
+      buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', hostOs: { platform: 'darwin', name: 'macOS', version: '' } }).host_os,
+    ).toEqual({ platform: 'darwin', name: 'macOS', version: '' });
+  });
+
+  it('omits host_os when the Hub cannot tell its host from its own container', () => {
+    // Inside the Hub image the obvious reading is the image's own "Alpine Linux". The inspector
+    // answers null then, and the field stays off the wire so Portal keeps what it already has.
+    expect(buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', hostOs: null })).not.toHaveProperty('host_os');
+    expect(buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', hostOs: undefined })).not.toHaveProperty('host_os');
+    expect(buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready' })).not.toHaveProperty('host_os');
+  });
+
+  it('omits host_os rather than report a system with a blank name or platform', () => {
+    expect(
+      buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', hostOs: { platform: 'linux', name: '', version: '26.04 LTS' } }),
+    ).not.toHaveProperty('host_os');
+    expect(
+      buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', hostOs: { platform: 'linux', name: '   ', version: '' } }),
+    ).not.toHaveProperty('host_os');
+    expect(
+      buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', hostOs: { platform: ' ', name: 'Ubuntu', version: '' } }),
+    ).not.toHaveProperty('host_os');
+  });
+
   it('sends nothing but the device id and phase when the Hub knows nothing else', () => {
     // The floor of the contract: a Portal that predates these fields strips what it does not
     // recognise, and a Hub that cannot measure anything still makes a valid check-in.
@@ -127,6 +170,7 @@ describe('buildCheckInPayload', () => {
       hubVersion: null,
       tunnelHealth: 'unknown',
       degradedReasons: [],
+      hostOs: null,
     });
 
     expect(payload).toEqual({ device_id: 'device-1', phase: 'locally_ready' });

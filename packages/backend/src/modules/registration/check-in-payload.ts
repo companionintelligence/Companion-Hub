@@ -52,6 +52,12 @@ export interface CheckInPayload {
    */
   tunnel_health?: Exclude<TunnelHealth, 'unknown'>;
   tailscale_connected?: boolean;
+  /**
+   * The system the host runs, so Portal can draw each device with that system's mark. `platform` is
+   * Node's word for it ('linux', 'darwin', 'win32'), `name` the system's own ('Ubuntu', 'Companion
+   * OS', 'macOS'), and `version` its version or codename, `''` when there is none to report.
+   */
+  host_os?: { platform: string; name: string; version: string };
   /** See `PortalPushKeyService`: the fingerprint always, the key itself only until Portal confirms. */
   hub_push_key_prefix?: string;
   hub_push_key?: string;
@@ -81,6 +87,11 @@ export interface CheckInFacts {
   degradedReasons?: readonly DegradedReason[];
   /** Cached liveness of the public origin, or `'unknown'`/nullish when nothing conclusive. */
   tunnelHealth?: TunnelHealth | null;
+  /**
+   * The host's operating system, nullish when the Hub cannot tell it apart from its own container's.
+   * See `HardwareInspectorService.knownHostOs`.
+   */
+  hostOs?: { platform: string; name: string; version: string } | null;
   /** `null` when the push key could not be prepared this time; the next check-in retries. */
   pushKey?: PortalPushKeyCheckInFields | null;
 }
@@ -129,6 +140,14 @@ export function buildCheckInPayload(facts: CheckInFacts): CheckInPayload {
   // — and on a Hub that does not use Tailscale at all, a hard `false` would look like a fault.
   if (typeof facts.tailscaleConnected === 'boolean') {
     payload.tailscale_connected = facts.tailscaleConnected;
+  }
+
+  // A blank name or platform names no system, so it is a missing answer, not one to report. A blank
+  // version is a real answer: a macOS host seen through Docker Desktop, or Arch, has none.
+  const hostOsPlatform = facts.hostOs?.platform.trim();
+  const hostOsName = facts.hostOs?.name.trim();
+  if (facts.hostOs && hostOsPlatform && hostOsName) {
+    payload.host_os = { platform: hostOsPlatform, name: hostOsName, version: facts.hostOs.version.trim() };
   }
 
   // The push key rides on the check-in because the device key already authenticates it — the one
