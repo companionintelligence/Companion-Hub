@@ -8,7 +8,10 @@ import { AppsDataModule } from '@/modules/apps/apps-data.module';
 import { HubPoolModule } from '@/modules/hub-pool/hub-pool.module';
 import { ApiKeyModule } from '@/modules/api-keys/api-key.module';
 import { InferenceAccessGuard } from '@/modules/auth/inference-access.guard';
+import { HOST_OS_READER } from '@/common/helpers/host-os';
+import { HOST_RESOURCES_READER } from '@/common/helpers/host-resources';
 import { HardwareInspectorService } from './hardware-inspector.service';
+import { HostResourcesService } from './host-resources.service';
 import { GpuProcessSamplerService } from './gpu-process-sampler.service';
 import { ModelRegistryService } from './model-registry.service';
 import { ModelResidencyService } from './model-residency.service';
@@ -51,6 +54,11 @@ import { InferenceController } from './inference.controller';
   providers: [
     InferenceAccessGuard,
     HardwareInspectorService,
+    // Resolved lazily by the Portal check-in; see HOST_OS_READER.
+    { provide: HOST_OS_READER, useExisting: HardwareInspectorService },
+    // The CPU, storage and GPU meters on Portal's Home; resolved lazily the same way.
+    HostResourcesService,
+    { provide: HOST_RESOURCES_READER, useExisting: HostResourcesService },
     GpuProcessSamplerService,
     ModelRegistryService,
     ModelResidencyService,
@@ -75,6 +83,8 @@ import { InferenceController } from './inference.controller';
   ],
   exports: [
     HardwareInspectorService,
+    HOST_OS_READER,
+    HOST_RESOURCES_READER,
     GpuProcessSamplerService,
     ModelRegistryService,
     ModelResidencyService,

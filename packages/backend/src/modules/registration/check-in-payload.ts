@@ -28,6 +28,7 @@
  * that predates them gets a normal 200 and the fields are simply dropped.
  */
 
+import type { HostResources } from '../../common/helpers/host-resources';
 import type { TunnelHealth } from '../cloudflare/tunnel-health.service';
 import type { PortalPushKeyCheckInFields } from './portal-push-key.service';
 import type { DegradedReason, ProvisioningPhase } from './registration-state';
@@ -52,9 +53,29 @@ export interface CheckInPayload {
    */
   tunnel_health?: Exclude<TunnelHealth, 'unknown'>;
   tailscale_connected?: boolean;
+  /**
+   * The system the host runs, so Portal can draw each device with that system's mark. `platform` is
+   * Node's word for it ('linux', 'darwin', 'win32'), `name` the system's own ('Ubuntu', 'Companion
+   * OS', 'macOS'), and `version` its version or codename, `''` when there is none to report.
+   */
+  host_os?: { platform: string; name: string; version: string };
+  /**
+   * How busy the host is right now, for the small CPU, storage and GPU meters on Portal's Home. One
+   * reading: Portal replaces the last one with it whole, so a part missing here is unknown until the
+   * next check-in, never zero. `gpu: null` is an answer (no GPU); a GPU memory figure that cannot be
+   * measured is left out.
+   */
+  host_resources?: CheckInHostResources;
   /** See `PortalPushKeyService`: the fingerprint always, the key itself only until Portal confirms. */
   hub_push_key_prefix?: string;
   hub_push_key?: string;
+}
+
+/** {@link CheckInPayload.host_resources}: CPU load in percent, storage in GB, GPU memory in MB. */
+export interface CheckInHostResources {
+  cpu?: { load_percent: number; cores: number; model?: string };
+  storage?: { used_gb: number; total_gb: number };
+  gpu?: { name: string; memory_total_mb?: number; memory_used_mb?: number; unified_memory: boolean } | null;
 }
 
 /**
@@ -81,6 +102,13 @@ export interface CheckInFacts {
   degradedReasons?: readonly DegradedReason[];
   /** Cached liveness of the public origin, or `'unknown'`/nullish when nothing conclusive. */
   tunnelHealth?: TunnelHealth | null;
+  /**
+   * The host's operating system, nullish when the Hub cannot tell it apart from its own container's.
+   * See `HardwareInspectorService.knownHostOs`.
+   */
+  hostOs?: { platform: string; name: string; version: string } | null;
+  /** One reading of the host's CPU, storage and GPU, nullish when it could not be taken in time. */
+  hostResources?: HostResources | null;
   /** `null` when the push key could not be prepared this time; the next check-in retries. */
   pushKey?: PortalPushKeyCheckInFields | null;
 }
@@ -131,6 +159,19 @@ export function buildCheckInPayload(facts: CheckInFacts): CheckInPayload {
     payload.tailscale_connected = facts.tailscaleConnected;
   }
 
+  // A blank name or platform names no system, so it is a missing answer, not one to report. A blank
+  // version is a real answer: a macOS host seen through Docker Desktop, or Arch, has none.
+  const hostOsPlatform = facts.hostOs?.platform.trim();
+  const hostOsName = facts.hostOs?.name.trim();
+  if (facts.hostOs && hostOsPlatform && hostOsName) {
+    payload.host_os = { platform: hostOsPlatform, name: hostOsName, version: facts.hostOs.version.trim() };
+  }
+
+  const hostResources = describeHostResources(facts.hostResources);
+  if (hostResources) {
+    payload.host_resources = hostResources;
+  }
+
   // The push key rides on the check-in because the device key already authenticates it — the one
   // Hub→Portal channel there is. The raw key is present only while undelivered.
   if (facts.pushKey) {
@@ -141,4 +182,64 @@ export function buildCheckInPayload(facts: CheckInFacts): CheckInPayload {
   }
 
   return payload;
+}
+
+/** Longest CPU or GPU name sent; Portal keeps no more. Names longer than this are vendor noise. */
+const RESOURCE_NAME_MAX = 120;
+
+/**
+ * The reading as it goes on the wire, or `undefined` when no part of it is worth sending.
+ *
+ * Each part stands alone and is dropped alone: a load that is not a number, a disk with no size or a
+ * GPU with no name says nothing, and a figure out of range is pulled into range instead of passed on
+ * (a used figure above its total is the total). Figures are rounded to what a meter can show.
+ */
+function describeHostResources(resources: HostResources | null | undefined): CheckInHostResources | undefined {
+  if (!resources) {
+    return undefined;
+  }
+
+  const wire: CheckInHostResources = {};
+
+  const cpu = resources.cpu;
+  if (cpu && isFiniteNumber(cpu.loadPercent) && isFiniteNumber(cpu.cores) && cpu.cores >= 1) {
+    const model = cpu.model?.trim().slice(0, RESOURCE_NAME_MAX);
+    wire.cpu = { load_percent: Math.round(clamp(cpu.loadPercent, 0, 100)), cores: Math.round(cpu.cores), ...(model ? { model } : {}) };
+  }
+
+  const storage = resources.storage;
+  if (storage && isFiniteNumber(storage.totalGb) && storage.totalGb > 0 && isFiniteNumber(storage.usedGb)) {
+    wire.storage = { used_gb: roundTenth(clamp(storage.usedGb, 0, storage.totalGb)), total_gb: roundTenth(storage.totalGb) };
+  }
+
+  const gpu = resources.gpu;
+  if (gpu === null) {
+    wire.gpu = null;
+  } else if (gpu) {
+    const name = gpu.name?.trim().slice(0, RESOURCE_NAME_MAX);
+    if (name) {
+      const totalMb = isFiniteNumber(gpu.memoryTotalMb) && gpu.memoryTotalMb > 0 ? Math.round(gpu.memoryTotalMb) : undefined;
+      const usedMb = totalMb !== undefined && isFiniteNumber(gpu.memoryUsedMb) ? Math.round(clamp(gpu.memoryUsedMb, 0, totalMb)) : undefined;
+      wire.gpu = {
+        name,
+        ...(totalMb === undefined ? {} : { memory_total_mb: totalMb }),
+        ...(usedMb === undefined ? {} : { memory_used_mb: usedMb }),
+        unified_memory: gpu.unifiedMemory === true,
+      };
+    }
+  }
+
+  return Object.keys(wire).length > 0 ? wire : undefined;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), max);
+}
+
+function roundTenth(value: number): number {
+  return Math.round(value * 10) / 10;
 }
