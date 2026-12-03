@@ -171,15 +171,27 @@ services:
       # never complete. The `hub-tailscale` sidecar below is not a substitute --
       # it sits behind the `private-vpn` profile and needs TAILSCALE_AUTHKEY.
       #
-      # The socket is mounted READ-WRITE deliberately: isSocketAvailable() probes
-      # it with R_OK|W_OK, and the tailscaled protocol writes. A `:ro` mount here
-      # looks right and silently defeats the whole thing.
+      # The socket comes through its parent folder, not /var/run/tailscale itself.
+      # systemd deletes tailscaled's RuntimeDirectory on every stop and makes a new
+      # one on start (a restart, a package upgrade). A bind of the folder keeps
+      # the deleted one: the Hub saw an empty folder and Private VPN read Inactive
+      # until ci-hub was recreated (CI-Hub#2659). The parent outlives tailscaled, so
+      # the new folder and socket show up here. Non-recursive: none of the mounts
+      # under /run (user sessions, credentials, network namespaces) come along.
+      # Read-only is fine for a socket: connect() and the R_OK|W_OK probe both work.
+      # The Hub can reach the other sockets at the top of /run too (D-Bus, systemd,
+      # containerd). It already has docker.sock, which gives it as much.
       #
-      # Both are optional by design. On a host with no Tailscale, Docker creates
-      # empty paths, the socket probe fails, and the Hub degrades to exactly the
-      # no-VPN behaviour it has today -- so this is safe on every host. Override
-      # the source paths where the distro puts them elsewhere.
-      - ${TAILSCALE_SOCKET_DIR:-/var/run/tailscale}:/var/run/tailscale
+      # On a host with no Tailscale the socket probe fails and the Hub degrades to
+      # the no-VPN behaviour. /var/run exists on Linux, macOS and Docker Desktop's
+      # VM. TAILSCALE_SOCKET_PARENT overrides it where tailscaled keeps
+      # tailscale/tailscaled.sock under another folder; that folder must exist.
+      - type: bind
+        source: ${TAILSCALE_SOCKET_PARENT:-/var/run}
+        target: /host/run
+        read_only: true
+        bind:
+          recursive: disabled
       - ${TAILSCALE_BINARY:-/usr/bin/tailscale}:/usr/bin/tailscale:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
