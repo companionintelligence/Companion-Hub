@@ -3,7 +3,7 @@ import { HUB_ENV_KEYS_INHERITED_BY_APPS, HUB_ENV_KEYS_INHERITED_BY_FIRST_PARTY_M
 import { getAppDataHostPath } from '@/common/helpers/app-data-path.helper';
 import { extractAppUrn } from '@/common/helpers/app-helpers';
 import { resolveBrowserHost } from '@/common/helpers/browser-host';
-import { buildHubLocalOrigin, buildHubPublicOrigin, buildHubTailnetOrigin } from '@/common/helpers/hub-origin';
+import { buildHubLocalOrigin, buildHubPublicOrigin, buildHubTailnetOrigin, isUntrustedLoopbackOrigin } from '@/common/helpers/hub-origin';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { FilesystemService } from '@/core/filesystem/filesystem.service';
 import { LoggerService } from '@/core/logger/logger.service';
@@ -1495,7 +1495,7 @@ export class AppHelpers {
         buildHubPublicOrigin({ hubSubdomain: org?.hubSubdomain, domain }),
         buildHubLocalOrigin({ internalIp: userSettings.internalIp, port: userSettings.port }),
         await this.hubTailnetOrigin(),
-      ].filter((origin): origin is string => origin != null && origin !== '' && !/^https?:\/\/(127\.0\.0\.1|\[::1\])(:|$)/.test(origin));
+      ].filter((origin): origin is string => origin != null && origin !== '' && !isUntrustedLoopbackOrigin(origin));
 
       if (hubOrigins.length > 0) {
         envMap.set('CI_HUB_ORIGINS', hubOrigins.join(','));

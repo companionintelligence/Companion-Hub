@@ -341,13 +341,16 @@ describe('launcher selection — loopback guard', () => {
     expect(status.reason).toBe('hub_unreachable');
   });
 
-  it('still offers a loopback launcher to a loopback caller, where it is correct', async () => {
+  // `start` never returns a flow to a loopback origin, which CI_HUB_ORIGINS leaves out, so with the tunnel
+  // down a loopback launcher could only end on the dead public origin (CI-Hub#2655).
+  it('offers no loopback launcher as the fallback while the tunnel is down, even to a loopback caller', async () => {
     const { service } = makeService({ tunnelHealth: 'down', internalIp: '0.0.0.0' });
 
     const status = await service.getStatus(APP, { host: 'localhost:8080' });
 
-    expect(status.connectUrlLocal).toBe('http://127.0.0.1/api/memory-connect/start?app=ci-openclaw%3Aci-marketplace');
-    expect(status.connectable).toBe(true);
+    expect(status.connectUrlLocal).toBeNull();
+    expect(status.connectable).toBe(false);
+    expect(status.reason).toBe('hub_unreachable');
   });
 
   it('catches an IPv6 loopback origin too, which URL.hostname reports bracketed', async () => {
@@ -597,6 +600,37 @@ describe('flow origin', () => {
     // The callback must come back to the origin the user is actually on: their
     // Hub session cookie does not exist on the public origin.
     expect(consentUrl.searchParams.get('return')).toBe(`http://${LAN_HOST}/api/memory-connect/callback`);
+  });
+
+  // A listen-all Hub (every desktop install) writes its LAN origin as loopback, which CI_HUB_ORIGINS leaves
+  // out. Returning there ended on CI Memory's "not from a trusted source" (CI-Hub#2655).
+  it.each(['127.0.0.1:5002', '[::1]:5002'])(
+    'runs the ceremony on the public origin for a browser on %s, whose loopback origin CI Memory does not trust',
+    async (host) => {
+      const { service, resolver } = makeService({ internalIp: host.startsWith('[') ? '::1' : '0.0.0.0' });
+      resolver.findProvider.mockResolvedValue({
+        appUrn: 'ci-memory:ci-marketplace',
+        internalUrl: 'http://gateway:8642',
+        publicUrl: 'https://memory.example.org',
+      });
+
+      const consentUrl = new URL(await service.startConnect(APP as never, undefined, 'user-1', { host }));
+
+      expect(consentUrl.searchParams.get('return')).toBe(`https://${PUBLIC_HOST}/api/memory-connect/callback`);
+    },
+  );
+
+  it('starts no flow it cannot finish when a loopback origin is all the Hub has', async () => {
+    const { service, resolver } = makeService({ internalIp: '0.0.0.0', hubSubdomain: '' });
+    resolver.findProvider.mockResolvedValue({
+      appUrn: 'ci-memory:ci-marketplace',
+      internalUrl: 'http://gateway:8642',
+      publicUrl: 'https://memory.example.org',
+    });
+
+    await expect(service.startConnect(APP as never, undefined, 'user-1', { host: '127.0.0.1:5002' })).rejects.toThrow(
+      'This Hub has no origin to return to',
+    );
   });
 
   it('falls back to the public origin for an unrecognised Host rather than echoing it', async () => {
