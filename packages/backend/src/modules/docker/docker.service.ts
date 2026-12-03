@@ -1338,6 +1338,18 @@ export class DockerService {
       if (otherUrn === appUrn) {
         continue;
       }
+      // An app that was never started has no app.env yet (its first start writes it), so Compose can't
+      // read its file, and it has no containers for Docker to restart. Its data folder stands in for its
+      // mounts: its own start checks any host folder it was given, but not the folders in there. A missing
+      // app.env alone doesn't prove that (a container that mounts the data folder can delete it), so an app
+      // with any container left, or whose containers can't be listed, is read as every other app is.
+      if (
+        !(await this.filesystem.pathExists(path.join(this.appFilesManager.getAppPaths(otherUrn).appDataDir, 'app.env'))) &&
+        !(await this.hasComposeContainers(otherUrn))
+      ) {
+        others.push({ service: `${installed.appName}/(not started yet)`, source: this.hostAppDataDirOf(otherUrn), readOnly: false });
+        continue;
+      }
       // Refused when another app's mounts can't be read: an app that can't be checked is not cleared.
       const theirs = await this.readAppBindMounts(otherUrn, signal).catch((error: unknown) => {
         throw new Error(
@@ -1360,6 +1372,17 @@ export class DockerService {
         `App "${extractAppUrn(appUrn).appName}" mounts a host folder that overlaps one another app can write to: ${describeNestedBindMounts(crossing)}. ` +
           'Code in one app could replace the inner folder with a link, and Docker would mount the target in the other. Use folders that do not sit inside each other.',
       );
+    }
+  }
+
+  /** Whether the app has any container, stopped ones included. `true` when Docker can't be asked. */
+  private async hasComposeContainers(appUrn: AppUrn): Promise<boolean> {
+    const projectName = this.getComposeProjectName(appUrn);
+    try {
+      const containers = await this.docker.listContainers({ all: true, filters: { label: [`com.docker.compose.project=${projectName}`] } });
+      return containers.length > 0;
+    } catch {
+      return true;
     }
   }
 
