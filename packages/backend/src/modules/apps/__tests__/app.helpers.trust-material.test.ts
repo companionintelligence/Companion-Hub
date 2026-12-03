@@ -1,6 +1,7 @@
 import { createAppUrn } from '@/common/helpers/app-helpers';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { FilesystemService } from '@/core/filesystem/filesystem.service';
+import { AgentNotifyService } from '@/modules/agent-notify/agent-notify.service';
 import { ApiKeyService } from '@/modules/api-keys/api-key.service';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { RegistrationService } from '@/modules/registration/registration.service';
@@ -242,6 +243,47 @@ describe('AppHelpers trust material (#74)', () => {
     await run(createAppUrn('ci-memory', 'sketchy-store'), { memory: { provider: { service: 'gateway', port: 8642 } } } as never);
     expect(envMap.has('CI_HUB_FORWARD_AUTH_IDENTITY_SECRET')).toBe(false);
     expect(envMap.has('CI_HUB_FORWARD_AUTH_SECRET')).toBe(false);
+  });
+});
+
+// The wake secret appears with access to the Hub's tools and goes with it. Wakes are sent with what the
+// Hub registered, so every write of app.env brings that in line (CI-Hub#2660).
+describe('AppHelpers.generateEnvFile and agent wakes', () => {
+  it('refreshes the wake target from the env it has just written', async () => {
+    const agentNotify = { refreshWebhook: vi.fn().mockResolvedValue(undefined) };
+    const moduleRef = await Test.createTestingModule({ providers: [AppHelpers, { provide: AgentNotifyService, useValue: agentNotify }] })
+      .useMocker(mock)
+      .compile();
+    const appFilesManager = moduleRef.get<MockProxy<AppFilesManager>>(AppFilesManager);
+    const appsRepository = moduleRef.get<MockProxy<AppsRepository>>(AppsRepository);
+    const envUtils = moduleRef.get<MockProxy<EnvUtils>>(EnvUtils);
+    moduleRef
+      .get<MockProxy<ConfigurationService>>(ConfigurationService)
+      .getConfig.mockReturnValue(
+        fromPartial({ internalIp: '192.168.1.10', envFilePath: '/data/.env', userSettings: { appDataPath: '/opt/ci-hub', domain: 'example.com' } }),
+      );
+    moduleRef.get<MockProxy<FilesystemService>>(FilesystemService).readTextFile.mockResolvedValue('');
+    moduleRef.get<MockProxy<ApiKeyService>>(ApiKeyService).provisionManagedKey.mockResolvedValue('minted-managed-key');
+    envUtils.envStringToMap.mockImplementation(() => new Map());
+    envUtils.envMapToString.mockReturnValue('');
+    appFilesManager.getAppEnv.mockResolvedValue({ path: '/data/app.env', content: '' });
+    appsRepository.getAppMcpAccess.mockResolvedValue('read');
+    const urn = createAppUrn('openclaw', 'ci-marketplace');
+    appFilesManager.getInstalledAppInfo.mockResolvedValue(
+      fromPartial<AppInfo>({
+        id: 'openclaw',
+        urn,
+        name: 'OpenClaw',
+        port: 18789,
+        form_fields: [],
+        hub_integration: { mcp_client: true, wake_endpoint: '/hooks/wake' } as never,
+      }),
+    );
+
+    await moduleRef.get(AppHelpers).generateEnvFile(urn, {});
+
+    expect(agentNotify.refreshWebhook).toHaveBeenCalledWith(urn);
+    expect(appFilesManager.writeAppEnv.mock.invocationCallOrder[0]).toBeLessThan(agentNotify.refreshWebhook.mock.invocationCallOrder[0] ?? 0);
   });
 });
 

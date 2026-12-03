@@ -248,11 +248,11 @@ describe('AgentNotifyService', () => {
     // Parse fixtures through the production schema because it supplies the legacy endpoint
     // default. Bypassing that default concealed the no-wake gate regression (CI-Hub#897).
     // Optional Compose JSON exercises Docker service-name resolution.
-    const withAppInfo = (hubIntegration: Record<string, unknown>, composeContent: unknown = null) => {
+    const withAppInfo = (hubIntegration: Record<string, unknown>, composeContent: unknown = null, wakeSecret: string | null = 'app-secret') => {
       vi.spyOn(service as unknown as { moduleRef: { get: (t: unknown, o: unknown) => unknown } }, 'moduleRef', 'get').mockReturnValue({
         get: (token: { name?: string }) =>
           token?.name === 'EnvUtils'
-            ? { envStringToMap: () => new Map([['HUB_WAKE_SECRET', 'app-secret']]) }
+            ? { envStringToMap: () => new Map(wakeSecret ? [['HUB_WAKE_SECRET', wakeSecret]] : []) }
             : {
                 getInstalledAppInfo: async () => ({ port: 18789, hub_integration: hubIntegrationSchema.parse(hubIntegration) }),
                 getDockerComposeJson: async () => ({ content: composeContent }),
@@ -318,6 +318,67 @@ describe('AgentNotifyService', () => {
       withAppInfo({ mcp_client: false });
 
       expect(await service.resolveWebhookTarget('immich:ci-store')).toBeNull();
+    });
+
+    // The Hub writes the wake secret only for an app given access to its tools, and OpenClaw turns its
+    // hook on only with one: a wake to an app installed with "No access" met a 404 (CI-Hub#2660).
+    it('returns null for an agent app that holds no wake secret, as it was given no access', async () => {
+      withAppInfo({ mcp_client: true, wake_endpoint: '/hooks/wake', wake_port: 18789 }, null, null);
+
+      expect(await service.resolveWebhookTarget('openclaw:ci-store')).toBeNull();
+    });
+  });
+
+  // The registry holds the secret it read when the app was registered. Giving access writes a secret
+  // the registry never saw, and every wake met a 401 until the Hub restarted (CI-Hub#2660).
+  describe('refreshWebhook', () => {
+    const target = (token: string) => ({ url: 'http://openclaw:18789/hooks/wake', token, service: 'openclaw' });
+
+    beforeEach(() => {
+      delete process.env.AGENT_WEBHOOK_URL;
+      // Wakes go to the URL as registered; the network lookup is covered above.
+      vi.spyOn(service as unknown as { dialableUrl: (t: { url: string }) => Promise<string> }, 'dialableUrl').mockImplementation(async (t) => t.url);
+    });
+
+    it('registers an app once it holds a wake secret, and wakes it with that secret', async () => {
+      vi.spyOn(service, 'resolveWebhookTarget').mockResolvedValue(target('granted-secret'));
+
+      await service.refreshWebhook('openclaw:ci-store');
+      await service.notify('hub.update_available', {}, 'high');
+
+      const headers = vi.mocked(fetch).mock.calls[0]?.[1]?.headers as Record<string, string>;
+      expect(headers.Authorization).toBe('Bearer granted-secret');
+    });
+
+    it('replaces a secret the app no longer holds', async () => {
+      service.registerWebhook('openclaw:ci-store', 'http://openclaw:18789/hooks/wake', 'old-secret', 'openclaw');
+      vi.spyOn(service, 'resolveWebhookTarget').mockResolvedValue(target('new-secret'));
+
+      await service.refreshWebhook('openclaw:ci-store');
+
+      expect(service.getRegisteredWebhooks()).toEqual([expect.objectContaining({ appUrn: 'openclaw:ci-store', token: 'new-secret' })]);
+    });
+
+    it('stops waking an app whose access was taken away', async () => {
+      service.registerWebhook('openclaw:ci-store', 'http://openclaw:18789/hooks/wake', 'old-secret', 'openclaw');
+      vi.spyOn(service, 'resolveWebhookTarget').mockResolvedValue(null);
+
+      await service.refreshWebhook('openclaw:ci-store');
+      await service.notify('hub.update_available', {}, 'high');
+
+      expect(service.getRegisteredWebhooks()).toHaveLength(0);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('leaves an unchanged entry alone', async () => {
+      service.registerWebhook('openclaw:ci-store', 'http://openclaw:18789/hooks/wake', 'same-secret', 'openclaw');
+      logger.info.mockClear();
+      vi.spyOn(service, 'resolveWebhookTarget').mockResolvedValue(target('same-secret'));
+
+      await service.refreshWebhook('openclaw:ci-store');
+
+      expect(logger.info).not.toHaveBeenCalled();
+      expect(service.getRegisteredWebhooks()).toHaveLength(1);
     });
   });
 

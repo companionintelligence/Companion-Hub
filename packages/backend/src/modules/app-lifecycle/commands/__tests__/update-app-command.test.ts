@@ -343,6 +343,10 @@ describe('UpdateAppCommand', () => {
     expect(result.success).toBe(false);
     expect(filesystem.copyDirectory).toHaveBeenCalledWith('/data/snapshots/test-app/snap-1/app-files', '/data/installed/test-app');
     expect(dockerService.composeApp).toHaveBeenCalledWith(appUrn, 'up --detach --force-recreate --remove-orphans');
+    // The new version's env registered the wake target its files declare; the previous files are back,
+    // so the target is read from them again (CI-Hub#2660).
+    const restoredAt = filesystem.copyDirectory.mock.invocationCallOrder.at(-1) ?? Number.POSITIVE_INFINITY;
+    expect(agentNotifyService.refreshWebhook.mock.invocationCallOrder.at(-1)).toBeGreaterThan(restoredAt);
   });
 
   it('still attempts to bring the app back up when the data/files restore itself fails, rather than leaving it torn down', async () => {
@@ -553,6 +557,9 @@ describe('UpdateAppCommand', () => {
       expect(filesystem.copyDirectory).toHaveBeenCalledWith('/data/snapshots/test-app/snap-1/app-files', '/data/installed/test-app');
       expect(appFilesManager.writeAppEnv).toHaveBeenCalledWith(appUrn, 'PREVIOUS=1\n');
       expect(dockerService.composeApp).toHaveBeenLastCalledWith(appUrn, 'up --detach --force-recreate --remove-orphans');
+      // The wake target is read again from the previous app.env, not left on the new version's (CI-Hub#2660).
+      const envBackAt = appFilesManager.writeAppEnv.mock.invocationCallOrder.at(-1) ?? Number.POSITIVE_INFINITY;
+      expect(agentNotifyService.refreshWebhook.mock.invocationCallOrder.at(-1)).toBeGreaterThan(envBackAt);
     });
 
     // app.env lives in the data folder, which this rollback does not touch. With no previous one to put

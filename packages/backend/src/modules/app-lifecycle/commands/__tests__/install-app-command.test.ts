@@ -657,10 +657,7 @@ describe('InstallAppCommand — pull policy', () => {
       message: 'ghost keeps restarting',
       serviceFailure: { kind: 'restarting', service: 'ghost' },
     });
-    const agentNotifyService = {
-      resolveWebhookTarget: vi.fn().mockResolvedValue({ url: 'http://agent/hook', token: 'token', service: 'agent' }),
-      registerWebhook: vi.fn(),
-    };
+    const agentNotifyService = { refreshWebhook: vi.fn().mockResolvedValue(undefined) };
     const moduleRef = (command as any).moduleRef;
     const resolve = moduleRef.get.getMockImplementation();
     moduleRef.get.mockImplementation((token: unknown) => (token === AgentNotifyService ? agentNotifyService : resolve(token)));
@@ -668,7 +665,7 @@ describe('InstallAppCommand — pull policy', () => {
     const result = await command.execute(appUrn, {});
 
     expect(result.success).toBe(false);
-    expect(agentNotifyService.registerWebhook).toHaveBeenCalledWith(appUrn, 'http://agent/hook', 'token', 'agent');
+    expect(agentNotifyService.refreshWebhook).toHaveBeenCalledWith(appUrn);
   });
 
   it('SHOULD name the failing service and keep its logs when it crashes after compose up', async () => {
