@@ -32,7 +32,9 @@ describe('securityGrantsFor', () => {
   });
 
   it('gives an official app with no allowlist entry no grant', () => {
-    expect(securityGrantsFor('jellyfin:ci-marketplace').hostPaths).toBeUndefined();
+    // Every grant field, not only hostPaths, so an entry jellyfin gains later (a GPU device, say)
+    // fails here instead of leaving this test true for the wrong reason.
+    expect(securityGrantsFor('jellyfin:ci-marketplace')).toEqual({ hostBindAuthor: 'listing', protectedHostPaths: expect.any(Array) });
   });
 
   it('gives a malformed URN no grant and the listing rule', () => {

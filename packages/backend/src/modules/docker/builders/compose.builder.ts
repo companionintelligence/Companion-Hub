@@ -442,7 +442,7 @@ export class DockerComposeBuilder {
     // The grant is keyed on provenance, not on the name. `TRUSTED_APP_SECURITY_ALLOWLIST` is keyed
     // by bare app name, so looking it up without asking where the app came from let any user-added
     // store — and `_user`, the custom-app path — claim `privileged: true` by naming its app
-    // `home-assistant`. `securityGrantsFor` applies that gate, and its doc comment explains
+    // `steam-headless`. `securityGrantsFor` applies that gate, and its doc comment explains
     // why the store segment is the one signal a manifest cannot forge. Everything else gets
     // `undefined` and is held to the bare reject-list.
     const securityGrants = securityGrantsFor(appUrn);
