@@ -789,8 +789,13 @@ describe('PortExposeService', () => {
         exposureMode: 'tailscale',
         ...extra,
       }) as any;
-    const listed = (name: string, port = 18850) => ({ name, slug: name, port, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' });
+    // A store app carries the mode and no kind, so a reinstalled Hub installs it from its store.
+    const listed = (name: string, port = 18850) => ({ name, slug: name, port, exposureMode: 'tailscale' });
     const removed = (name: string, port = 18850) => ({ name, slug: name, port, remove: true });
+    // A port made with "Expose a port", in the `_user` store the Hub keeps them in, and its entry.
+    const exposedPort = (appName: string, extra: Record<string, unknown> = {}) =>
+      tailnetApp(appName, { appStoreSlug: '_user', port: 8091, config: { kind: PORT_EXPOSE_KIND }, ...extra });
+    const listedWithKind = (name: string, port = 8091) => ({ name, slug: name, port, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' });
 
     beforeEach(() => {
       deviceRegistrationRepository.getFirstDeviceRegistration.mockResolvedValue({ id: 'org-1', tunnelId: 'tunnel-1' } as any);
@@ -812,6 +817,48 @@ describe('PortExposeService', () => {
       expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenNthCalledWith(2, { organizationId: 'org-1', apps: [removed('cyberchef')] });
     });
 
+    /*
+     * Sent with the port-expose kind, CI Memory's Portal row read as a hand-exposed port to a reinstalled
+     * Hub, which put a forward to port 10000 back in place of the app. A port made with "Expose a port"
+     * keeps the kind, and a custom app in the same `_user` store does not get it.
+     */
+    it('sends only a port made with Expose a port with the port-expose kind', async () => {
+      appsRepository.getApps.mockResolvedValue([
+        tailnetApp('ci-memory', { port: 10000 }),
+        exposedPort('notes'),
+        exposedPort('wiki', { port: 8092, config: {} }),
+      ]);
+      appFilesManager.getInstalledAppInfo.mockResolvedValue({ port: 8092 } as any);
+
+      await service.syncTailnetRegistry();
+
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({
+        organizationId: 'org-1',
+        apps: [listed('ci-memory', 10000), listedWithKind('notes'), listed('wiki', 8092)],
+      });
+    });
+
+    // A save through the generic config route rewrites the stored form without `kind`.
+    it('finds a port exposed on the Private VPN by its config.json when its stored form lost the kind', async () => {
+      appsRepository.getApps.mockResolvedValue([exposedPort('notes', { config: {} })]);
+      appFilesManager.getInstalledAppInfo.mockResolvedValue({ kind: PORT_EXPOSE_KIND } as any);
+
+      await service.syncTailnetRegistry();
+
+      expect(appFilesManager.getInstalledAppInfo).toHaveBeenCalledWith('notes:_user');
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({ organizationId: 'org-1', apps: [listedWithKind('notes')] });
+    });
+
+    it('reads no config.json for an app off the Private VPN, nor in the pass before the tunnel sync', async () => {
+      appsRepository.getApps.mockResolvedValue([tailnetApp('blog', { exposureMode: 'cloudflare' }), tailnetApp('wiki', { exposureMode: 'local' })]);
+      await service.syncTailnetRegistry();
+
+      appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef')]);
+      await service.syncTailnetRegistry({ removalsOnly: true });
+
+      expect(appFilesManager.getInstalledAppInfo).not.toHaveBeenCalled();
+    });
+
     // A send queued before a factory reset began must not remove the rows of the apps the reset deleted.
     it('sends nothing while a factory reset runs', async () => {
       exposureSyncService.isHeldForFactoryReset.mockReturnValue(true);
@@ -824,7 +871,7 @@ describe('PortExposeService', () => {
 
     it('removes a row the Portal kept from before a restart when no app here answers to it', async () => {
       appsRepository.getApps.mockResolvedValue([tailnetApp('wiki', { port: 18848 })]);
-      cloudflareClient.getDeviceApplications.mockResolvedValue([portalRow('cyberchef'), portalRow('wiki', { port: 18848 })]);
+      cloudflareClient.getDeviceApplications.mockResolvedValue([portalRow('cyberchef'), portalRow('wiki', { port: 18848, kind: null })]);
 
       await service.syncTailnetRegistry();
       await service.syncTailnetRegistry();
@@ -834,12 +881,41 @@ describe('PortExposeService', () => {
       expect(cloudflareClient.getDeviceApplications).toHaveBeenCalledTimes(1);
     });
 
-    it("leaves the Portal's other rows alone: not pinned, not an exposed port, not on the Private VPN, or held by an app here", async () => {
+    // The row a store app's entry leaves: pinned, on the Private VPN, and no kind.
+    it("removes a store app's row the Portal kept from before a restart, which has the mode and no kind", async () => {
+      appsRepository.getApps.mockResolvedValue([]);
+      cloudflareClient.getDeviceApplications.mockResolvedValue([portalRow('cyberchef', { kind: null })]);
+
+      await service.syncTailnetRegistry();
+
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({ organizationId: 'org-1', apps: [removed('cyberchef')] });
+    });
+
+    // Until then a reinstall would put a port forward back in place of the app.
+    it('sends a store app an older Hub listed with the port-expose kind again, without it', async () => {
+      appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef')]);
+      cloudflareClient.getDeviceApplications.mockResolvedValue([portalRow('cyberchef')]);
+
+      await service.syncTailnetRegistry();
+
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({ organizationId: 'org-1', apps: [listed('cyberchef')] });
+    });
+
+    it('sends nothing for rows the Portal lists as this Hub would send them', async () => {
+      appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef'), exposedPort('notes')]);
+      cloudflareClient.getDeviceApplications.mockResolvedValue([portalRow('cyberchef', { kind: null }), portalRow('notes', { port: 8091 })]);
+
+      await service.syncTailnetRegistry();
+
+      expect(portalClient.postDeviceApplicationsRegistry).not.toHaveBeenCalled();
+    });
+
+    it("leaves the Portal's other rows alone: not pinned, of a kind the registry never sends, not on the Private VPN, or held by an app here", async () => {
       appsRepository.getApps.mockResolvedValue([tailnetApp('blog', { exposureMode: 'cloudflare' })]);
       cloudflareClient.getDeviceApplications.mockResolvedValue([
         portalRow('wordpress', { pinned: false, kind: null, exposureMode: 'cloudflare' }),
         portalRow('notes', { exposureMode: 'local' }),
-        portalRow('memory', { kind: null }),
+        portalRow('memory', { kind: 'another-kind' }),
         portalRow('blog'),
       ]);
 

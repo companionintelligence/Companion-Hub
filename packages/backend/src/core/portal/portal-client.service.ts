@@ -514,10 +514,16 @@ export class PortalClientService {
       publicDomain?: string;
       remove?: boolean;
       /**
-       * Marks a port exposed This Machine Only or on the Private VPN, so Companion Portal can tell a
-       * reinstalled Hub to put it back where it was (#2131). `port` is already the port it forwards to.
+       * Marks a port made with "Expose a port", so Companion Portal can tell a reinstalled Hub to put it
+       * back where it was (#2131). `port` is already the port it forwards to. Never on a store app: the
+       * restore would put a port forward back in place of the app.
        */
       kind?: typeof PORT_EXPOSE_KIND;
+      /**
+       * Where the app is reached: This Machine Only or the Private VPN. A store app on the Private VPN is
+       * sent with this and no `kind`, so Home links it to the device's tailnet name. A Portal from before
+       * it kept the mode of an entry without the kind drops it.
+       */
       exposureMode?: 'local' | 'tailscale';
     }>;
   }): Promise<{ success?: boolean; refused?: RegistryRefusal[] }> {

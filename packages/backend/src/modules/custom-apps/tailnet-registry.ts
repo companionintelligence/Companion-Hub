@@ -5,6 +5,12 @@ import { isHubReservedSubdomain } from '@ci-hub/common/types';
  * One registry entry for an installed app exposed on the Private VPN. The Portal's home row can
  * show only what the Hub registers, and a marketplace app was never registered: it sat there as
  * "No apps yet" while its containers ran.
+ *
+ * ⚠ ONLY A PORT MADE WITH "EXPOSE A PORT" CARRIES THE PORT-EXPOSE KIND. A store app carries the mode
+ * alone. Sent with the kind, its Portal row read as a hand-exposed port to a reinstalled Hub's
+ * restore (`exposedPortTarget`), which put a forward to its port back in place of the app. A Portal
+ * from before the mode was kept without the kind drops it, and Home links the app to a public name
+ * again, so that Portal change ships first.
  */
 export type TailnetRegistryEntry = {
   name: string;
@@ -23,6 +29,8 @@ export type TailnetCandidate = {
   port?: number | null;
   exposureMode?: string | null;
   status?: string | null;
+  /** A port made with "Expose a port", not a store app. Only its entry carries the port-expose kind. */
+  portExpose?: boolean;
 };
 
 /**
@@ -39,10 +47,12 @@ export function tailnetKey(app: Pick<TailnetCandidate, 'appName' | 'appStoreSlug
 
 /**
  * Which installed apps the registry should hold, and the entries to send for what changed since
- * the last send. An app is registered only while it is exposed on the Private VPN, with the kind
- * and mode a port exposed by hand carries, so a reinstalled Hub puts it back the same way. An app
- * that is no longer installed, or no longer exposed there, is removed. So is the row an app had
- * under its old address when its local subdomain changes: the registry keys rows by slug.
+ * the last send. An app is registered only while it is exposed on the Private VPN. A port made with
+ * "Expose a port" carries its kind and mode, so a reinstalled Hub puts it back the same way. Any
+ * other app carries the mode alone, so Home links it to the device's tailnet name and a reinstalled
+ * Hub installs it from its store. An app that is no longer installed, or no longer exposed there, is
+ * removed. So is the row an app had under its old address when its local subdomain changes: the
+ * registry keys rows by slug. An entry is sent again when its port or its kind changes.
  *
  * `removalsOnly` sends just the removals and keeps every other entry as it was sent. The exposure
  * sync sends those before the tunnel sync and the rest after it (`PortExposeService.syncTailnetRegistry`).
@@ -66,7 +76,7 @@ export function planTailnetRegistry(
       name: app.appName,
       slug,
       port: app.port,
-      kind: PORT_EXPOSE_KIND,
+      ...(app.portExpose ? { kind: PORT_EXPOSE_KIND } : {}),
       exposureMode: 'tailscale',
     });
   }
@@ -83,7 +93,8 @@ export function planTailnetRegistry(
   }
   for (const [key, entry] of wanted) {
     const before = next.get(key);
-    if (!before || before.port !== entry.port) {
+    // The kind too: a row an older Hub sent with it, or one sent before the app read right, is corrected.
+    if (!before || before.port !== entry.port || before.kind !== entry.kind) {
       upserts.push(entry);
     }
   }
@@ -117,12 +128,14 @@ export function planTailnetRegistry(
  * what it sent only in memory, so after a restart it could not remove the row of an app uninstalled or
  * taken off the Private VPN since: the row stayed, and a later pairing offered the app back (#2667).
  *
- * Takes the rows this registry writes: pinned, exposed-port kind, on the Private VPN. A row an app
- * on the Private VPN here answers to is keyed to that app, so it is sent again only if it changed. A
- * row no app here answers to is keyed by its slug, so the plan removes it. A row whose name or slug
- * an app here holds some other way is left out: a public app shares the row under the same slug, and
- * a removal would release that app's address (`releaseUnrestoredRegistryEntries` keeps the same rule).
- * What `lastSent` already holds wins.
+ * Takes the rows this registry writes: pinned, on the Private VPN, with the port-expose kind or with
+ * none. A port made with "Expose a port" carries the kind, as every app an older Hub sent did; a store
+ * app carries none. A row an app on the Private VPN here answers to is keyed to that app, with the kind
+ * it has, so it is sent again only if it changed: a store app an older Hub sent with the kind is sent
+ * again without it. A row no app here answers to is keyed by its slug, so the plan removes it. A row
+ * whose name or slug an app here holds some other way is left out: a public app shares the row under
+ * the same slug, and a removal would release that app's address (`releaseUnrestoredRegistryEntries`
+ * keeps the same rule). What `lastSent` already holds wins.
  */
 export function seedTailnetRegistry(
   lastSent: ReadonlyMap<string, TailnetRegistryEntry>,
@@ -133,7 +146,7 @@ export function seedTailnetRegistry(
   const sentSlugs = new Set([...lastSent.values()].map((entry) => entry.slug.toLowerCase()));
 
   for (const row of portalApps) {
-    if (row?.pinned !== true || row.kind !== PORT_EXPOSE_KIND || row.exposureMode !== 'tailscale') {
+    if (row?.pinned !== true || (row.kind != null && row.kind !== PORT_EXPOSE_KIND) || row.exposureMode !== 'tailscale') {
       continue;
     }
     if (typeof row.name !== 'string' || !row.name || typeof row.slug !== 'string' || !row.slug || !isRegistryPort(row.port)) {
@@ -145,7 +158,13 @@ export function seedTailnetRegistry(
     if (sentSlugs.has(slug) || isHubReservedSubdomain(row.slug)) {
       continue;
     }
-    const entry: TailnetRegistryEntry = { name: row.name, slug: row.slug, port: row.port, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' };
+    const entry: TailnetRegistryEntry = {
+      name: row.name,
+      slug: row.slug,
+      port: row.port,
+      ...(row.kind === PORT_EXPOSE_KIND ? { kind: PORT_EXPOSE_KIND } : {}),
+      exposureMode: 'tailscale',
+    };
 
     const owner = apps.find((app) => app.exposureMode === 'tailscale' && (app.localSubdomain || app.appName).toLowerCase() === slug);
     if (owner) {

@@ -213,9 +213,10 @@ export interface PortalDeviceApplication {
   publicDomain: string | null;
   /**
    * The registry wrote the row: a port exposed This Machine Only or on the
-   * Private VPN. The tunnel sync never releases such a row, so a Hub that does
-   * not get the app back removes it itself (#2134). Absent from a Portal that
-   * predates it, like the three fields below.
+   * Private VPN, or a store app this Hub put on the Private VPN. The tunnel
+   * sync never releases such a row, so a Hub that does not get the app back
+   * removes it itself (#2134). Absent from a Portal that predates it, like the
+   * three fields below.
    */
   pinned?: boolean;
   /** `port-expose` for an app made with "Expose a port", else null. */
@@ -223,9 +224,10 @@ export interface PortalDeviceApplication {
   /** The port on the Hub machine an exposed port forwards to. */
   upstreamPort?: number | null;
   /**
-   * Where an exposed port was reachable. The Portal records it from the route
-   * that wrote the row: `cloudflare` only from the tunnel sync, `local` or
-   * `tailscale` only from the registry.
+   * Where the app was reachable. The Portal records it from the route that
+   * wrote the row: `cloudflare` only from the tunnel sync, `local` or
+   * `tailscale` only from the registry. A store app the registry recorded has
+   * it with no `kind`, and the restore installs it from its store.
    */
   exposureMode?: string | null;
 }
