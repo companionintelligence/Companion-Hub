@@ -9,6 +9,7 @@ import { DockerModule } from '../docker/docker.module';
 import { NetworkModule } from '../network/network.module';
 import { RegistrationModule } from '../registration/registration.module';
 import { PortalModule } from '@/core/portal/portal.module';
+import { CloudflareModule } from '../cloudflare/cloudflare.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { PortalModule } from '@/core/portal/portal.module';
     NetworkModule,
     RegistrationModule,
     PortalModule,
+    CloudflareModule,
     forwardRef(() => AppLifecycleModule),
   ],
   controllers: [CustomAppController],
