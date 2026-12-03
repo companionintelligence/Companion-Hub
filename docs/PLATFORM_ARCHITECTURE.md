@@ -297,6 +297,18 @@ itself and a public site's files stay cached at the edge. The copies live only i
 and outrank the Docker provider's routers, so the Hub container's labels don't change. The routes on
 Tailscale Service hostnames (tailscale-services.yml) get none: they answer over the tailnet only.
 
+Answers a route sent without the sign-in may already sit in Cloudflare's cache when the sign-in
+comes back. A settings save that turns the Hub login back on for an app on Public web, or takes a
+path off "Exempt these paths from Hub login:", asks Companion Portal to purge the app's public
+hostname (`purgeEdgeCache` in exposure-sync.service.ts, `POST /devices/applications/purge-cache`).
+It goes once the restart that applies the save settles, so the old container can't fill the cache
+again, and right away for a stopped app. The Hub names the app by its subdomain; the Portal builds
+the hostname from its own rows for the device. An app that leaves Public web needs no request: the
+Portal purges a name when it releases its record. A port exposed on Public web gets the same purge
+when its login goes back on, at once, since its route is in port-expose.yml. Tests:
+app-lifecycle.service.test.ts ("purging Cloudflare's copies when the Hub login covers more"),
+edge-cache-purge.test.ts, port-expose.service.test.ts.
+
 Every app router ends with `ci-hub-app-starting@file`, an `errors` middleware for 502 and 504.
 It leaves 503 alone: apps send that on purpose, with a body their own clients read. While an
 app's container is up but the app does not answer yet, Traefik fetches
