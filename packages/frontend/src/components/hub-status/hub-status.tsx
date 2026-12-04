@@ -802,7 +802,7 @@ const LOGS_LINK_AFTER_SECONDS = 90;
 const STARTUP_PROGRESS_POLL_MS = 2000;
 /**
  * A Hub opened while Docker refuses this user stays open through a missed liveness probe or two.
- * The probe gives up after 800 ms, so a busy Hub can miss one, and closing the app then would throw
+ * The probe gives up after 800 ms, so a busy Hub can miss one. Closing the app then would throw
  * away everything on screen.
  */
 const OPENED_WITHOUT_DOCKER_GRACE_MS = 5000;
@@ -1572,6 +1572,23 @@ export function HubStatus({ children }: HubStatusProps) {
     const id = setTimeout(() => setHubGoneWhileOpen(true), OPENED_WITHOUT_DOCKER_GRACE_MS);
     return () => clearTimeout(id);
   }, [openedWithoutDocker, hubApiLiveWithoutDocker]);
+  // The choice holds while Docker refuses this user. A start, or a status read that fails, can read as
+  // Starting or Running for a poll while Docker still refuses them, so only Docker answering ends it.
+  useEffect(() => {
+    if (dockerRead?.docker_access === 'available') setOpenedWithoutDocker(false);
+  }, [dockerRead?.docker_access]);
+  /**
+   * The Hub opened without Docker is on screen. Only the Hub's own answer closes it: a read that
+   * says something else about Docker for a poll doesn't.
+   */
+  const showingHubWithoutDocker = status === 'DockerNotAvailable' && openedWithoutDocker && !hubGoneWhileOpen;
+  // The Running path points the API client at the answering port on every poll and revalidates the
+  // route loaders that failed while the Hub was away. This path does neither by itself, so do both
+  // whenever it opens the Hub, the first time or after the Hub came back.
+  useEffect(() => {
+    if (!showingHubWithoutDocker) return;
+    void probeHealthyHubApiPort(true).finally(() => void revalidate());
+  }, [showingHubWithoutDocker, revalidate]);
   const resolvedTheme = useResolvedTheme();
   const renderedLogs = useMemo(() => {
     if (!logs) {
@@ -1794,8 +1811,6 @@ export function HubStatus({ children }: HubStatusProps) {
     }
     // Docker answered since the install: if it stops again, that install is history.
     if (status !== null && status !== 'DockerNotAvailable') setDockerInstallRanHere(false);
-    // Likewise the choice to open the Hub without Docker: it holds for this stretch only.
-    if (status !== 'DockerNotAvailable') setOpenedWithoutDocker(false);
   }, [status]);
 
   // Track the wait while Starting: elapsed seconds, and how long a start this page ran lasted
@@ -1886,6 +1901,13 @@ export function HubStatus({ children }: HubStatusProps) {
   const onConnectScreen = typeof window !== 'undefined' && isCloudConnectPath(window.location.pathname);
   if (!isTauri || isTauriMobileSync() || isMobileClient() || onConnectScreen || import.meta.env.VITE_HUB_RUNTIME === 'mobile') return <>{children}</>;
 
+  // Docker refuses this user, but the Hub's containers run on and its API answers. The user chose
+  // to go on; back to the gate if the Hub stops answering for longer than a missed probe. Ahead of
+  // the placeholder below, which a fresh stretch without Docker puts up until its first read.
+  if (showingHubWithoutDocker) {
+    return <>{children}</>;
+  }
+
   // Dark placeholder while the first hub status poll runs (avoids blank flash). It also stays up
   // while Docker stopped answering and the read of why hasn't come back: the install guide must
   // not flash up for a Docker that is installed and refuses this user.
@@ -1920,12 +1942,6 @@ export function HubStatus({ children }: HubStatusProps) {
         return null;
       }
     }
-    return <>{children}</>;
-  }
-
-  // Docker refuses this user, but the Hub's containers run on and its API answers. The user chose
-  // to go on; back to the refused screen if the Hub stops answering for longer than a missed probe.
-  if (dockerRefused && openedWithoutDocker && !hubGoneWhileOpen) {
     return <>{children}</>;
   }
 
@@ -1971,15 +1987,7 @@ export function HubStatus({ children }: HubStatusProps) {
             onHoldStuckDeadline={holdStuckDeadline}
             onViewLogs={() => void handleViewLogs()}
             // Offered only while the gate's own read agrees the Hub answers, so the click always opens it.
-            onOpenHub={
-              hubApiLiveWithoutDocker
-                ? () => {
-                    // The Running path points the API client at the answering port on every poll; this one doesn't poll.
-                    void probeHealthyHubApiPort(true);
-                    setOpenedWithoutDocker(true);
-                  }
-                : undefined
-            }
+            onOpenHub={hubApiLiveWithoutDocker ? () => setOpenedWithoutDocker(true) : undefined}
           />
         )}
 
