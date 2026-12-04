@@ -83,12 +83,13 @@ import { GGUF_KV_GEOMETRY } from './kv-geometry.generated';
 // `ornith-1-5-9b`/`-35b`/`-397b` — with real default tags; unlike the 1.0 rows, its library page shows
 // no `tools`/`thinking` capability badge (only `vision`), so those flags were left unset rather than
 // copied from the older sibling rows. `qwen3.8-flash-next` (Alibaba, billed as an early preview of the
-// architecture behind Qwen4) is real but was NOT added: its only tags are Apple-MLX/NVIDIA-NVFP4
+// architecture behind Qwen4) is real but was not added on 2026-08-29, when its tags were Apple-MLX/NVIDIA-NVFP4 only
 // (`125b-mlx`, `125b-a6b-nvfp4`, `125b-a6b-mlx-bf16`) — there is no bare GGUF default build, which
 // breaks this table's `quantization === 'q4_K_M'` invariant (see curated-models.test.ts) and would also
 // need a per-row Apple/NVIDIA-only `gpuVendors` gate the shared CATALOG_TOON → `generatedLlms` mapping
 // has no mechanism for. Needs a deliberate schema decision (new `quant` column + gate, or its own small
-// table like VLLM_MLX_LLM_TOON), not a same-shape row — left out pending that.
+// table like VLLM_MLX_LLM_TOON), not a same-shape row — left out pending that. Reversed on 2026-11-15 (see below):
+// `qwen3.8-flash-next:125b-a6b-q4_K_M` is a plain GGUF tag, so the row is in the table.
 //
 // 2026-09-09: reconciled against what the test tailnet is ACTUALLY running (12 reachable Hub nodes,
 // 32 distinct installed tags). Provenance here is the strongest kind this file can have and needs no
@@ -397,14 +398,40 @@ import { GGUF_KV_GEOMETRY } from './kv-geometry.generated';
 // Artificial Analysis's page (fetched 2026-12-04) shows reasoning (default effort high), text, image and video input,
 // and Intelligence Index v5.0.2 at 24.7. That is not the column's v4.3, and single-row patches are barred (2026-09-16
 // note), so intel, tps, ttft and e2e stay blank until the whole column is re-pulled.
+//
+// 2026-12-04 review, against ollama.com/search?c=local (20 entries; its &page=2 returns the same 20) and the live
+// /tags page of every ollama.com/library row. Every such tag exists on its page. Where a row's size or context differs from its page, that is
+// a range (the page shows a span and the row takes the low end), a figure the 2026-11-15 notes explain, or one of
+// the card-stated figures below.
+//   - Added `medgemma2:e4b-q4_K_M` (MedGemma 2 E4B, 6.6 GB, 128K) and `medgemma2:26b-q4_K_M` (MedGemma 2 26B, 19 GB,
+//     256K, the 26b-a4b MoE with 4B active): official Google builds with vision, tools and thinking badges. Audio is 0,
+//     since the tags' Input column lists text and image only. The bare `e4b` and `26b` tags are other builds (their
+//     digests differ from the q4_K_M ones), so the explicit tag is named.
+//   - Added `flint-1.1:40b-a2b-q4_K_M` (Flint 1.1 40B, Recursive, 24 GB, 256K, about 2.5B active), the successor to
+//     flint:40b. Its bare `40b-a2b` tag is another digest, so the explicit q4_K_M tag is named.
+//   - gemma3n:e4b is 9.8 GB on the live page, not 7.5 (its bare tag has the q4_K_M digest 0a377808afea): `gb` corrected.
+//   - Left out by existing rules: molmo3 (the bare 4b and 8b tags carry the NVFP4 digests of their -nvfp4 tags, and no
+//     q4_K_M build is listed); inkling-2-mini (no q4_K_M build: bare, nvfp4 and iq4_NL only); autotrust-jev, d3, tev1
+//     and pplx-decider-flash (decision models, out under the 2026-11-15 decision-classifier rule); phonon
+//     (text-to-speech); embeddinggemma-2 (an embedding family; the LLM table leaves those out, and a new memory
+//     embedder needs the re-embed decision the EXTRAS notes record).
+//   - Context kept on each card's own figure: DeepCoder 1.5B and 14B at 64K (the card states 64K inference; the config
+//     says 131,072, which Ollama shows as 128K) and Ripple 65B at 1000K (the card states up to 1,048,576 tokens; the
+//     config says 2,097,152, which Ollama shows as 2M).
+//   - Ergo stays out. Amazon-FMR/Ergo (626 GB MXFP4, 80 files, 1M context) has no GGUF build in that repo, and it is
+//     above the 600 GB ceiling the 2026-11-15 pass used. freakyskittle/Ergo-Uncensored-EXL3-2.9bpw is an abliterated
+//     derivative in EXL3, which neither Ollama nor llama.cpp loads, and its repo is unfinished. Community derivatives
+//     stay out under the community-quant policy in the header.
 const CATALOG_TOON = `
-llms[147|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,ramGb}:
+llms[150|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,ramGb}:
   gemma4-e2b|gemma4:e2b|Gemma 4 E2B|general|2|7.2|cpu-only|128|Google|7.8|1|1|1|1|||
   gemma4-e4b|gemma4:e4b|Gemma 4 E4B|general|4|9.6|cpu-only|128|Google|8.9|1|1|1|1|63.2|0.84|40.4|4.26
   gemma4-12b|gemma4:12b|Gemma 4 12B|general|12|7.6|low|256|Google|14.2|1|1|1|0|114.2|2.46|24.4
   gemma4-26b|gemma4:26b|Gemma 4 26B|general|26|18|medium|256|Google|16.7|1|1|1|0||||18.34
   gemma4-26b-mtp|gemma4:26b-a4b-it-mtp-q4_K_M|Gemma 4 26B (MTP)|general|26|19|medium|256|Google|16.7|1|1|1|0|||
   gemma4-31b|gemma4:31b|Gemma 4 31B|general|31|20|medium|256|Google|19|1|1|1|0|35.6|1|63.9|19.19
+  medgemma2-e4b|medgemma2:e4b-q4_K_M|MedGemma 2 E4B|general|4|6.6|low|128|Google||1|1|1|0|||
+  medgemma2-26b|medgemma2:26b-q4_K_M|MedGemma 2 26B|general|26|19|medium|256|Google||1|1|1|0|||
   qwen4-35b|qwen4:35b-a3b|Qwen 4 35B|general|35|37|high|1000|Alibaba||1|1|1|0|||
   qwen3-8-27b|qwen3.8:27b|Qwen 3.8 27B|reasoning|27|18|medium|256|Alibaba|33.7|1|1|1|0|43.8|3.87|60.9
   qwen3-8-27b-mtp|qwen3.8:27b-mtp-q4_K_M|Qwen 3.8 27B (MTP)|reasoning|27|18|medium|256|Alibaba|33.7|1|1|1|0|43.8|3.87|60.9
@@ -448,7 +475,7 @@ llms[147|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reas
   gemma3-4b|gemma3:4b|Gemma 3 4B|general|4|3.3|cpu-only||Google|4.8|0|1|0|0|||
   gemma3-12b|gemma3:12b|Gemma 3 12B|general|12|8.1|low||Google|3.8|0|1|0|0|||
   gemma3-27b|gemma3:27b|Gemma 3 27B|general|27|17|medium||Google|4.9|0|1|0|0|||
-  gemma3n-e4b|gemma3n:e4b|Gemma 3n E4B|general|7|7.5|low|32|Google|4.8|0|0|0|0|||
+  gemma3n-e4b|gemma3n:e4b|Gemma 3n E4B|general|7|9.8|low|32|Google|4.8|0|0|0|0|||
   mistral-7b|mistral:7b|Mistral 7B|general|7|4.4|low|32|Mistral|5|0|0|1|0|||
   mistral-nemo-12b|mistral-nemo:12b|Mistral Nemo 12B|general|12|7.1|low||Mistral||0|0|1|0|||
   mistral-small-22b|mistral-small:22b|Mistral Small 22B|general|22|13|medium||Mistral|5.8|0|0|1|0|||
@@ -507,6 +534,7 @@ llms[147|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reas
   deepcoder-14b|deepcoder:14b|DeepCoder 14B|coding|14|9|low|64|Agentica||1|0|0|0|||
   mimo-v2-6-9b|mimo-v2.6:9b|MiMo-V2.6 9B|coding|9|6.6|low|256|Xiaomi||1|1|1|0||||
   flint-40b|flint:40b|Flint 40B|coding|39.8|23|medium|256|Recursive||1|0|1|0||||
+  flint-1-1-40b|flint-1.1:40b-a2b-q4_K_M|Flint 1.1 40B|coding|39.8|24|medium|256|Recursive||1|0|1|0|||
   nemotron-3-5-bolt-e4b|nemotron-3.5-bolt:e4b|Nemotron 3.5 Bolt E4B|reasoning|4|7.9|low|128|NVIDIA||1|1|1|0||||
   lfm3-1-7b|lfm3:1.7b|LFM3 1.7B|general|1.7|1.1|cpu-only|256|Liquid AI||1|0|1|0||||
   ripple-preview-65b|ripple-preview:65b|Ripple 65B Preview|coding|65|38.8|high|1000|Ricursive||1|0|1|0||||
@@ -643,6 +671,7 @@ const MOE_ACTIVE_PARAMS_B: Record<string, number> = {
   'qwen4-35b-lemonade': 3,
   'qwen4-35b-vllm': 3,
   'qwen4-35b-mlx': 3,
+  'medgemma2-26b': 4, // MedGemma 2 26B — 26B-A4B MoE (the library's 26b-a4b tag), the medgemma2:26b-q4_K_M build
   'gemma4-26b-think': 3.8, // Gemma 4 26B Think — 25.2B-A3.8B MoE, community thinking-mode variant
   'qwen3-coder-30b-lemonade': 3, // Qwen3-Coder-30B-A3B (Lemonade) — same 30B-A3B MoE arch as qwen3-30b above
   // 2026-09-29 Lemonade expansion — each reuses the matching Ollama-backend row's value above.
@@ -665,6 +694,7 @@ const MOE_ACTIVE_PARAMS_B: Record<string, number> = {
   'glm-4-7-flash-30b': 3, // GLM-4.7 Flash — 30B-A3B MoE
   'nemotron-3-5-lightning-30b': 3, // Nemotron 3.5 Lightning — 30B-A3B MoE
   'deepseek-v4-flash-0731-284b': 13, // DeepSeek V4 Flash 0731 — 284B total / 13B active MoE
+  'flint-1-1-40b': 2.5, // Flint 1.1 40B — 39.8B total / about 2.5B active per token, per its library page
   'flint-40b': 2.5, // Flint 40B — 39.8B total / 2.5B active per token, per Recursive's model page
   'ornith-1-5-35b': 3, // Ornith 1.5 35B — 35B-A3B MoE per the library readme; the 9B is dense, the 122B and 397B are MoE (below)
   'qwen3-coder-30b': 3, // Qwen3-Coder-30B-A3B — same 30B-A3B MoE as qwen3-30b/qwen3-coder-30b-vllm above

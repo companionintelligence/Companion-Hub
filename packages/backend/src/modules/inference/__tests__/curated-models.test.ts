@@ -35,12 +35,12 @@ describe('curated-models (TOON catalog)', () => {
   const byId = new Map(CURATED_MODELS.map((m) => [m.id, m]));
   const llms = CURATED_MODELS.filter((m) => m.modality === 'llm');
 
-  it('decodes the full catalog (147 Ollama LLMs + 42 Lemonade LLMs + 14 vLLM LLMs + 77 oMLX LLMs + voice + embeddings) with unique ids', () => {
-    expect(llms.filter((m) => m.backend === 'ollama').length).toBe(147);
+  it('decodes the full catalog (150 Ollama LLMs + 42 Lemonade LLMs + 14 vLLM LLMs + 77 oMLX LLMs + voice + embeddings) with unique ids', () => {
+    expect(llms.filter((m) => m.backend === 'ollama').length).toBe(150);
     expect(llms.filter((m) => m.backend === 'lemonade').length).toBe(42);
     expect(llms.filter((m) => m.backend === 'vllm').length).toBe(14);
     expect(llms.filter((m) => m.backend === 'omlx').length).toBe(77);
-    expect(llms.length).toBe(280);
+    expect(llms.length).toBe(283);
     // 4 Ollama embeddings + 2 Lemonade embeddings (v1.5, recommended; v1, kept for existing indexes).
     expect(CURATED_MODELS.filter((m) => m.modality === 'embedding').length).toBe(6);
     expect(CURATED_MODELS.filter((m) => m.modality === 'tts' || m.modality === 'stt').length).toBe(3);
