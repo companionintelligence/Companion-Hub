@@ -37,6 +37,10 @@ The update script reads the release's `manifest.json` from `https://dl.ci.comput
 
 Production desktop releases run this automatically via `.github/workflows/publish-package-managers.yml`.
 
+#### Licence
+
+The Scoop manifest names the licence [`LICENSE.md`](../LICENSE.md) is headed with: the update script maps that heading to its SPDX identifier and stops, before writing anything, on a file it cannot name. After a relicence, add the new heading to the script. `scripts/__tests__/update-package-manifests.test.ts` keeps the hand-maintained Scoop, AUR, Nix and Chocolatey files, and the Linux AppStream metadata the `.deb` installs, in step with it. The Winget manifest still describes v0.2.4, which carried `AGPL-3.0-only`; set its `License` and `LicenseUrl` when it is moved to a newer release. `snap/snapcraft.yaml` also says `AGPL-3.0-only`, for 0.3.10, and is marked in that file as an owner decision.
+
 #### CI secret: `CI_PACKAGE_MANAGERS_TOKEN`
 
 Store this in the **CI-Hub → Settings → Environments → production** environment (not repo-level).

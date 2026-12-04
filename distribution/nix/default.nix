@@ -33,8 +33,10 @@ EOF
     '';
     homepage = "https://github.com/companionintelligence/Companion-Hub";
     license = {
-      shortName = "CI-Commercial-1.0";
-      fullName = "Commercial Standard License";
+      shortName = "PolyForm-Noncommercial-1.0.0";
+      spdxId = "PolyForm-Noncommercial-1.0.0";
+      fullName = "PolyForm Noncommercial License 1.0.0";
+      url = "https://polyformproject.org/licenses/noncommercial/1.0.0";
       free = false;
     };
     platforms = [ "x86_64-linux" ];
