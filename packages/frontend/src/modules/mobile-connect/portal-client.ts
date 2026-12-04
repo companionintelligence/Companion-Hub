@@ -47,7 +47,7 @@ export interface HubDevice {
   id: string;
   /** Human-friendly label for the list. */
   name: string;
-  /** `active` | `pending` | `inactive`. */
+  /** What Portal lists (`active` | `pending` | `inactive`), or `unknown`. Never whether it answers: see {@link probeHub}. */
   status: string;
   /** Fully-qualified appliance Hub URL, e.g. https://hub-cp-apple-acme.ci.computer */
   hubUrl: string | null;
@@ -193,7 +193,8 @@ async function listHubsFromApps(ask: (slug: string) => Promise<Response>): Promi
       devices.push({
         id: app.deviceSlug || app.url || key,
         name: app.deviceName || app.deviceSlug || key,
-        status: 'active',
+        // Portal's app list says nothing about whether the Hub is up.
+        status: 'unknown',
         hubUrl: app.url ?? null,
         resource: typeof app.resource === 'string' && app.resource.startsWith('urn:ci:device:') ? app.resource : null,
       });

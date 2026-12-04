@@ -237,13 +237,53 @@ describe('ConnectPage', () => {
     listHubDevices.mockResolvedValue(devices);
     renderPage();
     await user.click(screen.getByTestId('oidc-login-btn'));
-    await user.click(await screen.findByTestId('hub-row-reg-1'));
+    const row = await screen.findByTestId('hub-row-reg-1');
+    await vi.waitFor(() => expect(row).toHaveTextContent('online'));
+    const listingProbes = probeHub.mock.calls.length;
+    await user.click(row);
 
     expect(setHubConnection).toHaveBeenCalledWith('https://hub-apple.ci.computer');
     expect(navigate).toHaveBeenCalledWith('/login', expect.objectContaining({ replace: true }));
-    // Saved only after the Hub answered.
-    expect(probeHub).toHaveBeenCalledWith('https://hub-apple.ci.computer');
+    // Asked again on the pick, and saved only after that answer.
+    expect(probeHub.mock.calls.length).toBe(listingProbes + 1);
+    expect(probeHub.mock.calls.at(-1)).toEqual(['https://hub-apple.ci.computer']);
     expect(probeHub.mock.invocationCallOrder.at(-1)).toBeLessThan(setHubConnection.mock.invocationCallOrder[0] ?? 0);
+  });
+
+  it('calls a Hub online only once it has answered', async () => {
+    let answer: (answers: boolean) => void = () => undefined;
+    probeHub.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    signInToPortal.mockResolvedValue(SIGN_IN);
+    listHubDevices.mockResolvedValue(devices);
+    renderPage();
+    await user.click(screen.getByTestId('oidc-login-btn'));
+
+    const row = await screen.findByTestId('hub-row-reg-1');
+    expect(row).toHaveTextContent('checking');
+    expect(row).not.toHaveTextContent(/active|online/);
+    // A Hub with no address is never asked.
+    expect(screen.getByTestId('hub-row-reg-2')).toHaveTextContent('unreachable');
+    expect(probeHub).toHaveBeenCalledTimes(1);
+
+    answer(true);
+    await vi.waitFor(() => expect(row).toHaveTextContent('online'));
+  });
+
+  it('says a Hub is not answering when it does not, and still lets the person try it', async () => {
+    probeHub.mockResolvedValue(false);
+    signInToPortal.mockResolvedValue(SIGN_IN);
+    listHubDevices.mockResolvedValue(devices);
+    renderPage();
+    await user.click(screen.getByTestId('oidc-login-btn'));
+
+    const row = await screen.findByTestId('hub-row-reg-1');
+    await vi.waitFor(() => expect(row).toHaveTextContent('not answering'));
+    expect(row).toBeEnabled();
   });
 
   it('saves nothing, spends nothing and says why when the Hub does not answer', async () => {
@@ -265,7 +305,8 @@ describe('ConnectPage', () => {
   });
 
   it('connects on the next try once the Hub answers', async () => {
-    probeHub.mockResolvedValueOnce(false);
+    let up = false;
+    probeHub.mockImplementation(async () => up);
     signInToPortal.mockResolvedValue(SIGN_IN);
     listHubDevices.mockResolvedValue(devices);
     renderPage();
@@ -273,6 +314,7 @@ describe('ConnectPage', () => {
     await user.click(await screen.findByTestId('hub-row-reg-1'));
     await screen.findByTestId('connect-hub-error');
 
+    up = true;
     await user.click(screen.getByTestId('hub-row-reg-1'));
 
     await vi.waitFor(() => expect(setHubConnection).toHaveBeenCalledWith('https://hub-apple.ci.computer'));

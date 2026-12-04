@@ -92,7 +92,8 @@ describe('listHubDevices', () => {
       {
         id: 'core3-bc',
         name: 'hub-core3-bc',
-        status: 'active',
+        // Portal's app list says nothing about whether the Hub is up.
+        status: 'unknown',
         hubUrl: 'https://hub-core3-bc.companionintelligence.com',
         resource: 'urn:ci:device:dev-core3',
       },

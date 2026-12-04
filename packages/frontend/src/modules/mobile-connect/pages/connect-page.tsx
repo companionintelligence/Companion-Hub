@@ -4,7 +4,7 @@ import { publishHubsToIntents } from '@/lib/app-intents';
 import { hubAuthFlowPolicy, readHubAuthFlow } from '@/lib/hub-auth-flow';
 import { initMobileConnection, setHubConnection, usesCloudConnect } from '@/lib/mobile-connection';
 import { resolveHubConnection } from '@/lib/lan-direct-connect';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { redirect, useNavigate } from 'react-router';
@@ -48,6 +48,15 @@ export async function clientLoader() {
 }
 
 type Step = 'sign-in' | 'pick';
+/** What the picker has heard from a listed Hub itself. */
+type HubCheck = 'online' | 'offline';
+
+/** The address the app would use for this Hub: its LAN address when that answers, else the one Portal lists. */
+async function hubAddress(device: HubDevice, remoteTunnelUrl: string): Promise<string> {
+  const lanCandidate = device.lanUrl || device.lanIp;
+  if (!lanCandidate) return remoteTunnelUrl;
+  return (await resolveHubConnection({ lanAddress: lanCandidate, remoteTunnelUrl, timeoutMs: 1200 })).baseUrl;
+}
 
 const TOUCH = 'min-h-[44px]';
 const HUB_MARK = '/hub-mark.svg';
@@ -64,6 +73,29 @@ export default function ConnectPage() {
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [signInError, setSignInError] = useState<string | null>(null);
   const [hubError, setHubError] = useState<string | null>(null);
+  const [checks, setChecks] = useState<Record<string, HubCheck>>({});
+
+  const recordCheck = useCallback((id: string, answers: boolean) => {
+    setChecks((previous) => ({ ...previous, [id]: answers ? 'online' : 'offline' }));
+  }, []);
+
+  // A listed Hub is only called online once it has answered this phone.
+  useEffect(() => {
+    let cancelled = false;
+    setChecks({});
+    for (const device of devices) {
+      const { hubUrl } = device;
+      if (!hubUrl) continue;
+      void hubAddress(device, hubUrl)
+        .then((address) => probeHub(address))
+        .then((answers) => {
+          if (!cancelled) recordCheck(device.id, answers);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [devices, recordCheck]);
 
   // Safari → "Open with Companion Hub" often cold-starts the app. PKCE state
   // lives in localStorage; Rust stashed the callback URL. A finished sign-in
@@ -197,19 +229,12 @@ export default function ConnectPage() {
     setConnectingId(device.id);
     setHubError(null);
     try {
-      const lanCandidate = device.lanUrl || device.lanIp;
-      const hubUrl = lanCandidate
-        ? (
-            await resolveHubConnection({
-              lanAddress: lanCandidate,
-              remoteTunnelUrl: device.hubUrl,
-              timeoutMs: 1200,
-            })
-          ).baseUrl
-        : device.hubUrl;
+      const hubUrl = await hubAddress(device, device.hubUrl);
       // Nothing is saved, and the sign-in's code is not spent, until the Hub answers. A saved address that never
       // answered sends every later start of the app to that Hub's sign-in.
-      if (!(await probeHub(hubUrl))) {
+      const answers = await probeHub(hubUrl);
+      recordCheck(device.id, answers);
+      if (!answers) {
         const message = t('MOBILE_CONNECT_HUB_NOT_ANSWERING', { name: device.name });
         setHubError(message);
         toast.error(message);
@@ -327,7 +352,13 @@ export default function ConnectPage() {
             ) : (
               devices.map((device) => {
                 const reachable = Boolean(device.hubUrl);
-                const active = reachable && device.status === 'active';
+                const check = checks[device.id];
+                const online = reachable && check === 'online';
+                let status = t('MOBILE_CONNECT_CHECKING');
+                if (connectingId === device.id) status = t('MOBILE_CONNECT_CONNECTING');
+                else if (!reachable) status = t('MOBILE_CONNECT_UNREACHABLE');
+                else if (check === 'online') status = t('MOBILE_CONNECT_ONLINE');
+                else if (check === 'offline') status = t('MOBILE_CONNECT_NOT_ANSWERING');
                 return (
                   <button
                     key={device.id}
@@ -342,9 +373,9 @@ export default function ConnectPage() {
                       <div className="truncate text-xs text-muted-foreground">{device.hubUrl ?? t('MOBILE_CONNECT_NO_ADDRESS')}</div>
                     </div>
                     <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-sm ${active ? 'bg-green-500/15 text-green-600 dark:text-green-400' : 'bg-muted text-foreground/80'}`}
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-sm ${online ? 'bg-green-500/15 text-green-600 dark:text-green-400' : 'bg-muted text-foreground/80'}`}
                     >
-                      {connectingId === device.id ? t('MOBILE_CONNECT_CONNECTING') : reachable ? device.status : t('MOBILE_CONNECT_UNREACHABLE')}
+                      {status}
                     </span>
                   </button>
                 );
