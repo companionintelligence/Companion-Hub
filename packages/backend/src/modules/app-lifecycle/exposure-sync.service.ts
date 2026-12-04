@@ -1073,9 +1073,19 @@ export class ExposureSyncService implements OnModuleDestroy {
       }
       if (result.ok) {
         if (result.failed.length > 0) {
-          this.logger.warn(
-            `[Cloudflare] Companion Portal could not clear Cloudflare's cached copies of ${appUrn} (${result.failed.join(', ')}); they expire on their own`,
-          );
+          // A Portal that queues what Cloudflare refused lists those names in `queued` and tries them again on its own.
+          const retried = result.failed.filter((name) => result.queued.includes(name));
+          const dropped = result.failed.filter((name) => !result.queued.includes(name));
+          if (retried.length > 0) {
+            this.logger.warn(
+              `[Cloudflare] Cloudflare didn't take the purge of ${appUrn}'s cached copies (${retried.join(', ')}); Companion Portal tries again on its own`,
+            );
+          }
+          if (dropped.length > 0) {
+            this.logger.warn(
+              `[Cloudflare] Companion Portal could not clear Cloudflare's cached copies of ${appUrn} (${dropped.join(', ')}); they expire on their own`,
+            );
+          }
         } else if (result.purged.length === 0 && result.unknown.length > 0) {
           this.logger.warn(
             `[Cloudflare] Companion Portal has no record of ${result.unknown.join(', ')} for ${appUrn}, so it cleared nothing; cached copies expire on their own`,

@@ -751,14 +751,15 @@ export class CloudflareClientService {
     organizationId: string,
     slugs: string[],
   ): Promise<
-    { ok: true; purged: string[]; failed: string[]; unknown: string[] } | { ok: false; unsupported?: boolean; transient?: boolean; message: string }
+    | { ok: true; purged: string[]; failed: string[]; queued: string[]; unknown: string[] }
+    | { ok: false; unsupported?: boolean; transient?: boolean; message: string }
   > {
     try {
       const { status, data } = await this.portalClient.postDeviceApplicationsPurgeCache({ organizationId, slugs });
 
       if (status >= 200 && status < 300) {
         const names = (value: unknown) => (Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : []);
-        return { ok: true, purged: names(data?.purged), failed: names(data?.failed), unknown: names(data?.unknown) };
+        return { ok: true, purged: names(data?.purged), failed: names(data?.failed), queued: names(data?.queued), unknown: names(data?.unknown) };
       }
 
       return {

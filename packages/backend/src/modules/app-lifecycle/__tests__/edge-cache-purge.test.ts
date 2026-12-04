@@ -13,7 +13,9 @@ describe('ExposureSyncService edge cache purge', () => {
   let app: Record<string, unknown> | null;
 
   beforeEach(() => {
-    purgeAppEdgeCache = vi.fn().mockResolvedValue({ ok: true, purged: ['cyberchef-ci-marketplace-dev-org.example.com'], failed: [], unknown: [] });
+    purgeAppEdgeCache = vi
+      .fn()
+      .mockResolvedValue({ ok: true, purged: ['cyberchef-ci-marketplace-dev-org.example.com'], failed: [], queued: [], unknown: [] });
     logger = { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() };
     app = { appName: 'cyberchef', appStoreSlug: 'ci-marketplace', localSubdomain: null };
     service = Object.create(ExposureSyncService.prototype) as ExposureSyncService;
@@ -57,12 +59,24 @@ describe('ExposureSyncService edge cache purge', () => {
   });
 
   it('logs a purge Companion Portal could not make, and never throws', async () => {
-    purgeAppEdgeCache.mockResolvedValue({ ok: true, purged: [], failed: ['cyberchef-ci-marketplace-dev-org.example.com'], unknown: [] });
+    purgeAppEdgeCache.mockResolvedValue({ ok: true, purged: [], failed: ['cyberchef-ci-marketplace-dev-org.example.com'], queued: [], unknown: [] });
     await service.purgeEdgeCache(appUrn);
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('could not clear'));
 
     logger.warn.mockClear();
-    purgeAppEdgeCache.mockResolvedValue({ ok: true, purged: [], failed: [], unknown: ['cyberchef-ci-marketplace'] });
+    purgeAppEdgeCache.mockResolvedValue({
+      ok: true,
+      purged: [],
+      failed: ['cyberchef-ci-marketplace-dev-org.example.com'],
+      queued: ['cyberchef-ci-marketplace-dev-org.example.com'],
+      unknown: [],
+    });
+    await service.purgeEdgeCache(appUrn);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Companion Portal tries again on its own'));
+    expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('expire on their own'));
+
+    logger.warn.mockClear();
+    purgeAppEdgeCache.mockResolvedValue({ ok: true, purged: [], failed: [], queued: [], unknown: ['cyberchef-ci-marketplace'] });
     await service.purgeEdgeCache(appUrn);
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('has no record of cyberchef-ci-marketplace'));
 
@@ -86,7 +100,7 @@ describe('ExposureSyncService edge cache purge', () => {
     it('is asked again once the Portal lets this device purge again', async () => {
       purgeAppEdgeCache
         .mockResolvedValueOnce({ ok: false, transient: true, message: 'Too many requests' })
-        .mockResolvedValueOnce({ ok: true, purged: ['cyberchef-ci-marketplace-dev-org.example.com'], failed: [], unknown: [] });
+        .mockResolvedValueOnce({ ok: true, purged: ['cyberchef-ci-marketplace-dev-org.example.com'], failed: [], queued: [], unknown: [] });
 
       const purging = service.purgeEdgeCache(appUrn);
       await vi.runAllTimersAsync();

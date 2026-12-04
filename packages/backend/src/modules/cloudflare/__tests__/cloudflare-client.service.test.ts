@@ -169,13 +169,13 @@ describe('CloudflareClientService', () => {
     it('names the apps by subdomain and reports what Companion Portal purged', async () => {
       portalClient.postDeviceApplicationsPurgeCache.mockResolvedValue({
         status: 200,
-        data: { purged: ['cyberchef-dev-org.example.com', 7], failed: [], unknown: [] },
+        data: { purged: ['cyberchef-dev-org.example.com', 7], failed: [], queued: [], unknown: [] },
       });
 
       const result = await service.purgeAppEdgeCache('org-id', ['cyberchef']);
 
       expect(portalClient.postDeviceApplicationsPurgeCache).toHaveBeenCalledWith({ organizationId: 'org-id', slugs: ['cyberchef'] });
-      expect(result).toEqual({ ok: true, purged: ['cyberchef-dev-org.example.com'], failed: [], unknown: [] });
+      expect(result).toEqual({ ok: true, purged: ['cyberchef-dev-org.example.com'], failed: [], queued: [], unknown: [] });
     });
 
     it('tells a Portal without the route from a refusal', async () => {
