@@ -91,10 +91,12 @@ pub fn refresh_host_hardware_probe_cache(data_dir: &Path) {
     refresh_host_metrics_probe_cache(data_dir);
 }
 
-/// True while a `start_hub` call runs. The start is bringing the containers up, so the watchdog
-/// must not restart one from under it.
-pub fn hub_start_in_progress() -> bool {
-    START_IN_PROGRESS.load(Ordering::SeqCst)
+/// True while a `start_hub` call runs or the app is taking the stack down (Stop Hub, a restart, an
+/// update). Either way the app owns the containers, so the watchdog must not restart one. A restart
+/// ends the start it replaces before its own start begins, and its stop is still running then.
+pub fn hub_stack_busy() -> bool {
+    let state = stack_change_state();
+    state.start_in_progress || state.stack_change_pending
 }
 
 /// Start Hub using docker compose up (with port conflict resolution).

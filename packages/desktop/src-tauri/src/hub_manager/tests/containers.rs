@@ -613,6 +613,16 @@ fn only_a_stop_after_the_start_began_ends_its_waits() {
     assert!(wait_for_running_start_to_end(Duration::ZERO));
 }
 
+/// Between the start a restart ended and the restart's own start, its stop still runs. The
+/// watchdog restarted ci-hub in that gap on a test machine.
+#[test]
+fn the_watchdog_leaves_the_stack_alone_while_the_app_stops_it() {
+    let _state = START_WAIT_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let stop = StackChange::begin();
+    assert!(hub_stack_busy());
+    drop(stop);
+}
+
 #[test]
 fn a_start_outlasts_the_keep_waiting_question_on_both_startup_screens() {
     let bootstrap = include_str!("../../../../bootstrap/bootstrap.js");

@@ -637,7 +637,7 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
                         start_failed && !retry_due,
                         api_container_up,
                         crate::hub_manager::is_docker_available(),
-                        crate::hub_manager::hub_start_in_progress(),
+                        crate::hub_manager::hub_stack_busy(),
                     )
                 };
                 match action {
