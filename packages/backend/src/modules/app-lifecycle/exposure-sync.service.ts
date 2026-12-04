@@ -253,6 +253,13 @@ const HELD_BY_ANOTHER_HUB_BIND_REFUSAL = 'DOMAIN_BOUND_TO_ANOTHER_DEVICE';
 const MOVE_IN_PORTAL_REMEDY = 'To serve it here, move it to this Hub from the portal: organization settings → domains.';
 
 /**
+ * How long {@link ExposureSyncService.purgeEdgeCache} waits before asking Companion Portal again after a
+ * refusal that can pass. The Portal allows a device 3 purges a minute, and a save whose restart is
+ * refused sends two, so a few saves in a row run past it.
+ */
+const EDGE_CACHE_PURGE_RETRY_DELAYS_MS = [30_000, 60_000] as const;
+
+/**
  * The Hub's own entry in a sync. Include it in every sync so Companion Portal preserves its tunnel
  * route. `device_registration.hubSubdomain` is the canonical route identity. `DOMAIN` and
  * `userSettings.domain` provide the app-hostname root, not the Hub prefix. None when older records
@@ -1034,17 +1041,36 @@ export class ExposureSyncService implements OnModuleDestroy {
    * again. An app that leaves Public web needs none of this: the Portal purges a name when it
    * releases its record.
    *
-   * Never throws. A purge that fails leaves the copies to expire on their own, and says so in the log.
+   * Never throws. A refusal that can pass (the Portal's purge budget of 3 a minute per device, a 5xx,
+   * a Portal not reached) is asked again after {@link EDGE_CACHE_PURGE_RETRY_DELAYS_MS}. A purge that
+   * still fails leaves the copies to expire on their own, and says so in the log.
    */
   public async purgeEdgeCache(appUrn: AppUrn): Promise<void> {
     try {
       const orgInfo = await this.registrationService.getDeviceRegistrationInfo();
       const app = await this.appRepository.getAppByUrn(appUrn);
-      if (!orgInfo || !app) {
+      if (!app) {
+        // Gone, so no start or restart will ever send what was due for it.
+        this.edgeCachePurgesDue.delete(appUrn);
+        return;
+      }
+      if (!orgInfo) {
         return;
       }
       const subdomain = app.localSubdomain || `${app.appName}-${app.appStoreSlug}`;
-      const result = await this.cloudflareClientService.purgeAppEdgeCache(orgInfo.id, [subdomain]);
+      let result = await this.cloudflareClientService.purgeAppEdgeCache(orgInfo.id, [subdomain]);
+      for (const delayMs of EDGE_CACHE_PURGE_RETRY_DELAYS_MS) {
+        if (result.ok || !result.transient) {
+          break;
+        }
+        this.logger.info(
+          `[Cloudflare] Companion Portal did not clear Cloudflare's cached copies of ${appUrn} (${result.message}); asking again in ${delayMs / 1000} s`,
+        );
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, delayMs).unref();
+        });
+        result = await this.cloudflareClientService.purgeAppEdgeCache(orgInfo.id, [subdomain]);
+      }
       if (result.ok) {
         if (result.failed.length > 0) {
           this.logger.warn(

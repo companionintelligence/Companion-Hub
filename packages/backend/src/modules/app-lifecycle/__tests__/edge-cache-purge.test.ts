@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExposureSyncService } from '@/modules/app-lifecycle/exposure-sync.service';
 
 /**
@@ -72,5 +72,51 @@ describe('ExposureSyncService edge cache purge', () => {
 
     purgeAppEdgeCache.mockRejectedValue(new Error('boom'));
     await expect(service.purgeEdgeCache(appUrn)).resolves.toBeUndefined();
+  });
+
+  describe('a refusal that can pass', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('is asked again once the Portal lets this device purge again', async () => {
+      purgeAppEdgeCache
+        .mockResolvedValueOnce({ ok: false, transient: true, message: 'Too many requests' })
+        .mockResolvedValueOnce({ ok: true, purged: ['cyberchef-ci-marketplace-dev-org.example.com'], failed: [], unknown: [] });
+
+      const purging = service.purgeEdgeCache(appUrn);
+      await vi.runAllTimersAsync();
+      await purging;
+
+      expect(purgeAppEdgeCache).toHaveBeenCalledTimes(2);
+      expect(logger.info).toHaveBeenLastCalledWith(expect.stringContaining('Cleared'));
+    });
+
+    it('gives up after its last try, and a refusal that cannot pass is not asked again', async () => {
+      purgeAppEdgeCache.mockResolvedValue({ ok: false, transient: true, message: 'Too many requests' });
+      const purging = service.purgeEdgeCache(appUrn);
+      await vi.runAllTimersAsync();
+      await purging;
+      expect(purgeAppEdgeCache).toHaveBeenCalledTimes(3);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Too many requests'));
+
+      purgeAppEdgeCache.mockClear();
+      purgeAppEdgeCache.mockResolvedValue({ ok: false, message: 'Device is not registered to this organization' });
+      await service.purgeEdgeCache(appUrn);
+      expect(purgeAppEdgeCache).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('forgets a purge that was due for an app that is gone', async () => {
+    service.markEdgeCachePurgeDue(appUrn);
+    app = null;
+
+    await service.purgeEdgeCache(appUrn);
+
+    expect(service.isEdgeCachePurgeDue(appUrn)).toBe(false);
   });
 });

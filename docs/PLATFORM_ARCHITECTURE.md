@@ -302,10 +302,14 @@ comes back. A settings save that turns the Hub login back on for an app on Publi
 path off "Exempt these paths from Hub login:", asks Companion Portal to purge the app's public
 hostname (`purgeEdgeCache` in exposure-sync.service.ts, `POST /devices/applications/purge-cache`).
 It goes once the restart that applies the save settles, so the old container can't fill the cache
-again, and right away for a stopped app. The Hub names the app by its subdomain; the Portal builds
-the hostname from its own rows for the device. An app that leaves Public web needs no request: the
-Portal purges a name when it releases its record. A port exposed on Public web gets the same purge
-when its login goes back on, at once, since its route is in port-expose.yml. Tests:
+again, and right away for a stopped app. A restart or start that leaves the old container running
+(refused before `down`, or never taken by the queue) purges and keeps the purge due for the next one.
+So does a save while an update holds the app or a stop is under way. The Portal allows a device 3
+purges a minute, so a refusal that can pass (429, 5xx, no answer) is asked again twice. The Hub names
+the app by its subdomain; the Portal builds the hostname from its own rows for the device. An app
+that leaves Public web needs no request: the Portal purges a name when it releases its record
+(CI-Portal#1114, release-device-dns.test.ts). A port exposed on Public web gets the same purge when
+its login goes back on, at once, since its route is in port-expose.yml. Tests:
 app-lifecycle.service.test.ts ("purging Cloudflare's copies when the Hub login covers more"),
 edge-cache-purge.test.ts, port-expose.service.test.ts.
 

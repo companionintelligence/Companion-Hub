@@ -195,7 +195,16 @@ describe('CloudflareClientService', () => {
     it('does not throw when Companion Portal cannot be reached', async () => {
       portalClient.postDeviceApplicationsPurgeCache.mockRejectedValue(new Error('connect ECONNREFUSED 127.0.0.1:443'));
 
-      expect(await service.purgeAppEdgeCache('org-id', ['cyberchef'])).toEqual(expect.objectContaining({ ok: false }));
+      expect(await service.purgeAppEdgeCache('org-id', ['cyberchef'])).toEqual(expect.objectContaining({ ok: false, transient: true }));
+    });
+
+    it.each([
+      [429, { error: 'Too many requests' }],
+      [503, {}],
+    ])('marks a %i as a refusal that can pass', async (status, data) => {
+      portalClient.postDeviceApplicationsPurgeCache.mockResolvedValue({ status, data });
+
+      expect(await service.purgeAppEdgeCache('org-id', ['cyberchef'])).toEqual(expect.objectContaining({ ok: false, transient: true }));
     });
   });
 
