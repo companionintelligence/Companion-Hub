@@ -32,11 +32,13 @@ function guardFor(
   service.appsRepository = { getApps: vi.fn().mockResolvedValue(installed) };
   // Every app has an app.env but the ones never started.
   service.filesystem = { pathExists: async (file: string) => !neverStarted.some((urn) => file === path.join(dataDirOf(urn as AppUrn), 'app.env')) };
-  // Compose projects are named by URN here; only the apps in `withContainers` have any.
+  // Compose projects are named by URN here; only the apps in `withContainers` have any, stopped ones counted.
   service.dockerReadFacade = { getComposeProjectName: (urn: AppUrn) => urn };
+  service.logger = { warn: vi.fn() };
   service.docker = {
-    listContainers: async ({ filters }: { filters: { label: string[] } }) =>
-      withContainers.some((urn) => filters.label.includes(`com.docker.compose.project=${urn}`)) ? [{ Id: urn }] : [],
+    listContainers: vi.fn(async ({ all, filters }: { all?: boolean; filters: { label: string[] } }) =>
+      all && withContainers.some((urn) => filters.label.includes(`com.docker.compose.project=${urn}`)) ? [{ Id: urn }] : [],
+    ),
   };
   vi.spyOn(service, 'readAppBindMounts').mockImplementation(async (urn: AppUrn) => {
     const mounts = mountsByApp[urn];
@@ -136,5 +138,38 @@ describe('DockerService.assertBindMountsSafe', () => {
       ['emptied:_user'],
     );
     await expect(read.assertBindMountsSafe(APP)).rejects.toThrow(/is inside "\/srv\/media", which emptied\/emptied/);
+  });
+
+  it("refuses a writable mount of a never-started app's data folder itself, or of a folder around it", async () => {
+    const installed = [{ appName: 'idle', appStoreSlug: '_user' }];
+    const same = guardFor({ [APP]: [rw('web', '/host/hub/app-data/idle:_user/')] }, appDataDir, installed, ['idle:_user']);
+    await expect(same.assertBindMountsSafe(APP)).rejects.toThrow(
+      /".*idle:_user" \(idle\/\(not started yet\)\) is inside ".*idle:_user\/", which web\/web/,
+    );
+
+    const readOnly = guardFor({ [APP]: [ro('web', '/host/hub/app-data/idle:_user')] }, appDataDir, installed, ['idle:_user']);
+    await expect(readOnly.assertBindMountsSafe(APP)).resolves.toBeUndefined();
+
+    const around = guardFor({ [APP]: [rw('web', '/host/hub/app-data')] }, appDataDir, installed, ['idle:_user']);
+    await expect(around.assertBindMountsSafe(APP)).rejects.toThrow(
+      /".*idle:_user" \(idle\/\(not started yet\)\) is inside "\/host\/hub\/app-data", which web\/web/,
+    );
+  });
+
+  it("reads an app with no app.env when Docker can't list its containers, and stops when the start is cancelled", async () => {
+    const installed = [{ appName: 'idle', appStoreSlug: '_user' }];
+    const unreachable = guardFor({ [APP]: [rw('web', '/tmp/probe')] }, appDataDir, installed, ['idle:_user']);
+    (unreachable.docker as unknown as { listContainers: ReturnType<typeof vi.fn> }).listContainers.mockRejectedValue(new Error('connect ENOENT'));
+    await expect(unreachable.assertBindMountsSafe(APP)).rejects.toThrow(/mounts of "idle" could not be read/);
+    expect((unreachable.logger as unknown as { warn: ReturnType<typeof vi.fn> }).warn).toHaveBeenCalledWith(expect.stringMatching(/connect ENOENT/));
+
+    const controller = new AbortController();
+    const cancelled = guardFor({ [APP]: [rw('web', '/tmp/probe')] }, appDataDir, installed, ['idle:_user']);
+    (cancelled.docker as unknown as { listContainers: ReturnType<typeof vi.fn> }).listContainers.mockImplementation(async () => {
+      controller.abort();
+      throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    });
+    await expect(cancelled.assertBindMountsSafe(APP, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cancelled.readAppBindMounts).toHaveBeenCalledTimes(1);
   });
 });

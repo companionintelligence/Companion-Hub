@@ -59,7 +59,13 @@ import {
   TAILSCALE_SIDECAR_CONTAINER_NAME,
   TRAEFIK_CONTAINER_NAME,
 } from '../network/network-constants';
-import { type BindMountRef, describeNestedBindMounts, findNestedBindMounts, HUB_INFRASTRUCTURE_NETWORK_NAMES } from '@ci-hub/common/schemas';
+import {
+  type BindMountRef,
+  bindSourceKey,
+  describeNestedBindMounts,
+  findNestedBindMounts,
+  HUB_INFRASTRUCTURE_NETWORK_NAMES,
+} from '@ci-hub/common/schemas';
 
 export type { AppContainerRuntimeStats, AppNetworkTarget, ManagedAppContainerVerification } from './docker-read.facade';
 
@@ -1333,21 +1339,24 @@ export class DockerService {
   /** `assertBindMountsSafe`'s rule across apps: this app's own host folders against every other app's. */
   private async assertNoSharedFolderNesting(appUrn: AppUrn, own: BindMountRef[], signal?: AbortSignal): Promise<void> {
     const others: BindMountRef[] = [];
+    const notStarted: BindMountRef[] = [];
     for (const installed of await this.appsRepository.getApps()) {
       const otherUrn = createAppUrn(installed.appName, installed.appStoreSlug);
       if (otherUrn === appUrn) {
         continue;
       }
-      // An app that was never started has no app.env yet (its first start writes it), so Compose can't
-      // read its file, and it has no containers for Docker to restart. Its data folder stands in for its
-      // mounts: its own start checks any host folder it was given, but not the folders in there. A missing
-      // app.env alone doesn't prove that (a container that mounts the data folder can delete it), so an app
-      // with any container left, or whose containers can't be listed, is read as every other app is.
+      // An app that was never started has no app.env yet (its first start writes it). Compose can't read
+      // its file and Docker has no container of it to restart. Its data folder stands in for its mounts:
+      // its own start checks any host folder it was given, but not the folders in there. A missing app.env
+      // alone doesn't prove that (a container that mounts the data folder can delete it), so an app with
+      // any container left, or whose containers can't be listed, is read as every other app is.
       if (
         !(await this.filesystem.pathExists(path.join(this.appFilesManager.getAppPaths(otherUrn).appDataDir, 'app.env'))) &&
-        !(await this.hasComposeContainers(otherUrn))
+        !(await this.hasComposeContainers(otherUrn, signal))
       ) {
-        others.push({ service: `${installed.appName}/(not started yet)`, source: this.hostAppDataDirOf(otherUrn), readOnly: false });
+        const dataFolder = { service: `${installed.appName}/(not started yet)`, source: this.hostAppDataDirOf(otherUrn), readOnly: false };
+        others.push(dataFolder);
+        notStarted.push(dataFolder);
         continue;
       }
       // Refused when another app's mounts can't be read: an app that can't be checked is not cleared.
@@ -1364,9 +1373,19 @@ export class DockerService {
     }
     const appOf = (mount: BindMountRef) => mount.service.split('/')[0];
     const ownSet = new Set(own);
-    const crossing = findNestedBindMounts([...own, ...others]).filter(
-      ({ outer, inner }) => appOf(outer) !== appOf(inner) && (ownSet.has(outer) || ownSet.has(inner)),
+    // The same folder is not nesting, but a data folder only stands in for the mounts inside it. Writing
+    // to that folder itself reaches every one of them, so it is refused too.
+    const intoDataFolder = notStarted.flatMap((dataFolder) =>
+      own
+        .filter((mount) => !mount.readOnly && bindSourceKey(mount.source) === bindSourceKey(dataFolder.source))
+        .map((mount) => ({ outer: mount, inner: dataFolder })),
     );
+    const crossing = [
+      ...findNestedBindMounts([...own, ...others]).filter(
+        ({ outer, inner }) => appOf(outer) !== appOf(inner) && (ownSet.has(outer) || ownSet.has(inner)),
+      ),
+      ...intoDataFolder,
+    ];
     if (crossing.length > 0) {
       throw new Error(
         `App "${extractAppUrn(appUrn).appName}" mounts a host folder that overlaps one another app can write to: ${describeNestedBindMounts(crossing)}. ` +
@@ -1376,12 +1395,21 @@ export class DockerService {
   }
 
   /** Whether the app has any container, stopped ones included. `true` when Docker can't be asked. */
-  private async hasComposeContainers(appUrn: AppUrn): Promise<boolean> {
+  private async hasComposeContainers(appUrn: AppUrn, signal?: AbortSignal): Promise<boolean> {
     const projectName = this.getComposeProjectName(appUrn);
     try {
-      const containers = await this.docker.listContainers({ all: true, filters: { label: [`com.docker.compose.project=${projectName}`] } });
+      const containers = await this.docker.listContainers({
+        all: true,
+        filters: { label: [`com.docker.compose.project=${projectName}`] },
+        ...(signal ? { abortSignal: signal } : {}),
+      });
       return containers.length > 0;
-    } catch {
+    } catch (error) {
+      throwIfAborted(signal);
+      if (isAbortError(error)) {
+        throw error;
+      }
+      this.logger.warn(`Could not list the containers of ${appUrn}, so its mounts are read from its compose: ${String(error)}`);
       return true;
     }
   }
