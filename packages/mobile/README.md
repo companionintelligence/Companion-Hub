@@ -185,29 +185,28 @@ pnpm --filter mobile exec tauri ios build --debug --no-sign --ci --target aarch6
 
 The mobile app builds in CI the same way the desktop app does — via
 [`.github/workflows/mobile-build.yml`](../../.github/workflows/mobile-build.yml)
-(the mobile counterpart to `desktop-build.yml`). It has **three** build jobs. Two
-always run. The iOS release lane skips cleanly until its signing secrets exist.
-The signed Android AAB for Play is built by
+(the mobile counterpart to `desktop-build.yml`). The signed Android AAB for
+Play is built by
 [`mobile-release.yml`](../../.github/workflows/mobile-release.yml) instead (see
 "Release signing" below).
 
 | Job | Runner | Produces | Artifact |
 |-----|--------|----------|----------|
 | **android** | `ubuntu-22.04` | `tauri android build --apk --debug` → installable universal **debug APK** | `companion-hub-android-debug-apk` |
-| **ios** | `macos-latest` | `tauri ios build --target aarch64-sim` → unsigned **iOS Simulator `.app`** | `companion-hub-ios-sim-app` |
-| **ios-release** | `macos-latest` | signed **IPA** for App Store Connect — needs the production signing cert/password/team and App Store profile | `companion-hub-ios-release-ipa` |
+| **ios** | `macos-latest` or `xcode-27` | `tauri ios build --target aarch64-sim` → unsigned **iOS Simulator `.app`** | `companion-hub-ios-sim-app` |
+| **ios-release** | `macos-latest` or `xcode-27` | **device IPA**: unsigned by default; signed for App Store Connect, and uploaded there, when the run asks | `companion-hub-ios-UNSIGNED-ipa-attempt<n>` or `companion-hub-ios-appstore-ipa-attempt<n>` |
 
-**Triggers**
-- **Manually:** GitHub → **Actions → Mobile Build → Run workflow** (`workflow_dispatch`).
-- **Automatically:** on push to `dev` touching `packages/mobile/**`,
-  `packages/frontend/**`, `packages/common/**`, or the workflow file itself.
+**Trigger:** by hand only — GitHub → **Actions → Mobile Build → Run workflow**,
+or `gh workflow run mobile-build.yml --ref dev`. Two inputs:
 
-  These triggers were disabled for six weeks — removed in passing by `91a67de58`,
-  a Docker-engine change, under a "TEMPORARY (Actions credit)" note — and restored
-  once a dispatched run proved `dev` still builds green on all four jobs.
-  `packages/frontend` is in the path list because the mobile shell loads that same
-  React app: a frontend-only change can break mobile without touching
-  `packages/mobile` at all.
+- `ios_release`: `dry-run` (the default) builds the device IPA unsigned. `sign`
+  signs it for App Store Connect. `sign-and-upload`, from `dev` only, also sends
+  it to App Store Connect, where it appears in TestFlight. Nothing is submitted
+  for review. A run that asks for something its secrets cannot do builds what it
+  can and then fails, naming the missing secrets.
+- `xcode_version`: empty keeps the `macos-latest` default. A version the runner
+  image has, such as `26.6` or `27.2` (27.x runs on the `xcode-27` image), selects
+  `/Applications/Xcode_<version>.app`.
 
 **Get the builds:** open the workflow run → **Summary** → download the artifact
 zips. Then:
@@ -219,8 +218,8 @@ adb install -r app-universal-debug.apk
 xcrun simctl install booted "Companion Hub.app"
 ```
 
-No secrets are required for these artifacts. CI's macOS runner ships a **stable
-Xcode**, so the local swift-rs × Xcode-27 workaround below is **not** needed there.
+No secrets are required for these artifacts. The `macos-latest` default is
+Xcode 26, so the Xcode 27 notes below do not apply to it.
 
 ### Release signing (store-ready AAB / IPA)
 
@@ -228,9 +227,7 @@ Xcode**, so the local swift-rs × Xcode-27 workaround below is **not** needed th
 > the full submission checklist (what's done vs. what needs an account). Post-v1
 > plans live in **[`ROADMAP.md`](./ROADMAP.md)**.
 
-The default artifacts are for testing. A distributable build needs release
-signing, which is intentionally left out of the default workflow (no secrets to
-leak):
+The default artifacts are for testing. Distributable builds need release signing:
 
 - **Android AAB**: `mobile-release.yml` reads the Play upload keystore
   (`ANDROID_KEY_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`,
@@ -242,24 +239,22 @@ leak):
   Release calls it for every production release. Dispatch it by hand with
   `dry_run` to rehearse; the upload is then committed as a Play draft that
   reaches nobody.
-- **iOS IPA** — `ios-release` reads signing secrets from the GitHub `production`
-  Environment. The distribution cert, password, and team ID are already there;
-  add `APPLE_PROVISIONING_PROFILE_BASE64` for `computer.ci.app.hub`. It imports
-  the cert into a throwaway keychain, installs the profile, stamps a unique
-  `CFBundleVersion` in Tauri config, `project.yml`, and `Info.plist`, then builds
-  with `--export-method app-store-connect`. Add
-  `APPSTORE_API_KEY_ID`, `APPSTORE_API_ISSUER_ID`, and
-  `APPSTORE_API_PRIVATE_KEY_BASE64` for automatic TestFlight upload. Without
-  the profile, the signed-build lane reports the missing secret and skips; with
-  signing but no API key, it produces an IPA artifact for Transporter. See
-  [`STORE-READINESS.md`](./STORE-READINESS.md).
-
-  > The App Store Connect record already has build `0.1.1 (20261027)` in
-  > internal TestFlight and version 1.0 is awaiting App Review. CI signed-build
-  > and automatic-upload paths still need a run after the missing profile/API
-  > key secrets are configured.
+- **iOS IPA**: `mobile-build.yml` with `ios_release=sign` or `sign-and-upload`.
+  The app embeds a WidgetKit extension (`computer.ci.app.hub.widgets`), so it
+  signs two targets with two App Store provisioning profiles, manually
+  (`scripts/ios-signing.mjs`), and exports with `app-store-connect`. The upload
+  is `xcodebuild -exportArchive` with `destination: upload` and an App Store
+  Connect API key. The secrets are listed in
+  [`STORE-READINESS.md`](./STORE-READINESS.md). The signed and upload paths have
+  not run in CI yet.
 
 ## Building iOS on Xcode 27
+
+> These notes date from Tauri 2.11.3 with `swift-rs` 1.0.7. `Cargo.lock` now has
+> `swift-rs` 1.0.9, which selects the SDK itself and re-exports the `@_cdecl`
+> symbols under Xcode 27 (it needs `rustup component add llvm-tools`, which CI adds
+> for `xcode_version=27.x`). Whether the app crate still needs the link step below
+> has not been checked since.
 
 The app **builds, installs, and runs on the iOS 27 simulator** (verified
 2026-07-11, Xcode 27.0 / 27A5209h) — but `swift-rs 1.0.7` (pinned by Tauri
