@@ -129,8 +129,9 @@ whether Replay stays on for store builds, not whether PII is sent.
 
 ```bash
 # Android: Desktop Release sends every production release to Play's internal track.
-# To rehearse by hand (builds, signs and commits a Play draft that reaches nobody):
-gh workflow run mobile-release.yml --ref dev -f version_name=0.3.17
+# By hand: a dry run builds an unsigned bundle; rehearse=sign signs it;
+# rehearse=play-draft also commits a Play draft that reaches nobody:
+gh workflow run mobile-release.yml --ref dev -f version_name=0.3.17 -f rehearse=play-draft
 # iOS: dry-run (the default) builds an unsigned device IPA; sign needs the §1 secrets;
 # sign-and-upload (dev only) also sends it to App Store Connect / TestFlight.
 gh workflow run mobile-build.yml --ref dev -f ios_release=sign-and-upload

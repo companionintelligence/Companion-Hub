@@ -235,16 +235,19 @@ before anything goes to Play.
 
 The default artifacts are for testing. Distributable builds need release signing:
 
-- **Android AAB**: `mobile-release.yml` reads the Play upload keystore
-  (`ANDROID_KEY_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`,
-  `ANDROID_KEY_STORE_PASSWORD`) and `PLAY_SERVICE_ACCOUNT_JSON` from the GitHub
-  `production` Environment. It writes `gen/android/keystore.properties` (which
-  `app/build.gradle.kts` picks up to wire `signingConfigs.release`), runs
-  `tauri android build --aab` with the release's version name and a version code
-  from the clock, then uploads the bundle to Play's internal track. Desktop
-  Release calls it for every production release. Dispatch it by hand with
-  `dry_run` to rehearse; the upload is then committed as a Play draft that
-  reaches nobody.
+- **Android AAB**: `mobile-release.yml` runs `tauri android build --aab` with
+  the release's version name and a version code from the clock. To sign it,
+  it writes `gen/android/keystore.properties` (which `app/build.gradle.kts`
+  picks up to wire `signingConfigs.release`) from the Play upload keystore
+  secrets (`ANDROID_KEY_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`,
+  `ANDROID_KEY_STORE_PASSWORD`) in the GitHub `production` Environment; with
+  `PLAY_SERVICE_ACCOUNT_JSON` it uploads the bundle to Play's internal track.
+  Desktop Release calls it for every production release. A hand dispatch is a
+  dry run by default and builds an unsigned bundle
+  (`companion-hub-android-UNSIGNED-aab-<version>-attempt<n>`) that holds none
+  of those secrets. `rehearse=sign` signs it, and `rehearse=play-draft` also
+  commits it to Play as a draft that reaches nobody. Unticking `dry_run` (from
+  `dev`) uploads to the internal track.
 - **iOS IPA**: `mobile-build.yml` with `ios_release=sign` or `sign-and-upload`.
   The app embeds a WidgetKit extension (`computer.ci.app.hub.widgets`), so it
   signs two targets with two App Store provisioning profiles, manually
