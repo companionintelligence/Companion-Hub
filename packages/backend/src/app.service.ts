@@ -720,36 +720,46 @@ export class AppService implements OnApplicationShutdown {
    * start, so a restart the Hub went down on before its `down` leaves unchanged containers running.
    *
    * A stopped app stays stopped. So does a running app with any container left, running or not: the
-   * desktop's Stop Hub leaves exited containers, and the status sync reads what they say. A start the
-   * queue refuses because it is not up yet is tried once more when it is. A start that fails
-   * otherwise, or again, settles the app as `stopped`, so the next boot does not try it again.
+   * desktop's Stop Hub leaves exited containers, and the status sync reads what they say. When Docker
+   * does not list the containers in time, no running app is started, but an app left `starting` or
+   * `restarting` still is: it needs no listing. A start the queue refuses because it is not up yet is
+   * tried once more when it is. A start that fails otherwise, or again, settles the app as `stopped`,
+   * so the next boot does not try it again.
    */
   private async startAppsLeftDownAtBoot() {
-    let containers: Dockerode.ContainerInfo[];
     let candidates: Awaited<ReturnType<AppsRepository['getApps']>>;
     try {
       candidates = (await this.appsRepository.getApps()).filter(
         (app) => (app.status === 'running' || STATUSES_A_HUB_RESTART_INTERRUPTS.has(app.status)) && !isPortExposeApp(app.config),
       );
-      if (candidates.length === 0) return;
-      // Bounded like the network prune above: the boot waits on this before it listens, and a
-      // dockerode call that hangs on Desktop would keep /api/health/live down.
-      containers = await withTimeout(
-        listContainersMatchingAnyLabelSets(this.docker, managedAppLabelSets()),
-        BOOT_CONTAINER_LIST_TIMEOUT_MS,
-        `Docker did not list the app containers within ${BOOT_CONTAINER_LIST_TIMEOUT_MS / 1000}s`,
-      );
     } catch (error) {
       this.logger.warn(`Could not look for apps to start at boot: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
+    if (candidates.length === 0) return;
 
-    const withContainers = new Set(containers.map((container) => appUrnFromLabels(container.Labels)));
+    // Undefined when Docker did not answer: then no running app is started, since none can be told apart.
+    let withContainers: Set<string | undefined> | undefined;
+    if (candidates.some((app) => app.status === 'running')) {
+      try {
+        // Bounded like the network prune above: the boot waits on this before it listens, and a
+        // dockerode call that hangs on Desktop would keep /api/health/live down.
+        const containers = await withTimeout(
+          listContainersMatchingAnyLabelSets(this.docker, managedAppLabelSets()),
+          BOOT_CONTAINER_LIST_TIMEOUT_MS,
+          `Docker did not list the app containers within ${BOOT_CONTAINER_LIST_TIMEOUT_MS / 1000}s`,
+        );
+        withContainers = new Set(containers.map((container) => appUrnFromLabels(container.Labels)));
+      } catch (error) {
+        this.logger.warn(`Could not look for running apps without containers at boot: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
     const refused: Array<{ id: number; appUrn: AppUrn }> = [];
     for (const app of candidates) {
       const appUrn = createAppUrn(app.appName, app.appStoreSlug);
       if (app.status === 'running') {
-        if (withContainers.has(appUrn)) continue;
+        if (!withContainers || withContainers.has(appUrn)) continue;
         this.logger.warn(`App ${appUrn} is marked running but has no containers; starting it so compose creates them again`);
       } else {
         this.logger.warn(`App ${appUrn} was ${app.status} when the Hub stopped; starting it again so the command finishes`);
