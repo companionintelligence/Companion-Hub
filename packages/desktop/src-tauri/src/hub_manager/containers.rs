@@ -676,27 +676,32 @@ fn inspect_status_ok(status: &str) -> bool {
     !status.is_empty() && !status.contains("No such object") && !status.contains("Error")
 }
 
-fn wait_for_named_container_healthy(
-    names: &[&str],
-    display_name: &str,
-    timeout_secs: u64,
-) -> Result<(), String> {
-    wait_for_named_container_healthy_until(names, display_name, timeout_secs, || None)
-}
-
 /// When Keep waiting on a startup screen moved the end of the current start's waits for the
-/// database and the Hub, the new end.
+/// database, the message queue and the Hub, the new end.
 static START_WAIT_EXTENDED_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Counts the stops this app runs: Stop Hub, a restart's stop and an update's stop.
+static HUB_STOPS: AtomicU64 = AtomicU64::new(0);
+/// [`HUB_STOPS`] when the current start began.
+static HUB_STOPS_WHEN_START_BEGAN: AtomicU64 = AtomicU64::new(0);
+
+/// What a start that a stop cut short ends with. Not a failure of the Hub, so it isn't kept as one.
+pub(crate) const START_ENDED_BY_STOP: &str = "The Hub was stopped while this start waited for it.";
+
+/// Whether a start's error says a stop ended it.
+pub(crate) fn ended_by_stop(error: &str) -> bool {
+    error.contains(START_ENDED_BY_STOP)
+}
 
 /// The later of a wait's own end and the end Keep waiting asked for.
 pub(crate) fn later_deadline(own: Instant, extended: Option<Instant>) -> Instant {
     extended.map_or(own, |extended| extended.max(own))
 }
 
-/// Keep waiting on a startup screen: the start in progress waits for the database and the Hub
-/// until [`HUB_START_HEALTHY_TIMEOUT_SECS`] from now, unless it would have waited longer anyway.
-/// Without this, only the screen's own clock moved and the start gave up seconds later. Returns the
-/// new end.
+/// Keep waiting on a startup screen: the start in progress waits for the database, the message
+/// queue and the Hub until [`HUB_START_HEALTHY_TIMEOUT_SECS`] from now, unless it would have
+/// waited longer anyway. Without this, only the screen's own clock moved and the start gave up
+/// seconds later. Returns the new end.
 pub fn keep_waiting_for_hub() -> Instant {
     let wanted = Instant::now() + Duration::from_secs(HUB_START_HEALTHY_TIMEOUT_SECS);
     let mut extended = lock_recovering(&START_WAIT_EXTENDED_UNTIL);
@@ -705,39 +710,70 @@ pub fn keep_waiting_for_hub() -> Instant {
     until
 }
 
-/// A new start begins: a Keep waiting from an earlier start, or from a screen with no start
-/// running, is history.
-pub(crate) fn forget_keep_waiting() {
+/// A new start begins. A Keep waiting from an earlier start, or from a screen with no start
+/// running, is history. So is any stop that came before it.
+pub(crate) fn begin_start_waits() {
     *lock_recovering(&START_WAIT_EXTENDED_UNTIL) = None;
+    HUB_STOPS_WHEN_START_BEGAN.store(HUB_STOPS.load(Ordering::SeqCst), Ordering::SeqCst);
+}
+
+/// A stop is taking the Hub's containers down. A start that is waiting for one of them gives up at
+/// its next look rather than waiting out its time on containers that are gone, which would also
+/// make a restart's own start a duplicate that is skipped.
+pub(crate) fn note_hub_stop() {
+    HUB_STOPS.fetch_add(1, Ordering::SeqCst);
+}
+
+pub(crate) fn stopped_since_start_began() -> bool {
+    HUB_STOPS.load(Ordering::SeqCst) != HUB_STOPS_WHEN_START_BEGAN.load(Ordering::SeqCst)
+}
+
+/// Ends the start between its steps once a stop has begun.
+pub(crate) fn end_if_stopped() -> Result<(), String> {
+    if stopped_since_start_began() {
+        Err(START_ENDED_BY_STOP.to_string())
+    } else {
+        Ok(())
+    }
 }
 
 fn start_wait_extended_until() -> Option<Instant> {
     *lock_recovering(&START_WAIT_EXTENDED_UNTIL)
 }
 
-fn wait_for_named_container_healthy_until(
-    names: &[&str],
-    display_name: &str,
-    timeout_secs: u64,
-    extended_until: impl Fn() -> Option<Instant>,
-) -> Result<(), String> {
+/// Waits up to `timeout` for the start in progress, if any, to end. Says whether none runs now.
+pub fn wait_for_running_start_to_end(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while START_IN_PROGRESS.load(Ordering::SeqCst) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// A wait inside a start: its own end, moved by Keep waiting and cut short by a stop.
+fn wait_during_start(names: &[&str], display_name: &str, timeout_secs: u64) -> Result<(), String> {
     wait_for_named_containers(
         names,
         display_name,
         Duration::from_secs(timeout_secs),
-        extended_until,
+        start_wait_extended_until,
+        stopped_since_start_began,
         inspect_container_state_health,
         Duration::from_secs(1),
     )
 }
 
-/// Polls `inspect` for each name until one is healthy, one has failed, or both the wait's own end
-/// and any end Keep waiting asked for have passed.
+/// Polls `inspect` for each name until one is healthy, one has failed, `stopped` says a stop took
+/// the containers down, or both the wait's own end and any end Keep waiting asked for have passed.
 pub(crate) fn wait_for_named_containers(
     names: &[&str],
     display_name: &str,
     timeout: Duration,
     extended_until: impl Fn() -> Option<Instant>,
+    stopped: impl Fn() -> bool,
     inspect: impl Fn(&str) -> String,
     poll_interval: Duration,
 ) -> Result<(), String> {
@@ -745,6 +781,9 @@ pub(crate) fn wait_for_named_containers(
     let mut last_status = String::new();
 
     while Instant::now() < later_deadline(own_deadline, extended_until()) {
+        if stopped() {
+            return Err(START_ENDED_BY_STOP.to_string());
+        }
         let inspected: Vec<(&str, String)> =
             names.iter().map(|name| (*name, inspect(name))).collect();
         let statuses: Vec<(&str, &str)> = inspected
@@ -753,6 +792,10 @@ pub(crate) fn wait_for_named_containers(
             .collect();
         match named_container_wait_decision(names, &statuses, display_name) {
             NamedContainerWaitDecision::Ready => return Ok(()),
+            // A stop that began during this look took the container down.
+            NamedContainerWaitDecision::Failed(_) if stopped() => {
+                return Err(START_ENDED_BY_STOP.to_string());
+            }
             NamedContainerWaitDecision::Failed(message) => return Err(message),
             NamedContainerWaitDecision::KeepWaiting => {
                 if let Some((_, status)) = statuses
@@ -768,6 +811,9 @@ pub(crate) fn wait_for_named_containers(
         std::thread::sleep(poll_interval);
     }
 
+    if stopped() {
+        return Err(START_ENDED_BY_STOP.to_string());
+    }
     Err(format!(
         "Timed out waiting for {} to become healthy (last status: {}).",
         display_name,
@@ -805,30 +851,16 @@ pub(crate) fn start_apps_stopped_with_hub(data_dir: &Path) {
     let _ = append_desktop_log_for(data_dir, "hub.start", &message);
 }
 
-/// The database's own three minutes come first in a start, so the startup screens' question can
-/// fall inside them: Keep waiting moves this wait too.
 pub(crate) fn wait_for_database_healthy() -> Result<(), String> {
-    wait_for_named_container_healthy_until(
-        &["ci-hub-db"],
-        "Database",
-        DB_START_HEALTHY_TIMEOUT_SECS,
-        start_wait_extended_until,
-    )
+    wait_during_start(&["ci-hub-db"], "Database", DB_START_HEALTHY_TIMEOUT_SECS)
 }
 
 pub(crate) fn wait_for_hub_healthy() -> Result<(), String> {
-    // A Keep waiting pressed earlier in this start is covered by this wait's own end, which is
-    // later.
-    wait_for_named_container_healthy_until(
-        HUB_CONTAINER_NAMES,
-        "Hub",
-        HUB_START_HEALTHY_TIMEOUT_SECS,
-        start_wait_extended_until,
-    )
+    wait_during_start(HUB_CONTAINER_NAMES, "Hub", HUB_START_HEALTHY_TIMEOUT_SECS)
 }
 
 pub(crate) fn wait_for_queue_healthy() -> Result<(), String> {
-    wait_for_named_container_healthy(
+    wait_during_start(
         HUB_QUEUE_NAMES,
         "Message queue",
         DB_START_HEALTHY_TIMEOUT_SECS,

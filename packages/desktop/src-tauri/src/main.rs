@@ -161,6 +161,10 @@ async fn start_hub_command(
         })?
 }
 
+/// How long a restart waits, after its stop, for a start that was already running to end. One in a
+/// wait ends within a second or two. One in `compose up` ends once that returns.
+const RESTART_WAITS_FOR_START: Duration = Duration::from_secs(60);
+
 /// Restart the Hub by stopping (if running) and starting the compose stack.
 #[tauri::command]
 async fn restart_hub_command(
@@ -173,6 +177,15 @@ async fn restart_hub_command(
         // Across both halves, so nothing reads the gap between the stop and the start as settled.
         let _stack_change = hub_manager::StackChange::begin();
         let _ = hub_manager::stop_hub_for_update(&compose, &env);
+        // A start that was already running ends once the stop has begun. Until it has, this start
+        // would be skipped as a duplicate and leave the Hub down.
+        if !hub_manager::wait_for_running_start_to_end(RESTART_WAITS_FOR_START) {
+            let _ = hub_manager::append_desktop_log_for(
+                &data,
+                "hub.start",
+                "Restart: the start already running did not end after the stop, so this start may be skipped.",
+            );
+        }
         hub_manager::start_hub(&compose, &env, &data)
     })
     .await
@@ -441,8 +454,8 @@ fn get_stack_change_state_command() -> hub_manager::StackChangeState {
     hub_manager::stack_change_state()
 }
 
-/// Keep waiting on "hasn't finished starting": the start in progress waits longer for the database
-/// and the Hub.
+/// Keep waiting on "hasn't finished starting": the start in progress waits longer for the
+/// database, the message queue and the Hub.
 /// Async so the log write runs off the main thread, which a sync command would block.
 #[tauri::command]
 async fn keep_waiting_for_hub_command(
@@ -457,7 +470,7 @@ async fn keep_waiting_for_hub_command(
             &state.data_dir,
             "hub.start",
             &format!(
-                "Keep waiting: the start now waits for the database and the Hub until at least {secs} s from now."
+                "Keep waiting: the start now waits for the database, the message queue and the Hub until at least {secs} s from now."
             ),
         );
     }
