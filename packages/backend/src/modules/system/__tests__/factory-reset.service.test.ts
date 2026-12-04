@@ -30,7 +30,7 @@ import { AppCredentialsService } from '@/modules/inference/app-credentials.servi
 import { HANDOUT_RECORDS_PATH, type RecordedHandout } from '@/modules/inference/app-handout-record';
 import { CloudFallbackService } from '@/modules/inference/cloud-fallback.service';
 import { InferenceRouterService } from '@/modules/inference/inference-router.service';
-import { KeptChatModelsService } from '@/modules/inference/kept-chat-models.service';
+import { KEPT_CHAT_MODELS_PATH, KeptChatModelsService } from '@/modules/inference/kept-chat-models.service';
 import { ModelRegistryService } from '@/modules/inference/model-registry.service';
 import { PINNED_MODELS_PATH, writePinnedModels } from '@/modules/inference/pinned-models-record';
 import type { CloudProviderConfig } from '@ci-hub/common/types';
@@ -752,12 +752,17 @@ describe('FactoryResetService: what the inference module keeps in state/', () =>
     expect(vol.existsSync(HANDOUT_RECORDS_PATH)).toBe(false);
   });
 
-  it('forgets the chat model each app kept after a failed download', async () => {
-    const kept = { forget: vi.fn() };
+  it('forgets the chat model each app kept after a failed download, on disk too', async () => {
+    const configuration = mock<ConfigurationService>();
+    configuration.getInferencePreferences.mockReturnValue({ preferredModel: 'gemma4-12b' } as never);
+    const kept = new KeptChatModelsService(configuration);
+    kept.keep('ci-memory', 'gemma3:270m', 'gemma4-12b');
+    await vi.waitFor(() => expect(vol.existsSync(KEPT_CHAT_MODELS_PATH)).toBe(true));
 
     await resetWith(new Map<unknown, unknown>([[KeptChatModelsService, kept]])).execute();
 
-    expect(kept.forget).toHaveBeenCalledTimes(1);
+    expect(kept.keptFor('ci-memory')).toBeNull();
+    expect(vol.existsSync(KEPT_CHAT_MODELS_PATH)).toBe(false);
   });
 
   // A record left behind would claim images for an app of the same name on the next Hub. Uninstalling that app would remove them.
