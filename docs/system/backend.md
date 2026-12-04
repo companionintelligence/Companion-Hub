@@ -51,7 +51,7 @@ Three containers join every app network after each `up` and at boot (`DockerServ
 | Container | How | Why |
 | --- | --- | --- |
 | The Hub | aliases `ci-hub`, `ci-os-hub` | Apps are handed inference and the Hub API at `http://ci-hub:<port>`, from any service. |
-| Traefik | fixed address: the subnet's last host, `.254` of the app's /24 (`traefikAddressOnAppSubnet`) | To route to the app. The app is told that address as the hop it trusts (`HUB_TRUSTED_PROXY_CIDRS`, `ProxyTrustService.appTrustedProxyCidrs`). If an app container ever holds it, Traefik joins at an address Docker picks and the app trusts no Traefik hop. |
+| Traefik | fixed address: the subnet's last host, `.254` of the app's /24 (`traefikAddressOnAppSubnet`) | To route to the app. The app is told that address as the hop it trusts (`HUB_TRUSTED_PROXY_CIDRS`, `ProxyTrustService.appTrustedProxyCidrs`). If an app container ever holds it, Traefik joins at an address Docker picks and the app trusts no Traefik hop. A running app that reads the value and trusts an address no hop on its network holds, such as Traefik's on a subnet the app left, is restarted (`TrustedProxyRefreshService`, `trusted-proxy-refresh.service.test.ts`). |
 | The Private VPN sidecar | no alias | `tailscale serve` proxies to the app container's address on this network (`getAppNetworkTarget`). |
 
 Traefik and the VPN sidecar join and leave whether they are running or not (`appNetworkMembers`):
@@ -185,7 +185,7 @@ which used to also carry the four steps they share. Those now live in their own 
 |---|---|
 | `commands/compose-preparation.ts` | Renders the app's `docker-compose.yml` from its manifest — architecture overrides, exposure hostnames, resource limits, subnet |
 | `commands/host-device-preflight.ts` | Fails fast when a manifest wants `/dev/kfd` or `/dev/kvm` the host cannot provide, or a Kata runtime Docker doesn't have |
-| `commands/network-recovery.ts` | Runs compose, retrying with a fresh subnet when Docker reports an overlapping bridge range |
+| `commands/network-recovery.ts` | Runs compose, retrying with a fresh subnet when Docker reports an overlapping bridge range. Before the retry, it regenerates compose and writes `HUB_TRUSTED_PROXY_CIDRS` in `app.env` again, so the app trusts Traefik's address on the new subnet (`subnet-move-trusted-proxies.test.ts`) |
 | `commands/failure-reporting.ts` | Turns a thrown error into the structured result the queue replies with, and reports it |
 
 `AppLifecycleCommand` keeps a thin wrapper for each. The wrappers are load-bearing: subclasses call

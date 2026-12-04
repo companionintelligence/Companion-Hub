@@ -126,6 +126,39 @@ describe('TrustedProxyRefreshService', () => {
     await expect(service.refresh(read)).resolves.toEqual([]);
   });
 
+  it('looks again when a running app moves to another subnet, though the hops stay the same', async () => {
+    envs[MEMORY] = `HUB_TRUSTED_PROXY_CIDRS=${current(MEMORY)}`;
+    await expect(service.refresh(read)).resolves.toEqual([]);
+
+    // Moved off its subnet with app.env left as it was.
+    apps.getApps.mockResolvedValue([{ ...(row(MEMORY, 'running') as object), subnet: '10.128.77.0/24' } as never, row(N8N, 'running')]);
+
+    await expect(service.refresh(read)).resolves.toEqual([MEMORY]);
+  });
+
+  it('looks again when an app comes to be running, though the hops stay the same', async () => {
+    apps.getApps.mockResolvedValue([row(MEMORY, 'starting'), row(N8N, 'running')]);
+    await expect(service.refresh(read)).resolves.toEqual([]);
+
+    // It comes up holding the address it was written before it moved.
+    apps.getApps.mockResolvedValue([row(MEMORY, 'running'), row(N8N, 'running')]);
+
+    await expect(service.refresh(read)).resolves.toEqual([MEMORY]);
+  });
+
+  it("leaves the apps' files unread while neither the hops nor a running app's subnet changed", async () => {
+    envs[MEMORY] = `HUB_TRUSTED_PROXY_CIDRS=${current(MEMORY)}`;
+    envs[N8N] = `HUB_TRUSTED_PROXY_CIDRS=${current(N8N)}`;
+    await expect(service.refresh(read)).resolves.toEqual([]);
+    files.getAppEnv.mockClear();
+
+    // The same rows in another order are the same answer.
+    apps.getApps.mockResolvedValue([row(N8N, 'running'), row(MEMORY, 'running')]);
+    await expect(service.refresh(read)).resolves.toEqual([]);
+
+    expect(files.getAppEnv).not.toHaveBeenCalled();
+  });
+
   it('does not restart the same app twice for the same stale list', async () => {
     await service.refresh(read);
     // The restart is queued; the env still reads stale until it runs.

@@ -2840,6 +2840,63 @@ describe('AppHelpers', () => {
       });
     });
   });
+
+  describe('refreshTrustedProxyEnv', () => {
+    const SUBNET = '10.128.42.0/24';
+    const TRUSTED = '10.128.0.3/32,10.128.42.254/32';
+    const OLD = 'HUB_TRUSTED_PROXY_CIDRS=10.128.0.3/32,10.128.7.254/32';
+    const proxyTrust = { appTrustedProxyCidrs: vi.fn<(subnet?: string) => string[]>() };
+    const subnets = { allocateSubnet: vi.fn() };
+    let moduleRefGet: MockInstance;
+
+    beforeEach(() => {
+      proxyTrust.appTrustedProxyCidrs.mockReturnValue(TRUSTED.split(','));
+      appsRepository.getAppByUrn.mockResolvedValue(fromPartial({ subnet: SUBNET }));
+      moduleRefGet = vi
+        .spyOn(moduleRefForHelpers, 'get')
+        .mockImplementation((token: unknown) => (token === ProxyTrustService ? proxyTrust : token === SubnetManagerService ? subnets : undefined));
+    });
+
+    afterEach(() => {
+      moduleRefGet.mockRestore();
+    });
+
+    /** What `refreshTrustedProxyEnv` writes over an app.env holding `content`. */
+    const writtenOver = async (content: string) => {
+      appFilesManager.getAppEnv.mockResolvedValue(fromPartial({ path: '/data/app.env', content }));
+      await appHelpers.refreshTrustedProxyEnv(testAppUrn);
+      return appFilesManager.writeAppEnv.mock.calls.map(([, env]) => env);
+    };
+
+    it("names the proxy on the subnet the app's row has, in the old entry's place, without allocating one", async () => {
+      await expect(writtenOver(`# kept\nAPP_PORT=9091\n${OLD}\nEMPTY=\nOTHER=1\n`)).resolves.toEqual([
+        `# kept\nAPP_PORT=9091\nHUB_TRUSTED_PROXY_CIDRS=${TRUSTED}\nEMPTY=\nOTHER=1`,
+      ]);
+      expect(proxyTrust.appTrustedProxyCidrs).toHaveBeenCalledWith(SUBNET);
+      expect(subnets.allocateSubnet).not.toHaveBeenCalled();
+    });
+
+    it('adds the entry to an app.env that has none', async () => {
+      await expect(writtenOver('APP_PORT=9091\n')).resolves.toEqual([`APP_PORT=9091\nHUB_TRUSTED_PROXY_CIDRS=${TRUSTED}`]);
+    });
+
+    it('removes the entry when no hop can be vouched for', async () => {
+      proxyTrust.appTrustedProxyCidrs.mockReturnValue([]);
+
+      await expect(writtenOver(`APP_PORT=9091\n${OLD}\n`)).resolves.toEqual(['APP_PORT=9091']);
+    });
+
+    it("removes the entry rather than keep the old one when the app's row cannot be read", async () => {
+      appsRepository.getAppByUrn.mockRejectedValue(new Error('database unavailable'));
+
+      await expect(writtenOver(`APP_PORT=9091\n${OLD}\n`)).resolves.toEqual(['APP_PORT=9091']);
+    });
+
+    // `getAppEnv` answers an empty string for an app with no app.env.
+    it('writes nothing where there is no app.env', async () => {
+      await expect(writtenOver('')).resolves.toEqual([]);
+    });
+  });
 });
 
 describe('isPlatformIdentityUrlFor', () => {

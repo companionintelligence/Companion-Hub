@@ -1,5 +1,6 @@
 import { abortError } from '@/common/abort';
 import { LoggerService } from '@/core/logger/logger.service';
+import { AppHelpers } from '@/modules/apps/app.helpers';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { DockerService } from '@/modules/docker/docker.service';
 import { SubnetManagerService } from '@/modules/network/subnet-manager.service';
@@ -64,12 +65,16 @@ function createHarness() {
   // Argument-sensitive on purpose: a lookup aimed at the wrong URN must come back empty rather than
   // handing this app's row over regardless, or a misdirected read is invisible to every assertion.
   const getAppByUrn = vi.fn<(appUrn: AppUrn) => Promise<AppRow>>(async (appUrn) => (appUrn === APP_URN ? { subnet: FIRST_SUBNET } : null));
+  const refreshTrustedProxyEnv = vi.fn(async (_appUrn: AppUrn) => {
+    callOrder.push('refreshTrustedProxyEnv');
+  });
   const warn = vi.fn();
 
   const registry = new Map<unknown, unknown>([
     [DockerService, { composeApp, removeAppNetworks }],
     [SubnetManagerService, { releaseSubnet, listOccupiedSubnets }],
     [AppsRepository, { getAppByUrn }],
+    [AppHelpers, { refreshTrustedProxyEnv }],
     [LoggerService, { warn, info: vi.fn(), error: vi.fn(), debug: vi.fn() }],
   ]);
 
@@ -106,6 +111,7 @@ function createHarness() {
     releaseSubnet,
     listOccupiedSubnets,
     getAppByUrn,
+    refreshTrustedProxyEnv,
     ensureAppDir,
     removeStaleAppNetworks,
     warn,
@@ -183,21 +189,37 @@ describe('runComposeWithNetworkRecovery', () => {
 
     await expect(runComposeWithNetworkRecovery(harness.deps, APP_URN, FORM, COMMAND)).resolves.toBeUndefined();
 
-    // Ordering is load-bearing: the old subnet must be released before regeneration reallocates.
+    // Ordering is load-bearing: the old subnet must be released before regeneration reallocates, and
+    // app.env can name the proxy on the new one only once regeneration has allocated it.
     expect(harness.callOrder).toEqual([
       'removeStaleAppNetworks',
       'composeApp',
       'releaseSubnet',
       'ensureAppDir',
+      'refreshTrustedProxyEnv',
       'removeStaleAppNetworks',
       'composeApp',
     ]);
     expect(harness.releaseSubnet).toHaveBeenCalledWith(APP_URN);
+    expect(harness.refreshTrustedProxyEnv).toHaveBeenCalledWith(APP_URN);
     expect(harness.getAppByUrn).toHaveBeenCalledWith(APP_URN);
     expect(harness.ensureAppDirCalls).toEqual([{ appUrn: APP_URN, form: FORM, excludeSubnets: [FIRST_SUBNET] }]);
     // A recovered install looks like a plain success from outside; this warning is the only trace
     // an operator gets that a subnet was reassigned underneath them.
     expect(harness.warn).toHaveBeenCalledWith(expect.stringContaining(`${APP_URN} on attempt 1/3`));
+  });
+
+  // Compose already names the new subnet, so running it now would start the app on that network while
+  // app.env still tells it to trust an address on the one it left.
+  it('does not run compose again when the trusted proxies cannot be written for the new subnet', async () => {
+    const harness = createHarness();
+    harness.failComposeOnce(new Error(OVERLAP_MESSAGE));
+    const failure = new Error('app.env unreadable');
+    harness.refreshTrustedProxyEnv.mockRejectedValue(failure);
+
+    await expect(runComposeWithNetworkRecovery(harness.deps, APP_URN, FORM, COMMAND)).rejects.toBe(failure);
+
+    expect(harness.composeApp).toHaveBeenCalledTimes(1);
   });
 
   it('accumulates every failed subnet across attempts instead of only excluding the latest', async () => {
@@ -495,6 +517,7 @@ describe('runComposeWithNetworkRecovery', () => {
       // A port conflict is not a subnet problem: the subnet stays and compose is not regenerated.
       expect(harness.releaseSubnet).not.toHaveBeenCalled();
       expect(harness.ensureAppDir).not.toHaveBeenCalled();
+      expect(harness.refreshTrustedProxyEnv).not.toHaveBeenCalled();
     });
 
     it('fails at once with the original error when no hook is given', async () => {
