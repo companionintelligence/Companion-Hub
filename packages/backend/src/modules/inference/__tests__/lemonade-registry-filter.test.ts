@@ -58,7 +58,7 @@ describe('Lemonade catalog rows against the Lemonade the fleet runs (10.2.0)', (
     vi.clearAllMocks();
   });
 
-  it('hides exactly the 13 Lemonade LLM rows 10.2.0 cannot supply', async () => {
+  it('hides exactly the 14 Lemonade LLM rows 10.2.0 cannot supply', async () => {
     const { registry } = await registryAgainst10_2_0();
     const offered = new Set(registry.getModelsForTier('high').map((m) => m.id));
     const hidden = CURATED_MODELS.filter((m) => m.backend === 'lemonade' && m.modality === 'llm' && !offered.has(m.id)).map((m) => m.backendModelId);
@@ -79,6 +79,7 @@ describe('Lemonade catalog rows against the Lemonade the fleet runs (10.2.0)', (
         'Muse-Glimmer-30B-GGUF',
         'LFM2.5-8B-A1B',
         'Llama-4-Scout-17B-16E-Instruct-GGUF',
+        'Qwen4-35B-A3B-GGUF', // added 2026-12-04: not in 10.2.0's listing, so hidden on this fleet like the Qwen 3.6 and 3.8 rows
       ].sort(),
     );
   });

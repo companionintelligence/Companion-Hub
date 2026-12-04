@@ -35,12 +35,12 @@ describe('curated-models (TOON catalog)', () => {
   const byId = new Map(CURATED_MODELS.map((m) => [m.id, m]));
   const llms = CURATED_MODELS.filter((m) => m.modality === 'llm');
 
-  it('decodes the full catalog (146 Ollama LLMs + 41 Lemonade LLMs + 13 vLLM LLMs + 76 oMLX LLMs + voice + embeddings) with unique ids', () => {
-    expect(llms.filter((m) => m.backend === 'ollama').length).toBe(146);
-    expect(llms.filter((m) => m.backend === 'lemonade').length).toBe(41);
-    expect(llms.filter((m) => m.backend === 'vllm').length).toBe(13);
-    expect(llms.filter((m) => m.backend === 'omlx').length).toBe(76);
-    expect(llms.length).toBe(276);
+  it('decodes the full catalog (147 Ollama LLMs + 42 Lemonade LLMs + 14 vLLM LLMs + 77 oMLX LLMs + voice + embeddings) with unique ids', () => {
+    expect(llms.filter((m) => m.backend === 'ollama').length).toBe(147);
+    expect(llms.filter((m) => m.backend === 'lemonade').length).toBe(42);
+    expect(llms.filter((m) => m.backend === 'vllm').length).toBe(14);
+    expect(llms.filter((m) => m.backend === 'omlx').length).toBe(77);
+    expect(llms.length).toBe(280);
     // 4 Ollama embeddings + 2 Lemonade embeddings (v1.5, recommended; v1, kept for existing indexes).
     expect(CURATED_MODELS.filter((m) => m.modality === 'embedding').length).toBe(6);
     expect(CURATED_MODELS.filter((m) => m.modality === 'tts' || m.modality === 'stt').length).toBe(3);
@@ -527,7 +527,7 @@ describe('curated-models (TOON catalog)', () => {
 
   it('gates oMLX rows to Apple Silicon only, never an NVIDIA VRAM budget', () => {
     const mlxRows = llms.filter((m) => m.backend === 'omlx');
-    expect(mlxRows.length).toBe(76);
+    expect(mlxRows.length).toBe(77);
     for (const m of mlxRows) {
       expect(m.backendModelId, `${m.id} tag`).toMatch(/^mlx-community\//);
       expect(m.requirements.gpuVendors, `${m.id} gpuVendors`).toEqual(['apple']);
@@ -838,7 +838,7 @@ describe('curated-models (TOON catalog)', () => {
         expect(m.metadata?.intelligenceIndex, m.id).toBe(partner.metadata?.intelligenceIndex);
         scored += 1;
       }
-      expect(scored).toBe(40);
+      expect(scored).toBe(41);
       expect(byId.get('qwen3-8-27b-lemonade')?.metadata?.intelligenceIndex).toBe(33.7);
     });
 
