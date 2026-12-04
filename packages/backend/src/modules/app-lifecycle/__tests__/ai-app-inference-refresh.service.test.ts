@@ -316,11 +316,19 @@ describe('AiAppInferenceRefreshService', () => {
       });
 
       it('moves an app to the chosen model when a pool peer already serves it', async () => {
+        endpoints.poolInventory.mockResolvedValue({
+          backends: [
+            { node: 'this Hub', local: true, backend: 'ollama', models: ['gemma3:270m', 'qwen3.6:35b'] },
+            { node: 'core-6', local: false, backend: 'ollama', models: ['gemma4:12b'] },
+          ],
+        });
+        const routed = { routedThroughPool: true, error: null };
         results.set(
           MEMORY,
           swap({
-            current: { routedThroughPool: true, chatModel: 'gemma4:12b', error: null },
-            reasons: ['routing: direct -> pool', 'chat model: gemma3:270m -> gemma4:12b'],
+            generated: { ...routed, chatModel: 'gemma3:270m' },
+            current: { ...routed, chatModel: 'gemma4:12b' },
+            reasons: ['chat model: gemma3:270m -> gemma4:12b'],
           }),
         );
 
@@ -328,6 +336,27 @@ describe('AiAppInferenceRefreshService', () => {
         await service.flush();
 
         expect(restarted).toEqual([MEMORY]);
+      });
+
+      it('keeps an app on its model when the handout names the chosen one before this node has it', async () => {
+        // With no ranked Ollama model on disk, the resolver emits the chosen tag early: "apps will 404 until it is pulled".
+        results.set(MEMORY, swap({ current: { routedThroughPool: false, chatModel: 'gemma4:12b', error: null } }));
+
+        service.requestRefresh('inference preferences changed');
+        await service.flush();
+
+        expect(restarted).toEqual([]);
+      });
+
+      it('reads what the pool serves once per sweep, however many apps it asks about', async () => {
+        results.set(MEMORY, swap());
+        results.set(HERMES, swap({ current: { routedThroughPool: false, chatModel: 'gemma4:12b', error: null } }));
+
+        service.requestRefresh('inference preferences changed');
+        await service.flush();
+
+        expect(restarted).toEqual([HERMES]);
+        expect(endpoints.poolInventory).toHaveBeenCalledTimes(1);
       });
 
       it('moves the app once the chosen model lands, without waiting out an automatic restart cooldown', async () => {

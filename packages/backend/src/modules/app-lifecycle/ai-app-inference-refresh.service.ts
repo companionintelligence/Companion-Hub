@@ -3,11 +3,12 @@ import { extractAppUrn } from '@/common/helpers/app-helpers';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import type { AppUrn } from '@ci-hub/common/types';
-import { inventoryListsModel } from '@/common/helpers/hub-pool';
+import { inventoryListsModel, sameModelId } from '@/common/helpers/hub-pool';
 import { type InferenceEnvStaleness, InferenceEnvStalenessService } from '../apps/inference-env-staleness.service';
 import { DockerReadFacade } from '../docker/docker-read.facade';
 import { AppCredentialsService } from '../inference/app-credentials.service';
 import { appInferenceRequirements, checkModelRequirements } from '../inference/app-inference-requirements';
+import type { PoolInventory } from '../inference/app-model-handout';
 import { InferenceEndpointService } from '../inference/inference-endpoint.service';
 import { ModelPullerService } from '../inference/model-puller.service';
 import { ModelRegistryService } from '../inference/model-registry.service';
@@ -206,11 +207,15 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
     const automatic = batch.every((entry) => entry.automatic);
     const cooldown = automatic && !batch.some((entry) => entry.ignoreCooldown);
     const decisions: AiAppRefreshDecision[] = [];
+    // Read once per sweep: restartAiApps asks about every running AI app at once, and each read
+    // probes every local engine and the peer table.
+    let inventory: Promise<PoolInventory> | null = null;
+    const readInventory = () => (inventory ??= this.endpoints.poolInventory('InferenceRefresh'));
 
     await this.appLifecycle.restartAiApps({
       trigger,
       shouldRestart: async (appUrn) => {
-        const decision = await this.decide(appUrn, automatic, cooldown);
+        const decision = await this.decide(appUrn, automatic, cooldown, readInventory);
         decisions.push(decision);
         if (decision.restart) {
           this.lastRestartAt.set(appUrn, Date.now());
@@ -224,7 +229,12 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
     return decisions;
   }
 
-  private async decide(appUrn: AppUrn, automatic: boolean, cooldown: boolean): Promise<AiAppRefreshDecision> {
+  private async decide(
+    appUrn: AppUrn,
+    automatic: boolean,
+    cooldown: boolean,
+    readInventory: () => Promise<PoolInventory>,
+  ): Promise<AiAppRefreshDecision> {
     try {
       const result = await this.staleness.check(appUrn);
       if (!result.aiApp) {
@@ -242,7 +252,7 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
         }
         return { appUrn, restart: false, why: 'its inference config is already current' };
       }
-      const downloading = await this.chosenChatModelDownloading(appUrn, result);
+      const downloading = await this.chosenChatModelDownloading(appUrn, result, readInventory);
       if (downloading) {
         return {
           appUrn,
@@ -283,27 +293,35 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
    * may have unticked, and one the app's first request then loads into memory. The app keeps its
    * model, and {@link chosenModelLanded} moves it once the download is done. Not for an app with no
    * chat model, which is better off with the fallback than with nothing, and not for a move to the
-   * chosen model itself, which a pool peer may already serve. Not when the route changes either, nor
+   * chosen model itself where the new route already serves it (a pool peer has it). With no Ollama
+   * model installed that the resolver ranks, it names the chosen one before it lands, and an app moved
+   * there gets a 404 for every request until then. Not when the route changes either, nor
    * when the model the app has is no longer served (its peer left, or it was deleted): keeping it
    * would leave the app failing every request until the download lands. And not for an app whose
    * requirements the chosen model does not meet, which would never be moved to it.
    */
-  private async chosenChatModelDownloading(appUrn: AppUrn, result: InferenceEnvStaleness): Promise<string | null> {
+  private async chosenChatModelDownloading(
+    appUrn: AppUrn,
+    result: InferenceEnvStaleness,
+    readInventory: () => Promise<PoolInventory>,
+  ): Promise<string | null> {
     const { generated, current } = result;
     if (!generated?.chatModel || !current || current.chatModel === generated.chatModel) return null;
     if (generated.routedThroughPool !== current.routedThroughPool) return null;
     const chosen = this.configuration.getInferencePreferences().preferredModel;
     if (!chosen || !this.modelPuller.isPullPending(chosen)) return null;
     const curated = this.modelRegistry.getCuratedModel(chosen);
-    if (current.chatModel === chosen || current.chatModel === curated?.backendModelId) return null;
+    const target = current.chatModel;
+    const movesToChosen = target !== null && (target === chosen || (curated !== undefined && sameModelId(target, curated.backendModelId)));
+    if (movesToChosen && (await this.stillServed(target, current.routedThroughPool, readInventory))) return null;
     if (checkModelRequirements(curated, appInferenceRequirements(extractAppUrn(appUrn).appName)).verdict === 'fails') return null;
-    return (await this.stillServed(generated.chatModel, generated.routedThroughPool)) ? chosen : null;
+    return (await this.stillServed(generated.chatModel, generated.routedThroughPool, readInventory)) ? chosen : null;
   }
 
   /** Whether the route an app holds still reaches `model`: this node's backends, plus its peers' when it goes through the pool. */
-  private async stillServed(model: string, routedThroughPool: boolean): Promise<boolean> {
+  private async stillServed(model: string, routedThroughPool: boolean, readInventory: () => Promise<PoolInventory>): Promise<boolean> {
     try {
-      const inventory = await this.endpoints.poolInventory('InferenceRefresh');
+      const inventory = await readInventory();
       return inventory.backends.some((backend) => (routedThroughPool || backend.local) && inventoryListsModel(backend.models, model));
     } catch (err) {
       this.logger.debug(`[InferenceRefresh] could not read what this node serves: ${err instanceof Error ? err.message : String(err)}`);
