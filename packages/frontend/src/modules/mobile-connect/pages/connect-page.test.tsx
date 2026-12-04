@@ -2,7 +2,7 @@ import { render, screen, userEvent as user } from '@/tests/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { OidcCancelledError } from '../oidc';
-import type { HubDevice } from '../portal-client';
+import type { HubDevice, HubSessionResult } from '../portal-client';
 import ConnectPage, { clientLoader } from './connect-page';
 
 const navigate = vi.fn();
@@ -34,7 +34,8 @@ vi.mock('@tauri-apps/api/event', () => ({
 
 const listHubDevices = vi.fn();
 const probeHub = vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true);
-const establishHubSessionFromPortal = vi.fn<(...args: unknown[]) => Promise<{ sessionId: string; redirectPath: string } | null>>(async () => null);
+const NO_ANSWER: HubSessionResult = { failure: { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_NO_ANSWER' } };
+const establishHubSessionFromPortal = vi.fn<(...args: unknown[]) => Promise<HubSessionResult>>(async () => NO_ANSWER);
 vi.mock('../portal-client', async (orig) => ({
   ...(await orig<typeof import('../portal-client')>()),
   listHubDevices: (...a: unknown[]) => listHubDevices(...a),
@@ -77,7 +78,7 @@ beforeEach(() => {
   probeHub.mockReset();
   probeHub.mockResolvedValue(true);
   establishHubSessionFromPortal.mockReset();
-  establishHubSessionFromPortal.mockResolvedValue(null);
+  establishHubSessionFromPortal.mockResolvedValue(NO_ANSWER);
   signInToPortal.mockReset();
   resumePendingPortalSignIn.mockReset();
   resumePendingPortalSignIn.mockResolvedValue(null);
@@ -200,7 +201,7 @@ describe('ConnectPage', () => {
     await user.click(screen.getByTestId('oidc-login-btn'));
     await user.click(await screen.findByTestId('hub-row-reg-1'));
 
-    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/login', { replace: true }));
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/login', expect.objectContaining({ replace: true })));
     expect(sessionStorage.getItem('ci-hub.portalAuth')).toBeNull();
   });
 
@@ -239,7 +240,7 @@ describe('ConnectPage', () => {
     await user.click(await screen.findByTestId('hub-row-reg-1'));
 
     expect(setHubConnection).toHaveBeenCalledWith('https://hub-apple.ci.computer');
-    expect(navigate).toHaveBeenCalledWith('/login', { replace: true });
+    expect(navigate).toHaveBeenCalledWith('/login', expect.objectContaining({ replace: true }));
     // Saved only after the Hub answered.
     expect(probeHub).toHaveBeenCalledWith('https://hub-apple.ci.computer');
     expect(probeHub.mock.invocationCallOrder.at(-1)).toBeLessThan(setHubConnection.mock.invocationCallOrder[0] ?? 0);
@@ -299,16 +300,38 @@ describe('ConnectPage', () => {
     Object.defineProperty(window, 'location', { value: originalLocation, writable: true, configurable: true });
   });
 
-  it.each<[string, HubDevice[], () => void]>([
-    ['Portal lists the Hub with no address', [{ ...(devices[0] as HubDevice), resource: null }], () => undefined],
+  it.each<[string, HubDevice[], () => void, string]>([
+    [
+      'Portal lists the Hub with no address',
+      [{ ...(devices[0] as HubDevice), resource: null }],
+      () => undefined,
+      'MOBILE_CONNECT_HUB_SIGNIN_NOT_ADDRESSED',
+    ],
     [
       'the code can no longer be spent (it expired at the picker)',
       devices,
       () => {
         exchangePortalSignIn.mockRejectedValue(new Error('invalid_grant'));
       },
+      'MOBILE_CONNECT_HUB_SIGNIN_EXPIRED',
     ],
-  ])("falls back to the Hub's own sign-in when %s, and spends no id_token", async (_label, listed, arrange) => {
+    [
+      'Portal refuses the exchange',
+      devices,
+      () => {
+        exchangePortalSignIn.mockRejectedValue(new Error('access_denied'));
+      },
+      'MOBILE_CONNECT_HUB_SIGNIN_NOT_ISSUED',
+    ],
+    [
+      'Portal returns no id_token',
+      devices,
+      () => {
+        exchangePortalSignIn.mockResolvedValue(tokens(null));
+      },
+      'MOBILE_CONNECT_HUB_SIGNIN_NO_TOKEN',
+    ],
+  ])("falls back to the Hub's own sign-in when %s, spends no id_token and says why", async (_label, listed, arrange, messageKey) => {
     arrange();
     signInToPortal.mockResolvedValue(SIGN_IN);
     listHubDevices.mockResolvedValue(listed);
@@ -316,8 +339,26 @@ describe('ConnectPage', () => {
     await user.click(screen.getByTestId('oidc-login-btn'));
     await user.click(await screen.findByTestId('hub-row-reg-1'));
 
-    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/login', { replace: true }));
+    await vi.waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith('/login', { replace: true, state: { hubSignInFailure: expect.objectContaining({ messageKey }) } }),
+    );
     expect(establishHubSessionFromPortal).not.toHaveBeenCalled();
+  });
+
+  it("hands the Hub's refusal to its sign-in page", async () => {
+    signInToPortal.mockResolvedValue(SIGN_IN);
+    exchangePortalSignIn.mockResolvedValue(tokens('id.tok'));
+    establishHubSessionFromPortal.mockResolvedValue({ failure: { messageKey: 'AUTH_ERROR_NOT_ORG_MEMBER' } });
+    listHubDevices.mockResolvedValue(devices);
+    renderPage();
+    await user.click(screen.getByTestId('oidc-login-btn'));
+    await user.click(await screen.findByTestId('hub-row-reg-1'));
+
+    await vi.waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith('/login', { replace: true, state: { hubSignInFailure: { messageKey: 'AUTH_ERROR_NOT_ORG_MEMBER' } } }),
+    );
+    // It answered, so it was saved: the person signs in on it.
+    expect(setHubConnection).toHaveBeenCalledWith('https://hub-apple.ci.computer');
   });
 
   it('OIDC failure (not a cancel) surfaces an error toast', async () => {

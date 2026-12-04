@@ -6,13 +6,14 @@ import { SIGNED_OUT_PARAM, signedOutTranslationKey } from '@/lib/signed-out-reas
 import { clearHubConnection } from '@/lib/mobile-connection';
 import { shouldTimeBoxMobileLoads } from '@/lib/use-mobile-load-timeout';
 import { followSafeRedirect } from '@/lib/safe-redirect';
+import { readHubSignInFailure } from '@/modules/mobile-connect/portal-client';
 import { useUserContext } from '@/context/user-context';
 import type { TranslatableError } from '@/types/error.types';
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
-import { Navigate, redirect, useNavigate, useSearchParams } from 'react-router';
+import { Navigate, redirect, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { LoginForm } from '../components/login-form';
 import { DidSignInPanel } from '../components/did-sign-in-panel';
 import { TotpForm } from '../components/totp-form/totp-form';
@@ -75,6 +76,8 @@ export default () => {
   const signedOutReason = searchParams.get(SIGNED_OUT_PARAM);
 
   const { t } = useTranslation();
+  // The phone's Hub picker hands over why its cloud sign-in did not carry over to this Hub.
+  const hubSignInFailure = readHubSignInFailure(useLocation().state);
   const loginType = capitalize(app ?? '') || t('AUTH_LOGIN_LOCAL_ADMIN_ACCOUNT');
   const { authPolicy, isMobile, portalSsoHref, portalAccountEmail, portalReachable, switchAccount } = usePortalSignIn(redirect_url);
 
@@ -183,6 +186,11 @@ export default () => {
 
   return (
     <>
+      {hubSignInFailure ? (
+        <p role="alert" data-testid="login-hub-signin-failure" className="mb-4 text-center text-sm text-destructive">
+          {t(hubSignInFailure.messageKey, hubSignInFailure.values ?? {})}
+        </p>
+      ) : null}
       <LoginForm
         onSubmit={(values) => login.mutate({ body: { password: values.password, username: values.email } })}
         loading={login.isPending}

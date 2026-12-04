@@ -15,8 +15,10 @@ import {
   clearPortalAuth,
   establishHubSessionFromPortal,
   type HubDevice,
+  type HubSignInFailure,
   listHubDevices,
   type PortalAuth,
+  portalExchangeFailure,
   probeHub,
   readPersistedPortalUrl,
   readStoredPortalAuth,
@@ -218,19 +220,24 @@ export default function ConnectPage() {
       // Spend the sign-in's code for this Hub, so the id_token Portal mints is addressed to it: a Hub
       // refuses one addressed to no Hub, which any other Hub could have received. A code that can no
       // longer be spent (it expired at the picker), or a Hub Portal lists with no address, leaves the
-      // Hub's own sign-in sheet below.
+      // Hub's own sign-in sheet below, which then says why.
       let idToken = auth?.idToken ?? null;
+      let failure: HubSignInFailure | null = null;
       if (auth?.kind === 'code' && auth.signInCode) {
         idToken = null;
         if (device.resource) {
           try {
             const tokens = await exchangePortalSignIn({ portal: portalUrl, ...auth.signInCode }, device.resource);
             idToken = tokens.idToken;
+            if (!idToken) failure = { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_NO_TOKEN' };
             const portalEmail = emailFromIdToken(tokens.idToken);
             if (portalEmail) rememberPortalAccountEmail(portalEmail);
-          } catch {
+          } catch (err) {
             idToken = null;
+            failure = portalExchangeFailure(err);
           }
+        } else {
+          failure = { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_NOT_ADDRESSED' };
         }
       }
       // The Portal sign-in has done its job once a Hub is chosen. Keeping its
@@ -239,15 +246,16 @@ export default function ConnectPage() {
       // Cloud connect already signed this person in. The Hub session is that
       // same account. A Hub that cannot take the token still has its own sheet.
       if (idToken) {
-        const session = await establishHubSessionFromPortal(hubUrl, idToken);
-        if (session) {
-          setTauriSessionId(session.sessionId);
+        const result = await establishHubSessionFromPortal(hubUrl, idToken);
+        if ('sessionId' in result) {
+          setTauriSessionId(result.sessionId);
           markHubSessionIssuedAt();
-          window.location.assign(session.redirectPath || '/home');
+          window.location.assign(result.redirectPath || '/home');
           return;
         }
+        failure = result.failure;
       }
-      navigate('/login', { replace: true });
+      navigate('/login', failure ? { replace: true, state: { hubSignInFailure: failure } } : { replace: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('MOBILE_CONNECT_CONNECT_FAILED'));
       setConnectingId(null);

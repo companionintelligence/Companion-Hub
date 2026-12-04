@@ -292,17 +292,49 @@ export async function probeHub(hubBaseUrl: string, timeoutMs = HUB_PROBE_TIMEOUT
   }
 }
 
+/** Why a finished Portal sign-in did not become a Hub session: a translation key and its values. */
+export interface HubSignInFailure {
+  messageKey: string;
+  values?: Record<string, string | number>;
+}
+
+/** The Hub session a cloud-connect id_token became, or why it did not become one. */
+export type HubSessionResult = { sessionId: string; redirectPath: string } | { failure: HubSignInFailure };
+
+/** Refusals the Hub words itself (backend `TranslatableError`s); the app shows the same sentence. */
+const HUB_WORDED_REFUSALS: ReadonlySet<string> = new Set(['AUTH_ERROR_NOT_ORG_MEMBER', 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE']);
+
+async function hubRefusal(res: Response): Promise<HubSignInFailure> {
+  const body = (await res.json().catch(() => null)) as { message?: unknown } | null;
+  if (typeof body?.message === 'string' && HUB_WORDED_REFUSALS.has(body.message)) return { messageKey: body.message };
+  if (res.status === 401) return { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_REFUSED' };
+  if (res.status === 404) return { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_UNSUPPORTED' };
+  return { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_ERROR', values: { status: res.status } };
+}
+
+/** Why Portal did not turn the sign-in's code into an id_token for the picked Hub. */
+export function portalExchangeFailure(error: unknown): HubSignInFailure {
+  const reason = error instanceof Error ? error.message.trim() : '';
+  if (!reason) return { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_NO_TOKEN' };
+  if (/invalid.?code|invalid_grant|expired/i.test(reason)) return { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_EXPIRED' };
+  return { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_NOT_ISSUED', values: { reason } };
+}
+
+/** The failure the Hub picker handed to `/login` in the router state, if it handed one over. */
+export function readHubSignInFailure(state: unknown): HubSignInFailure | null {
+  const failure = (state as { hubSignInFailure?: Partial<HubSignInFailure> } | null)?.hubSignInFailure;
+  if (!failure || typeof failure.messageKey !== 'string' || !failure.messageKey) return null;
+  return { messageKey: failure.messageKey, ...(failure.values ? { values: failure.values } : {}) };
+}
+
 /**
- * Spend the cloud-connect id_token on the Hub the person just picked.
- * Null means this Hub cannot take it (older build, unverified email, network),
- * and the caller should fall back to the Hub's own sign-in sheet.
+ * Spend the cloud-connect id_token on the Hub the person just picked. When the Hub does not take it (older build,
+ * unverified email, no membership, no answer), the result says why, and the caller goes on to the Hub's own
+ * sign-in with that reason.
  */
-export async function establishHubSessionFromPortal(
-  hubBaseUrl: string,
-  idToken: string,
-): Promise<{ sessionId: string; redirectPath: string } | null> {
+export async function establishHubSessionFromPortal(hubBaseUrl: string, idToken: string): Promise<HubSessionResult> {
   const base = hubBaseUrl.trim().replace(/\/+$/, '');
-  if (!base || !idToken) return null;
+  if (!base || !idToken) return { failure: { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_NO_TOKEN' } };
   const doFetch = await nativeFetch();
   let res: Response;
   try {
@@ -312,11 +344,13 @@ export async function establishHubSessionFromPortal(
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
-    return null;
+    return { failure: { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_NO_ANSWER' } };
   }
-  if (!res.ok) return null;
-  const data = (await res.json()) as { sessionId?: unknown; redirectPath?: unknown };
-  if (typeof data.sessionId !== 'string' || !data.sessionId) return null;
+  if (!res.ok) return { failure: await hubRefusal(res) };
+  const data = (await res.json().catch(() => null)) as { sessionId?: unknown; redirectPath?: unknown } | null;
+  if (typeof data?.sessionId !== 'string' || !data.sessionId) {
+    return { failure: { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_ERROR', values: { status: res.status } } };
+  }
   return {
     sessionId: data.sessionId,
     redirectPath: typeof data.redirectPath === 'string' && data.redirectPath.startsWith('/') ? data.redirectPath : '/home',

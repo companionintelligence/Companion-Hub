@@ -16,10 +16,10 @@
  */
 import { render, screen, userEvent as user } from '@/tests/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createRoutesStub } from 'react-router';
+import { createRoutesStub, useLocation } from 'react-router';
 import ConnectPage, { clientLoader as connectLoader } from './pages/connect-page';
 import ConnectAdvancedPage, { clientLoader as advancedLoader } from './pages/connect-advanced-page';
-import type { HubDevice } from './portal-client';
+import { type HubDevice, readHubSignInFailure } from './portal-client';
 
 // ── Stateful mobile-connection boundary ────────────────────────────────────
 const conn = vi.hoisted(() => ({ mobile: true, hubUrl: null as string | null, nativeFetchActive: false }));
@@ -76,7 +76,13 @@ const DEVICES: HubDevice[] = [
 
 // A tiny stand-in for the Hub's own /login screen the connect flow hands off to.
 function HubLoginScreen() {
-  return <div data-testid="hub-login-screen">Hub sign-in</div>;
+  const failure = readHubSignInFailure(useLocation().state);
+  return (
+    <div data-testid="hub-login-screen">
+      Hub sign-in
+      {failure ? <span data-testid="hub-login-reason">{failure.messageKey}</span> : null}
+    </div>
+  );
 }
 function HomeScreen() {
   return <div data-testid="home-screen">Home</div>;
@@ -129,6 +135,8 @@ describe('mobile login journey', () => {
     expect(mc.setHub).toHaveBeenCalledWith('https://hub-apple.ci.computer');
     expect(conn.hubUrl).toBe('https://hub-apple.ci.computer');
     expect(conn.nativeFetchActive).toBe(true);
+    // This Hub was listed without a sign-in address, and its sign-in page is told so.
+    expect(screen.getByTestId('hub-login-reason')).toHaveTextContent('MOBILE_CONNECT_HUB_SIGNIN_NOT_ADDRESSED');
   });
 
   it('a Hub that does not answer is not saved, and the person stays on the picker', async () => {
