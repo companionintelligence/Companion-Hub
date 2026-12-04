@@ -386,14 +386,26 @@ import { GGUF_KV_GEOMETRY } from './kv-geometry.generated';
 // AA moved its open-weights leaderboard to Intelligence Index v5.0.1; this table's column is v4.3 (2026-09-16). Few
 // rows have a v5.0.1 score, so the column stays whole on v4.3 and every row added above leaves intel/tps/ttft/e2e
 // blank: a mixed-scale column would rank wrongly.
+// 2026-12-04: Qwen 4 35B, from the user-supplied ollama.com/library/qwen4 and Hugging Face (Qwen/Qwen4-35B-A3B,
+// unsloth's GGUF, mlx-community's 4-bit MLX). `params` is 35, the model card's count ("35B with 3B activated, plus 20B
+// n-gram embedding and 2B MTP"), the same convention as Gemma E4B's effective size. The files weigh more, 56.8B in BF16
+// (the Ollama tag's size label is 56.4B), because the embedding table and the MTP head are stored in them. `gb` carries
+// what the files weigh: 37 (Ollama's manifest, 36.98 GB), 37.1 (Lemonade's UD-Q4_K_XL plus mmproj-F16), 113.6 (vLLM's
+// BF16) and 32.2 (MLX 4-bit). Tiers follow footprint: `high` for the 37 and 114 GB builds (ripple-preview-65b, 38.8 GB,
+// is `high`), and `high` for MLX too, since a medium node (16 to 32 GB RAM) cannot hold 32 GB of weights. Vision follows
+// the Ollama projector layer; tools and reasoning follow the model card, and no build's parser was run here.
+// Artificial Analysis's page (fetched 2026-12-04) shows reasoning (default effort high), text, image and video input,
+// and Intelligence Index v5.0.2 at 24.7. That is not the column's v4.3, and single-row patches are barred (2026-09-16
+// note), so intel, tps, ttft and e2e stay blank until the whole column is re-pulled.
 const CATALOG_TOON = `
-llms[146|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,ramGb}:
+llms[147|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,ramGb}:
   gemma4-e2b|gemma4:e2b|Gemma 4 E2B|general|2|7.2|cpu-only|128|Google|7.8|1|1|1|1|||
   gemma4-e4b|gemma4:e4b|Gemma 4 E4B|general|4|9.6|cpu-only|128|Google|8.9|1|1|1|1|63.2|0.84|40.4|4.26
   gemma4-12b|gemma4:12b|Gemma 4 12B|general|12|7.6|low|256|Google|14.2|1|1|1|0|114.2|2.46|24.4
   gemma4-26b|gemma4:26b|Gemma 4 26B|general|26|18|medium|256|Google|16.7|1|1|1|0||||18.34
   gemma4-26b-mtp|gemma4:26b-a4b-it-mtp-q4_K_M|Gemma 4 26B (MTP)|general|26|19|medium|256|Google|16.7|1|1|1|0|||
   gemma4-31b|gemma4:31b|Gemma 4 31B|general|31|20|medium|256|Google|19|1|1|1|0|35.6|1|63.9|19.19
+  qwen4-35b|qwen4:35b-a3b|Qwen 4 35B|general|35|37|high|1000|Alibaba||1|1|1|0|||
   qwen3-8-27b|qwen3.8:27b|Qwen 3.8 27B|reasoning|27|18|medium|256|Alibaba|33.7|1|1|1|0|43.8|3.87|60.9
   qwen3-8-27b-mtp|qwen3.8:27b-mtp-q4_K_M|Qwen 3.8 27B (MTP)|reasoning|27|18|medium|256|Alibaba|33.7|1|1|1|0|43.8|3.87|60.9
   qwen3-6-27b|qwen3.6:27b|Qwen 3.6 27B|coding|27|17|medium|262|Alibaba|21.4|1|1|1|0|56.2|3.68|113.6
@@ -627,6 +639,10 @@ const MOE_ACTIVE_PARAMS_B: Record<string, number> = {
   'gemma4-26b-mtp': 3.8, // Gemma 4 26B (MTP) — same 25.2B-A3.8B MoE weights as gemma4-26b, plus the trained MTP head
   'qwen3-6-35b': 3, // Qwen 3.6 35B — 36B-A3B MoE (confirmed 2026-07-27 re-audit; was missing before)
   'qwen3-6-35b-mtp': 3, // Qwen 3.6 35B (MTP) — same 36B-A3B MoE weights as qwen3-6-35b, plus the trained MTP head
+  'qwen4-35b': 3, // Qwen 4 35B — 3B active of 35B (the card's count; the files add a 20B n-gram embedding and a 2B MTP head, see the 2026-12-04 note above CATALOG_TOON)
+  'qwen4-35b-lemonade': 3,
+  'qwen4-35b-vllm': 3,
+  'qwen4-35b-mlx': 3,
   'gemma4-26b-think': 3.8, // Gemma 4 26B Think — 25.2B-A3.8B MoE, community thinking-mode variant
   'qwen3-coder-30b-lemonade': 3, // Qwen3-Coder-30B-A3B (Lemonade) — same 30B-A3B MoE arch as qwen3-30b above
   // 2026-09-29 Lemonade expansion — each reuses the matching Ollama-backend row's value above.
@@ -856,7 +872,7 @@ const generatedLlms: CuratedModel[] = decodeToonTable(CATALOG_TOON, 'llms').map(
 // buffers were not recorded, so unlike the gemma4 figures above they are still in it. Derived from
 // 18.8, the footprint would have charged 2.7 GB more than the model was seen to use.
 const LEMONADE_LLM_TOON = `
-llms[41|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,quant,ramGb}:
+llms[42|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,quant,ramGb}:
   llama3-2-3b-lemonade|Llama-3.2-3B-Instruct-GGUF|Llama 3.2 3B (Lemonade)|general|3|2.06|cpu-only||Meta||0|0|0|0||||ud-q4_K_XL
   qwen3-8b-lemonade|Qwen3-8B-GGUF|Qwen 3 8B (Lemonade)|reasoning|8|5.25|low||Alibaba||1|0|0|0||||q4_1
   gemma4-12b-lemonade|Gemma-4-12B-it-GGUF|Gemma 4 12B (Lemonade)|general|12|7.29|low||Google||0|1|1|0||||q4_K_M
@@ -866,6 +882,7 @@ llms[41|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reaso
   gemma4-26b-lemonade|Gemma-4-26B-A4B-it-GGUF|Gemma 4 26B (Lemonade)|general|26|18.1|medium|256|Google||0|1|1|0||||ud-q4_K_M
   gemma4-26b-mtp-lemonade|Gemma-4-26B-A4B-it-MTP-GGUF|Gemma 4 26B (MTP, Lemonade)|general|26|18.5|medium|256|Google||0|1|1|0||||ud-q4_K_M
   gemma4-31b-lemonade|Gemma-4-31B-it-GGUF|Gemma 4 31B (Lemonade)|general|31|19.5|medium|256|Google||0|1|1|0||||q4_K_M
+  qwen4-35b-lemonade|Qwen4-35B-A3B-GGUF|Qwen 4 35B (Lemonade)|general|35|37.1|high|1000|Alibaba||0|1|1|0||||ud-q4_K_XL
   qwen3-8-27b-lemonade|Qwen3.8-27B-GGUF|Qwen 3.8 27B (Lemonade)|reasoning|27|18.8|medium|256|Alibaba||1|1|1|0||||ud-q4_K_XL|18.04
   qwen3-6-27b-lemonade|Qwen3.6-27B-GGUF|Qwen 3.6 27B (Lemonade)|coding|27|18.5|medium|262|Alibaba||0|1|1|0||||ud-q4_K_XL
   qwen3-6-27b-mtp-lemonade|Qwen3.6-27B-MTP-GGUF|Qwen 3.6 27B (MTP, Lemonade)|coding|27|18.8|medium|262|Alibaba||0|1|1|0||||ud-q4_K_XL
@@ -953,7 +970,7 @@ const lemonadeLlms: CuratedModel[] = decodeToonTable(LEMONADE_LLM_TOON, 'llms').
 // specific serving setups, and none of these bf16/MXFP4 checkpoints were re-verified under vLLM.
 // The extra trailing `quant` column names the served precision (see buildLlmModel).
 const VLLM_LLM_TOON = `
-llms[13|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,quant}:
+llms[14|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,quant}:
   qwen3-4b-instruct-vllm|Qwen/Qwen3-4B-Instruct-2507|Qwen 3 4B Instruct (vLLM)|general|4|8.1|low|262|Alibaba||0|0|1|0||||bf16
   qwen3-8b-vllm|Qwen/Qwen3-8B|Qwen 3 8B (vLLM)|general|8|16.4|medium|32|Alibaba||1|0|1|0||||bf16
   qwen3-14b-vllm|Qwen/Qwen3-14B|Qwen 3 14B (vLLM)|general|15|29.6|high|32|Alibaba||1|0|1|0||||bf16
@@ -962,6 +979,7 @@ llms[13|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reaso
   gpt-oss-20b-vllm|openai/gpt-oss-20b|GPT-OSS 20B (vLLM)|general|20|13.8|medium|131|OpenAI||1|0|1|0||||mxfp4
   gpt-oss-120b-vllm|openai/gpt-oss-120b|GPT-OSS 120B (vLLM)|general|120|65|high|131|OpenAI||1|0|1|0||||mxfp4
   phi-4-vllm|microsoft/phi-4|Phi-4 (vLLM)|general|15|29.4|high|16|Microsoft||0|0|0|0||||bf16
+  qwen4-35b-vllm|Qwen/Qwen4-35B-A3B|Qwen 4 35B (vLLM)|general|35|113.6|high|1000|Alibaba||1|1|1|0||||bf16
   qwen3-8-27b-vllm|Qwen/Qwen3.8-27B|Qwen 3.8 27B (vLLM)|reasoning|27|55.6|high|262|Alibaba||1|1|1|0||||bf16
   qwen3-6-35b-vllm|Qwen/Qwen3.6-35B-A3B|Qwen 3.6 35B (vLLM)|coding|35|71.9|high|262|Alibaba||1|1|1|0||||bf16
   gemma4-31b-vllm|google/gemma-4-31B-it|Gemma 4 31B (vLLM)|general|31|62.5|high|256|Google||1|1|1|0||||bf16
@@ -1041,10 +1059,11 @@ const vllmLlms: CuratedModel[] = decodeToonTable(VLLM_LLM_TOON, 'llms').map((row
 // Mistral Medium 3.5, whose repo (2026-04-29) still carries the pre-fix rope config (`mscale_all_dim` 1.0; the
 // vendor set 0.0 on 2026-05-01 after long-context degradation) — the Ollama GGUF has the fixed value.
 const VLLM_MLX_LLM_TOON = `
-llms[76|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,quant}:
+llms[77|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,quant}:
   llama3-2-3b-mlx|mlx-community/Llama-3.2-3B-Instruct-4bit|Llama 3.2 3B (MLX)|general|3|1.8|low||Meta||0|0|1|0||||mlx-4bit
   qwen3-8b-mlx|mlx-community/Qwen3-8B-4bit|Qwen 3 8B (MLX)|general|8|4.6|low|40|Alibaba||1|0|1|0||||mlx-4bit
   gpt-oss-20b-mlx|mlx-community/gpt-oss-20b-MXFP4-Q8|GPT-OSS 20B (MLX)|general|20|12.1|medium|131|OpenAI||1|0|1|0||||mxfp4
+  qwen4-35b-mlx|mlx-community/Qwen4-35B-A3B-4bit|Qwen 4 35B (MLX)|general|35|32.2|high|1000|Alibaba||1|1|1|0||||mlx-4bit
   qwen3-8-27b-mlx|mlx-community/Qwen3.8-27B-4bit|Qwen 3.8 27B (MLX)|reasoning|27|16.1|medium|256|Alibaba||1|1|1|0||||mlx-4bit
   qwen3-30b-a3b-mlx|mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit|Qwen 3 30B A3B (MLX)|general|30|17.2|medium|256|Alibaba||1|0|1|0||||mlx-4bit
   llama3-3-70b-mlx|mlx-community/Llama-3.3-70B-Instruct-4bit|Llama 3.3 70B (MLX)|general|70|39.7|high|128|Meta||0|0|1|0||||mlx-4bit

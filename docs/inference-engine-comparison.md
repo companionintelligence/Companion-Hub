@@ -78,6 +78,9 @@ These rows use different models, quantizations, prompts, and power limits. Do no
 | Ollama (fleet, 2026-09-30) | `qwen3.6:35b` and `qwen3-coder:30b` (mixture of experts), core-2, Vulkan | not measured | about 88 and 79 tok/s |
 | Ollama (fleet, 2026-09-06) | `qwen3.6:27b` with spec decode, core-1, Vulkan | not measured | 2.0 to 2.7 times the plain decode rate |
 | Ollama (catalog note, 2026-09-16) | `qwen3.8:27b` and its MTP variant, RX 7900 XTX (discrete, not Strix Halo), ROCm | not measured | 36 tok/s plain; 44 to 47 tok/s with MTP, depending on the prompt |
+| oMLX benchmark page (community, entries dated 2026-12-04) | Qwen4-35B-A3B `oQ4e-mtp` (oMLX's 4-bit build with MTP, not the catalog's mlx-community 4-bit), M4 Max 40-core, 64 GB | 1,324 to 1,649 tok/s at 1k to 16k context | 56.9 to 81.6 tok/s at 1k to 16k |
+| oMLX benchmark page (community, 2026-12-04) | Qwen4-35B-A3B `oQ4e-mtp`, M5 Max 40-core, 128 GB | 4,540 to 6,579 tok/s at 16k to 195k context | 91.5 to 167.5 tok/s at 16k to 195k |
+| oMLX benchmark page (community, 2026-12-04) | Qwen4-35B-A3B `oQ6e-mtp` (6-bit build with MTP), M5 Ultra 64-core, 256 GB | 5,201 to 8,627 tok/s at 1k to 4k context | 170.4 to 210.4 tok/s at 1k to 4k |
 
 ### Reading the speed numbers
 
