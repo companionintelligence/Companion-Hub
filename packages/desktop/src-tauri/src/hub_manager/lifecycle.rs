@@ -68,6 +68,9 @@ fn start_database_first(
     );
 
     wait_for_database_healthy().map_err(|error| {
+        if ended_by_stop(&error) {
+            return error;
+        }
         let message = format!("Database did not become healthy after bootstrap: {}", error);
         let _ = append_desktop_log_for(data_dir, "hub.start", &message);
         with_view_logs_hint(message)
@@ -580,6 +583,7 @@ fn start_hub_inner(
                     warn_if_hub_node_arch_mismatches_host(data_dir);
                     return Ok("Hub started successfully".to_string());
                 }
+                Err(error) if ended_by_stop(&error) => return Err(error),
                 Err(error) => {
                     let message = format!(
                         "docker compose up -d succeeded but Hub did not become ready: {}",
