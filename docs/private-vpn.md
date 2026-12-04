@@ -257,13 +257,13 @@ This workflow is ideal for remote maintenance, operator access, and private demo
 - Treat **`TAILSCALE_AUTHKEY`** like a secret. Do not paste it into screenshots, tickets, or chat messages.
 - Review which users and devices are approved in the Tailscale admin console.
 - Advertise no subnet route unless you need one (see [Subnet routes](#subnet-routes)). If you set one in **`HUB_TAILSCALE_EXTRA_ARGS`**, keep it to the networks you mean every approved device to reach.
-- If you use the host Tailscale client instead of the sidecar, the Hub reaches its socket through a read-only view of the host's `/var/run` (top level only, at `/host/run` in the container). That view also holds the host's other sockets, such as D-Bus. The Hub already has the Docker socket, which gives it as much.
+- If you use the host Tailscale client instead of the sidecar, the Hub reaches its socket through a bind of `/var/run/tailscale` and, once a tailscaled restart leaves that folder empty, through a read-only view of the host's `/var/run` (top level only, at `/host/run` in the container). `packages/backend/src/tests/hub-tailscale-socket-mount.test.ts` checks both mounts. The view also holds the host's other sockets, such as D-Bus. The Hub already has the Docker socket, which gives it as much.
 
 ## Troubleshooting
 
 | Problem | What to check |
 | --- | --- |
-| **Tailscale section says not available** | Make sure the `private-vpn` profile is running, or install Tailscale on the host and mount the daemon socket into the Hub container. |
+| **Tailscale section says not available** | Make sure the `private-vpn` profile is running, or install Tailscale on the host. The Hub's compose file already mounts the host's socket. With rootless Docker, restart the Hub after a tailscaled restart. |
 | **Browser login opens but CI-Hub never shows connected** | Wait a few seconds for the status refresh, then revisit **Settings → Network**. Confirm the device appears in the Tailscale admin console. |
 | **Auth key login fails immediately** | Verify the key starts with `tskey-auth-` and is still valid in the Tailscale admin console. |
 | **Remote device cannot reach the Hub or apps** | Confirm the remote device is logged in to the same tailnet and opens the Serve URL (`https://<device-name>.<tailnet>.ts.net/` for the Hub, `:<app-port>/` for an app). Container addresses are not reachable over the tailnet. |

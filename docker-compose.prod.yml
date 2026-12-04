@@ -193,7 +193,7 @@ services:
       # never complete. The `hub-tailscale` sidecar below is not a substitute --
       # it sits behind the `private-vpn` profile and needs TAILSCALE_AUTHKEY.
       #
-      # The socket comes through its parent folder, not /var/run/tailscale itself.
+      # The socket also comes through its parent folder, below.
       # systemd deletes tailscaled's RuntimeDirectory on every stop and makes a new
       # one on start (a restart, a package upgrade). A bind of the folder keeps
       # the deleted one: the Hub saw an empty folder and Private VPN read Inactive
@@ -214,6 +214,14 @@ services:
         read_only: true
         bind:
           recursive: disabled
+      # The folder bind stays too, and the Hub tries it first. Rootless Docker
+      # gives its daemon a copy of /run made of links into a mount nested under
+      # it. The non-recursive bind above leaves that mount out, so there /host/run
+      # never holds the socket, while this bind follows the link when ci-hub is
+      # created. After a tailscaled restart this folder is empty: a rootful engine
+      # then reaches the socket through /host/run, a rootless one only once ci-hub
+      # is recreated. TAILSCALE_SOCKET_DIR still overrides this folder.
+      - ${TAILSCALE_SOCKET_DIR:-/var/run/tailscale}:/var/run/tailscale
       - ${TAILSCALE_BINARY:-/usr/bin/tailscale}:/usr/bin/tailscale:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"

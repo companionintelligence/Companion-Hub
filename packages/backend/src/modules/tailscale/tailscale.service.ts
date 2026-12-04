@@ -188,10 +188,11 @@ function notInstalledStatus(): TailscaleStatus {
 /**
  * Where the Hub container finds the host's tailscaled socket, first match wins.
  *
- * The first is the CLI's own default, where compose files before CI-Hub#2659 mounted the socket's
- * folder. That mount goes stale for good when tailscaled restarts, because systemd deletes the folder
- * and makes a new one. The current compose file mounts the folder's parent at `/host/run` instead,
- * where the new folder shows up. The CLI is pointed at it with `--socket`.
+ * The first is the CLI's own default, where the compose file mounts the socket's folder. That mount
+ * goes stale when tailscaled restarts, because systemd deletes the folder and makes a new one. So the
+ * compose file also mounts the folder's parent at `/host/run`, where the new folder shows up, and the
+ * CLI is pointed at it with `--socket`. The folder mount stays first because under rootless Docker
+ * `/host/run` holds only links into a mount the non-recursive bind leaves out (CI-Hub#2659).
  */
 export const HOST_TAILSCALE_SOCKETS = ['/var/run/tailscale/tailscaled.sock', '/host/run/tailscale/tailscaled.sock'] as const;
 
