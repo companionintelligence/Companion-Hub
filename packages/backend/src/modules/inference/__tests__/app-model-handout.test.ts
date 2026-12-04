@@ -112,6 +112,16 @@ describe('selectPoolChatModel', () => {
     expect(handout.preferredNote).toBe('preferred model qwen3-coder:480b is not served by any pool node');
   });
 
+  // #2662: an app keeps the model it ran on when the chosen one did not download.
+  it('hands out the model an app kept ahead of the ranked fallback, while a node serves it and it meets the app', () => {
+    const ci = { appSlug: 'ci-memory', requirements: appInferenceRequirements('ci-memory'), preferredId: 'qwen3-coder-480b' };
+
+    expect(select({ ...ci, keptId: 'gemma3:1b' })).toMatchObject({ engineId: 'gemma3:1b', source: 'kept', servedLocally: true });
+    expect(select({ ...ci, keptId: 'gemma3:4b' }).engineId).toBe('qwen3-coder:30b');
+    expect(select({ preferredId: 'qwen3-coder-480b', keptId: 'gemma3:1b' }).engineId).toBe('qwen3-coder:30b');
+    expect(select({ preferredId: 'qwen3-coder-30b', keptId: 'gemma3:1b' }).source).toBe('preferred');
+  });
+
   it('ranks served compliant models with the recommender comparator, not inventory order', () => {
     const inventory: PoolInventory = {
       backends: [{ node: 'core-6', local: false, backend: 'ollama', models: ['qwen3:8b', 'qwen3-coder:30b'] }],

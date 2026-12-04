@@ -614,28 +614,28 @@ describe('ModelPullerService.startPull', () => {
     expect(order).toEqual(['phi4-mini', 'llama3.3:70b']);
   });
 
-  it('tells its listeners when a download lands, once the model is no longer pending, and not when one fails', async () => {
+  it('tells its listeners how each queued download ended, once the model is no longer pending', async () => {
     const pendingWhenTold: boolean[] = [];
-    const landed: string[] = [];
-    const stop = service.onPullLanded((catalogId) => {
-      landed.push(catalogId);
+    const ended: string[] = [];
+    const stop = service.onPullEnded((catalogId, outcome) => {
+      ended.push(`${catalogId} ${outcome}`);
       pendingWhenTold.push(service.isPullPending(catalogId));
     });
 
     await service.startPull('phi-4-mini');
     await new Promise((r) => setTimeout(r, 10));
-    expect(landed).toEqual(['phi-4-mini']);
-    expect(pendingWhenTold).toEqual([false]);
+    expect(ended).toEqual(['phi-4-mini landed']);
 
     ollamaBackend.pullModel.mockRejectedValueOnce(new Error('pull model manifest: file does not exist'));
     await service.startPull('phi-4-mini');
     await new Promise((r) => setTimeout(r, 10));
-    expect(landed).toEqual(['phi-4-mini']);
+    expect(ended).toEqual(['phi-4-mini landed', 'phi-4-mini failed']);
+    expect(pendingWhenTold).toEqual([false, false]);
 
     stop();
     await service.startPull('phi-4-mini');
     await new Promise((r) => setTimeout(r, 10));
-    expect(landed).toEqual(['phi-4-mini']);
+    expect(ended).toHaveLength(2);
   });
 });
 

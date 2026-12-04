@@ -10,6 +10,8 @@ import { CloudFallbackService, isCloudFallbackAllowed } from './cloud-fallback.s
 import { OllamaBackend } from './backends/ollama.backend';
 import { omlxAppApiKey } from './backends/omlx.backend';
 import { InferenceEndpointService } from './inference-endpoint.service';
+import { KeptChatModelsService } from './kept-chat-models.service';
+import { sameModelId } from '@/common/helpers/hub-pool';
 import { type CuratedModel, type HardwareProfile, type HardwareTier, type InferenceBackendType, smallestDownload } from '@ci-hub/common/types';
 import { handoutIdForCatalogModel, isCatalogModelInstalled, isServedModelForCatalog, trackedPullCounts } from './model-availability.util';
 import { appBearerFor } from './engine-credential-scope';
@@ -154,6 +156,8 @@ export class AppCredentialsService implements OnApplicationShutdown {
     // Optional and last, as in InferenceEnvResolver: it only contributes what a model was measured
     // occupying here (see `probeLocalSizing`), and a service built without it sizes from the catalog.
     @Optional() private readonly memoryManager?: MemoryManagerService,
+    // Optional and last as well: a service built without it never keeps a model for an app.
+    @Optional() private readonly keptChatModels?: KeptChatModelsService,
   ) {}
 
   isSupported(slug: string): slug is AppSlug {
@@ -298,6 +302,8 @@ export class AppCredentialsService implements OnApplicationShutdown {
     const profile = await this.hardwareInspector.getProfile();
     const preferences = this.configurationService.getInferencePreferences();
     const requirements = appInferenceRequirements(slug);
+    // The chat model this app keeps because the one chosen for it did not download (#2662).
+    const kept = this.keptChatModels?.keptFor(slug) ?? null;
     // Shared with the app.env path (InferenceEnvResolver): resolves an unknown *or* an unavailable
     // `inferenceBackend` preference down to a healthy local Ollama before anyone considers cloud.
     const {
@@ -377,6 +383,7 @@ export class AppCredentialsService implements OnApplicationShutdown {
           inventory: poolRouting.inventory,
           catalog: this.modelRegistry.getCatalog() ?? [],
           preferredId: preferredModelId,
+          keptId: kept?.engineId ?? null,
           requirements,
         })
       : null;
@@ -430,6 +437,7 @@ export class AppCredentialsService implements OnApplicationShutdown {
         backendType,
         slug,
         requirements,
+        kept,
       );
       chatModel = localChat.model;
       namedEngineId = localChat.engineId ?? null;
@@ -740,6 +748,7 @@ export class AppCredentialsService implements OnApplicationShutdown {
     backendType: InferenceBackendType,
     slug: AppSlug,
     requirements: AppInferenceRequirements,
+    kept: { engineId: string; choice: string } | null,
   ): LocalChatSelection {
     const rejected: LocalChatSelection['rejected'] = [];
     const pickIfAvailable = (model: CuratedModel | null | undefined): CuratedModel | null => {
@@ -785,6 +794,29 @@ export class AppCredentialsService implements OnApplicationShutdown {
       this.logger.warn(
         `[AppBootstrap] preferred model ${preferredId} is not available to ${slug} on ${backendType}; falling back to a served model.`,
       );
+    }
+
+    // Before any fallback: the model this app kept when the chosen one did not download, while the
+    // engine still lists it. A fallback is a model the person may have unticked (#2662).
+    // Matched as the presence check is, so `gemma3` still meets the `gemma3:latest` row's requirements check.
+    const keptRow = kept
+      ? (this.modelRegistry.getCatalog() ?? []).find(
+          (m) =>
+            m.backend === backendType &&
+            m.modality === 'llm' &&
+            (isServedModelForCatalog(m, [kept.engineId]) || sameModelId(m.backendModelId, kept.engineId)),
+        )
+      : undefined;
+    if (
+      kept &&
+      modelsLoaded.some((id) => sameModelId(id, kept.engineId)) &&
+      checkModelRequirements(keptRow ?? null, requirements).verdict !== 'fails'
+    ) {
+      // Only a row under the kept spelling is handed as a row; another spelling is handed as kept.
+      const row = keptRow && isServedModelForCatalog(keptRow, [kept.engineId]) ? keptRow : undefined;
+      this.logger.info(`[AppBootstrap] ${slug}: keeping chat model ${kept.engineId}; the chosen chat model ${kept.choice} did not download`);
+      // A catalog row is handed out the way it was before, sized from the catalog; an engine id it lacks, as named.
+      return row ? { model: row, rejected } : { model: null, engineId: kept.engineId, rejected };
     }
 
     for (const candidate of candidates) {

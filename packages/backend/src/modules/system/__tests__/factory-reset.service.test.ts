@@ -30,6 +30,7 @@ import { AppCredentialsService } from '@/modules/inference/app-credentials.servi
 import { HANDOUT_RECORDS_PATH, type RecordedHandout } from '@/modules/inference/app-handout-record';
 import { CloudFallbackService } from '@/modules/inference/cloud-fallback.service';
 import { InferenceRouterService } from '@/modules/inference/inference-router.service';
+import { KeptChatModelsService } from '@/modules/inference/kept-chat-models.service';
 import { ModelRegistryService } from '@/modules/inference/model-registry.service';
 import { PINNED_MODELS_PATH, writePinnedModels } from '@/modules/inference/pinned-models-record';
 import type { CloudProviderConfig } from '@ci-hub/common/types';
@@ -749,6 +750,14 @@ describe('FactoryResetService: what the inference module keeps in state/', () =>
 
     await expect(credentials.lastHandout('openclaw')).resolves.toBeNull();
     expect(vol.existsSync(HANDOUT_RECORDS_PATH)).toBe(false);
+  });
+
+  it('forgets the chat model each app kept after a failed download', async () => {
+    const kept = { forget: vi.fn() };
+
+    await resetWith(new Map<unknown, unknown>([[KeptChatModelsService, kept]])).execute();
+
+    expect(kept.forget).toHaveBeenCalledTimes(1);
   });
 
   // A record left behind would claim images for an app of the same name on the next Hub. Uninstalling that app would remove them.

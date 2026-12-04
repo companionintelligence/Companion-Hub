@@ -13,6 +13,7 @@ import { VllmBackend } from '../backends/vllm.backend';
 import { OmlxBackend } from '../backends/omlx.backend';
 import { LemonadeBackend } from '../backends/lemonade.backend';
 import { InferenceEndpointService } from '../inference-endpoint.service';
+import { KeptChatModelsService } from '../kept-chat-models.service';
 import { HubPoolPeerService } from '@/modules/hub-pool/hub-pool-peer.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { ConfigurationService } from '@/core/config/configuration.service';
@@ -156,6 +157,7 @@ describe('AppCredentialsService', () => {
   let omlxBackend: MockProxy<OmlxBackend>;
   let configurationService: MockProxy<ConfigurationService>;
   let hubPoolPeerService: MockProxy<HubPoolPeerService>;
+  let kept: KeptChatModelsService;
   let testingModule: TestingModule;
 
   beforeEach(async () => {
@@ -170,6 +172,7 @@ describe('AppCredentialsService', () => {
     omlxBackend = mock<OmlxBackend>();
     configurationService = mock<ConfigurationService>();
     hubPoolPeerService = mock<HubPoolPeerService>();
+    kept = new KeptChatModelsService(configurationService);
     // No connected peers by default — every existing case asserts the direct-backend shape, so the
     // pool override must be a no-op unless a test opts in explicitly. The always-on routing switch
     // is pinned OFF for the same reason; its own cases below turn it on.
@@ -230,6 +233,7 @@ describe('AppCredentialsService', () => {
         // InferenceEnvResolver both delegate to, so stubbing it would stop these tests from
         // covering the backend/pool decisions at all.
         InferenceEndpointService,
+        { provide: KeptChatModelsService, useFactory: () => kept },
       ],
     }).compile();
 
@@ -596,6 +600,33 @@ describe('AppCredentialsService', () => {
       expect(config.chatModelId).toBe('hermes4:70b');
       // The operator only finds the typo if the log names it.
       expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("'tensorrt-llm'"));
+    });
+  });
+
+  // #2662: Gemma 4 12B was saved as the chat model while it downloaded, and the download failed.
+  describe('a chat model an app kept when the chosen one did not download', () => {
+    beforeEach(() => {
+      configurationService.getInferencePreferences.mockReturnValue({ preferredBackend: null, preferredModel: 'gemma4-12b' } as never);
+      modelRegistry.getCatalog.mockReturnValue([makeLlm('hermes4-70b', 'hermes4:70b'), makeLlm('hermes4-8b', 'hermes4:8b')]);
+      ollamaBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: ['hermes4:70b', 'hermes4:8b'] });
+    });
+
+    it('hands the app the model it kept instead of the fallback, while the engine lists it', async () => {
+      expect((await service.previewCredentials('ci-mentra')).chatModelId).toBe('hermes4:70b');
+
+      kept.keep('ci-mentra', 'hermes4:8b', 'gemma4-12b');
+      expect((await service.previewCredentials('ci-mentra')).chatModelId).toBe('hermes4:8b');
+      expect((await service.previewCredentials('openclaw')).chatModelId).toBe('hermes4:70b');
+
+      ollamaBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: ['hermes4:70b'] });
+      expect((await service.previewCredentials('ci-mentra')).chatModelId).toBe('hermes4:70b');
+    });
+
+    it('lets go once the person picks another chat model', async () => {
+      kept.keep('ci-mentra', 'hermes4:8b', 'gemma4-12b');
+      configurationService.getInferencePreferences.mockReturnValue({ preferredBackend: null, preferredModel: 'hermes4-70b' } as never);
+
+      expect((await service.previewCredentials('ci-mentra')).chatModelId).toBe('hermes4:70b');
     });
   });
 

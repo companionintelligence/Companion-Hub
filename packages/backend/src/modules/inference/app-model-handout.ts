@@ -95,7 +95,7 @@ export interface ChatModelHandout {
   engineId: string | null;
   /** The catalog row behind `engineId`; null for an uncatalogued model. */
   model: CuratedModel | null;
-  source: 'preferred' | 'best-compliant' | 'unverified' | 'none';
+  source: 'preferred' | 'kept' | 'best-compliant' | 'unverified' | 'none';
   servedBy: string[];
   /** True when this node itself serves the model, so its own memory is the right basis for num_ctx. */
   servedLocally: boolean;
@@ -119,6 +119,7 @@ export interface ChatModelHandout {
  * handed core-4's apps its local `gemma3:1b` while core-6 served `qwen3-coder:30b` over the pool.
  *
  * Order: the operator's preferred model when a node serves it and it meets the requirements; else
+ * the model the app kept when the chosen one did not download, while a node serves it; else
  * the best served catalog model that meets them (the recommender's own ranking); else a served
  * model the catalog cannot vouch for; else nothing, with an explicit error. A model known to fail
  * the requirements is never the answer.
@@ -128,6 +129,8 @@ export function selectPoolChatModel(input: {
   inventory: PoolInventory;
   catalog: readonly CuratedModel[];
   preferredId: string | null;
+  /** The model the app kept when the chosen one did not download (KeptChatModelsService): next after the preferred one. */
+  keptId?: string | null;
   requirements: AppInferenceRequirements;
 }): ChatModelHandout {
   const { appSlug, inventory, preferredId, requirements } = input;
@@ -179,6 +182,14 @@ export function selectPoolChatModel(input: {
       return handout(null, preferredId, 'preferred', null);
     } else {
       preferredNote = `preferred model ${preferredId} is not served by any pool node`;
+    }
+  }
+
+  if (input.keptId) {
+    const keptId = input.keptId;
+    const kept = llms.find((m) => sameModelId(m.backendModelId, keptId)) ?? null;
+    if (nodesServing(inventory, keptId, kept?.backend).length > 0 && checkModelRequirements(kept, requirements).verdict !== 'fails') {
+      return handout(kept, keptId, 'kept', preferredNote);
     }
   }
 

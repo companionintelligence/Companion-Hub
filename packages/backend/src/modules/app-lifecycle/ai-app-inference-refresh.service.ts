@@ -10,7 +10,8 @@ import { AppCredentialsService } from '../inference/app-credentials.service';
 import { appInferenceRequirements, checkModelRequirements } from '../inference/app-inference-requirements';
 import type { PoolInventory } from '../inference/app-model-handout';
 import { InferenceEndpointService } from '../inference/inference-endpoint.service';
-import { ModelPullerService } from '../inference/model-puller.service';
+import { KeptChatModelsService } from '../inference/kept-chat-models.service';
+import { ModelPullerService, type PullOutcome } from '../inference/model-puller.service';
 import { ModelRegistryService } from '../inference/model-registry.service';
 import { AppLifecycleService } from './app-lifecycle.service';
 
@@ -94,6 +95,8 @@ interface PendingReason {
   automatic: boolean;
   /** Restart a stale app even inside {@link AUTOMATIC_RESTART_COOLDOWN_MS}. */
   ignoreCooldown: boolean;
+  /** The chosen chat model whose download failed: apps it held keep the chat model they have. */
+  failedChoice?: string;
 }
 
 /** One app's outcome from a sweep, for logs and tests. */
@@ -143,11 +146,12 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
     private readonly dockerRead: DockerReadFacade,
     private readonly modelPuller: ModelPullerService,
     private readonly modelRegistry: ModelRegistryService,
+    private readonly keptChatModels: KeptChatModelsService,
   ) {}
 
   onModuleInit(): void {
     this.scheduleMembershipPoll();
-    this.stopListeningForPulls = this.modelPuller.onPullLanded((catalogId) => this.chosenModelLanded(catalogId));
+    this.stopListeningForPulls = this.modelPuller.onPullEnded((catalogId, outcome) => this.chosenModelEnded(catalogId, outcome));
   }
 
   onModuleDestroy(): void {
@@ -167,9 +171,14 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
    * The credentials cache is dropped now rather than then, so an app that bootstraps inside the
    * debounce window already gets the new answer.
    */
-  requestRefresh(reason: string, options?: { automatic?: boolean; ignoreCooldown?: boolean }): void {
+  requestRefresh(reason: string, options?: { automatic?: boolean; ignoreCooldown?: boolean; failedChoice?: string }): void {
     this.appCredentials.invalidateCache();
-    this.pending.push({ reason, automatic: options?.automatic === true, ignoreCooldown: options?.ignoreCooldown === true });
+    this.pending.push({
+      reason,
+      automatic: options?.automatic === true,
+      ignoreCooldown: options?.ignoreCooldown === true,
+      ...(options?.failedChoice ? { failedChoice: options.failedChoice } : {}),
+    });
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
     }
@@ -206,16 +215,25 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
     // Any operator write in the batch makes it an operator sweep: they asked for the change.
     const automatic = batch.every((entry) => entry.automatic);
     const cooldown = automatic && !batch.some((entry) => entry.ignoreCooldown);
+    // Two failed downloads can share a batch when the person picked again in between: the one still
+    // saved is the one its apps keep a model for, else (a save of none) the latest.
+    const failures = batch.flatMap((entry) => (entry.failedChoice ? [entry.failedChoice] : []));
+    const preferredNow = failures.length > 0 ? this.configuration.getInferencePreferences().preferredModel : null;
+    const failedChoice = failures.find((choice) => choice === preferredNow) ?? failures[failures.length - 1] ?? null;
     const decisions: AiAppRefreshDecision[] = [];
     // Read once per sweep: restartAiApps asks about every running AI app at once, and each read
-    // probes every local engine and the peer table.
+    // probes every local engine and the peer table. A failed read is not kept, so the next app tries again.
     let inventory: Promise<PoolInventory> | null = null;
-    const readInventory = () => (inventory ??= this.endpoints.poolInventory('InferenceRefresh'));
+    const readInventory = () =>
+      (inventory ??= this.endpoints.poolInventory('InferenceRefresh').catch((err: unknown) => {
+        inventory = null;
+        throw err;
+      }));
 
     await this.appLifecycle.restartAiApps({
       trigger,
       shouldRestart: async (appUrn) => {
-        const decision = await this.decide(appUrn, automatic, cooldown, readInventory);
+        const decision = await this.decide(appUrn, { automatic, cooldown, failedChoice }, readInventory);
         decisions.push(decision);
         if (decision.restart) {
           this.lastRestartAt.set(appUrn, Date.now());
@@ -231,12 +249,12 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
 
   private async decide(
     appUrn: AppUrn,
-    automatic: boolean,
-    cooldown: boolean,
+    sweep: { automatic: boolean; cooldown: boolean; failedChoice: string | null },
     readInventory: () => Promise<PoolInventory>,
   ): Promise<AiAppRefreshDecision> {
+    const { automatic, cooldown, failedChoice } = sweep;
     try {
-      const result = await this.staleness.check(appUrn);
+      let result = await this.staleness.check(appUrn);
       if (!result.aiApp) {
         return { appUrn, restart: false, why: 'the Hub hands it no inference config' };
       }
@@ -260,13 +278,30 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
           why: `stale (${result.reasons.join('; ') || 'stale'}), but the chosen chat model ${downloading} is still downloading; keeping the model it has until it lands`,
         };
       }
+      // The download it was held for failed: it keeps its chat model and takes the rest of the save.
+      const keeps = failedChoice ? await this.keepsChatModelAfterFailure(appUrn, result, failedChoice, readInventory) : null;
+      if (keeps && failedChoice) {
+        this.keptChatModels.keep(extractAppUrn(appUrn).appName, keeps, failedChoice);
+        this.appCredentials.invalidateCache();
+        result = await this.staleness.check(appUrn);
+        if (!result.stale) {
+          return {
+            appUrn,
+            restart: false,
+            why: `the chosen chat model ${failedChoice} did not download; it keeps chat model ${keeps} and nothing else changed`,
+          };
+        }
+      }
       if (automatic && (result.wouldRemoveEndpoint || result.wouldRemoveChatModel)) {
         const loses = result.wouldRemoveEndpoint ? 'its inference endpoint' : 'its chat model';
         return { appUrn, restart: false, why: `stale (${result.reasons.join('; ')}), but regenerating now would remove ${loses}` };
       }
-      const why = result.reasons.join('; ') || 'stale';
+      const kept = keeps !== null && result.current?.chatModel === keeps;
+      const why = (result.reasons.join('; ') || 'stale') + (kept ? `; keeping chat model ${keeps}, since ${failedChoice} did not download` : '');
       const last = this.lastRestartAt.get(appUrn);
-      const waitMs = cooldown && last !== undefined ? last + AUTOMATIC_RESTART_COOLDOWN_MS - Date.now() : 0;
+      // An app the failed download held takes the rest of its save now, as a landing would have moved it.
+      // Every other stale app in that sweep waits out the cooldown as on any automatic sweep.
+      const waitMs = cooldown && keeps === null && last !== undefined ? last + AUTOMATIC_RESTART_COOLDOWN_MS - Date.now() : 0;
       if (waitMs > 0) {
         this.scheduleRecheck(waitMs);
         const ago = Math.round((Date.now() - (last ?? 0)) / 1000);
@@ -289,33 +324,62 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
 
   /**
    * The chosen chat model's catalog id when it is still downloading and a restart would move this app
-   * from the chat model it runs on to another one, which can only be a fallback: a model the person
-   * may have unticked, and one the app's first request then loads into memory. The app keeps its
-   * model, and {@link chosenModelLanded} moves it once the download is done. Not for an app with no
-   * chat model, which is better off with the fallback than with nothing, and not for a move to the
-   * chosen model itself where the new route already serves it (a pool peer has it). With no Ollama
-   * model installed that the resolver ranks, it names the chosen one before it lands, and an app moved
-   * there gets a 404 for every request until then. Not when the route changes either, nor
-   * when the model the app has is no longer served (its peer left, or it was deleted): keeping it
-   * would leave the app failing every request until the download lands. And not for an app whose
-   * requirements the chosen model does not meet, which would never be moved to it.
+   * off the chat model it runs on (see {@link movesOffItsModel}). The app keeps its model, and
+   * {@link chosenModelEnded} moves it once the download is done.
    */
   private async chosenChatModelDownloading(
     appUrn: AppUrn,
     result: InferenceEnvStaleness,
     readInventory: () => Promise<PoolInventory>,
   ): Promise<string | null> {
-    const { generated, current } = result;
-    if (!generated?.chatModel || !current || current.chatModel === generated.chatModel) return null;
-    if (generated.routedThroughPool !== current.routedThroughPool) return null;
     const chosen = this.configuration.getInferencePreferences().preferredModel;
     if (!chosen || !this.modelPuller.isPullPending(chosen)) return null;
+    return (await this.movesOffItsModel(appUrn, result, chosen, readInventory)) ? chosen : null;
+  }
+
+  /**
+   * The chat model this app keeps after the download of `failedChoice` failed: the one it has, when a
+   * restart would move it off that model, as {@link chosenChatModelDownloading} held it for. Not once
+   * the person has picked another chat model, and not while the same model downloads again. A save of
+   * none is not a pick: the setup wizard drops a chat model whose download failed that way.
+   */
+  private async keepsChatModelAfterFailure(
+    appUrn: AppUrn,
+    result: InferenceEnvStaleness,
+    failedChoice: string,
+    readInventory: () => Promise<PoolInventory>,
+  ): Promise<string | null> {
+    const preferred = this.configuration.getInferencePreferences().preferredModel;
+    if ((preferred && preferred !== failedChoice) || this.modelPuller.isPullPending(failedChoice)) return null;
+    return (await this.movesOffItsModel(appUrn, result, failedChoice, readInventory)) ? (result.generated?.chatModel ?? null) : null;
+  }
+
+  /**
+   * Whether a restart would move this app from the chat model it runs on to another one that is not
+   * `chosen`, which can only be a fallback: a model the person may have unticked, and one the app's
+   * first request then loads into memory. Not for an app with no chat model, which is better off with
+   * the fallback than with nothing, and not for a move to the chosen model itself where the new route
+   * already serves it (a pool peer has it). With no Ollama model installed that the resolver ranks,
+   * it names the chosen one before it lands, and an app moved there gets a 404 for every request until
+   * then. Not when the route changes either, nor when the model the app has is no longer served (its
+   * peer left, or it was deleted): keeping it would leave the app failing every request. And not for
+   * an app whose requirements the chosen model does not meet, which would never be moved to it.
+   */
+  private async movesOffItsModel(
+    appUrn: AppUrn,
+    result: InferenceEnvStaleness,
+    chosen: string,
+    readInventory: () => Promise<PoolInventory>,
+  ): Promise<boolean> {
+    const { generated, current } = result;
+    if (!generated?.chatModel || !current || current.chatModel === generated.chatModel) return false;
+    if (generated.routedThroughPool !== current.routedThroughPool) return false;
     const curated = this.modelRegistry.getCuratedModel(chosen);
     const target = current.chatModel;
     const movesToChosen = target !== null && (target === chosen || (curated !== undefined && sameModelId(target, curated.backendModelId)));
-    if (movesToChosen && (await this.stillServed(target, current.routedThroughPool, readInventory))) return null;
-    if (checkModelRequirements(curated, appInferenceRequirements(extractAppUrn(appUrn).appName)).verdict === 'fails') return null;
-    return (await this.stillServed(generated.chatModel, generated.routedThroughPool, readInventory)) ? chosen : null;
+    if (movesToChosen && (await this.stillServed(target, current.routedThroughPool, readInventory))) return false;
+    if (checkModelRequirements(curated, appInferenceRequirements(extractAppUrn(appUrn).appName)).verdict === 'fails') return false;
+    return this.stillServed(generated.chatModel, generated.routedThroughPool, readInventory);
   }
 
   /** Whether the route an app holds still reaches `model`: this node's backends, plus its peers' when it goes through the pool. */
@@ -334,12 +398,27 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
    * their save started ran while it was still on its way, and handed out what was on disk or kept a
    * held app where it was. It is that save taking effect, so the cooldown does not hold it back.
    * Otherwise it sweeps as an automatic one does: a landing is not a save, so it does not take back
-   * an OpenClaw pick or restart an app whose staleness check failed. A failed download sweeps
-   * nothing: a held app keeps the model it has, which works, rather than moving to the fallback.
+   * an OpenClaw pick or restart an app whose staleness check failed.
+   *
+   * When the chosen chat model's download fails instead, the apps it held keep the chat model they
+   * have (KeptChatModelsService) and take the rest of that save, such as a new embedding model.
+   * Without this the next sweep, automatic or not, handed them the fallback the hold kept them off.
    */
-  private chosenModelLanded(catalogId: string): void {
+  private chosenModelEnded(catalogId: string, outcome: PullOutcome): void {
     if (this.stopped) return;
     const preferences = this.configuration.getInferencePreferences();
+    if (outcome === 'failed') {
+      if (catalogId === preferences.preferredModel) {
+        // Not ignoreCooldown: a bootstrap.env pre-pull queues the saved model again on an app's next
+        // fetch, so a download that keeps failing would otherwise lift the cooldown for every stale app
+        // each time. The apps the failure releases skip it in `decide`.
+        this.requestRefresh(`chosen chat model ${catalogId} did not download`, {
+          automatic: true,
+          failedChoice: catalogId,
+        });
+      }
+      return;
+    }
     const role =
       catalogId === preferences.preferredModel
         ? 'chat'
@@ -348,6 +427,9 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
           : catalogId === preferences.preferredVisionModel
             ? 'vision'
             : null;
+    if (role === 'chat') {
+      this.keptChatModels.forget();
+    }
     if (role) {
       this.requestRefresh(`chosen ${role} model ${catalogId} finished downloading`, {
         automatic: true,
