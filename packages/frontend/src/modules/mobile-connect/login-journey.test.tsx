@@ -48,9 +48,11 @@ vi.mock('@/lib/mobile-connection', () => ({
 
 // ── Portal + OIDC boundaries ───────────────────────────────────────────────
 const listHubDevices = vi.fn();
+const probeHub = vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true);
 vi.mock('./portal-client', async (orig) => ({
   ...(await orig<typeof import('./portal-client')>()),
   listHubDevices: (...a: unknown[]) => listHubDevices(...a),
+  probeHub: (...a: unknown[]) => probeHub(...a),
 }));
 
 // Sign-in stops at the unspent code; the picker lists Hubs with it (CODE_AUTH).
@@ -98,6 +100,8 @@ beforeEach(() => {
   mc.clearHub.mockClear();
   mc.init.mockClear();
   listHubDevices.mockReset();
+  probeHub.mockReset();
+  probeHub.mockResolvedValue(true);
   signInToPortal.mockReset();
   resumePendingPortalSignIn.mockReset();
   resumePendingPortalSignIn.mockResolvedValue(null);
@@ -125,6 +129,21 @@ describe('mobile login journey', () => {
     expect(mc.setHub).toHaveBeenCalledWith('https://hub-apple.ci.computer');
     expect(conn.hubUrl).toBe('https://hub-apple.ci.computer');
     expect(conn.nativeFetchActive).toBe(true);
+  });
+
+  it('a Hub that does not answer is not saved, and the person stays on the picker', async () => {
+    probeHub.mockResolvedValue(false);
+    signInToPortal.mockResolvedValue(SIGN_IN);
+    listHubDevices.mockResolvedValue(DEVICES);
+    renderJourney();
+
+    await user.click(await screen.findByTestId('oidc-login-btn'));
+    await user.click(await screen.findByTestId('hub-row-reg-1'));
+
+    expect(await screen.findByTestId('connect-hub-error')).toBeInTheDocument();
+    expect(mc.setHub).not.toHaveBeenCalled();
+    expect(conn.hubUrl).toBeNull();
+    expect(screen.queryByTestId('hub-login-screen')).not.toBeInTheDocument();
   });
 
   it('Advanced offers the Companion URL only, and returns to Log in', async () => {

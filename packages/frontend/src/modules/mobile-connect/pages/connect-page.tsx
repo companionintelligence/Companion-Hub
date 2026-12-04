@@ -17,6 +17,7 @@ import {
   type HubDevice,
   listHubDevices,
   type PortalAuth,
+  probeHub,
   readPersistedPortalUrl,
   readStoredPortalAuth,
   writePortalAuth,
@@ -60,6 +61,7 @@ export default function ConnectPage() {
   const [oidcController, setOidcController] = useState<AbortController | null>(null);
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [signInError, setSignInError] = useState<string | null>(null);
+  const [hubError, setHubError] = useState<string | null>(null);
 
   // Safari → "Open with Companion Hub" often cold-starts the app. PKCE state
   // lives in localStorage; Rust stashed the callback URL. A finished sign-in
@@ -171,12 +173,14 @@ export default function ConnectPage() {
     clearPortalAuth();
     setAuth(null);
     setDevices([]);
+    setHubError(null);
     setStep('sign-in');
   };
 
   const handleRefresh = async () => {
     if (!auth) return;
     setBusy(true);
+    setHubError(null);
     try {
       setDevices(await listHubDevices(auth, portalUrl));
     } catch (err) {
@@ -189,6 +193,7 @@ export default function ConnectPage() {
   const handleConnect = async (device: HubDevice) => {
     if (!device.hubUrl) return;
     setConnectingId(device.id);
+    setHubError(null);
     try {
       const lanCandidate = device.lanUrl || device.lanIp;
       const hubUrl = lanCandidate
@@ -200,6 +205,15 @@ export default function ConnectPage() {
             })
           ).baseUrl
         : device.hubUrl;
+      // Nothing is saved, and the sign-in's code is not spent, until the Hub answers. A saved address that never
+      // answered sends every later start of the app to that Hub's sign-in.
+      if (!(await probeHub(hubUrl))) {
+        const message = t('MOBILE_CONNECT_HUB_NOT_ANSWERING', { name: device.name });
+        setHubError(message);
+        toast.error(message);
+        setConnectingId(null);
+        return;
+      }
       await setHubConnection(hubUrl);
       // Spend the sign-in's code for this Hub, so the id_token Portal mints is addressed to it: a Hub
       // refuses one addressed to no Hub, which any other Hub could have received. A code that can no
@@ -295,6 +309,11 @@ export default function ConnectPage() {
         </CardHeader>
         <CardContent>
           <div className="flex flex-col gap-3">
+            {hubError ? (
+              <p className="text-sm text-destructive" data-testid="connect-hub-error" role="alert">
+                {hubError}
+              </p>
+            ) : null}
             {devices.length === 0 ? (
               <p className="py-6 text-center text-sm text-muted-foreground">{t('MOBILE_CONNECT_NO_HUBS')}</p>
             ) : (

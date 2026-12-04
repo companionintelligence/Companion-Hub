@@ -2664,6 +2664,7 @@
   "MOBILE_CONNECT_SWITCH_HUB_CONFIRM_TITLE": "Switch Hub?",
   "MOBILE_CONNECT_SWITCH_HUB_CONFIRM_DESC": "This disconnects from the current Hub and returns to the connect screen. You’ll need to choose a Hub and sign in again.",
   "MOBILE_CONNECT_HUB_UNREACHABLE_HINT": "Can't reach your Hub.",
+  "MOBILE_CONNECT_HUB_NOT_ANSWERING": "{{name}} is not answering. Check that it is powered on and online, then try again.",
   "MOBILE_LOAD_FAILED": "This Hub isn't responding.",
   "MOBILE_LOAD_FAILED_HINT": "Check that the Hub is online, or switch to a different Hub.",
   "APP_INSTALL_FORM_CUSTOM_DOMAIN": "Custom domain",

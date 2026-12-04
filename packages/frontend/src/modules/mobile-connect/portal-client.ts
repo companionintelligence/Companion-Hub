@@ -266,6 +266,32 @@ export async function listHubDevices(auth: PortalAuth, portalUrl = DEFAULT_PORTA
   }));
 }
 
+/** How long a Hub has to answer {@link probeHub} before it counts as not answering. */
+export const HUB_PROBE_TIMEOUT_MS = 8_000;
+
+/**
+ * Whether the Hub at this address answers now. `GET /api/health/live` is the Hub's own liveness route: no sign-in,
+ * no dependencies, `{"status":"ok"}`. Only that body counts, because a tunnel with no Hub behind it answers with an
+ * error page, and so can anything else that holds the address.
+ */
+export async function probeHub(hubBaseUrl: string, timeoutMs = HUB_PROBE_TIMEOUT_MS): Promise<boolean> {
+  const base = hubBaseUrl.trim().replace(/\/+$/, '');
+  if (!base) return false;
+  const doFetch = await nativeFetch();
+  try {
+    const res = await doFetch(`${base}/api/health/live`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { status?: unknown } | null;
+    return body?.status === 'ok';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Spend the cloud-connect id_token on the Hub the person just picked.
  * Null means this Hub cannot take it (older build, unverified email, network),

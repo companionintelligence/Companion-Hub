@@ -1,5 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_PORTAL_URL, listHubDevices, persistPortalUrl, readPersistedPortalUrl, readStoredPortalAuth, writePortalAuth } from './portal-client';
+import {
+  DEFAULT_PORTAL_URL,
+  listHubDevices,
+  persistPortalUrl,
+  probeHub,
+  readPersistedPortalUrl,
+  readStoredPortalAuth,
+  writePortalAuth,
+} from './portal-client';
 
 const httpFetch = vi.fn();
 vi.mock('@tauri-apps/plugin-http', () => ({
@@ -128,6 +136,31 @@ describe('listHubDevices', () => {
     ]);
     expect(devices).toHaveLength(1);
     expect(devices[0]?.hubUrl).toBe('https://hub-x.ci.computer');
+  });
+});
+
+describe('probeHub', () => {
+  it('asks the Hub liveness route and takes its answer', async () => {
+    httpFetch.mockResolvedValue(json({ status: 'ok' }));
+
+    await expect(probeHub('https://hub-a.ci.computer/')).resolves.toBe(true);
+
+    expect(httpFetch.mock.calls[0]?.[0]).toBe('https://hub-a.ci.computer/api/health/live');
+  });
+
+  it.each<[string, () => void]>([
+    ['a tunnel with no Hub behind it', () => httpFetch.mockResolvedValue(new Response('error code: 1033', { status: 530 }))],
+    ['a page that is not the Hub', () => httpFetch.mockResolvedValue(new Response('<!doctype html>', { status: 200 }))],
+    ['some other JSON', () => httpFetch.mockResolvedValue(json({}))],
+    ['no answer at all', () => httpFetch.mockRejectedValue(new Error('timed out'))],
+  ])('says no to %s', async (_label, arrange) => {
+    arrange();
+    await expect(probeHub('https://hub-a.ci.computer')).resolves.toBe(false);
+  });
+
+  it('asks nothing about an empty address', async () => {
+    await expect(probeHub('  ')).resolves.toBe(false);
+    expect(httpFetch).not.toHaveBeenCalled();
   });
 });
 

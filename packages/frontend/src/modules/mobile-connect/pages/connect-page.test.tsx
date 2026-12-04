@@ -33,10 +33,12 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 const listHubDevices = vi.fn();
+const probeHub = vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true);
 const establishHubSessionFromPortal = vi.fn<(...args: unknown[]) => Promise<{ sessionId: string; redirectPath: string } | null>>(async () => null);
 vi.mock('../portal-client', async (orig) => ({
   ...(await orig<typeof import('../portal-client')>()),
   listHubDevices: (...a: unknown[]) => listHubDevices(...a),
+  probeHub: (...a: unknown[]) => probeHub(...a),
   establishHubSessionFromPortal: (...a: unknown[]) => establishHubSessionFromPortal(...a),
 }));
 
@@ -72,6 +74,8 @@ function renderPage() {
 beforeEach(() => {
   navigate.mockClear();
   listHubDevices.mockReset();
+  probeHub.mockReset();
+  probeHub.mockResolvedValue(true);
   establishHubSessionFromPortal.mockReset();
   establishHubSessionFromPortal.mockResolvedValue(null);
   signInToPortal.mockReset();
@@ -236,6 +240,42 @@ describe('ConnectPage', () => {
 
     expect(setHubConnection).toHaveBeenCalledWith('https://hub-apple.ci.computer');
     expect(navigate).toHaveBeenCalledWith('/login', { replace: true });
+    // Saved only after the Hub answered.
+    expect(probeHub).toHaveBeenCalledWith('https://hub-apple.ci.computer');
+    expect(probeHub.mock.invocationCallOrder.at(-1)).toBeLessThan(setHubConnection.mock.invocationCallOrder[0] ?? 0);
+  });
+
+  it('saves nothing, spends nothing and says why when the Hub does not answer', async () => {
+    probeHub.mockResolvedValue(false);
+    signInToPortal.mockResolvedValue(SIGN_IN);
+    listHubDevices.mockResolvedValue(devices);
+    renderPage();
+    await user.click(screen.getByTestId('oidc-login-btn'));
+    await user.click(await screen.findByTestId('hub-row-reg-1'));
+
+    expect(await screen.findByTestId('connect-hub-error')).toHaveTextContent('Apple Hub is not answering');
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining('Apple Hub is not answering'));
+    expect(setHubConnection).not.toHaveBeenCalled();
+    expect(exchangePortalSignIn).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    // The sign-in stays, so the person can try this Hub again or pick another.
+    expect(sessionStorage.getItem('ci-hub.portalAuth')).not.toBeNull();
+    expect(screen.getByTestId('hub-row-reg-1')).toBeEnabled();
+  });
+
+  it('connects on the next try once the Hub answers', async () => {
+    probeHub.mockResolvedValueOnce(false);
+    signInToPortal.mockResolvedValue(SIGN_IN);
+    listHubDevices.mockResolvedValue(devices);
+    renderPage();
+    await user.click(screen.getByTestId('oidc-login-btn'));
+    await user.click(await screen.findByTestId('hub-row-reg-1'));
+    await screen.findByTestId('connect-hub-error');
+
+    await user.click(screen.getByTestId('hub-row-reg-1'));
+
+    await vi.waitFor(() => expect(setHubConnection).toHaveBeenCalledWith('https://hub-apple.ci.computer'));
+    expect(screen.queryByTestId('connect-hub-error')).not.toBeInTheDocument();
   });
 
   it('spends the cloud-connect id_token on the chosen Hub instead of asking for a second login', async () => {
