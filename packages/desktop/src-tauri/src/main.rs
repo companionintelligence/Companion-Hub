@@ -441,7 +441,8 @@ fn get_stack_change_state_command() -> hub_manager::StackChangeState {
     hub_manager::stack_change_state()
 }
 
-/// Keep waiting on "hasn't finished starting": the start in progress waits longer for the Hub.
+/// Keep waiting on "hasn't finished starting": the start in progress waits longer for the database
+/// and the Hub.
 /// Async so the log write runs off the main thread, which a sync command would block.
 #[tauri::command]
 async fn keep_waiting_for_hub_command(
@@ -456,7 +457,7 @@ async fn keep_waiting_for_hub_command(
             &state.data_dir,
             "hub.start",
             &format!(
-                "Keep waiting: the wait for a healthy Hub now ends no sooner than {secs} s from now."
+                "Keep waiting: the start now waits for the database and the Hub until at least {secs} s from now."
             ),
         );
     }

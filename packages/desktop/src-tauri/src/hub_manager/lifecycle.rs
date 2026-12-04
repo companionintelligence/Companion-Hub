@@ -67,13 +67,11 @@ fn start_database_first(
         "Database bootstrap command succeeded. Waiting for ci-hub-db health.",
     );
 
-    wait_for_container_healthy("ci-hub-db", "Database", DB_START_HEALTHY_TIMEOUT_SECS).map_err(
-        |error| {
-            let message = format!("Database did not become healthy after bootstrap: {}", error);
-            let _ = append_desktop_log_for(data_dir, "hub.start", &message);
-            with_view_logs_hint(message)
-        },
-    )
+    wait_for_database_healthy().map_err(|error| {
+        let message = format!("Database did not become healthy after bootstrap: {}", error);
+        let _ = append_desktop_log_for(data_dir, "hub.start", &message);
+        with_view_logs_hint(message)
+    })
 }
 
 /// Refresh host RAM/disk probe files under the data dir so the Hub backend reports
@@ -159,6 +157,7 @@ fn start_hub_with_origin(
         }
     }
     let _guard = StartGuard;
+    forget_keep_waiting();
 
     // Startup progress compares container exit times against this, and re-decides whether
     // image downloads count toward the percentage.

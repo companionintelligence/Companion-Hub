@@ -676,14 +676,6 @@ fn inspect_status_ok(status: &str) -> bool {
     !status.is_empty() && !status.contains("No such object") && !status.contains("Error")
 }
 
-pub(crate) fn wait_for_container_healthy(
-    container_name: &str,
-    display_name: &str,
-    timeout_secs: u64,
-) -> Result<(), String> {
-    wait_for_named_container_healthy(&[container_name], display_name, timeout_secs)
-}
-
 fn wait_for_named_container_healthy(
     names: &[&str],
     display_name: &str,
@@ -692,27 +684,35 @@ fn wait_for_named_container_healthy(
     wait_for_named_container_healthy_until(names, display_name, timeout_secs, || None)
 }
 
-/// When Keep waiting on a startup screen moved the current Hub wait's end, the new end.
-static HUB_WAIT_EXTENDED_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+/// When Keep waiting on a startup screen moved the end of the current start's waits for the
+/// database and the Hub, the new end.
+static START_WAIT_EXTENDED_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// The later of a wait's own end and the end Keep waiting asked for.
 pub(crate) fn later_deadline(own: Instant, extended: Option<Instant>) -> Instant {
     extended.map_or(own, |extended| extended.max(own))
 }
 
-/// Keep waiting on a startup screen: the start that is waiting for the Hub to turn healthy waits
-/// [`HUB_START_HEALTHY_TIMEOUT_SECS`] from now, unless it would have waited longer anyway. Without
-/// this, only the screen's own clock moved and the start gave up seconds later. Returns the new end.
+/// Keep waiting on a startup screen: the start in progress waits for the database and the Hub
+/// until [`HUB_START_HEALTHY_TIMEOUT_SECS`] from now, unless it would have waited longer anyway.
+/// Without this, only the screen's own clock moved and the start gave up seconds later. Returns the
+/// new end.
 pub fn keep_waiting_for_hub() -> Instant {
     let wanted = Instant::now() + Duration::from_secs(HUB_START_HEALTHY_TIMEOUT_SECS);
-    let mut extended = lock_recovering(&HUB_WAIT_EXTENDED_UNTIL);
+    let mut extended = lock_recovering(&START_WAIT_EXTENDED_UNTIL);
     let until = later_deadline(wanted, *extended);
     *extended = Some(until);
     until
 }
 
-fn hub_wait_extended_until() -> Option<Instant> {
-    *lock_recovering(&HUB_WAIT_EXTENDED_UNTIL)
+/// A new start begins: a Keep waiting from an earlier start, or from a screen with no start
+/// running, is history.
+pub(crate) fn forget_keep_waiting() {
+    *lock_recovering(&START_WAIT_EXTENDED_UNTIL) = None;
+}
+
+fn start_wait_extended_until() -> Option<Instant> {
+    *lock_recovering(&START_WAIT_EXTENDED_UNTIL)
 }
 
 fn wait_for_named_container_healthy_until(
@@ -721,14 +721,32 @@ fn wait_for_named_container_healthy_until(
     timeout_secs: u64,
     extended_until: impl Fn() -> Option<Instant>,
 ) -> Result<(), String> {
-    let own_deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    wait_for_named_containers(
+        names,
+        display_name,
+        Duration::from_secs(timeout_secs),
+        extended_until,
+        inspect_container_state_health,
+        Duration::from_secs(1),
+    )
+}
+
+/// Polls `inspect` for each name until one is healthy, one has failed, or both the wait's own end
+/// and any end Keep waiting asked for have passed.
+pub(crate) fn wait_for_named_containers(
+    names: &[&str],
+    display_name: &str,
+    timeout: Duration,
+    extended_until: impl Fn() -> Option<Instant>,
+    inspect: impl Fn(&str) -> String,
+    poll_interval: Duration,
+) -> Result<(), String> {
+    let own_deadline = Instant::now() + timeout;
     let mut last_status = String::new();
 
     while Instant::now() < later_deadline(own_deadline, extended_until()) {
-        let inspected: Vec<(&str, String)> = names
-            .iter()
-            .map(|name| (*name, inspect_container_state_health(name)))
-            .collect();
+        let inspected: Vec<(&str, String)> =
+            names.iter().map(|name| (*name, inspect(name))).collect();
         let statuses: Vec<(&str, &str)> = inspected
             .iter()
             .map(|(name, status)| (*name, status.as_str()))
@@ -747,7 +765,7 @@ fn wait_for_named_container_healthy_until(
             }
         }
 
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(poll_interval);
     }
 
     Err(format!(
@@ -787,15 +805,25 @@ pub(crate) fn start_apps_stopped_with_hub(data_dir: &Path) {
     let _ = append_desktop_log_for(data_dir, "hub.start", &message);
 }
 
+/// The database's own three minutes come first in a start, so the startup screens' question can
+/// fall inside them: Keep waiting moves this wait too.
+pub(crate) fn wait_for_database_healthy() -> Result<(), String> {
+    wait_for_named_container_healthy_until(
+        &["ci-hub-db"],
+        "Database",
+        DB_START_HEALTHY_TIMEOUT_SECS,
+        start_wait_extended_until,
+    )
+}
+
 pub(crate) fn wait_for_hub_healthy() -> Result<(), String> {
-    // A Keep waiting from an earlier start is history. One pressed before this wait began is
-    // covered by the wait's own end, which is later.
-    *lock_recovering(&HUB_WAIT_EXTENDED_UNTIL) = None;
+    // A Keep waiting pressed earlier in this start is covered by this wait's own end, which is
+    // later.
     wait_for_named_container_healthy_until(
         HUB_CONTAINER_NAMES,
         "Hub",
         HUB_START_HEALTHY_TIMEOUT_SECS,
-        hub_wait_extended_until,
+        start_wait_extended_until,
     )
 }
 

@@ -479,6 +479,48 @@ fn keep_waiting_buys_another_question_and_time_to_answer_it() {
     );
     // Pressing again never brings the end closer.
     assert!(keep_waiting_for_hub() >= until);
+    forget_keep_waiting();
+}
+
+#[test]
+fn a_wait_keeps_polling_past_its_own_end_while_keep_waiting_moved_it() {
+    let polls = std::cell::Cell::new(0);
+    let healthy_on_third_poll = |_: &str| {
+        polls.set(polls.get() + 1);
+        if polls.get() >= 3 {
+            "running:healthy".to_string()
+        } else {
+            "running:starting".to_string()
+        }
+    };
+    let moved_to = std::time::Instant::now() + Duration::from_secs(30);
+
+    // Its own end has passed before the first poll: only the moved end keeps it going.
+    let result = wait_for_named_containers(
+        &["ci-hub"],
+        "Hub",
+        Duration::ZERO,
+        || Some(moved_to),
+        healthy_on_third_poll,
+        Duration::from_millis(1),
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(polls.get(), 3);
+
+    let unmoved = wait_for_named_containers(
+        &["ci-hub"],
+        "Hub",
+        Duration::ZERO,
+        || None,
+        |_: &str| "running:starting".to_string(),
+        Duration::from_millis(1),
+    );
+    assert!(
+        unmoved
+            .as_ref()
+            .is_err_and(|error| error.starts_with("Timed out waiting for Hub")),
+        "{unmoved:?}"
+    );
 }
 
 #[test]
