@@ -1,6 +1,12 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { ExposureSyncService } from '@/modules/app-lifecycle/exposure-sync.service';
 
+vi.mock('../registration-recovery-state', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../registration-recovery-state')>()),
+  hasPairingAppCheck: vi.fn(async () => false),
+  hasRestoreIntent: vi.fn(async () => false),
+}));
+
 /**
  * A pass that never reached Companion Portal leaves a new app without a DNS record, and a
  * browser that looks the name up meanwhile caches the miss. The pass retries on its own, ahead
@@ -22,6 +28,8 @@ describe('ExposureSyncService Cloudflare retry', () => {
       logger: { info: vi.fn(), error: vi.fn(), debug: vi.fn(), warn: vi.fn() },
       cloudflareRetryTimer: null,
       cloudflareRetryAttempt: 0,
+      cloudflareSyncDepth: 0,
+      factoryResetHolds: 0,
       triggerCloudflareSync: trigger,
       isCloudflareSyncInFlight: () => inFlight,
     });
@@ -148,6 +156,86 @@ describe('ExposureSyncService Cloudflare retry', () => {
     inFlight = false;
     await vi.advanceTimersByTimeAsync(5_000);
     expect(trigger).toHaveBeenCalledTimes(1);
+  });
+
+  // The retries the timer books still go to `trigger`; only the pass under test runs for real.
+  describe('settled by a pass that runs', () => {
+    const runPass = () => ExposureSyncService.prototype.triggerCloudflareSync.call(service);
+    const failure = (fields: Record<string, unknown>) => ({ ok: false, failed: [], failures: [], synced: 0, ...fields });
+    let syncState: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      syncState = vi.fn();
+      Object.assign(service, {
+        registrationService: {
+          getDeviceRegistrationInfo: vi.fn(async () => ({ id: 'org-1', tunnelId: 'tunnel-1', hubSubdomain: 'hub-desk', slug: 'acme' })),
+        },
+        appRepository: { getApps: vi.fn(async () => []) },
+        config: { getConfig: () => ({ domain: 'ci0.pw', userSettings: {} }) },
+        cloudflareClientService: { syncState },
+        moduleRef: { get: () => null },
+        customDomainBindingGeneration: 0,
+        reportedCustomDomainGeneration: 0,
+        lastPublicDnsFailureReportAt: 0,
+      });
+    });
+
+    it('starts the next run at the first delay after a pass a factory reset held', async () => {
+      for (let i = 0; i < 3; i++) {
+        settle(false);
+        await vi.advanceTimersByTimeAsync(120_000);
+      }
+      expect(trigger).toHaveBeenCalledTimes(3);
+
+      (service as any).factoryResetHolds = 1;
+      await runPass();
+      expect(syncState).not.toHaveBeenCalled();
+      (service as any).factoryResetHolds = 0;
+
+      settle(false);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(trigger).toHaveBeenCalledTimes(4);
+    });
+
+    it('keeps repeating the last delay while the Portal cannot be reached', async () => {
+      syncState.mockResolvedValue(failure({ errorMessage: 'connect ECONNREFUSED 127.0.0.1:443', transient: true }));
+      for (let i = 0; i < 7; i++) {
+        await runPass();
+        await vi.advanceTimersByTimeAsync(120_000);
+      }
+      expect(trigger).toHaveBeenCalledTimes(7);
+    });
+
+    it.each([
+      ['a 4xx', failure({ errorStatus: 401, errorMessage: 'Device auth/tunnel ownership rejected', transient: false })],
+      ['success: false', failure({ errorMessage: 'Portal returned success=false for tunnel state sync' })],
+    ])('ends the run after the list when the Portal answers with %s', async (_label, answer) => {
+      syncState.mockResolvedValue(answer);
+      for (let i = 0; i < 5; i++) {
+        await runPass();
+        await vi.advanceTimersByTimeAsync(120_000);
+      }
+      expect(trigger).toHaveBeenCalledTimes(5);
+
+      await runPass();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(trigger).toHaveBeenCalledTimes(5);
+    });
+
+    it('books no retry when a step after the answer throws', async () => {
+      syncState.mockResolvedValue({ ok: true, failed: [], failures: [], synced: 1 });
+      Object.assign(service, {
+        portExposeRegistryRefreshed: true,
+        forgetSettledRefusals: () => {
+          throw new Error('row read failed');
+        },
+      });
+
+      await runPass();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect((service as any).logger.error).toHaveBeenCalledWith('[Cloudflare] Sync failed: row read failed');
+      expect(trigger).not.toHaveBeenCalled();
+    });
   });
 
   describe('public DNS failure reporting', () => {
