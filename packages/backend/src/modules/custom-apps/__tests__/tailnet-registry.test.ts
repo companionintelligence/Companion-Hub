@@ -130,6 +130,17 @@ describe('planTailnetRegistry', () => {
     expect(plan.changes).toHaveLength(2);
   });
 
+  // The registry removes by slug: removing one took the other app's row, and it was never sent again.
+  it('sends no removal for a slug another app here on the Private VPN still holds, and sends that app again', () => {
+    const other = { ...pi, appStoreSlug: 'test-apps', port: 8504 };
+    const first = planTailnetRegistry(new Map(), [pi, other]);
+
+    const removals = planTailnetRegistry(first.next, [pi], { removalsOnly: true });
+    expect(removals.changes).toEqual([]);
+
+    expect(planTailnetRegistry(removals.next, [pi]).changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30141, exposureMode: 'tailscale' }]);
+  });
+
   // The registry keys rows by slug: an upsert under the new one left the old row on the Portal.
   it('removes the row under the old slug when the local subdomain changes', () => {
     const first = planTailnetRegistry(new Map(), [pi]);
@@ -197,7 +208,8 @@ describe('seedTailnetRegistry', () => {
     expect(planTailnetRegistry(seeded, []).changes).toEqual([{ name: 'cyberchef', slug: 'cyberchef', port: 18850, remove: true }]);
   });
 
-  it('removes the row of an app that left the Private VPN', () => {
+  // The app still holds the row's name, so the seed leaves it like any row an app here holds.
+  it('leaves the row of an app that left the Private VPN but is still installed', () => {
     const seeded = seedTailnetRegistry(new Map(), [row('pi-web')], [{ ...pi, exposureMode: 'local', localSubdomain: 'other' }]);
 
     expect(seeded.size).toBe(0);
