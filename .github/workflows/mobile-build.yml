@@ -144,6 +144,26 @@ jobs:
           path: packages/mobile/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
 
+      # Google Play requires 16 KB page support of updates from 2027-02-01, and
+      # Android 16 warns at every launch of a debuggable build without it. After
+      # the upload, so a failing APK can still be looked at.
+      - name: Check 16 KB page support
+        run: |
+          set -euo pipefail
+          zipalign="$(find "$ANDROID_HOME/build-tools" -mindepth 2 -maxdepth 2 -name zipalign | sort -V | tail -1)"
+          [ -n "$zipalign" ] || { echo "::error::No zipalign under $ANDROID_HOME/build-tools."; exit 1; }
+          apks="$(find packages/mobile/src-tauri/gen/android/app/build/outputs/apk -name '*.apk')"
+          [ -n "$apks" ] || { echo "::error::No .apk to check."; exit 1; }
+          printf '%s\n' "$apks" | while IFS= read -r apk; do
+            if ! "$zipalign" -c -P 16 -v 4 "$apk" > "$RUNNER_TEMP/zipalign.log"; then
+              grep -v '(OK' "$RUNNER_TEMP/zipalign.log" | tail -20 || true
+              echo "::error::$apk is not zip-aligned for 16 KB pages."
+              exit 1
+            fi
+            echo "zipalign: $apk is aligned for 16 KB pages."
+            python3 packages/mobile/scripts/check-android-16kb.py "$apk"
+          done
+
   # ── Release signing check ────────────────────────────────────────────────
   # Decides what the device IPA job below may do, from the ios_release input and
   # which production secrets are set. It is handed only whether each one is set,

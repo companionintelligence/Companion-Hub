@@ -221,6 +221,12 @@ xcrun simctl install booted "Companion Hub.app"
 No secrets are required for these artifacts. The `macos-latest` default is
 Xcode 26, so the Xcode 27 notes below do not apply to it.
 
+Android builds are checked for 16 KB memory pages: the **android** job fails on
+a debug APK that is not zip-aligned for them (`zipalign -c -P 16`) or ships a
+64-bit library with a smaller ELF LOAD alignment
+(`scripts/check-android-16kb.py`), and `mobile-release.yml` checks the bundle
+before anything goes to Play.
+
 ### Release signing (store-ready AAB / IPA)
 
 > Shipping to the stores? Start with **[`STORE-READINESS.md`](./STORE-READINESS.md)** —

@@ -287,6 +287,29 @@ jobs:
           path: ${{ steps.aab.outputs.path }}
           if-no-files-found: error
 
+      # Google Play requires 16 KB page support of updates from 2027-02-01. Checked
+      # before anything goes to Play: the 64-bit libraries' LOAD alignment, and
+      # that Play will page-align them in the APKs it makes from the bundle.
+      - name: Check 16 KB page support
+        env:
+          AAB: ${{ steps.aab.outputs.path }}
+          BUNDLETOOL_VERSION: '1.18.3'
+          BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+        run: |
+          set -euo pipefail
+          python3 packages/mobile/scripts/check-android-16kb.py "$AAB"
+          jar="$RUNNER_TEMP/bundletool.jar"
+          curl -fsSL --retry 3 -o "$jar" "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
+          echo "$BUNDLETOOL_SHA256  $jar" | sha256sum -c -
+          config="$(java -jar "$jar" dump config --bundle="$AAB")"
+          case "$config" in
+            *PAGE_ALIGNMENT_16K*) echo "bundletool: the bundle asks for 16 KB page alignment." ;;
+            *)
+              echo "::error::The bundle's config does not ask for PAGE_ALIGNMENT_16K."
+              exit 1
+              ;;
+          esac
+
       # r0adkll/upload-google-play has no dry-run input; `status: draft` is the non-publishing option:
       # it exercises the credentials, the package name, the edit and Play's declaration checks, then
       # commits a release that rolls out to nobody. Pinned to the commit Companion-Memory uses.
