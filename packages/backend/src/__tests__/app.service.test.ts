@@ -920,6 +920,33 @@ describe('AppService', () => {
       }
     });
 
+    // Only a running app needs the listing. One left restarting is started whatever containers it has.
+    it('still starts an app left restarting when Docker does not list the containers', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        appsRepository.getApps.mockResolvedValue([
+          wordpress,
+          { id: 5, appName: 'openclaw', appStoreSlug: 'ci-marketplace', status: 'restarting', config: {} },
+        ] as never);
+        dockerode.listContainers.mockReturnValue(new Promise(() => undefined) as never);
+
+        let settled = false;
+        const booting = appService.bootstrap().finally(() => {
+          settled = true;
+        });
+        for (let tick = 0; tick < 40 && !settled; tick++) {
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+
+        await expect(booting).resolves.toBeUndefined();
+        expect(appsRepository.updateAppByIdIfStatus).toHaveBeenCalledWith(5, 'restarting', { status: 'starting' });
+        expect(appLifecycleService.startApp).toHaveBeenCalledTimes(1);
+        expect(appLifecycleService.startApp).toHaveBeenCalledWith(expect.objectContaining({ appUrn: 'openclaw:ci-marketplace' }));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('leaves the apps to the version-change restart on an upgrade', async () => {
       appsRepository.getApps.mockResolvedValue([wordpress] as never);
       cacheService.get.mockReturnValue('0.9.0');
