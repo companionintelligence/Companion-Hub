@@ -796,18 +796,27 @@ export class PortalClientService {
     }
 
     try {
-      const result = await this.fetchJson<{ devices?: PortalDispatchDevice[] } | PortalDispatchDevice[]>('/devices/pool-peers', {
-        authenticated: true,
-        bypassCache: true,
-      });
-
-      if (Array.isArray(result)) {
-        return result;
-      }
-      return result?.devices ?? [];
+      return await this.requestDispatchDevices();
     } catch {
       return [];
     }
+  }
+
+  /**
+   * The same list, for a caller that has to tell "Portal names nobody" from "Portal could not be
+   * asked": this one throws on a failed request.
+   */
+  async requestDispatchDevices(init?: { timeoutMs?: number }): Promise<PortalDispatchDevice[]> {
+    const result = await this.fetchJson<{ devices?: PortalDispatchDevice[] } | PortalDispatchDevice[]>('/devices/pool-peers', {
+      authenticated: true,
+      bypassCache: true,
+      timeoutMs: init?.timeoutMs,
+    });
+
+    if (Array.isArray(result)) {
+      return result;
+    }
+    return result?.devices ?? [];
   }
 
   createOfflineEntitlementToken(payload: OfflineEntitlementPayload, privateKey: string | KeyObject): string {

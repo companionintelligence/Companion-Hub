@@ -24,6 +24,7 @@ import { AgentNotifyService } from '../agent-notify/agent-notify.service';
 import { TailscaleService } from '../tailscale/tailscale.service';
 import { HOST_OS_READER, type HostOsReader } from '@/common/helpers/host-os';
 import { HOST_RESOURCES_READER, type HostResourcesReader } from '@/common/helpers/host-resources';
+import { HUB_POOL_REPORT_READER, type HubPoolReportReader } from '@/common/helpers/hub-pool-report';
 import { withTimeout } from '@/common/helpers/with-timeout';
 import { resolveHubBuildInfo } from '@/core/build-info/hub-build-info';
 import {
@@ -101,6 +102,8 @@ const BOOTSTRAP_VALIDATION_TIMEOUT_MS = 10 * 1000;
  * Well inside the bootstrap budget above, and the reading costs one check-in's meters when missed.
  */
 const CHECK_IN_RESOURCES_TIMEOUT_MS = 2_500;
+/** The same for the pool report, which reads this node's models and can ask Portal for the device list. */
+const CHECK_IN_POOL_TIMEOUT_MS = 2_500;
 const PHASE_READ_CACHE_TTL_MS = 30 * 1000;
 /** Per step of each registration-time probe, which retries every second for a minute. */
 const REGISTRATION_PROBE_TIMEOUT_MS = 2 * 1000;
@@ -449,6 +452,15 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
   private hostResourcesReader(): HostResourcesReader | null {
     try {
       return this.moduleRef?.get<HostResourcesReader>(HOST_RESOURCES_READER, { strict: false }) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Lazily, and optional, as {@link hostOsReader}: see {@link HUB_POOL_REPORT_READER}. */
+  private poolReportReader(): HubPoolReportReader | null {
+    try {
+      return this.moduleRef?.get<HubPoolReportReader>(HUB_POOL_REPORT_READER, { strict: false }) ?? null;
     } catch {
       return null;
     }
@@ -1346,13 +1358,15 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
    * `buildCheckInPayload` drops from the wire — the check-in then simply reports less than usual
    * instead of reporting something false.
    *
-   * Every source but one is a cache read by design (Tailscale 30s, tunnel health 60s, and the
+   * Every source but two is a cache read by design (Tailscale 30s, tunnel health 60s, and the
    * hardware profile, which the host-OS read never detects), so this costs no blocking I/O on a path
-   * with a 5s HTTP budget that also runs during bootstrap. The exception is the host's resources,
-   * which are measured now and so get their own {@link CHECK_IN_RESOURCES_TIMEOUT_MS} deadline.
+   * with a 5s HTTP budget that also runs during bootstrap. The exceptions are the host's resources,
+   * which are measured now, and the pool report, which reads the peer rows and this node's models and
+   * may ask Portal for the organization's device list. Each gets its own deadline
+   * ({@link CHECK_IN_RESOURCES_TIMEOUT_MS}, {@link CHECK_IN_POOL_TIMEOUT_MS}), and they run side by side.
    */
   private async collectCheckInDiagnostics(): Promise<
-    Pick<CheckInFacts, 'nodeFqdn' | 'tailscaleConnected' | 'tunnelHealth' | 'hostOs' | 'hostResources'>
+    Pick<CheckInFacts, 'nodeFqdn' | 'tailscaleConnected' | 'tunnelHealth' | 'hostOs' | 'hostResources' | 'aiPool'>
   > {
     let nodeFqdn: string | null | undefined;
     let tailscaleConnected: boolean | null | undefined;
@@ -1394,19 +1408,30 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
       this.logger.debug(`Check-in diagnostics: host OS unavailable, omitting the field: ${describeRegistrationError(error)}`);
     }
 
-    // The one read here that is not a cache: a CPU sample, the disk, and what the engines hold. It
-    // gets a short deadline of its own, and a reading that misses it is simply left off this check-in.
-    let hostResources: CheckInFacts['hostResources'];
+    // The reads here that are not plain caches: a CPU sample, the disk, and what the engines hold; and
+    // this Hub's pool. A reading that misses its deadline is left off this check-in.
     const resourcesReader = this.hostResourcesReader();
-    if (resourcesReader) {
-      try {
-        hostResources = await withTimeout(resourcesReader.readHostResources(), CHECK_IN_RESOURCES_TIMEOUT_MS, 'host resources timed out');
-      } catch (error) {
-        this.logger.debug(`Check-in diagnostics: host resources unavailable, omitting the field: ${describeRegistrationError(error)}`);
-      }
+    const poolReader = this.poolReportReader();
+    const [hostResources, aiPool] = await Promise.all([
+      this.readForCheckIn('host resources', CHECK_IN_RESOURCES_TIMEOUT_MS, resourcesReader && (() => resourcesReader.readHostResources())),
+      this.readForCheckIn('pool report', CHECK_IN_POOL_TIMEOUT_MS, poolReader && (() => poolReader.readPoolReport())),
+    ]);
+
+    return { nodeFqdn, tailscaleConnected, tunnelHealth, hostOs, hostResources, aiPool };
+  }
+
+  /** One best-effort read for the check-in: `undefined` with no reader, on a failure, or past its deadline. */
+  private async readForCheckIn<T>(what: string, timeoutMs: number, read: (() => Promise<T>) | null): Promise<T | undefined> {
+    if (!read) {
+      return undefined;
     }
 
-    return { nodeFqdn, tailscaleConnected, tunnelHealth, hostOs, hostResources };
+    try {
+      return await withTimeout(read(), timeoutMs, `${what} timed out`);
+    } catch (error) {
+      this.logger.debug(`Check-in diagnostics: ${what} unavailable, omitting the field: ${describeRegistrationError(error)}`);
+      return undefined;
+    }
   }
 
   /**

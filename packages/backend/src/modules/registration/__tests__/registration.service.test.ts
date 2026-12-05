@@ -19,6 +19,7 @@ import { PortalClientService } from '@/core/portal/portal-client.service';
 import { TailscaleService } from '../../tailscale/tailscale.service';
 import { HOST_OS_READER, type HostOsReader } from '@/common/helpers/host-os';
 import { HOST_RESOURCES_READER, type HostResourcesReader } from '@/common/helpers/host-resources';
+import { HUB_POOL_REPORT_READER, type HubPoolReportReader } from '@/common/helpers/hub-pool-report';
 import { mock, MockProxy } from 'vitest-mock-extended';
 import { vi, describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import * as si from 'systeminformation';
@@ -2283,6 +2284,60 @@ describe('RegistrationService', () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         try {
           withReader({ readHostResources: () => new Promise(() => {}) });
+
+          const result = (service as any).validateRegistrationWithCloud();
+          await vi.advanceTimersByTimeAsync(2_500);
+
+          await expect(result).resolves.toBe('active');
+          expect(mockedAxios.post.mock.calls[0]?.[1]).toEqual({ device_id: 'test-device', phase: 'locally_ready' });
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    });
+
+    describe('the pool this Hub is in', () => {
+      /** Hands the service a reader the way the app does: through `ModuleRef`, not the constructor. */
+      const withPoolReader = (reader: HubPoolReportReader) => {
+        const moduleRef = (service as unknown as { moduleRef: { get: (token: unknown, options?: unknown) => unknown } }).moduleRef;
+        const get = moduleRef.get.bind(moduleRef);
+        moduleRef.get = (token, options) => (token === HUB_POOL_REPORT_READER ? reader : get(token, options));
+      };
+
+      beforeEach(async () => {
+        await service.setPhase('paired');
+        await service.setPhase('provisioning');
+        await service.setPhase('locally_ready');
+        vi.spyOn(service as any, 'hasTunnelToken').mockReturnValue(true);
+        mockedAxios.post.mockResolvedValue({ status: 200 } as any);
+      });
+
+      it('reports the pool on the check-in', async () => {
+        withPoolReader({ readPoolReport: async () => ({ peers: [{ deviceId: 'peer-device', status: 'unreachable' }], models: ['llama3.2:3b'] }) });
+
+        await (service as any).validateRegistrationWithCloud();
+
+        expect(mockedAxios.post.mock.calls[0]?.[1]).toMatchObject({
+          ai_pool: { peers: [{ device_id: 'peer-device', status: 'unreachable' }], models: ['llama3.2:3b'] },
+        });
+      });
+
+      it.each([
+        ['fails', async () => Promise.reject(new Error('peer table unreadable'))],
+        ['cannot name the peers', async () => null],
+      ])('still checks in without it, and counts no failure, when the report %s', async (_outcome, readPoolReport) => {
+        withPoolReader({ readPoolReport });
+
+        await expect((service as any).validateRegistrationWithCloud()).resolves.toBe('active');
+
+        expect(mockedAxios.post.mock.calls[0]?.[1]).toEqual({ device_id: 'test-device', phase: 'locally_ready' });
+        expect(service.getRegistrationStatus().phase).toBe('locally_ready');
+      });
+
+      it('goes without a report that misses its deadline, instead of holding the check-in', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          withPoolReader({ readPoolReport: () => new Promise(() => {}) });
 
           const result = (service as any).validateRegistrationWithCloud();
           await vi.advanceTimersByTimeAsync(2_500);

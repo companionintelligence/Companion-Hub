@@ -1380,6 +1380,38 @@ exchange when a credential is configured. Only a Hub that is disconnected from i
 an Admin API credential, and without a Portal registration issues none of those calls here (with LAN
 discovery on, it still sends an mDNS query). That is why `getPoolStatus` never touches it.
 
+## What the check-in tells Portal about your pool
+
+A registered Hub reports its pool on its [check-in](portal-check-in.md), so that Portal can show which
+of your devices share models, and which models. The field is `ai_pool`, and
+`HubPoolPortalReportService` builds it. `hub-pool-portal-report.service.test.ts` tests these rules.
+
+```json
+"ai_pool": {
+  "peers": [{ "device_id": "<the peer's Portal device id>", "status": "connected" }],
+  "models": ["llama3.2:3b", "qwen3:8b"]
+}
+```
+
+| On the check-in | Meaning |
+|---|---|
+| An entry in `peers` | An approved pairing that isn't disabled. A pending request isn't one |
+| `status` | What your Hub's row for that peer reads: `connected` or `unreachable`. See [How it fits together](#how-it-fits-together) |
+| `models` | The names of the models your Hub offers its peers: what its healthy engines hold. `[]` means they hold none |
+| No `models` | You have no such pairing, [inbound pooling](#kill-switches-three-levels-one-precedence) is off, or your Hub couldn't read its models in time |
+| `"peers": []` | You have no such pairing, or pooling is off [in both directions](#kill-switches-three-levels-one-precedence) |
+| No `ai_pool` field | Your Hub can't say this time: it couldn't read its peers or Portal's device list in time, or the list names none of the peers. It never means the pool is empty. Older Hubs never send the field |
+
+Apart from Portal device ids, link states and model names, your Hub sends nothing about the pool: no
+tailnet names, node IDs, keys, hardware, or load. Model names go as your engines list them. To stop
+your Hub sending them, switch inbound pooling off.
+
+To find each id, your Hub matches the peer's tailnet name against the list
+[Portal already gives it for discovery](#where-pairing-candidates-come-from), and reuses that list for
+up to an hour while the list names every peer. A peer the list doesn't name, such as a Hub registered
+to another organization, is left out. If two devices report one name, your Hub uses the one that isn't
+`inactive`, and leaves the peer out if that doesn't settle it.
+
 ## Finding a peer by address
 
 `cihub pool probe <address>` and `cihub pool pair <address> --pin <digits>` (`POST

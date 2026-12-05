@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCheckInPayload } from '../check-in-payload';
+import { buildCheckInPayload, type CheckInFacts } from '../check-in-payload';
 import type { HostResources } from '../../../common/helpers/host-resources';
 
 /**
@@ -185,6 +185,7 @@ describe('buildCheckInPayload', () => {
       degradedReasons: [],
       hostOs: null,
       hostResources: null,
+      aiPool: null,
     });
 
     expect(payload).toEqual({ device_id: 'device-1', phase: 'locally_ready' });
@@ -281,5 +282,60 @@ describe('buildCheckInPayload host_resources', () => {
     });
     expect(payload.host_resources?.cpu).toEqual({ load_percent: 1, cores: 1 });
     expect(payload.host_resources?.gpu?.name).toHaveLength(120);
+  });
+});
+
+describe('buildCheckInPayload ai_pool', () => {
+  const withPool = (aiPool: CheckInFacts['aiPool']) => buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', aiPool });
+
+  it('names each pooled peer by its Portal device id and link state, and the models this Hub offers', () => {
+    const payload = withPool({
+      peers: [
+        { deviceId: 'peer-a', status: 'connected' },
+        { deviceId: 'peer-b', status: 'unreachable' },
+      ],
+      models: ['llama3.2:3b', 'qwen3:8b'],
+    });
+
+    expect(payload.ai_pool).toStrictEqual({
+      peers: [
+        { device_id: 'peer-a', status: 'connected' },
+        { device_id: 'peer-b', status: 'unreachable' },
+      ],
+      models: ['llama3.2:3b', 'qwen3:8b'],
+    });
+  });
+
+  it('copies the id and state alone, so nothing else a reader holds about a peer reaches the wire', () => {
+    const entry = { deviceId: 'peer-a', status: 'connected' as const, nodeFqdn: 'peer-a.example-tailnet.ts.net' };
+
+    expect(withPool({ peers: [entry] }).ai_pool).toStrictEqual({ peers: [{ device_id: 'peer-a', status: 'connected' }] });
+  });
+
+  it('sends an empty peer list, which says this Hub is pooled with nobody', () => {
+    expect(withPool({ peers: [] }).ai_pool).toStrictEqual({ peers: [] });
+  });
+
+  it('keeps "offers no model" apart from "did not say"', () => {
+    const peers = [{ deviceId: 'peer-a', status: 'connected' as const }];
+
+    expect(withPool({ peers, models: [] }).ai_pool?.models).toEqual([]);
+    expect(withPool({ peers }).ai_pool).not.toHaveProperty('models');
+  });
+
+  it('omits ai_pool when the pool could not be established, so Portal keeps what it has', () => {
+    expect(withPool(null)).not.toHaveProperty('ai_pool');
+    expect(withPool(undefined)).not.toHaveProperty('ai_pool');
+  });
+
+  it('sends no more peers or model names than Portal keeps, and no name too long for it', () => {
+    const peers = Array.from({ length: 70 }, (_, index) => ({ deviceId: `peer-${index}`, status: 'connected' as const }));
+    const models = ['x'.repeat(161), 'y'.repeat(160), ...Array.from({ length: 250 }, (_, index) => `model-${index}`)];
+
+    const wire = withPool({ peers, models }).ai_pool;
+
+    expect(wire?.peers).toHaveLength(64);
+    expect(wire?.models).toHaveLength(200);
+    expect(wire?.models?.[0]).toBe('y'.repeat(160));
   });
 });
