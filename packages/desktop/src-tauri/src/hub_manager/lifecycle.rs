@@ -67,13 +67,14 @@ fn start_database_first(
         "Database bootstrap command succeeded. Waiting for ci-hub-db health.",
     );
 
-    wait_for_container_healthy("ci-hub-db", "Database", DB_START_HEALTHY_TIMEOUT_SECS).map_err(
-        |error| {
-            let message = format!("Database did not become healthy after bootstrap: {}", error);
-            let _ = append_desktop_log_for(data_dir, "hub.start", &message);
-            with_view_logs_hint(message)
-        },
-    )
+    wait_for_database_healthy().map_err(|error| {
+        if ended_by_stop(&error) {
+            return error;
+        }
+        let message = format!("Database did not become healthy after bootstrap: {}", error);
+        let _ = append_desktop_log_for(data_dir, "hub.start", &message);
+        with_view_logs_hint(message)
+    })
 }
 
 /// Refresh host RAM/disk probe files under the data dir so the Hub backend reports
@@ -93,10 +94,12 @@ pub fn refresh_host_hardware_probe_cache(data_dir: &Path) {
     refresh_host_metrics_probe_cache(data_dir);
 }
 
-/// True while a `start_hub` call runs. The start is bringing the containers up, so the watchdog
-/// must not restart one from under it.
-pub fn hub_start_in_progress() -> bool {
-    START_IN_PROGRESS.load(Ordering::SeqCst)
+/// True while a `start_hub` call runs or the app is taking the stack down (Stop Hub, a restart, an
+/// update). Either way the app owns the containers, so the watchdog must not restart one. A restart
+/// ends the start it replaces before its own start begins, and its stop is still running then.
+pub fn hub_stack_busy() -> bool {
+    let state = stack_change_state();
+    state.start_in_progress || state.stack_change_pending
 }
 
 /// Start Hub using docker compose up (with port conflict resolution).
@@ -159,6 +162,7 @@ fn start_hub_with_origin(
         }
     }
     let _guard = StartGuard;
+    begin_start_waits();
 
     // Startup progress compares container exit times against this, and re-decides whether
     // image downloads count toward the percentage.
@@ -173,6 +177,11 @@ fn start_hub_with_origin(
 
     match start_hub_inner(compose_path, env_path, data_dir) {
         Ok(summary) => Ok(summary),
+        // Stop Hub or a restart ended this start on purpose: nothing to show as a failure or retry.
+        Err(error) if ended_by_stop(&error) => {
+            let _ = append_desktop_log_for(data_dir, "hub.start", &error);
+            Ok(START_ENDED_BY_STOP.to_string())
+        }
         Err(error) => {
             let formatted = format_start_failure_message(&error);
             if should_persist_start_failure(&error) {
@@ -469,7 +478,9 @@ fn start_hub_inner(
             HUB_QUEUE,
         ])
         .output();
+    // Its timeout doesn't fail the start: compose up waits for a healthy queue itself. A stop does.
     let _ = wait_for_queue_healthy();
+    end_if_stopped()?;
     ensure_rabbitmq_password_matches_env(compose_path, env_path, data_dir)?;
 
     ensure_traefik_container_released(data_dir).map_err(|error| {
@@ -493,6 +504,8 @@ fn start_hub_inner(
     // Attempt compose up with automatic retry on transient container conflicts.
     let mut last_error = String::new();
     for attempt in 1..=MAX_START_RETRIES {
+        // After a stop, bringing the stack up (or retrying) would undo it.
+        end_if_stopped()?;
         if attempt > 1 {
             let _ = append_desktop_log_for(
                 data_dir,
@@ -570,6 +583,7 @@ fn start_hub_inner(
                     warn_if_hub_node_arch_mismatches_host(data_dir);
                     return Ok("Hub started successfully".to_string());
                 }
+                Err(error) if ended_by_stop(&error) => return Err(error),
                 Err(error) => {
                     let message = format!(
                         "docker compose up -d succeeded but Hub did not become ready: {}",
@@ -842,6 +856,7 @@ pub fn stop_hub_for_update(compose_path: &Path, env_path: &Path) -> Result<Strin
         ),
     );
 
+    note_hub_stop();
     let output = docker_command()
         .env("ENV_FILE", compose_env_file_var(env_path))
         .args([
@@ -977,6 +992,7 @@ fn stop_hub_stack(compose_path: &Path, env_path: &Path, data_dir: &Path) -> Resu
         ),
     );
 
+    note_hub_stop();
     let output = docker_command()
         .env("ENV_FILE", compose_env_file_var(env_path))
         .args([

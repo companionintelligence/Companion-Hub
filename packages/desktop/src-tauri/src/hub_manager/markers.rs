@@ -347,9 +347,9 @@ pub enum HubWatchdogAction {
 /// (container present and not hard-stopped). In that case we never call full
 /// `start_hub` — only an optional single-container bounce after a longer threshold.
 ///
-/// `start_in_progress` is [`hub_start_in_progress`]. While a start runs, `get_hub_status`
-/// reports `Starting` without probing the container, so `api_container_up` says nothing
-/// about it, and the watchdog leaves the start to finish.
+/// `start_in_progress` is [`hub_stack_busy`]: a start runs, or the app is taking the stack down.
+/// While a start runs, `get_hub_status` reports `Starting` without probing the container, so
+/// `api_container_up` says nothing about it. The watchdog leaves the start or the stop to finish.
 pub fn decide_hub_watchdog_action(
     consecutive_health_failures: u32,
     cooldown_elapsed_secs: Option<u64>,

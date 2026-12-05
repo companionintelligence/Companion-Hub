@@ -465,8 +465,12 @@ fn a_hub_wait_ends_at_the_later_of_its_own_end_and_keep_waiting() {
     );
 }
 
+/// Held by the tests that set the start waits' process-wide state, so they don't undo each other.
+static START_WAIT_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn keep_waiting_buys_another_question_and_time_to_answer_it() {
+    let _state = START_WAIT_STATE.lock().unwrap_or_else(|e| e.into_inner());
     let pressed = std::time::Instant::now();
     let until = keep_waiting_for_hub();
 
@@ -479,6 +483,144 @@ fn keep_waiting_buys_another_question_and_time_to_answer_it() {
     );
     // Pressing again never brings the end closer.
     assert!(keep_waiting_for_hub() >= until);
+    begin_start_waits();
+}
+
+#[test]
+fn a_wait_keeps_polling_past_its_own_end_while_keep_waiting_moved_it() {
+    let polls = std::cell::Cell::new(0);
+    let healthy_on_third_poll = |_: &str| {
+        polls.set(polls.get() + 1);
+        if polls.get() >= 3 {
+            "running:healthy".to_string()
+        } else {
+            "running:starting".to_string()
+        }
+    };
+    let moved_to = std::time::Instant::now() + Duration::from_secs(30);
+
+    // Its own end has passed before the first poll: only the moved end keeps it going.
+    let result = wait_for_named_containers(
+        &["ci-hub"],
+        "Hub",
+        Duration::ZERO,
+        || Some(moved_to),
+        || false,
+        healthy_on_third_poll,
+        Duration::from_millis(1),
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(polls.get(), 3);
+
+    let unmoved = wait_for_named_containers(
+        &["ci-hub"],
+        "Hub",
+        Duration::ZERO,
+        || None,
+        || false,
+        |_: &str| "running:starting".to_string(),
+        Duration::from_millis(1),
+    );
+    assert!(
+        unmoved
+            .as_ref()
+            .is_err_and(|error| error.starts_with("Timed out waiting for Hub")),
+        "{unmoved:?}"
+    );
+}
+
+/// Restart Hub on "hasn't finished starting" stops the Hub while the start still waits. The start
+/// used to wait out its time on containers that were gone, so the restart's own start was skipped
+/// as a duplicate and the Hub stayed down.
+#[test]
+fn a_stop_ends_a_start_that_is_waiting_for_the_hub() {
+    let polls = std::cell::Cell::new(0);
+    let result = wait_for_named_containers(
+        &["ci-hub"],
+        "Hub",
+        Duration::from_secs(5),
+        || None,
+        || true,
+        |_: &str| {
+            polls.set(polls.get() + 1);
+            "running:starting".to_string()
+        },
+        Duration::from_millis(1),
+    );
+    assert_eq!(result, Err(START_ENDED_BY_STOP.to_string()));
+    assert_eq!(polls.get(), 0);
+    // The start ends without a failure to show or retry, whichever wait it was in.
+    assert!(ended_by_stop(&format!(
+        "docker compose up -d succeeded but Hub did not become ready: {START_ENDED_BY_STOP}"
+    )));
+    assert!(ended_by_stop(&format!(
+        "Database did not become healthy after bootstrap: {START_ENDED_BY_STOP}"
+    )));
+}
+
+/// The stop began between the stop check and the look: the container the stop took down reads as
+/// exited, which would otherwise fail the start for good.
+#[test]
+fn a_container_a_stop_took_down_does_not_fail_the_start() {
+    let looked = std::cell::Cell::new(false);
+    let result = wait_for_named_containers(
+        &["ci-hub"],
+        "Hub",
+        Duration::from_secs(5),
+        || None,
+        || looked.get(),
+        |_: &str| {
+            looked.set(true);
+            "exited:unhealthy".to_string()
+        },
+        Duration::from_millis(1),
+    );
+    assert_eq!(result, Err(START_ENDED_BY_STOP.to_string()));
+
+    let not_stopped = wait_for_named_containers(
+        &["ci-hub"],
+        "Hub",
+        Duration::from_secs(5),
+        || None,
+        || false,
+        |_: &str| "exited:unhealthy".to_string(),
+        Duration::from_millis(1),
+    );
+    assert!(
+        not_stopped
+            .as_ref()
+            .is_err_and(|error| error.contains("exited during startup")),
+        "{not_stopped:?}"
+    );
+}
+
+#[test]
+fn only_a_stop_after_the_start_began_ends_its_waits() {
+    let _state = START_WAIT_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    note_hub_stop();
+    begin_start_waits();
+    assert!(!stopped_since_start_began(), "a stop before the start");
+
+    note_hub_stop();
+    assert!(stopped_since_start_began(), "a stop during the start");
+    assert_eq!(end_if_stopped(), Err(START_ENDED_BY_STOP.to_string()));
+
+    // The restart's own start, after its stop.
+    begin_start_waits();
+    assert!(!stopped_since_start_began());
+    assert_eq!(end_if_stopped(), Ok(()));
+    // With no start running, a restart goes on at once.
+    assert!(wait_for_running_start_to_end(Duration::ZERO));
+}
+
+/// Between the start a restart ended and the restart's own start, its stop still runs. The
+/// watchdog restarted ci-hub in that gap on a test machine.
+#[test]
+fn the_watchdog_leaves_the_stack_alone_while_the_app_stops_it() {
+    let _state = START_WAIT_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let stop = StackChange::begin();
+    assert!(hub_stack_busy());
+    drop(stop);
 }
 
 #[test]
@@ -490,9 +632,13 @@ fn a_start_outlasts_the_keep_waiting_question_on_both_startup_screens() {
     assert!(app.contains("const STUCK_AFTER_SECONDS = 180;"));
 
     // Checked when the tests compile: the start outlasts the question and the time to answer it.
+    // The database and message queue come first, and the question can come while either waits.
     const _: () = assert!(
         HUB_START_HEALTHY_TIMEOUT_SECS
             >= STARTUP_SCREEN_STUCK_AFTER_SECS + KEEP_WAITING_ANSWER_SECS
+    );
+    const _: () = assert!(
+        DB_START_HEALTHY_TIMEOUT_SECS >= STARTUP_SCREEN_STUCK_AFTER_SECS + KEEP_WAITING_ANSWER_SECS
     );
     assert!(bootstrap.contains("keep_waiting_for_hub_command"));
     assert!(app.contains("keep_waiting_for_hub_command"));

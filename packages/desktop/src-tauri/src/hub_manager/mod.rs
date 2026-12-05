@@ -225,11 +225,13 @@ const LEGACY_DOCKER_CONFIG_PATHS: &[&str] = &["docker-config.json", ".internal/d
 const STARTUP_SCREEN_STUCK_AFTER_SECS: u64 = 180;
 /// How long that question stays answerable: a start must not give up while it is on screen.
 const KEEP_WAITING_ANSWER_SECS: u64 = 120;
-/// How long a start waits for a healthy Hub, and how much longer each Keep waiting buys: the
-/// screen asks again after another three minutes, and the answer still has two minutes to come.
+/// How long a start waits for a healthy Hub and how much longer each Keep waiting buys. The
+/// screen asks again after another three minutes and the answer still has two minutes to come.
 const HUB_START_HEALTHY_TIMEOUT_SECS: u64 =
     STARTUP_SCREEN_STUCK_AFTER_SECS + KEEP_WAITING_ANSWER_SECS;
-const DB_START_HEALTHY_TIMEOUT_SECS: u64 = 180;
+/// How long a start waits for the database, and then the message queue, to turn healthy. The
+/// screens ask whichever service is slow, so these waits outlast the question as the Hub's does.
+const DB_START_HEALTHY_TIMEOUT_SECS: u64 = HUB_START_HEALTHY_TIMEOUT_SECS;
 
 #[cfg(any(test, target_os = "windows"))]
 const DOCKER_DESKTOP_WINDOWS_INTEL_INSTALLER_URL: &str =
