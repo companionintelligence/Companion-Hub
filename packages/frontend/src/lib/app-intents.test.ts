@@ -37,6 +37,9 @@ vi.mock('@tauri-apps/plugin-store', () => ({
 const core = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => core.invoke(...a) }));
 
+const hub = vi.hoisted(() => ({ probe: vi.fn(async (..._a: unknown[]) => true) }));
+vi.mock('@/modules/mobile-connect/portal-client', () => ({ probeHub: (...a: unknown[]) => hub.probe(...a) }));
+
 const HUBS: KnownHub[] = [
   { id: 'a', name: 'Apple Hub', hubUrl: 'https://hub-apple.ci.computer' },
   { id: 'b', name: 'Office Beta', hubUrl: 'https://hub-office.ci.computer' },
@@ -48,6 +51,7 @@ beforeEach(() => {
   mc.baseUrl = null;
   mc.setHub.mockClear();
   mc.clearHub.mockClear();
+  hub.probe.mockReset().mockResolvedValue(true);
   store.data = {};
   store.set.mockClear();
   store.save.mockClear();
@@ -129,12 +133,32 @@ describe('resolveIntentNavigation', () => {
     const nav = await resolveIntentNavigation({ kind: 'open', hub: 'Apple Hub' }, HUBS);
     expect(mc.setHub).toHaveBeenCalledWith('https://hub-apple.ci.computer');
     expect(nav).toEqual({ path: '/', reload: true });
+    // Saved only after it answered.
+    expect(hub.probe).toHaveBeenCalledWith('https://hub-apple.ci.computer');
+    expect(hub.probe.mock.invocationCallOrder[0]).toBeLessThan(mc.setHub.mock.invocationCallOrder[0] ?? 0);
+  });
+
+  it('saves nothing for a Hub that does not answer, keeps the one in use and says which', async () => {
+    hub.probe.mockResolvedValue(false);
+    mc.baseUrl = 'https://hub-office.ci.computer';
+    const nav = await resolveIntentNavigation({ kind: 'open', hub: 'apple' }, HUBS);
+    expect(nav).toEqual({ path: null, reload: false, unanswered: 'Apple Hub' });
+    expect(mc.setHub).not.toHaveBeenCalled();
+    expect(mc.clearHub).not.toHaveBeenCalled();
+  });
+
+  it('with no Hub in use, shows the picker when the named Hub does not answer', async () => {
+    hub.probe.mockResolvedValue(false);
+    const nav = await resolveIntentNavigation({ kind: 'open', hub: 'Apple Hub' }, HUBS);
+    expect(nav).toEqual({ path: '/connect', reload: false, unanswered: 'Apple Hub' });
+    expect(mc.setHub).not.toHaveBeenCalled();
   });
 
   it('opening the already-connected Hub does not re-point', async () => {
     mc.baseUrl = 'https://hub-apple.ci.computer';
     const nav = await resolveIntentNavigation({ kind: 'open', hub: 'Apple Hub' }, HUBS);
     expect(mc.setHub).not.toHaveBeenCalled();
+    expect(hub.probe).not.toHaveBeenCalled();
     expect(nav).toEqual({ path: '/', reload: false });
   });
 

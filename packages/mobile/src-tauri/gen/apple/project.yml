@@ -148,9 +148,22 @@ targets:
       - path: WidgetExtension
     info:
       path: WidgetExtension/Info.plist
+      properties:
+        # An extension needs a display name of its own (nothing in the build
+        # copies the app's into it), and App Store Connect requires one.
+        CFBundleDisplayName: Companion Hub
+        # Kept equal to the app's by scripts/set-ios-version.mjs: an extension
+        # carries its containing app's versions.
+        CFBundleShortVersionString: 0.1.1
+        CFBundleVersion: "20261115"
+        # Without the extension point the bundle is not a widget, and the app
+        # that embeds it cannot be installed or accepted by App Store Connect.
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.companionintelligence.hub.widgets
+        # An embedded extension's id must start with its app's.
+        PRODUCT_BUNDLE_IDENTIFIER: computer.ci.app.hub.widgets
         PRODUCT_NAME: CompanionHubWidgets
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES

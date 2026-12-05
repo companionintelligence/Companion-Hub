@@ -59,6 +59,8 @@ After importing `APPLE_CERTIFICATE`, the workflow **resolves the codesigning ide
 - `APPLE_SIGNING_IDENTITY` (optional secret): if set and it matches an imported identity, that identity is used.
 - Otherwise the workflow prefers `Developer ID Application: …` from the import keychain, then falls back to the first valid identity.
 
+This is [`.github/scripts/macos-signing-identity.sh`](../.github/scripts/macos-signing-identity.sh). The repository's logs are public, so it masks every identity and holder name before the build can print one. It then prints the certificate's issuer and expiry, and warns when the issuer is not Apple's **G2** Developer ID authority. Certificates from the old authority stop signing on **2027-02-01**: before then, create a Developer ID Application certificate with the *G2 Sub-CA* and replace `APPLE_CERTIFICATE` and `APPLE_CERTIFICATE_PASSWORD`.
+
 Required macOS secrets for signed releases: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`.
 
 Optional notarization (DMG stapling for Gatekeeper): `APPLE_ID`, `APPLE_PASSWORD` (app-specific password from [appleid.apple.com](https://appleid.apple.com)), `APPLE_TEAM_ID`.

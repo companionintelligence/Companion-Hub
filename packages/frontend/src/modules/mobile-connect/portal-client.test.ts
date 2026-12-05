@@ -1,5 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_PORTAL_URL, listHubDevices, persistPortalUrl, readPersistedPortalUrl, readStoredPortalAuth, writePortalAuth } from './portal-client';
+import {
+  DEFAULT_PORTAL_URL,
+  establishHubSessionFromPortal,
+  listHubDevices,
+  persistPortalUrl,
+  portalExchangeFailure,
+  probeHub,
+  readHubSignInFailure,
+  readPersistedPortalUrl,
+  readStoredPortalAuth,
+  writePortalAuth,
+} from './portal-client';
 
 const httpFetch = vi.fn();
 vi.mock('@tauri-apps/plugin-http', () => ({
@@ -81,7 +92,8 @@ describe('listHubDevices', () => {
       {
         id: 'core3-bc',
         name: 'hub-core3-bc',
-        status: 'active',
+        // Portal's app list says nothing about whether the Hub is up.
+        status: 'unknown',
         hubUrl: 'https://hub-core3-bc.companionintelligence.com',
         resource: 'urn:ci:device:dev-core3',
       },
@@ -128,6 +140,104 @@ describe('listHubDevices', () => {
     ]);
     expect(devices).toHaveLength(1);
     expect(devices[0]?.hubUrl).toBe('https://hub-x.ci.computer');
+  });
+});
+
+describe('probeHub', () => {
+  it('asks the Hub liveness route and takes its answer', async () => {
+    httpFetch.mockResolvedValue(json({ status: 'ok' }));
+
+    await expect(probeHub('https://hub-a.ci.computer/')).resolves.toBe(true);
+
+    expect(httpFetch.mock.calls[0]?.[0]).toBe('https://hub-a.ci.computer/api/health/live');
+  });
+
+  it.each<[string, () => void]>([
+    ['a tunnel with no Hub behind it', () => httpFetch.mockResolvedValue(new Response('error code: 1033', { status: 530 }))],
+    ['a page that is not the Hub', () => httpFetch.mockResolvedValue(new Response('<!doctype html>', { status: 200 }))],
+    ['some other JSON', () => httpFetch.mockResolvedValue(json({}))],
+    ['no answer at all', () => httpFetch.mockRejectedValue(new Error('timed out'))],
+  ])('says no to %s', async (_label, arrange) => {
+    arrange();
+    await expect(probeHub('https://hub-a.ci.computer')).resolves.toBe(false);
+  });
+
+  it('asks nothing about an empty address', async () => {
+    await expect(probeHub('  ')).resolves.toBe(false);
+    expect(httpFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('establishHubSessionFromPortal', () => {
+  it('spends the id_token on the Hub and returns its session', async () => {
+    httpFetch.mockResolvedValue(json({ sessionId: 'sid-1', redirectPath: '/home' }));
+
+    await expect(establishHubSessionFromPortal('https://hub-a.ci.computer/', 'id.tok')).resolves.toEqual({
+      sessionId: 'sid-1',
+      redirectPath: '/home',
+    });
+
+    const [url, init] = httpFetch.mock.calls[0] ?? [];
+    expect(url).toBe('https://hub-a.ci.computer/api/auth/portal/mobile-session');
+    expect(init.headers.Authorization).toBe('Bearer id.tok');
+  });
+
+  it.each<[string, () => void, Record<string, unknown>]>([
+    ['the Hub does not answer', () => httpFetch.mockRejectedValue(new Error('timed out')), { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_NO_ANSWER' }],
+    [
+      'the Hub will not take the token',
+      () => httpFetch.mockResolvedValue(json({ statusCode: 401, message: 'Portal sign-in could not be used on this Hub' }, { status: 401 })),
+      { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_REFUSED' },
+    ],
+    [
+      'the person is not a member of the Hub organization',
+      () => httpFetch.mockResolvedValue(json({ message: 'AUTH_ERROR_NOT_ORG_MEMBER' }, { status: 403 })),
+      { messageKey: 'AUTH_ERROR_NOT_ORG_MEMBER' },
+    ],
+    [
+      'the Hub cannot reach Portal to check membership',
+      () => httpFetch.mockResolvedValue(json({ message: 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE' }, { status: 503 })),
+      { messageKey: 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE' },
+    ],
+    [
+      'the Hub has no phone sign-in',
+      () => httpFetch.mockResolvedValue(json({}, { status: 404 })),
+      { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_UNSUPPORTED' },
+    ],
+    [
+      'the Hub fails',
+      () => httpFetch.mockResolvedValue(new Response('<html>', { status: 502 })),
+      { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_ERROR', values: { status: 502 } },
+    ],
+    [
+      'the answer holds no session',
+      () => httpFetch.mockResolvedValue(new Response('<html>', { status: 200 })),
+      { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_ERROR', values: { status: 200 } },
+    ],
+  ])('says why when %s', async (_label, arrange, failure) => {
+    arrange();
+    await expect(establishHubSessionFromPortal('https://hub-a.ci.computer', 'id.tok')).resolves.toEqual({ failure });
+  });
+});
+
+describe('sign-in failure reasons', () => {
+  it('words a Portal exchange failure', () => {
+    expect(portalExchangeFailure(new Error('invalid_grant'))).toEqual({ messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_EXPIRED' });
+    expect(portalExchangeFailure(new Error('access_denied'))).toEqual({
+      messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_NOT_ISSUED',
+      values: { reason: 'access_denied' },
+    });
+    expect(portalExchangeFailure('nope')).toEqual({ messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_NO_TOKEN' });
+  });
+
+  it('reads a failure out of router state, and nothing else', () => {
+    expect(readHubSignInFailure({ hubSignInFailure: { messageKey: 'K', values: { status: 1 } } })).toEqual({
+      messageKey: 'K',
+      values: { status: 1 },
+    });
+    for (const state of [null, undefined, {}, { hubSignInFailure: {} }, { hubSignInFailure: { messageKey: 3 } }]) {
+      expect(readHubSignInFailure(state)).toBeNull();
+    }
   });
 });
 

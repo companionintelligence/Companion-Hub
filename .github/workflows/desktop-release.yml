@@ -317,14 +317,22 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: |
-          echo "$APPLE_CERTIFICATE" | base64 --decode > certificate.p12
+          # Held by the shell alone, so that no program started here inherits them.
+          cert_base64="$APPLE_CERTIFICATE"
+          cert_password="$APPLE_CERTIFICATE_PASSWORD"
+          unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+          printf '%s' "$cert_base64" | base64 --decode > certificate.p12
+          unset cert_base64
           KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
           KEYCHAIN_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security import certificate.p12 -k "$KEYCHAIN_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import certificate.p12 -k "$KEYCHAIN_PATH" -P "$cert_password" -T /usr/bin/codesign -T /usr/bin/security
+          unset cert_password
+          # Its listing of the keys it changed can name the certificate holder, and these logs are public.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
           security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
           rm certificate.p12
           echo "APPLE_KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
@@ -334,53 +342,12 @@ jobs:
         shell: bash
         env:
           APPLE_SIGNING_IDENTITY_SECRET: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        # The script masks every identity and holder name before the build can print one, and warns
+        # when the certificate is not from Apple's G2 Developer ID authority.
         run: |
           set -euo pipefail
-          KEYCHAIN_PATH="${APPLE_KEYCHAIN_PATH:-$RUNNER_TEMP/app-signing.keychain-db}"
-          security unlock-keychain -p "$APPLE_KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-
-          identities=()
-          while IFS= read -r line; do
-            identities+=("$line")
-          done < <(
-            security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
-              | sed -En 's/^[[:space:]]*[0-9]+\) [A-Fa-f0-9]{40} "(.*)"$/\1/p'
-          )
-
-          if [ ${#identities[@]} -eq 0 ]; then
-            echo "::error::No codesigning identities found in $KEYCHAIN_PATH"
-            security find-identity -v -p codesigning "$KEYCHAIN_PATH" || true
-            exit 1
-          fi
-
-          chosen=""
-          if [ -n "${APPLE_SIGNING_IDENTITY_SECRET:-}" ]; then
-            for id in "${identities[@]}"; do
-              if [ "$id" = "$APPLE_SIGNING_IDENTITY_SECRET" ]; then
-                chosen="$id"
-                break
-              fi
-            done
-            if [ -z "$chosen" ]; then
-              echo "::warning::APPLE_SIGNING_IDENTITY secret does not match any imported identity; using best match from keychain"
-            fi
-          fi
-
-          if [ -z "$chosen" ]; then
-            for id in "${identities[@]}"; do
-              if [[ "$id" == Developer\ ID\ Application:* ]]; then
-                chosen="$id"
-                break
-              fi
-            done
-          fi
-
-          if [ -z "$chosen" ]; then
-            chosen="${identities[0]}"
-          fi
-
-          echo "Using Apple signing identity: $chosen"
-          echo "APPLE_SIGNING_IDENTITY=$chosen" >> "$GITHUB_ENV"
+          security unlock-keychain -p "$APPLE_KEYCHAIN_PASSWORD" "${APPLE_KEYCHAIN_PATH:-$RUNNER_TEMP/app-signing.keychain-db}"
+          bash .github/scripts/macos-signing-identity.sh "${APPLE_KEYCHAIN_PATH:-$RUNNER_TEMP/app-signing.keychain-db}"
       - name: Sign bundled macOS CLI resource
         if: env.BUILD_ENABLED && runner.os == 'macOS' && env.APPLE_SIGNING_CONFIGURED
         shell: bash

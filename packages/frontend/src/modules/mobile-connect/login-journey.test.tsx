@@ -16,10 +16,10 @@
  */
 import { render, screen, userEvent as user } from '@/tests/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createRoutesStub } from 'react-router';
+import { createRoutesStub, useLocation } from 'react-router';
 import ConnectPage, { clientLoader as connectLoader } from './pages/connect-page';
 import ConnectAdvancedPage, { clientLoader as advancedLoader } from './pages/connect-advanced-page';
-import type { HubDevice } from './portal-client';
+import { type HubDevice, readHubSignInFailure } from './portal-client';
 
 // ── Stateful mobile-connection boundary ────────────────────────────────────
 const conn = vi.hoisted(() => ({ mobile: true, hubUrl: null as string | null, nativeFetchActive: false }));
@@ -48,9 +48,11 @@ vi.mock('@/lib/mobile-connection', () => ({
 
 // ── Portal + OIDC boundaries ───────────────────────────────────────────────
 const listHubDevices = vi.fn();
+const probeHub = vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true);
 vi.mock('./portal-client', async (orig) => ({
   ...(await orig<typeof import('./portal-client')>()),
   listHubDevices: (...a: unknown[]) => listHubDevices(...a),
+  probeHub: (...a: unknown[]) => probeHub(...a),
 }));
 
 // Sign-in stops at the unspent code; the picker lists Hubs with it (CODE_AUTH).
@@ -74,7 +76,13 @@ const DEVICES: HubDevice[] = [
 
 // A tiny stand-in for the Hub's own /login screen the connect flow hands off to.
 function HubLoginScreen() {
-  return <div data-testid="hub-login-screen">Hub sign-in</div>;
+  const failure = readHubSignInFailure(useLocation().state);
+  return (
+    <div data-testid="hub-login-screen">
+      Hub sign-in
+      {failure ? <span data-testid="hub-login-reason">{failure.messageKey}</span> : null}
+    </div>
+  );
 }
 function HomeScreen() {
   return <div data-testid="home-screen">Home</div>;
@@ -98,6 +106,8 @@ beforeEach(() => {
   mc.clearHub.mockClear();
   mc.init.mockClear();
   listHubDevices.mockReset();
+  probeHub.mockReset();
+  probeHub.mockResolvedValue(true);
   signInToPortal.mockReset();
   resumePendingPortalSignIn.mockReset();
   resumePendingPortalSignIn.mockResolvedValue(null);
@@ -125,6 +135,23 @@ describe('mobile login journey', () => {
     expect(mc.setHub).toHaveBeenCalledWith('https://hub-apple.ci.computer');
     expect(conn.hubUrl).toBe('https://hub-apple.ci.computer');
     expect(conn.nativeFetchActive).toBe(true);
+    // This Hub was listed without a sign-in address, and its sign-in page is told so.
+    expect(screen.getByTestId('hub-login-reason')).toHaveTextContent('MOBILE_CONNECT_HUB_SIGNIN_NOT_ADDRESSED');
+  });
+
+  it('a Hub that does not answer is not saved, and the person stays on the picker', async () => {
+    probeHub.mockResolvedValue(false);
+    signInToPortal.mockResolvedValue(SIGN_IN);
+    listHubDevices.mockResolvedValue(DEVICES);
+    renderJourney();
+
+    await user.click(await screen.findByTestId('oidc-login-btn'));
+    await user.click(await screen.findByTestId('hub-row-reg-1'));
+
+    expect(await screen.findByTestId('connect-hub-error')).toBeInTheDocument();
+    expect(mc.setHub).not.toHaveBeenCalled();
+    expect(conn.hubUrl).toBeNull();
+    expect(screen.queryByTestId('hub-login-screen')).not.toBeInTheDocument();
   });
 
   it('Advanced offers the Companion URL only, and returns to Log in', async () => {

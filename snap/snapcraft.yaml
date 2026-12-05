@@ -7,8 +7,8 @@ description: |
   for the Companion Intelligence platform. It manages Docker Compose stacks,
   coordinates local AI services, and provides a unified interface for the
   companion intelligence ecosystem.
-# The license is unchanged from the previous version. It does not match the
-# CI-Commercial-1.0 license that the AUR and Scoop packages declare. Owner decision.
+# The license is unchanged from the previous version. It does not match
+# LICENSE.md, which the AUR, Scoop and Chocolatey packages follow. Owner decision.
 license: AGPL-3.0-only
 # classic confinement is required because the app manages Docker Compose stacks
 # and needs access to system Docker sockets and arbitrary filesystem paths

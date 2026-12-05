@@ -8,6 +8,7 @@ const {
   mockUseMutation,
   mockNavigate,
   mockSearchParams,
+  mockLocation,
   mockLoginForm,
   mockClientGetConfig,
   mockToastError,
@@ -23,6 +24,7 @@ const {
   mockUseMutation: vi.fn(),
   mockNavigate: vi.fn(),
   mockSearchParams: vi.fn(),
+  mockLocation: vi.fn(() => ({ state: null as unknown })),
   mockLoginForm: vi.fn(({ loginType }: { loginType: string }) => <div data-testid="login-type">{loginType}</div>),
   mockClientGetConfig: vi.fn(),
   mockToastError: vi.fn(),
@@ -121,6 +123,7 @@ vi.mock('react-router', async () => {
     Navigate: ({ to }: { to: string }) => <div data-testid="navigate">{to}</div>,
     useNavigate: () => mockNavigate,
     useSearchParams: () => mockSearchParams(),
+    useLocation: () => mockLocation(),
   };
 });
 
@@ -154,6 +157,7 @@ describe('LoginPage', () => {
       isPending: false,
     });
     mockSearchParams.mockReturnValue([new URLSearchParams(), vi.fn()]);
+    mockLocation.mockReturnValue({ state: null });
     mockIsMobile.mockReturnValue(false);
     mockHubUrl.mockReturnValue(null);
     mockResolveHint.mockResolvedValue({ email: null, portalBaseUrl: null, source: null, portalReachable: true });
@@ -177,6 +181,20 @@ describe('LoginPage', () => {
     expect(mockToastSuccess).toHaveBeenCalledWith('SETTINGS_SECURITY_PASSWORD_CHANGE_SUCCESS');
     const strip = setSearchParams.mock.calls[0]?.[0] as (prev: URLSearchParams) => URLSearchParams;
     expect(strip(new URLSearchParams('signed_out=password_changed')).has('signed_out')).toBe(false);
+  });
+
+  it("says why the phone's cloud sign-in did not carry over to this Hub", () => {
+    mockLocation.mockReturnValue({ state: { hubSignInFailure: { messageKey: 'AUTH_ERROR_NOT_ORG_MEMBER' } } });
+
+    render(<LoginPage />);
+
+    expect(screen.getByTestId('login-hub-signin-failure')).toHaveTextContent('AUTH_ERROR_NOT_ORG_MEMBER');
+  });
+
+  it('says nothing about the phone sign-in on a plain visit', () => {
+    render(<LoginPage />);
+
+    expect(screen.queryByTestId('login-hub-signin-failure')).not.toBeInTheDocument();
   });
 
   it('says nothing for an unrecognised sign-out reason', () => {

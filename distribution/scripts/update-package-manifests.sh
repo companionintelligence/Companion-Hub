@@ -26,6 +26,25 @@ trap 'rm -rf "$WORK"' EXIT
 
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
 
+# The licence the Scoop manifest names is the one LICENSE.md is headed with, so a relicence reaches the package
+# managers with the next release. A file with no licence this script can name, or with more than one, stops here,
+# before anything is written.
+if [[ ! -f "$ROOT/LICENSE.md" ]]; then
+  echo "LICENSE.md is missing, so the package manifests have no licence to name" >&2
+  exit 1
+fi
+LICENSE_TITLE="$(tr -d '\r' <"$ROOT/LICENSE.md" | sed -n 's/^# \(.*\)$/\1/p')"
+case "$LICENSE_TITLE" in
+  "PolyForm Noncommercial License 1.0.0")
+    LICENSE_ID="PolyForm-Noncommercial-1.0.0"
+    LICENSE_URL="https://polyformproject.org/licenses/noncommercial/1.0.0"
+    ;;
+  *)
+    echo "LICENSE.md must have one '# ' heading, naming a licence this script knows. Found: ${LICENSE_TITLE:-none}" >&2
+    exit 1
+    ;;
+esac
+
 MANIFEST="$WORK/manifest.json"
 echo "Reading $BASE/$VERSION/manifest.json ..."
 curl -fsSL --retry 3 --retry-delay 5 "$BASE/$VERSION/manifest.json" -o "$MANIFEST"
@@ -139,7 +158,10 @@ cat >"$SCOOP" <<JSON
   "version": "${TAG}",
   "description": "Self-hosted app platform and local AI hub from Companion Intelligence",
   "homepage": "https://ci.computer/hub",
-  "license": "CI-Commercial-1.0",
+  "license": {
+    "identifier": "${LICENSE_ID}",
+    "url": "${LICENSE_URL}"
+  },
   "url": "${BASE}/${VERSION}/windows/x64/Companion.Hub_${TAG}_x64-setup.exe",
   "hash": "${SHA_X64_SETUP}",
   "installer": {

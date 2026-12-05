@@ -1,8 +1,9 @@
+import { resetActiveFetch, setActiveFetch } from '@/lib/runtime-fetch';
 import { render, screen, userEvent as user } from '@/tests/test-utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { OidcCancelledError } from '../oidc';
-import type { HubDevice } from '../portal-client';
+import type { HubDevice, HubSessionResult } from '../portal-client';
 import ConnectPage, { clientLoader } from './connect-page';
 
 const navigate = vi.fn();
@@ -31,12 +32,18 @@ vi.mock('sonner', () => ({ toast: { error: toastError, success: vi.fn() } }));
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => {}),
 }));
+/** What the phone's native HTTP client reaches, for the tests that let `probeHub` really ask. */
+const nativeNetwork = vi.hoisted(() => vi.fn<(url: string) => Promise<Response>>());
+vi.mock('@tauri-apps/plugin-http', () => ({ fetch: (input: unknown) => nativeNetwork(String(input)) }));
 
 const listHubDevices = vi.fn();
-const establishHubSessionFromPortal = vi.fn<(...args: unknown[]) => Promise<{ sessionId: string; redirectPath: string } | null>>(async () => null);
+const probeHub = vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true);
+const NO_ANSWER: HubSessionResult = { failure: { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_NO_ANSWER' } };
+const establishHubSessionFromPortal = vi.fn<(...args: unknown[]) => Promise<HubSessionResult>>(async () => NO_ANSWER);
 vi.mock('../portal-client', async (orig) => ({
   ...(await orig<typeof import('../portal-client')>()),
   listHubDevices: (...a: unknown[]) => listHubDevices(...a),
+  probeHub: (...a: unknown[]) => probeHub(...a),
   establishHubSessionFromPortal: (...a: unknown[]) => establishHubSessionFromPortal(...a),
 }));
 
@@ -72,8 +79,10 @@ function renderPage() {
 beforeEach(() => {
   navigate.mockClear();
   listHubDevices.mockReset();
+  probeHub.mockReset();
+  probeHub.mockResolvedValue(true);
   establishHubSessionFromPortal.mockReset();
-  establishHubSessionFromPortal.mockResolvedValue(null);
+  establishHubSessionFromPortal.mockResolvedValue(NO_ANSWER);
   signInToPortal.mockReset();
   resumePendingPortalSignIn.mockReset();
   resumePendingPortalSignIn.mockResolvedValue(null);
@@ -196,7 +205,7 @@ describe('ConnectPage', () => {
     await user.click(screen.getByTestId('oidc-login-btn'));
     await user.click(await screen.findByTestId('hub-row-reg-1'));
 
-    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/login', { replace: true }));
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/login', expect.objectContaining({ replace: true })));
     expect(sessionStorage.getItem('ci-hub.portalAuth')).toBeNull();
   });
 
@@ -232,10 +241,140 @@ describe('ConnectPage', () => {
     listHubDevices.mockResolvedValue(devices);
     renderPage();
     await user.click(screen.getByTestId('oidc-login-btn'));
-    await user.click(await screen.findByTestId('hub-row-reg-1'));
+    const row = await screen.findByTestId('hub-row-reg-1');
+    await vi.waitFor(() => expect(row).toHaveTextContent('online'));
+    const listingProbes = probeHub.mock.calls.length;
+    await user.click(row);
 
     expect(setHubConnection).toHaveBeenCalledWith('https://hub-apple.ci.computer');
-    expect(navigate).toHaveBeenCalledWith('/login', { replace: true });
+    expect(navigate).toHaveBeenCalledWith('/login', expect.objectContaining({ replace: true }));
+    // Asked again on the pick, and saved only after that answer.
+    expect(probeHub.mock.calls.length).toBe(listingProbes + 1);
+    expect(probeHub.mock.calls.at(-1)).toEqual(['https://hub-apple.ci.computer']);
+    expect(probeHub.mock.invocationCallOrder.at(-1)).toBeLessThan(setHubConnection.mock.invocationCallOrder[0] ?? 0);
+  });
+
+  it('calls a Hub online only once it has answered', async () => {
+    let answer: (answers: boolean) => void = () => undefined;
+    probeHub.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    signInToPortal.mockResolvedValue(SIGN_IN);
+    listHubDevices.mockResolvedValue(devices);
+    renderPage();
+    await user.click(screen.getByTestId('oidc-login-btn'));
+
+    const row = await screen.findByTestId('hub-row-reg-1');
+    expect(row).toHaveTextContent('checking');
+    expect(row).not.toHaveTextContent(/active|online/);
+    // A Hub with no address is never asked.
+    expect(screen.getByTestId('hub-row-reg-2')).toHaveTextContent('unreachable');
+    expect(probeHub).toHaveBeenCalledTimes(1);
+
+    answer(true);
+    await vi.waitFor(() => expect(row).toHaveTextContent('online'));
+  });
+
+  it('says a Hub is not answering when it does not, and still lets the person try it', async () => {
+    probeHub.mockResolvedValue(false);
+    signInToPortal.mockResolvedValue(SIGN_IN);
+    listHubDevices.mockResolvedValue(devices);
+    renderPage();
+    await user.click(screen.getByTestId('oidc-login-btn'));
+
+    const row = await screen.findByTestId('hub-row-reg-1');
+    await vi.waitFor(() => expect(row).toHaveTextContent('not answering'));
+    expect(row).toBeEnabled();
+  });
+
+  it('saves nothing, spends nothing and says why when the Hub does not answer', async () => {
+    probeHub.mockResolvedValue(false);
+    signInToPortal.mockResolvedValue(SIGN_IN);
+    listHubDevices.mockResolvedValue(devices);
+    renderPage();
+    await user.click(screen.getByTestId('oidc-login-btn'));
+    await user.click(await screen.findByTestId('hub-row-reg-1'));
+
+    expect(await screen.findByTestId('connect-hub-error')).toHaveTextContent('Apple Hub is not answering');
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining('Apple Hub is not answering'));
+    expect(setHubConnection).not.toHaveBeenCalled();
+    expect(exchangePortalSignIn).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    // The sign-in stays, so the person can try this Hub again or pick another.
+    expect(sessionStorage.getItem('ci-hub.portalAuth')).not.toBeNull();
+    expect(screen.getByTestId('hub-row-reg-1')).toBeEnabled();
+  });
+
+  it('connects on the next try once the Hub answers', async () => {
+    let up = false;
+    probeHub.mockImplementation(async () => up);
+    signInToPortal.mockResolvedValue(SIGN_IN);
+    listHubDevices.mockResolvedValue(devices);
+    renderPage();
+    await user.click(screen.getByTestId('oidc-login-btn'));
+    await user.click(await screen.findByTestId('hub-row-reg-1'));
+    await screen.findByTestId('connect-hub-error');
+
+    up = true;
+    await user.click(screen.getByTestId('hub-row-reg-1'));
+
+    await vi.waitFor(() => expect(setHubConnection).toHaveBeenCalledWith('https://hub-apple.ci.computer'));
+    expect(screen.queryByTestId('connect-hub-error')).not.toBeInTheDocument();
+  });
+
+  describe('a Hub listed with a LAN address', () => {
+    const LAN = 'http://192.168.1.50:5002';
+    const TUNNEL = 'https://hub-apple.ci.computer';
+    const live = () => new Response('{"status":"ok"}', { status: 200 });
+    /** What anything else holding that private address can say: a router's or a captive portal's page, with a 200. */
+    const someWebPage = () => new Response('<!doctype html><title>Sign in to this network</title>', { status: 200 });
+
+    /** Both probes really ask, over a network where each address answers as `answer` says. */
+    async function onNetwork(answer: (url: string) => Response) {
+      const real = await vi.importActual<typeof import('../portal-client')>('../portal-client');
+      probeHub.mockImplementation((address) => real.probeHub(address as string));
+      nativeNetwork.mockImplementation(async (url) => answer(url));
+      setActiveFetch(async (input) => answer(String(input)));
+      signInToPortal.mockResolvedValue(SIGN_IN);
+      listHubDevices.mockResolvedValue([{ ...(devices[0] as HubDevice), lanIp: '192.168.1.50' }]);
+      renderPage();
+      await user.click(screen.getByTestId('oidc-login-btn'));
+      return screen.findByTestId('hub-row-reg-1');
+    }
+    afterEach(resetActiveFetch);
+
+    it('is reached over its tunnel when something else answers at the LAN address', async () => {
+      const row = await onNetwork((url) => (url.startsWith(LAN) ? someWebPage() : live()));
+      await vi.waitFor(() => expect(row).toHaveTextContent('online'));
+
+      await user.click(row);
+
+      await vi.waitFor(() => expect(setHubConnection).toHaveBeenCalledWith(TUNNEL));
+      expect(setHubConnection).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('connect-hub-error')).not.toBeInTheDocument();
+    });
+
+    it('is reached over the LAN when the Hub itself answers there', async () => {
+      const row = await onNetwork(() => live());
+      await vi.waitFor(() => expect(row).toHaveTextContent('online'));
+
+      await user.click(row);
+
+      await vi.waitFor(() => expect(setHubConnection).toHaveBeenCalledWith(LAN));
+    });
+
+    it('is not saved when neither address is the Hub', async () => {
+      const row = await onNetwork((url) => (url.startsWith(LAN) ? someWebPage() : new Response('Bad gateway', { status: 502 })));
+      await vi.waitFor(() => expect(row).toHaveTextContent('not answering'));
+
+      await user.click(row);
+
+      expect(await screen.findByTestId('connect-hub-error')).toHaveTextContent('Apple Hub is not answering');
+      expect(setHubConnection).not.toHaveBeenCalled();
+    });
   });
 
   it('spends the cloud-connect id_token on the chosen Hub instead of asking for a second login', async () => {
@@ -259,16 +398,38 @@ describe('ConnectPage', () => {
     Object.defineProperty(window, 'location', { value: originalLocation, writable: true, configurable: true });
   });
 
-  it.each<[string, HubDevice[], () => void]>([
-    ['Portal lists the Hub with no address', [{ ...(devices[0] as HubDevice), resource: null }], () => undefined],
+  it.each<[string, HubDevice[], () => void, string]>([
+    [
+      'Portal lists the Hub with no address',
+      [{ ...(devices[0] as HubDevice), resource: null }],
+      () => undefined,
+      'MOBILE_CONNECT_HUB_SIGNIN_NOT_ADDRESSED',
+    ],
     [
       'the code can no longer be spent (it expired at the picker)',
       devices,
       () => {
         exchangePortalSignIn.mockRejectedValue(new Error('invalid_grant'));
       },
+      'MOBILE_CONNECT_HUB_SIGNIN_EXPIRED',
     ],
-  ])("falls back to the Hub's own sign-in when %s, and spends no id_token", async (_label, listed, arrange) => {
+    [
+      'Portal refuses the exchange',
+      devices,
+      () => {
+        exchangePortalSignIn.mockRejectedValue(new Error('access_denied'));
+      },
+      'MOBILE_CONNECT_HUB_SIGNIN_NOT_ISSUED',
+    ],
+    [
+      'Portal returns no id_token',
+      devices,
+      () => {
+        exchangePortalSignIn.mockResolvedValue(tokens(null));
+      },
+      'MOBILE_CONNECT_HUB_SIGNIN_NO_TOKEN',
+    ],
+  ])("falls back to the Hub's own sign-in when %s, spends no id_token and says why", async (_label, listed, arrange, messageKey) => {
     arrange();
     signInToPortal.mockResolvedValue(SIGN_IN);
     listHubDevices.mockResolvedValue(listed);
@@ -276,8 +437,26 @@ describe('ConnectPage', () => {
     await user.click(screen.getByTestId('oidc-login-btn'));
     await user.click(await screen.findByTestId('hub-row-reg-1'));
 
-    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/login', { replace: true }));
+    await vi.waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith('/login', { replace: true, state: { hubSignInFailure: expect.objectContaining({ messageKey }) } }),
+    );
     expect(establishHubSessionFromPortal).not.toHaveBeenCalled();
+  });
+
+  it("hands the Hub's refusal to its sign-in page", async () => {
+    signInToPortal.mockResolvedValue(SIGN_IN);
+    exchangePortalSignIn.mockResolvedValue(tokens('id.tok'));
+    establishHubSessionFromPortal.mockResolvedValue({ failure: { messageKey: 'AUTH_ERROR_NOT_ORG_MEMBER' } });
+    listHubDevices.mockResolvedValue(devices);
+    renderPage();
+    await user.click(screen.getByTestId('oidc-login-btn'));
+    await user.click(await screen.findByTestId('hub-row-reg-1'));
+
+    await vi.waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith('/login', { replace: true, state: { hubSignInFailure: { messageKey: 'AUTH_ERROR_NOT_ORG_MEMBER' } } }),
+    );
+    // It answered, so it was saved: the person signs in on it.
+    expect(setHubConnection).toHaveBeenCalledWith('https://hub-apple.ci.computer');
   });
 
   it('OIDC failure (not a cancel) surfaces an error toast', async () => {

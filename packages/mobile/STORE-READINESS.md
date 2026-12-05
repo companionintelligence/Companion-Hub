@@ -4,11 +4,11 @@ Delivery checklist for shipping `packages/mobile` to the **App Store** and
 **Google Play**, from a review of the app against current (2025-26) store
 requirements.
 
-**Status (2026-10-28):** the mobile build workflow can produce a debug APK and
-an iOS Simulator app. Its signed Android AAB and iOS IPA jobs are wired, but
-currently skip because the Play upload keystore and Apple provisioning profile
-are not configured in the production GitHub Environment. App Store Connect and
-Play Console submission status must be confirmed by the release owner.
+**Status (2026-12-04):** `mobile-build.yml` produces a debug APK, an iOS
+Simulator app and an unsigned device IPA. `mobile-release.yml` signs the Android
+AAB and uploads it to Play. Signing the iOS IPA waits on the secrets in §1; the
+signed and upload paths have not run in CI. App Store Connect and Play Console
+submission status must be confirmed by the release owner.
 
 The Companion Portal already has self-serve account deletion in production.
 This PR adds a direct account-settings link in the shared Hub settings UI so a
@@ -24,7 +24,7 @@ disclosures, signing, and physical-device validation remain separate gates.
 
 | # | Gate | Why | Owner |
 |---|------|-----|-------|
-| 1 | **App Store provisioning profile** | The distribution certificate and team are configured. Add an App Store profile for `computer.ci.app.hub` to the production GitHub Environment as `APPLE_PROVISIONING_PROFILE_BASE64`. | Ops |
+| 1 | **Two App Store provisioning profiles** | Register the widget's App ID `computer.ci.app.hub.widgets`, make an App Store profile for it and one for `computer.ci.app.hub` (with Associated Domains), and add them to the production GitHub Environment (table below). Check that the certificate there holds an **Apple Distribution** identity. | Ops |
 | 2 | **Play Console account** (use an **organization** account) | Confirm the organization account and listing. New *personal* accounts must run a 14-day / 12-tester closed test before production; org accounts are exempt. `applicationId` is permanent once uploaded. | Ops |
 | 3 | ~~**Play upload keystore** + App Signing enrollment~~ | Done 2026-12-02: the upload key (alias `companion-hub-upload`, certificate SHA-1 `DE:E3:8D:5C:...:52:DB:E7`, as Play Console > App integrity lists it) and `PLAY_SERVICE_ACCOUNT_JSON` are in the production Environment. `mobile-release.yml` builds the signed AAB and uploads it to the internal track. | Ops |
 | 4 | **Privacy disclosures** | The published [privacy policy](https://ci.computer/privacy-policy) is live and includes Companion data retention and deletion. Legal/Ops must confirm its mobile disclosures cover email/password authentication, the on-device session, traffic to the user's own Hub appliances, and Sentry diagnostics. | Legal/Ops |
@@ -34,20 +34,21 @@ disclosures, signing, and physical-device validation remain separate gates.
 **Android signing and Play secrets** (used by `mobile-release.yml`):
 `ANDROID_KEY_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEY_STORE_PASSWORD`, `PLAY_SERVICE_ACCOUNT_JSON`
 
-**iOS signing secrets** (the certificate, password, and team ID are already in
-the GitHub `production` Environment; add the missing profile):
+**iOS signing secrets** (GitHub `production` Environment; `ios_release=sign`):
 
 | Secret | What it is |
 |---|---|
-| `APPLE_CERTIFICATE` | Distribution cert `.p12`, base64'd (`base64 -i cert.p12`) |
-| `APPLE_CERTIFICATE_PASSWORD` | Password you set when exporting the `.p12` |
-| `APPLE_PROVISIONING_PROFILE_BASE64` | App Store provisioning profile, base64'd |
+| `APPLE_CERTIFICATE` | The `.p12` Desktop Release signs macOS with, base64'd (`base64 -i cert.p12`). iOS can use it only if it also holds an Apple Distribution identity |
+| `APPLE_CERTIFICATE_PASSWORD` | Password of that `.p12` |
+| `APPLE_DISTRIBUTION_CERTIFICATE`, `APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD` | Optional: a separate Apple Distribution `.p12` for iOS, used instead of the two above when set |
+| `APPLE_PROVISIONING_PROFILE_BASE64` | App Store profile for `computer.ci.app.hub`, base64'd |
+| `APPLE_WIDGET_PROVISIONING_PROFILE_BASE64` | App Store profile for `computer.ci.app.hub.widgets`, base64'd |
 | `APPLE_TEAM_ID` | 10-char Team ID from developer.apple.com ▸ Membership |
 
-Optional — required to push straight to TestFlight (otherwise the `.ipa` is a
-downloadable artifact you can send with Transporter):
-`APPSTORE_API_KEY_ID`, `APPSTORE_API_ISSUER_ID`, `APPSTORE_API_PRIVATE_KEY_BASE64`
-(App Store Connect ▸ Users and Access ▸ Integrations).
+For `ios_release=sign-and-upload`, also an App Store Connect API key (App Store
+Connect ▸ Users and Access ▸ Integrations): `APPSTORE_API_KEY_ID`,
+`APPSTORE_API_ISSUER_ID`, `APPSTORE_API_PRIVATE_KEY_BASE64`. Without them,
+`ios_release=sign` still leaves the signed `.ipa` as an artifact.
 
 ---
 
@@ -68,7 +69,7 @@ Fixed as part of this prep — no action needed:
 - `windowSoftInputMode=adjustResize`.
 - Already compliant: `targetSdk=36` (Play's floor for new apps and updates as of 31 Aug 2026 is 36), `minSdk=24`, R8 + proguard on release, `usesCleartextTraffic=false` in release, INTERNET-only permissions.
 - Sign-in uses Chrome **Auth Tab** (`androidx.browser` 1.9.0), the Play-accepted equivalent of the iOS `ASWebAuthenticationSession` sheet. Custom Tabs is the fallback when the browser has no Auth Tab or the URL is `http`. The manifest `queries` Custom Tabs so Android 11+ can see Chrome.
-- 16 KB page size: `useLegacyPackaging = false` plus a `max-page-size=16384` linker flag for the 64-bit ABIs, emitted from `src-tauri/build.rs`. NDK r27 and older still produce a Play rejection without the flag.
+- 16 KB page size: `useLegacyPackaging = false` plus a `max-page-size=16384` linker flag for the 64-bit ABIs, emitted from `src-tauri/build.rs`. NDK r27 and older still produce a Play rejection without the flag. Play requires it of updates from 2027-02-01, and both workflows check it: Mobile Build runs `zipalign -c -P 16` and `scripts/check-android-16kb.py` (every 64-bit library's ELF LOAD alignment) on the debug APK; Mobile Release runs the script on the bundle and requires `PAGE_ALIGNMENT_16K` in its bundletool config before anything goes to Play.
 
 **Security / UX**
 - **Self-updater gated off mobile.** `isTauri()` is true on iOS/Android, so the desktop update checker was mounting there and polling our own release feed from inside a store-shipped app — it can only offer `.dmg`/`.exe` artifacts a phone cannot install, and self-updating outside the store is an App Store rejection (2.4.5 / 3.2.2). It stayed silent only by accident: the mobile Rust shell never registers `get_desktop_release_version_command`, so the invoke rejected. The gate is now explicit (`canSelfUpdate()`) and covered by tests, so adding a version command later can't silently arm it.
@@ -128,14 +129,16 @@ whether Replay stays on for store builds, not whether PII is sent.
 
 ```bash
 # Android: Desktop Release sends every production release to Play's internal track.
-# To rehearse by hand (builds, signs and commits a Play draft that reaches nobody):
-gh workflow run mobile-release.yml --ref dev -f version_name=0.3.17
-# iOS: secrets-gated, skips cleanly when the secrets are absent.
-gh workflow run mobile-build.yml
-#   companion-hub-ios-release-ipa   (needs production cert/password/team and profile)
+# By hand: a dry run builds an unsigned bundle; rehearse=sign signs it;
+# rehearse=play-draft also commits a Play draft that reaches nobody:
+gh workflow run mobile-release.yml --ref dev -f version_name=0.3.17 -f rehearse=play-draft
+# iOS: dry-run (the default) builds an unsigned device IPA; sign needs the §1 secrets;
+# sign-and-upload (dev only) also sends it to App Store Connect / TestFlight.
+gh workflow run mobile-build.yml --ref dev -f ios_release=sign-and-upload
+#   companion-hub-ios-appstore-ipa-attempt<n>
 ```
 
-- **Versioning:** Android takes the Hub release's version as `versionName` and a version code from the clock (minutes since 2026-01-01), both set by `mobile-release.yml`. For iOS, bump `version` in `tauri.conf.json`; iOS gets it via `scripts/set-ios-version.mjs`, which synchronizes Tauri config, `project.yml` and the committed `Info.plist`. CI stamps a date + workflow run + attempt build number, then checks all three sources. Run `node scripts/set-ios-version.mjs --check` to catch drift.
+- **Versioning:** Android takes the Hub release's version as `versionName` and a version code from the clock (minutes since 2026-01-01), both set by `mobile-release.yml`. For iOS, bump `version` in `tauri.conf.json`; iOS gets it via `scripts/set-ios-version.mjs`, which synchronizes Tauri config, `project.yml` and the app's and the widget's committed `Info.plist`. CI stamps a date + workflow run + attempt build number, then checks every source. Run `node scripts/set-ios-version.mjs --check` to catch drift.
 
 > ⚠️ **Do not use tauri's `--build-number` flag for App Store builds.** It
 > *appends* to the app version rather than replacing the build number, so
@@ -146,4 +149,5 @@ gh workflow run mobile-build.yml
 > the built-in flag can't be used here.
 - **Device-validation caveat:** the current TestFlight build is available to internal testers. Deep links from the system browser (`cihub://auth` SSO), App Intents via Siri, and the local-network prompt still need device testing and feedback before claiming those paths verified.
 - **Last simulator verification:** 2026-08-03, Xcode 27.0 / iOS 27.0 sim (iPhone 17 Pro), against `dev` after the mobile PR merged. App installs, launches, stays alive, loads all webview assets over the `tauri://` scheme with no failed loads or JS errors, and boots the SPA (confirmed by the `i18nextLng` key appearing in the app's WebKit `localstorage.sqlite3` — React/i18next only writes it after mount). `cihub` is registered in the built bundle's `CFBundleURLTypes`, and the app survives an incoming `cihub://` deep link. Note `simctl io screenshot` renders the WKWebView layer **black** — that is a simulator capture artifact, not a blank screen; verify via the storage/log evidence above or Safari ▸ Develop.
-- **iOS + Xcode 27:** local device builds currently need the vendored `swift-rs` workarounds in [`README.md`](./README.md). CI's stable Xcode doesn't (verified), so CI is the reliable iOS build path today.
+- **iOS + Xcode 27:** the vendored `swift-rs` workarounds in [`README.md`](./README.md) date from `swift-rs` 1.0.7; 1.0.9 is locked now and has its own Xcode 27 handling. CI builds with Xcode 26 by default; `xcode_version=27.x` has not been run.
+- **From April 2027** App Store uploads must be built with the iOS 27 SDK. The project already has a deployment target of 16 (15 is the floor), a launch storyboard key and a UIScene manifest; what is left is a green Mobile Build with `xcode_version=27.x` and then making it the default.

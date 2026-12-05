@@ -1,5 +1,7 @@
 import { useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
+import { toast } from 'sonner';
 import { type IntentAction, loadKnownHubs, parseIntentAction, resolveIntentNavigation, takePendingIntent } from '@/lib/app-intents';
 import { isTauriMobileSync } from '@/lib/mobile-connection';
 
@@ -15,6 +17,7 @@ import { isTauriMobileSync } from '@/lib/mobile-connection';
  */
 export function useAppIntentDeepLinks() {
   const navigate = useNavigate();
+  const { t } = useTranslation();
 
   useEffect(() => {
     if (!isTauriMobileSync()) return;
@@ -25,8 +28,10 @@ export function useAppIntentDeepLinks() {
     const run = async (action: IntentAction | null) => {
       if (!action || cancelled) return;
       const hubs = await loadKnownHubs();
-      const { path, reload } = await resolveIntentNavigation(action, hubs);
+      const { path, reload, unanswered } = await resolveIntentNavigation(action, hubs);
       if (cancelled) return;
+      if (unanswered) toast.error(t('MOBILE_CONNECT_HUB_NOT_ANSWERING', { name: unanswered }));
+      if (!path) return;
       if (reload) {
         window.location.assign(path);
       } else {
@@ -57,5 +62,5 @@ export function useAppIntentDeepLinks() {
       cancelled = true;
       void unlisten?.();
     };
-  }, [navigate]);
+  }, [navigate, t]);
 }

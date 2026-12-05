@@ -10,23 +10,44 @@ name: Mobile Build
 # CI-Engineering/architecture/cost-model.md §4.2). Run before cutting a
 # release, or on demand to verify a mobile-affecting change builds:
 #
-#   gh workflow run mobile-build.yml --repo companionintelligence/CI-Hub --ref dev
+#   gh workflow run mobile-build.yml --repo companionintelligence/Companion-Hub --ref dev
 #
 # Artifacts (download from the run's Summary page):
-#   - companion-hub-android-debug-apk  → installable APK (debug-signed; `adb install`)
-#   - companion-hub-ios-sim-app        → iOS Simulator .app (drag onto a booted simulator)
+#   - companion-hub-android-debug-apk     → installable APK (debug-signed; `adb install`)
+#   - companion-hub-ios-sim-app           → iOS Simulator .app (drag onto a booted simulator)
+#   - companion-hub-ios-UNSIGNED-ipa-*    → device build, unsigned (the default; it cannot be installed)
+#   - companion-hub-ios-appstore-ipa-*    → signed for App Store Connect (ios_release=sign or sign-and-upload)
+#
+# The device IPA is built unsigned unless the run asks otherwise. ios_release=sign signs it with the
+# production Environment's Apple secrets; sign-and-upload also sends it to App Store Connect, where it
+# lands in TestFlight and nothing is submitted for review. A run that lacks a secret for what it asks
+# still builds what it can, and fails. An upload runs from dev only: asked for from another ref, the
+# planning job fails and no device IPA is built (the Android and Simulator jobs still run). The
+# secrets and how to make them are in packages/mobile/STORE-READINESS.md.
 #
 # The store-ready Android AAB is built, signed and sent to Google Play by
 # mobile-release.yml, which Desktop Release calls for every production release.
-# A signed iOS .ipa needs the Apple Developer cert + provisioning profile; see the
-# "Release signing" section in packages/mobile/README.md.
 
 on:
   workflow_dispatch:
+    inputs:
+      ios_release:
+        description: 'Device IPA: dry-run builds it unsigned; sign signs it; sign-and-upload also sends it to App Store Connect'
+        type: choice
+        options:
+          - dry-run
+          - sign
+          - sign-and-upload
+        default: dry-run
+      xcode_version:
+        description: 'Xcode for the iOS jobs, e.g. 26.6 or 27.2 (27.x runs on the xcode-27 image). Empty: the macos-latest default'
+        type: string
+        required: false
 
+# An upload runs alone in its group and is never cancelled half way.
 concurrency:
-  group: mobile-${{ github.ref }}
-  cancel-in-progress: true
+  group: mobile-${{ github.ref }}-${{ inputs.ios_release == 'sign-and-upload' && 'upload' || 'build' }}
+  cancel-in-progress: ${{ inputs.ios_release != 'sign-and-upload' }}
 
 permissions:
   contents: read
@@ -124,77 +145,94 @@ jobs:
           path: packages/mobile/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
 
+      # Google Play requires 16 KB page support of updates from 2027-02-01, and
+      # Android 16 warns at every launch of a debuggable build without it. After
+      # the upload, so a failing APK can still be looked at.
+      - name: Check 16 KB page support
+        run: |
+          set -euo pipefail
+          zipalign="$(find "$ANDROID_HOME/build-tools" -mindepth 2 -maxdepth 2 -name zipalign | sort -V | tail -1)"
+          [ -n "$zipalign" ] || { echo "::error::No zipalign under $ANDROID_HOME/build-tools."; exit 1; }
+          apks="$(find packages/mobile/src-tauri/gen/android/app/build/outputs/apk -name '*.apk')"
+          [ -n "$apks" ] || { echo "::error::No .apk to check."; exit 1; }
+          printf '%s\n' "$apks" | while IFS= read -r apk; do
+            if ! "$zipalign" -c -P 16 -v 4 "$apk" > "$RUNNER_TEMP/zipalign.log"; then
+              grep -v '(OK' "$RUNNER_TEMP/zipalign.log" | tail -20 || true
+              echo "::error::$apk is not zip-aligned for 16 KB pages."
+              exit 1
+            fi
+            echo "zipalign: $apk is aligned for 16 KB pages."
+            python3 packages/mobile/scripts/check-android-16kb.py "$apk"
+          done
+
   # ── Release signing check ────────────────────────────────────────────────
-  # Decides whether the signed iOS release job below can run. A release job
-  # whose signing secrets are missing is skipped at the job level, so the run
-  # page shows it as skipped. It used to run, skip every step and report
-  # success: runs 40978916585 and 42537537625 showed green release jobs that
-  # built nothing. Runs in the production Environment, where the signing
-  # material lives, like the job it gates. (The signed Android AAB is
-  # mobile-release.yml's.)
+  # Decides what the device IPA job below may do, from the ios_release input and
+  # which production secrets are set. It is handed only whether each one is set,
+  # never a value. (The signed Android AAB is mobile-release.yml's.)
   release-signing:
-    name: Check release signing secrets
+    name: Plan the iOS device IPA
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: production
     if: ${{ github.event_name == 'workflow_dispatch' }}
     outputs:
-      ios: ${{ steps.check.outputs.ios }}
-      testflight: ${{ steps.check.outputs.testflight }}
+      sign: ${{ steps.plan.outputs.sign }}
+      upload: ${{ steps.plan.outputs.upload }}
+      why: ${{ steps.plan.outputs.why }}
+      refused: ${{ steps.plan.outputs.refused }}
     steps:
-      - name: Check the iOS signing secrets
-        id: check
-        env:
-          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
-          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
-          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
-          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
-          APPSTORE_API_PRIVATE_KEY_BASE64: ${{ secrets.APPSTORE_API_PRIVATE_KEY_BASE64 }}
-        run: |
-          missing=()
-          for name in APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_PROVISIONING_PROFILE_BASE64 APPLE_DEVELOPMENT_TEAM; do
-            if [ -z "${!name}" ]; then missing+=("$name"); fi
-          done
-          if [ "${#missing[@]}" -eq 0 ]; then
-            echo "ios=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ios=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Missing production Environment secrets for the signed iOS IPA: ${missing[*]}. The release IPA job is skipped; see packages/mobile/STORE-READINESS.md."
-          fi
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: packages/mobile/scripts
 
-          # TestFlight upload is optional until all three App Store Connect API
-          # key values exist. The signed IPA artifact is still produced without them.
-          if [ -n "$APPSTORE_API_KEY_ID" ] && [ -n "$APPSTORE_API_ISSUER_ID" ] && [ -n "$APPSTORE_API_PRIVATE_KEY_BASE64" ]; then
-            echo "testflight=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "testflight=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::APPSTORE_API_KEY_ID, APPSTORE_API_ISSUER_ID and APPSTORE_API_PRIVATE_KEY_BASE64 are needed to upload automatically to TestFlight."
-          fi
+      - name: Decide what to sign and upload
+        id: plan
+        env:
+          IOS_RELEASE: ${{ inputs.ios_release }}
+          RELEASE_REF: ${{ github.ref }}
+          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          HAS_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+          HAS_APPLE_DISTRIBUTION_CERTIFICATE: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE != '' }}
+          HAS_APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD != '' }}
+          HAS_APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 != '' }}
+          HAS_APPLE_WIDGET_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_WIDGET_PROVISIONING_PROFILE_BASE64 != '' }}
+          HAS_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
+          HAS_APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID != '' }}
+          HAS_APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID != '' }}
+          HAS_APPSTORE_API_PRIVATE_KEY_BASE64: ${{ secrets.APPSTORE_API_PRIVATE_KEY_BASE64 != '' }}
+        run: bash packages/mobile/scripts/ios-release-plan.sh
 
   # ── iOS ──────────────────────────────────────────────────────────────────
-  # Builds for the iOS Simulator (no code-signing required). The GitHub macOS
-  # runners ship a stable Xcode, so the local swift-rs × Xcode-27 workaround
-  # (see packages/mobile/README.md) is NOT needed here.
+  # Builds for the iOS Simulator (no code-signing required), on macos-latest's
+  # default Xcode unless xcode_version says otherwise. Xcode 27 is on the xcode-27
+  # image, and swift-rs needs the llvm-tools component to link under it.
   ios:
     name: Build — iOS (Simulator)
-    runs-on: macos-latest
+    runs-on: ${{ startsWith(inputs.xcode_version, '27') && 'xcode-27' || 'macos-latest' }}
     timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Select Xcode
+        env:
+          XCODE_VERSION: ${{ inputs.xcode_version }}
+        run: bash packages/mobile/scripts/select-xcode.sh
 
       - name: Install Rust (stable) + iOS targets
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+          components: ${{ startsWith(inputs.xcode_version, '27') && 'llvm-tools' || '' }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: packages/mobile/src-tauri -> target
+          # Swift build output from one Xcode must not be restored into another.
+          key: xcode-${{ inputs.xcode_version || 'default' }}
 
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
@@ -249,34 +287,42 @@ jobs:
           path: ${{ steps.findapp.outputs.app }}
           if-no-files-found: error
 
-  # ── iOS release IPA (App Store Connect / TestFlight) ─────────────────────
-  # Skipped until the Apple signing secrets exist (see release-signing above),
-  # so it never reds the pipeline. Same shape as mobile-release.yml's Android job. Once set, this
-  # produces the signed .ipa that App Store Connect accepts.
-  # See packages/mobile/STORE-READINESS.md for obtaining the cert + profile.
+  # ── iOS device IPA (App Store Connect / TestFlight) ──────────────────────
+  # Built whenever release-signing passes, dry runs included, so a run shows
+  # whether the app and its widget build for a device. Signed only when that job
+  # says so: manual signing for both targets, each with its App Store profile.
+  # The Apple secrets reach only the steps that sign or upload, and only in a run
+  # that does.
   ios-release:
-    name: Build — iOS (release IPA)
-    runs-on: macos-latest
+    name: Build — iOS (device IPA, ${{ needs.release-signing.outputs.sign == 'true' && 'signed' || 'unsigned' }})
+    runs-on: ${{ startsWith(inputs.xcode_version, '27') && 'xcode-27' || 'macos-latest' }}
     # Apple signing material lives in the production Environment, alongside the
     # desktop signing credentials. Keep it out of the debug/simulator jobs.
     environment: production
     timeout-minutes: 60
     needs: release-signing
-    if: ${{ github.event_name == 'workflow_dispatch' && needs.release-signing.outputs.ios == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Select Xcode
+        env:
+          XCODE_VERSION: ${{ inputs.xcode_version }}
+        run: bash packages/mobile/scripts/select-xcode.sh
 
       - name: Install Rust (stable) + iOS device target
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
           targets: aarch64-apple-ios
+          components: ${{ startsWith(inputs.xcode_version, '27') && 'llvm-tools' || '' }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: packages/mobile/src-tauri -> target
+          key: xcode-${{ inputs.xcode_version || 'default' }}
 
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
@@ -314,92 +360,166 @@ jobs:
           export IOS_BUILD_NUMBER
           node scripts/set-ios-version.mjs
           node scripts/set-ios-version.mjs --check
-          plutil -lint src-tauri/gen/apple/ci-os-hub-mobile_iOS/Info.plist
+          plutil -lint src-tauri/gen/apple/ci-os-hub-mobile_iOS/Info.plist src-tauri/gen/apple/WidgetExtension/Info.plist
 
       # Certificate goes into a throwaway keychain scoped to this runner, so it
-      # never touches the default login keychain and dies with the job.
-      - name: Import signing certificate
+      # never touches the default login keychain and dies with the job. It is
+      # APPLE_DISTRIBUTION_CERTIFICATE when set, else the APPLE_CERTIFICATE that
+      # Desktop Release signs macOS with, which then also needs an Apple
+      # Distribution identity inside.
+      - name: Import the distribution certificate
+        if: needs.release-signing.outputs.sign == 'true'
         env:
-          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_CERTIFICATE_BASE64: ${{ needs.release-signing.outputs.sign == 'true' && (secrets.APPLE_DISTRIBUTION_CERTIFICATE || secrets.APPLE_CERTIFICATE) || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ needs.release-signing.outputs.sign == 'true' && (secrets.APPLE_DISTRIBUTION_CERTIFICATE && secrets.APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD || secrets.APPLE_CERTIFICATE_PASSWORD) || '' }}
         run: |
+          set -euo pipefail
+          # Held by the shell alone, so that no program started here inherits them.
+          cert_base64="$APPLE_CERTIFICATE_BASE64"
+          cert_password="$APPLE_CERTIFICATE_PASSWORD"
+          unset APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD
           KEYCHAIN="$RUNNER_TEMP/app-signing.keychain-db"
           KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
           CERT_PATH="$RUNNER_TEMP/cert.p12"
+          trap 'rm -f "$CERT_PATH"' EXIT
 
-          echo "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
-
+          printf '%s' "$cert_base64" | base64 --decode > "$CERT_PATH"
+          unset cert_base64
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" \
+          security import "$CERT_PATH" -P "$cert_password" \
             -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          unset cert_password
           # Let codesign use the key without an interactive prompt.
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
           security list-keychain -d user -s "$KEYCHAIN" login.keychain-db
 
-          rm -f "$CERT_PATH"
-          security find-identity -v -p codesigning "$KEYCHAIN"
+      - name: Find the distribution identity
+        id: identity
+        if: needs.release-signing.outputs.sign == 'true'
+        run: bash packages/mobile/scripts/ios-signing-identity.sh "$RUNNER_TEMP/app-signing.keychain-db"
 
-      - name: Install provisioning profile
+      - name: Sign both targets with their App Store profiles
+        if: needs.release-signing.outputs.sign == 'true'
         env:
-          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APP_PROFILE_BASE64: ${{ needs.release-signing.outputs.sign == 'true' && secrets.APPLE_PROVISIONING_PROFILE_BASE64 || '' }}
+          WIDGET_PROFILE_BASE64: ${{ needs.release-signing.outputs.sign == 'true' && secrets.APPLE_WIDGET_PROVISIONING_PROFILE_BASE64 || '' }}
+          IOS_TEAM_ID: ${{ needs.release-signing.outputs.sign == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          IOS_SIGNING_IDENTITY: ${{ steps.identity.outputs.identity }}
         run: |
-          PROFILES="$HOME/Library/MobileDevice/Provisioning Profiles"
-          mkdir -p "$PROFILES"
-          echo "$APPLE_PROVISIONING_PROFILE_BASE64" | base64 --decode \
-            > "$PROFILES/build.mobileprovision"
-          echo "Installed profile:"
-          security cms -D -i "$PROFILES/build.mobileprovision" 2>/dev/null \
-            | plutil -extract Name raw - 2>/dev/null || true
+          set -euo pipefail
+          # Held by the shell alone, so that no program started here inherits them.
+          app_profile="$APP_PROFILE_BASE64"
+          widget_profile="$WIDGET_PROFILE_BASE64"
+          unset APP_PROFILE_BASE64 WIDGET_PROFILE_BASE64
+          work="$RUNNER_TEMP/ios-signing"
+          mkdir -p "$work"
+          printf '%s' "$app_profile" | base64 --decode > "$work/app.mobileprovision"
+          printf '%s' "$widget_profile" | base64 --decode > "$work/widget.mobileprovision"
+          unset app_profile widget_profile
+          for bundle in app widget; do
+            security cms -D -i "$work/$bundle.mobileprovision" > "$work/$bundle.plist" 2>/dev/null \
+              || { echo "::error::The $bundle's provisioning profile secret does not decode (security cms)."; exit 1; }
+          done
+          IOS_APP_PROFILE="$work/app.mobileprovision" IOS_APP_PROFILE_PLIST="$work/app.plist" \
+            IOS_WIDGET_PROFILE="$work/widget.mobileprovision" IOS_WIDGET_PROFILE_PLIST="$work/widget.plist" \
+            IOS_UPLOAD_OPTIONS="$work/ExportOptions.upload.plist" \
+            node packages/mobile/scripts/ios-signing.mjs
+          rm -f "$work/app.plist" "$work/widget.plist"
+          plutil -lint packages/mobile/src-tauri/gen/apple/ci-os-hub-mobile.xcodeproj/project.pbxproj \
+            packages/mobile/src-tauri/gen/apple/ExportOptions.plist "$work/ExportOptions.upload.plist"
 
-      - name: Build signed IPA (App Store)
+      - name: Build the device IPA
+        id: build
         working-directory: packages/mobile
         env:
-          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          SIGN: ${{ needs.release-signing.outputs.sign }}
+          IOS_TEAM_ID: ${{ needs.release-signing.outputs.sign == 'true' && secrets.APPLE_TEAM_ID || '' }}
           IPHONEOS_DEPLOYMENT_TARGET: '16.0'
         run: |
-          pnpm exec tauri ios build --ci \
-            --target aarch64 \
-            --export-method app-store-connect
-
-      - name: Locate IPA
-        id: findipa
-        run: |
-          IPA="$(find packages/mobile/src-tauri/gen/apple/build -name '*.ipa' | head -1)"
-          if [ -z "$IPA" ]; then
-            echo "::error::No .ipa produced — check the build step log."
+          set -euo pipefail
+          rm -rf src-tauri/gen/apple/build
+          if [ "$SIGN" = "true" ]; then
+            # Only when signing: an empty value would replace the team in tauri.conf.json.
+            export APPLE_DEVELOPMENT_TEAM="$IOS_TEAM_ID"
+            pnpm exec tauri ios build --ci --target aarch64 --export-method app-store-connect
+          else
+            pnpm exec tauri ios build --ci --target aarch64 --no-sign
+          fi
+          ipa="$(find src-tauri/gen/apple/build -name '*.ipa')"
+          if [ -z "$ipa" ] || [ "$(printf '%s\n' "$ipa" | wc -l | tr -d ' ')" != "1" ]; then
+            echo "::error::Expected one .ipa under src-tauri/gen/apple/build, found: ${ipa:-none}"
             exit 1
           fi
-          echo "Found: $IPA"
-          echo "ipa=$IPA" >> "$GITHUB_OUTPUT"
+          echo "ipa=packages/mobile/$ipa" >> "$GITHUB_OUTPUT"
 
-      - name: Upload IPA artifact
+      # Before the checks and any upload to Apple, so a failure there loses
+      # nothing. The run attempt is in the name, so a re-run never picks up an
+      # earlier IPA.
+      - name: Upload the IPA artifact
+        id: artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          retention-days: 7
-          name: companion-hub-ios-release-ipa
-          path: ${{ steps.findipa.outputs.ipa }}
+          retention-days: 14
+          name: companion-hub-ios-${{ needs.release-signing.outputs.sign == 'true' && 'appstore' || 'UNSIGNED' }}-ipa-attempt${{ github.run_attempt }}
+          path: ${{ steps.build.outputs.ipa }}
           if-no-files-found: error
 
-      # Optional: hand the build straight to TestFlight. Needs an App Store
-      # Connect API key (Users and Access ▸ Integrations ▸ App Store Connect API).
-      # Without those three secrets the IPA is still available as an artifact
-      # above and can be uploaded manually via Transporter.
-      - name: Upload to TestFlight
-        if: needs.release-signing.outputs.testflight == 'true'
+      - name: Check the widget inside the IPA
+        id: check
         env:
-          ASC_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
-          ASC_KEY_BASE64: ${{ secrets.APPSTORE_API_PRIVATE_KEY_BASE64 }}
+          IPA: ${{ steps.build.outputs.ipa }}
+        run: bash packages/mobile/scripts/ios-ipa-check.sh "$IPA"
+
+      - name: Upload to App Store Connect (TestFlight)
+        id: asc
+        if: needs.release-signing.outputs.upload == 'true'
+        env:
+          ASC_KEY_ID: ${{ needs.release-signing.outputs.upload == 'true' && secrets.APPSTORE_API_KEY_ID || '' }}
+          ASC_ISSUER_ID: ${{ needs.release-signing.outputs.upload == 'true' && secrets.APPSTORE_API_ISSUER_ID || '' }}
+          ASC_KEY_BASE64: ${{ needs.release-signing.outputs.upload == 'true' && secrets.APPSTORE_API_PRIVATE_KEY_BASE64 || '' }}
+        run: bash packages/mobile/scripts/ios-asc-upload.sh packages/mobile/src-tauri/gen/apple/build "$RUNNER_TEMP/ios-signing/ExportOptions.upload.plist"
+
+      - name: Remove the signing material
+        if: always() && needs.release-signing.outputs.sign == 'true'
         run: |
-          KEYDIR="$HOME/.appstoreconnect/private_keys"
-          mkdir -p "$KEYDIR"
-          echo "$ASC_KEY_BASE64" | base64 --decode > "$KEYDIR/AuthKey_${ASC_KEY_ID}.p8"
-          xcrun altool --upload-app \
-            -f "${{ steps.findipa.outputs.ipa }}" \
-            -t ios \
-            --apiKey "$ASC_KEY_ID" \
-            --apiIssuer "$ASC_ISSUER_ID"
-          rm -f "$KEYDIR/AuthKey_${ASC_KEY_ID}.p8"
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/ios-signing" "$RUNNER_TEMP/cert.p12"
+
+      - name: Summarise
+        if: always()
+        env:
+          WHY: ${{ needs.release-signing.outputs.why }}
+          SIGN: ${{ needs.release-signing.outputs.sign }}
+          UPLOAD: ${{ needs.release-signing.outputs.upload }}
+          BUILD: ${{ steps.build.outcome }}
+          ARTIFACT: ${{ steps.artifact.outcome }}
+          CHECK: ${{ steps.check.outcome }}
+          ASC: ${{ steps.asc.outcome }}
+        run: |
+          signing=unsigned
+          if [ "$SIGN" = "true" ]; then signing=signed; fi
+          asc="not run"
+          if [ "$UPLOAD" = "true" ]; then asc="${ASC:-skipped}"; fi
+          {
+            echo "### iOS device IPA"
+            echo "$WHY"
+            echo
+            echo "| Step | Result |"
+            echo "| --- | --- |"
+            echo "| Build ($signing) | ${BUILD:-skipped} |"
+            echo "| IPA artifact | ${ARTIFACT:-skipped} |"
+            echo "| Widget check | ${CHECK:-skipped} |"
+            echo "| App Store Connect upload | $asc |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail what was asked for and did not happen
+        if: needs.release-signing.outputs.refused != ''
+        env:
+          REFUSED: ${{ needs.release-signing.outputs.refused }}
+        run: |
+          echo "::error::$REFUSED"
+          exit 1

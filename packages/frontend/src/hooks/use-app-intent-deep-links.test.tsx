@@ -20,6 +20,8 @@ vi.mock('react-router', async (orig) => ({
 }));
 
 const mc = vi.hoisted(() => ({ mobile: true }));
+const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }));
+vi.mock('sonner', () => ({ toast: { error: toastError } }));
 vi.mock('@/lib/mobile-connection', () => ({ isTauriMobileSync: () => mc.mobile }));
 
 const ai = vi.hoisted(() => ({
@@ -57,6 +59,7 @@ const assign = vi.fn();
 beforeEach(() => {
   mc.mobile = true;
   nav.navigate.mockClear();
+  toastError.mockClear();
   assign.mockClear();
   ev.handler = null;
   ev.unlisten.mockClear();
@@ -130,6 +133,19 @@ describe('useAppIntentDeepLinks', () => {
 
     await waitFor(() => expect(assign).toHaveBeenCalledWith('/'));
     expect(nav.navigate).not.toHaveBeenCalled();
+  });
+
+  it('says which Hub did not answer, and stays on the screen', async () => {
+    ai.takePendingIntent.mockResolvedValue({ kind: 'open', hub: 'apple' });
+    ai.resolveIntentNavigation.mockResolvedValue({ path: null, reload: false, unanswered: 'Apple Hub' });
+
+    renderHook(() => useAppIntentDeepLinks());
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith('Apple Hub is not answering. Check that it is powered on and online, then try again.'),
+    );
+    expect(nav.navigate).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
   });
 
   it('ignores an unrecognised intent payload', async () => {

@@ -6,14 +6,15 @@ name: Mobile Release
 # phone-android), so a release lands on Play's internal testing track in the same run. Promoting
 # it to production stays a step in the Play Console.
 #
-# Dispatch it by hand to rehearse: dry_run (the default) builds and signs the bundle, then commits
-# the upload as a Play draft that reaches nobody. That still spends a version code (Play keeps
-# every code an edit commits), which is one reason the codes come from the clock.
+# Dispatch it by hand to rehearse. A hand run is a dry run unless dry_run is unticked, and by
+# default a dry run builds an unsigned bundle and sends nothing. rehearse=sign signs it with the
+# upload key; rehearse=play-draft also commits it to Play as a draft that reaches nobody. A draft
+# still spends a version code (Play keeps every code an edit commits), which is one reason the
+# codes come from the clock.
 #
-#   gh workflow run mobile-release.yml -R companionintelligence/Companion-Hub --ref dev -f version_name=0.3.17
+#   gh workflow run mobile-release.yml -R companionintelligence/Companion-Hub --ref dev -f version_name=0.3.17 -f rehearse=play-draft
 #
-# Android only for now. The iOS lane needs an App Store provisioning profile first
-# (packages/mobile/STORE-READINESS.md); the signed-IPA job stays in mobile-build.yml.
+# Android only. iOS is built, signed and sent to App Store Connect by mobile-build.yml (ios_release).
 #
 # Secrets, all in the production Environment:
 #   ANDROID_KEY_BASE64, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD, ANDROID_KEY_STORE_PASSWORD
@@ -32,9 +33,17 @@ on:
         type: string
         required: false
       dry_run:
-        description: 'Build and sign, then commit a Play draft that reaches nobody'
+        description: 'Dry run. Untick to sign and send to the Play internal testing track (dev only)'
         type: boolean
         default: true
+      rehearse:
+        description: 'What a dry run does: unsigned bundle; sign with the upload key; or also commit a Play draft that reaches nobody'
+        type: choice
+        options:
+          - unsigned
+          - sign
+          - play-draft
+        default: unsigned
   workflow_call:
     inputs:
       version_name:
@@ -46,6 +55,7 @@ on:
     # A called workflow accepts only the secrets it declares. The jobs run in the production
     # Environment, whose own copies win over whatever the caller passes (GitHub uses an
     # Environment's secret over a passed one). The version job names any that are missing.
+    # A call takes no rehearse input: dry_run builds unsigned, anything else uploads.
     secrets:
       ANDROID_KEY_BASE64:
         required: false
@@ -90,8 +100,10 @@ jobs:
     outputs:
       name: ${{ steps.v.outputs.name }}
       code: ${{ steps.v.outputs.code }}
-      dry_run: ${{ steps.v.outputs.dry_run }}
-      android: ${{ steps.secrets.outputs.android }}
+      sign: ${{ steps.plan.outputs.sign }}
+      play: ${{ steps.plan.outputs.play }}
+      why: ${{ steps.plan.outputs.why }}
+      refused: ${{ steps.plan.outputs.refused }}
     steps:
       # A real upload hands this ref's code, signed with the upload key, to Play testers. Desktop
       # Release cuts a production release from dev only, so a real upload runs from dev only too.
@@ -109,42 +121,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: packages/mobile/src-tauri/tauri.conf.json
+          sparse-checkout: |
+            packages/mobile/scripts/android-release-plan.sh
+            packages/mobile/src-tauri/tauri.conf.json
           sparse-checkout-cone-mode: false
 
-      # All five or none. Some but not all is a configuration mistake that would only surface at
-      # signing or upload, after a full Rust and Gradle build, so it fails here and names what is missing.
-      - name: Check the signing and Play secrets
-        id: secrets
+      # Before the long Rust and Gradle build: an upload run missing any of the five secrets, or half
+      # of them, fails here and names what is missing. The script learns only whether each is set.
+      - name: Plan signing and upload
+        id: plan
         env:
-          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_KEY_STORE_PASSWORD: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
-          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
-          DRY_RUN_INPUT: ${{ inputs.dry_run }}
-        run: |
-          set_names=()
-          missing=()
-          for name in ANDROID_KEY_BASE64 ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_KEY_STORE_PASSWORD PLAY_SERVICE_ACCOUNT_JSON; do
-            if [ -n "${!name}" ]; then set_names+=("$name"); else missing+=("$name"); fi
-          done
-          if [ "${#missing[@]}" -eq 0 ]; then
-            echo "android=true" >> "$GITHUB_OUTPUT"
-          elif [ "${#set_names[@]}" -eq 0 ] && [ "${DRY_RUN_INPUT}" = "false" ]; then
-            # A real upload (a release's phone-android call) that sends nothing must not look green.
-            echo "::error::No Play signing or upload secrets in the production Environment, so this release's phone app can't go to Play. Missing: ${missing[*]}"
-            exit 1
-          elif [ "${#set_names[@]}" -eq 0 ]; then
-            echo "android=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No Play signing or upload secrets in the production Environment, so nothing is built or sent to Play."
-          else
-            echo "::error::The Android release lane is half-configured. Missing: ${missing[*]}"
-            exit 1
-          fi
+          DRY_RUN: ${{ inputs.dry_run }}
+          REHEARSE: ${{ inputs.rehearse }}
+          HAS_ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 != '' }}
+          HAS_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+          HAS_ANDROID_KEY_STORE_PASSWORD: ${{ secrets.ANDROID_KEY_STORE_PASSWORD != '' }}
+          HAS_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
+        run: bash packages/mobile/scripts/android-release-plan.sh
 
       # The inputs reach the script as variables, never pasted into it: a version_name with a quote
-      # in it would otherwise run as shell in a job that holds the signing secrets.
+      # in it would otherwise run as shell.
       - name: Resolve the version name and code
         id: v
         env:
@@ -171,7 +168,6 @@ jobs:
           if [ "${DRY_RUN_INPUT}" = "false" ]; then DRY=false; else DRY=true; fi
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
           echo "code=${CODE}" >> "$GITHUB_OUTPUT"
-          echo "dry_run=${DRY}" >> "$GITHUB_OUTPUT"
           echo "Hub phone app ${NAME}, version code ${CODE}, dry_run=${DRY}" >> "$GITHUB_STEP_SUMMARY"
 
   android:
@@ -179,7 +175,6 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     needs: version
-    if: ${{ needs.version.outputs.android == 'true' }}
     environment: production
     steps:
       - name: Checkout
@@ -237,28 +232,36 @@ jobs:
           pnpm run --filter=frontend build
 
       # keystore.properties is gitignored; build.gradle.kts picks it up and wires
-      # signingConfigs.release automatically when present.
+      # signingConfigs.release automatically when present. Without it the bundle is unsigned.
       - name: Write release keystore
+        if: needs.version.outputs.sign == 'true'
         working-directory: packages/mobile/src-tauri/gen/android
         env:
-          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_KEY_STORE_PASSWORD: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
+          ANDROID_KEY_BASE64: ${{ needs.version.outputs.sign == 'true' && secrets.ANDROID_KEY_BASE64 || '' }}
+          ANDROID_KEY_ALIAS: ${{ needs.version.outputs.sign == 'true' && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ needs.version.outputs.sign == 'true' && secrets.ANDROID_KEY_PASSWORD || '' }}
+          ANDROID_KEY_STORE_PASSWORD: ${{ needs.version.outputs.sign == 'true' && secrets.ANDROID_KEY_STORE_PASSWORD || '' }}
         run: |
-          echo "$ANDROID_KEY_BASE64" | base64 --decode > upload.keystore
+          # Held by the shell alone, so that no program started here inherits them.
+          key_base64="$ANDROID_KEY_BASE64"
+          key_alias="$ANDROID_KEY_ALIAS"
+          key_password="$ANDROID_KEY_PASSWORD"
+          store_password="$ANDROID_KEY_STORE_PASSWORD"
+          unset ANDROID_KEY_BASE64 ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_KEY_STORE_PASSWORD
+          printf '%s' "$key_base64" | base64 --decode > upload.keystore
+          unset key_base64
           # java.util.Properties reads a backslash as an escape, so each one is doubled.
           esc() { printf '%s' "$1" | sed 's/\\/\\\\/g'; }
           cat > keystore.properties <<EOF
           storeFile=upload.keystore
-          storePassword=$(esc "$ANDROID_KEY_STORE_PASSWORD")
-          keyAlias=$(esc "$ANDROID_KEY_ALIAS")
-          keyPassword=$(esc "$ANDROID_KEY_PASSWORD")
+          storePassword=$(esc "$store_password")
+          keyAlias=$(esc "$key_alias")
+          keyPassword=$(esc "$key_password")
           EOF
 
       # The name and code go in through --config, which Tauri merges over tauri.conf.json and writes
       # to gen/android/app/tauri.properties, where build.gradle.kts reads versionName and versionCode.
-      - name: Build Android AAB (signed)
+      - name: Build Android AAB
         id: aab
         working-directory: packages/mobile
         env:
@@ -279,13 +282,45 @@ jobs:
           fi
           echo "path=packages/mobile/${found[0]}" >> "$GITHUB_OUTPUT"
 
+      # The build is the only step that needs the upload key.
+      - name: Remove the upload keystore
+        if: always() && needs.version.outputs.sign == 'true'
+        run: rm -f packages/mobile/src-tauri/gen/android/upload.keystore packages/mobile/src-tauri/gen/android/keystore.properties
+
+      # Before the checks and any upload, so a failure there loses nothing. The attempt number keeps
+      # a re-run from colliding with, or passing for, an earlier attempt's bundle.
       - name: Upload .aab artifact
+        id: artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           retention-days: 14
-          name: companion-hub-android-release-aab-${{ needs.version.outputs.name }}
+          name: companion-hub-android-${{ needs.version.outputs.sign == 'true' && 'release' || 'UNSIGNED' }}-aab-${{ needs.version.outputs.name }}-attempt${{ github.run_attempt }}
           path: ${{ steps.aab.outputs.path }}
           if-no-files-found: error
+
+      # Google Play requires 16 KB page support of updates from 2027-02-01. Checked
+      # before anything goes to Play: the 64-bit libraries' LOAD alignment, and
+      # that Play will page-align them in the APKs it makes from the bundle.
+      - name: Check 16 KB page support
+        id: pages
+        env:
+          AAB: ${{ steps.aab.outputs.path }}
+          BUNDLETOOL_VERSION: '1.18.3'
+          BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+        run: |
+          set -euo pipefail
+          python3 packages/mobile/scripts/check-android-16kb.py "$AAB"
+          jar="$RUNNER_TEMP/bundletool.jar"
+          curl -fsSL --retry 3 -o "$jar" "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
+          echo "$BUNDLETOOL_SHA256  $jar" | sha256sum -c -
+          config="$(java -jar "$jar" dump config --bundle="$AAB")"
+          case "$config" in
+            *PAGE_ALIGNMENT_16K*) echo "bundletool: the bundle asks for 16 KB page alignment." ;;
+            *)
+              echo "::error::The bundle's config does not ask for PAGE_ALIGNMENT_16K."
+              exit 1
+              ;;
+          esac
 
       # r0adkll/upload-google-play has no dry-run input; `status: draft` is the non-publishing option:
       # it exercises the credentials, the package name, the edit and Play's declaration checks, then
@@ -293,10 +328,11 @@ jobs:
       # releaseName is the version because scripts/release-check.mjs reads the version from the
       # release name: clock-numbered version codes carry none.
       - name: Validate against Play (draft, no rollout)
-        if: needs.version.outputs.dry_run == 'true'
+        id: draft
+        if: needs.version.outputs.play == 'draft'
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
-          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          serviceAccountJsonPlainText: ${{ needs.version.outputs.play == 'draft' && secrets.PLAY_SERVICE_ACCOUNT_JSON || '' }}
           packageName: com.companionintelligence.hub
           releaseFiles: ${{ steps.aab.outputs.path }}
           releaseName: ${{ needs.version.outputs.name }}
@@ -304,12 +340,49 @@ jobs:
           status: draft
 
       - name: Upload to Play (internal track)
-        if: needs.version.outputs.dry_run != 'true'
+        id: internal
+        if: needs.version.outputs.play == 'internal'
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
-          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          serviceAccountJsonPlainText: ${{ needs.version.outputs.play == 'internal' && secrets.PLAY_SERVICE_ACCOUNT_JSON || '' }}
           packageName: com.companionintelligence.hub
           releaseFiles: ${{ steps.aab.outputs.path }}
           releaseName: ${{ needs.version.outputs.name }}
           track: internal
           status: completed
+
+      - name: Summary
+        if: always()
+        env:
+          NAME: ${{ needs.version.outputs.name }}
+          CODE: ${{ needs.version.outputs.code }}
+          SIGN: ${{ needs.version.outputs.sign }}
+          WHY: ${{ needs.version.outputs.why }}
+          BUILD: ${{ steps.aab.outcome }}
+          ARTIFACT: ${{ steps.artifact.outcome }}
+          PAGES: ${{ steps.pages.outcome }}
+          DRAFT: ${{ steps.draft.outcome }}
+          INTERNAL: ${{ steps.internal.outcome }}
+        run: |
+          if [ "$SIGN" = "true" ]; then bundle="signed with the upload key"; else bundle="UNSIGNED"; fi
+          {
+            echo "## Android bundle ${NAME}, version code ${CODE}"
+            echo
+            echo "$WHY"
+            echo
+            echo "| Step | Outcome |"
+            echo "|---|---|"
+            echo "| Build, ${bundle} | ${BUILD:-skipped} |"
+            echo "| Artifact | ${ARTIFACT:-skipped} |"
+            echo "| 16 KB page check | ${PAGES:-skipped} |"
+            echo "| Play draft that reaches nobody | ${DRAFT:-skipped} |"
+            echo "| Play internal testing | ${INTERNAL:-skipped} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail what was asked for and did not happen
+        if: always() && needs.version.outputs.refused != ''
+        env:
+          REFUSED: ${{ needs.version.outputs.refused }}
+        run: |
+          echo "::error::$REFUSED"
+          exit 1

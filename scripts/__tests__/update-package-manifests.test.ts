@@ -15,6 +15,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 const repoRoot = path.resolve(import.meta.dirname, '../..');
 const generatorSource = path.join(repoRoot, 'distribution/scripts/update-package-manifests.sh');
+const repoFile = (file: string) => fs.readFileSync(path.join(repoRoot, file), 'utf-8');
+/** The SPDX identifier the repository's packages declare; LICENSE.md is headed with the same licence. */
+const SPDX_ID: string = JSON.parse(repoFile('package.json')).license;
+const LICENSE_URL = 'https://polyformproject.org/licenses/noncommercial/1.0.0';
 const execFileAsync = promisify(execFile);
 
 const hasJq = spawnSync('sh', ['-c', 'command -v jq'], { stdio: 'ignore' }).status === 0;
@@ -98,6 +102,7 @@ beforeEach(() => {
   workdir = fs.mkdtempSync(path.join(root, 'tree-'));
   for (const dir of ['scripts', 'homebrew', 'scoop']) fs.mkdirSync(path.join(workdir, 'distribution', dir), { recursive: true });
   fs.copyFileSync(generatorSource, path.join(workdir, 'distribution/scripts/update-package-manifests.sh'));
+  fs.copyFileSync(path.join(repoRoot, 'LICENSE.md'), path.join(workdir, 'LICENSE.md'));
 });
 
 async function generate(tag: string): Promise<{ code: number; output: string }> {
@@ -136,6 +141,7 @@ describe.skipIf(!hasJq)('update-package-manifests.sh', () => {
 
     const scoop = JSON.parse(read('scoop/companion-hub.json'));
     expect(scoop.version).toBe(VERSION);
+    expect(scoop.license).toEqual({ identifier: SPDX_ID, url: LICENSE_URL });
     expect(scoop.url).toBe(`${base}/v${VERSION}/windows/x64/Companion.Hub_${VERSION}_x64-setup.exe`);
     expect(scoop.hash).toBe(SHA.exe);
     expect(scoop.checkver).toEqual({ url: `${base}/latest.json`, jsonpath: '$.version', regex: 'v?([\\d.]+)' });
@@ -167,6 +173,19 @@ describe.skipIf(!hasJq)('update-package-manifests.sh', () => {
   });
 
   describe('stops before it writes anything when', () => {
+    it.each<[string, (file: string) => void]>([
+      ['LICENSE.md is missing', (file) => fs.rmSync(file)],
+      ['LICENSE.md is headed by a licence it cannot name', (file) => fs.writeFileSync(file, '# Some Other License 2.0\n')],
+      ['LICENSE.md names two licences', (file) => fs.appendFileSync(file, '\n# MIT License\n')],
+    ])('%s', async (_label, spoil) => {
+      manifest = releaseManifest();
+      spoil(path.join(workdir, 'LICENSE.md'));
+      const result = await generate(`v${VERSION}`);
+      expect(result.code).not.toBe(0);
+      expect(result.output).toContain('LICENSE.md');
+      expect(writtenAnything()).toBe(false);
+    });
+
     it('the release has no manifest.json yet', async () => {
       const result = await generate(`v${VERSION}`);
       expect(result.code).not.toBe(0);
@@ -217,5 +236,34 @@ describe.skipIf(!hasJq)('update-package-manifests.sh', () => {
       expect(result.output).toContain('manifest.json says 333');
       expect(writtenAnything()).toBe(false);
     });
+  });
+});
+
+describe('the committed package manifests', () => {
+  it('LICENSE.md is headed with the licence the packages declare', () => {
+    expect(SPDX_ID).toBe('PolyForm-Noncommercial-1.0.0');
+    expect(repoFile('LICENSE.md')).toMatch(/^# PolyForm Noncommercial License 1\.0\.0$/m);
+  });
+
+  it('name that licence, so a release or a submission does not bring an old one back', () => {
+    for (const file of ['distribution/scoop/companion-hub.json', 'distribution/publish/scoop-bucket/companion-hub.json']) {
+      expect(JSON.parse(repoFile(file)).license, file).toEqual({ identifier: SPDX_ID, url: LICENSE_URL });
+    }
+    expect(repoFile('distribution/aur/PKGBUILD')).toContain(`license=('${SPDX_ID}')`);
+    expect(repoFile('distribution/aur/.SRCINFO')).toContain(`\tlicense = ${SPDX_ID}\n`);
+    expect(repoFile('distribution/chocolatey/companion-hub.nuspec')).toMatch(/<licenseUrl>[^<]+\/LICENSE\.md<\/licenseUrl>/);
+    expect(repoFile('distribution/scripts/update-package-manifests.sh')).not.toContain('CI-Commercial');
+    // Installed by the .deb, so it is a published licence declaration too.
+    expect(repoFile('packages/desktop/src-tauri/linux/companion-hub.metainfo.xml')).toContain(`<project_license>${SPDX_ID}</project_license>`);
+  });
+
+  it("the Nix derivation names the licence of the release it packages, which need not be today's", () => {
+    // The releases it has packaged that carried another licence: `license.md` in the v0.2.4 tag is the GNU AGPL v3.
+    const carried: Record<string, string> = { '0.2.4': 'license = licenses.agpl3Only;' };
+    const nix = repoFile('distribution/nix/default.nix');
+    const version = nix.match(/^ {2}version = "(\d+\.\d+\.\d+)";$/m)?.[1] ?? '';
+    expect(version, 'the version the derivation packages').not.toBe('');
+    expect(nix).toContain(carried[version] ?? `spdxId = "${SPDX_ID}";`);
+    if (carried[version]) expect(nix).not.toContain(SPDX_ID);
   });
 });

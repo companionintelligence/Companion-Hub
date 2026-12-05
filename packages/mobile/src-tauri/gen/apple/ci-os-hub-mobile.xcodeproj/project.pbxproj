@@ -375,7 +375,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.companionintelligence.hub.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = computer.ci.app.hub.widgets;
 				PRODUCT_NAME = CompanionHubWidgets;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -577,7 +577,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.companionintelligence.hub.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = computer.ci.app.hub.widgets;
 				PRODUCT_NAME = CompanionHubWidgets;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
