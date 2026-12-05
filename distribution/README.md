@@ -39,7 +39,7 @@ Production desktop releases run this automatically via `.github/workflows/publis
 
 #### Licence
 
-The Scoop manifest names the licence [`LICENSE.md`](../LICENSE.md) is headed with: the update script maps that heading to its SPDX identifier and stops, before writing anything, on a file it cannot name. After a relicence, add the new heading to the script. `scripts/__tests__/update-package-manifests.test.ts` keeps the hand-maintained Scoop, AUR, Nix and Chocolatey files, and the Linux AppStream metadata the `.deb` installs, in step with it. The Winget manifest still describes v0.2.4, which carried `AGPL-3.0-only`; set its `License` and `LicenseUrl` when it is moved to a newer release. `snap/snapcraft.yaml` also says `AGPL-3.0-only`, for 0.3.10, and is marked in that file as an owner decision.
+The Scoop manifest names the licence [`LICENSE.md`](../LICENSE.md) is headed with: the update script maps that heading to its SPDX identifier and stops, before writing anything, on a file it cannot name. After a relicence, add the new heading to the script. `scripts/__tests__/update-package-manifests.test.ts` keeps the hand-maintained Scoop, AUR and Chocolatey files, and the Linux AppStream metadata the `.deb` installs, in step with it. The Nix derivation and the Winget manifest still describe v0.2.4, whose `license.md` is the GNU AGPL v3, so both name `AGPL-3.0-only`, and the same test holds the Nix derivation to the licence of the version it packages. When either moves to a newer release, name the licence that release carries, and set Winget's `LicenseUrl` with it. `snap/snapcraft.yaml` also says `AGPL-3.0-only`, for 0.3.10, and is marked in that file as an owner decision.
 
 #### CI secret: `CI_PACKAGE_MANAGERS_TOKEN`
 

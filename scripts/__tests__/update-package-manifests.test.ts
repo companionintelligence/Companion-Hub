@@ -251,10 +251,19 @@ describe('the committed package manifests', () => {
     }
     expect(repoFile('distribution/aur/PKGBUILD')).toContain(`license=('${SPDX_ID}')`);
     expect(repoFile('distribution/aur/.SRCINFO')).toContain(`\tlicense = ${SPDX_ID}\n`);
-    expect(repoFile('distribution/nix/default.nix')).toContain(`spdxId = "${SPDX_ID}";`);
     expect(repoFile('distribution/chocolatey/companion-hub.nuspec')).toMatch(/<licenseUrl>[^<]+\/LICENSE\.md<\/licenseUrl>/);
     expect(repoFile('distribution/scripts/update-package-manifests.sh')).not.toContain('CI-Commercial');
     // Installed by the .deb, so it is a published licence declaration too.
     expect(repoFile('packages/desktop/src-tauri/linux/companion-hub.metainfo.xml')).toContain(`<project_license>${SPDX_ID}</project_license>`);
+  });
+
+  it("the Nix derivation names the licence of the release it packages, which need not be today's", () => {
+    // The releases it has packaged that carried another licence: `license.md` in the v0.2.4 tag is the GNU AGPL v3.
+    const carried: Record<string, string> = { '0.2.4': 'license = licenses.agpl3Only;' };
+    const nix = repoFile('distribution/nix/default.nix');
+    const version = nix.match(/^ {2}version = "(\d+\.\d+\.\d+)";$/m)?.[1] ?? '';
+    expect(version, 'the version the derivation packages').not.toBe('');
+    expect(nix).toContain(carried[version] ?? `spdxId = "${SPDX_ID}";`);
+    if (carried[version]) expect(nix).not.toContain(SPDX_ID);
   });
 });

@@ -8,7 +8,7 @@ description: |
   coordinates local AI services, and provides a unified interface for the
   companion intelligence ecosystem.
 # The license is unchanged from the previous version. It does not match
-# LICENSE.md, which the AUR, Scoop, Nix and Chocolatey packages follow. Owner decision.
+# LICENSE.md, which the AUR, Scoop and Chocolatey packages follow. Owner decision.
 license: AGPL-3.0-only
 # classic confinement is required because the app manages Docker Compose stacks
 # and needs access to system Docker sockets and arbitrary filesystem paths

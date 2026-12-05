@@ -32,13 +32,10 @@ EOF
       companion intelligence ecosystem.
     '';
     homepage = "https://github.com/companionintelligence/Companion-Hub";
-    license = {
-      shortName = "PolyForm-Noncommercial-1.0.0";
-      spdxId = "PolyForm-Noncommercial-1.0.0";
-      fullName = "PolyForm Noncommercial License 1.0.0";
-      url = "https://polyformproject.org/licenses/noncommercial/1.0.0";
-      free = false;
-    };
+    # The licence of the release packaged above, not of the repository today:
+    # license.md in the v0.2.4 tag is the GNU AGPL v3. When `version` moves to
+    # another release, name the licence that release carries.
+    license = licenses.agpl3Only;
     platforms = [ "x86_64-linux" ];
     maintainers = [];
     mainProgram = "companion-hub";
