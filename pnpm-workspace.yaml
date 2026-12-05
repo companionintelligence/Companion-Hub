@@ -22,6 +22,9 @@ overrides:
   body-parser: 2.4.0
   "brace-expansion@<5.0.12": "^5.0.12"
   browserslist: 4.28.9
+  # @hey-api/openapi-ts 0.99.0 (the latest) pins @hey-api/shared 0.5.0, which pins 7.0.6
+  # exactly. Scoped to 7.x because the 6.x line has its own fixes.
+  "cross-spawn@>=7.0.0 <7.1.1": "^7.1.1"
   "dompurify@<3.4.17": "^3.4.17"
   drizzle-orm: 0.45.2
   esbuild: 0.25.0
