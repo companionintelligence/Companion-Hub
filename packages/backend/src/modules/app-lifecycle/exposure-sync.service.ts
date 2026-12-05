@@ -1288,6 +1288,8 @@ export class ExposureSyncService implements OnModuleDestroy {
     // A pass that stops before it asks the Portal (a hold, no pairing) settles no retry, so the run would
     // keep its attempt count and the next one would start at the longest delay.
     let settlesRetry = false;
+    // Set once the Portal's answer has settled the retry. A later step that throws then books no second one.
+    let settled = false;
     try {
       if (this.factoryResetHolds > 0) {
         this.logger.debug('[Cloudflare] Skipping sync while a factory reset runs');
@@ -1433,7 +1435,10 @@ export class ExposureSyncService implements OnModuleDestroy {
 
       settlesRetry = true;
       const result = await this.cloudflareClientService.syncState(orgInfo.id, exposedApps, orgInfo.tunnelId || undefined, customDomainApps);
-      this.settleCloudflareRetry(result.ok, options, result.transient !== false);
+      // Read the flag as the failure report below does. A failed result that does not say it is transient
+      // (`success: false`, say) is an answer the Portal would give again, so it does not repeat forever.
+      this.settleCloudflareRetry(result.ok, options, result.transient === true);
+      settled = true;
       if (result.ok && customDomainApps !== undefined) {
         this.reportedCustomDomainGeneration = Math.max(this.reportedCustomDomainGeneration, generationInReport);
       }
@@ -1659,7 +1664,11 @@ export class ExposureSyncService implements OnModuleDestroy {
         this.logger.error(`[Cloudflare] Sync failed: ${String(error)}`);
       }
       settlesRetry = true;
-      this.settleCloudflareRetry(false, options);
+      // A step that throws after the answer leaves nothing to retry: the Portal took this pass, and a retry
+      // booked here would run it again every 5 s for as long as that step keeps throwing.
+      if (!settled) {
+        this.settleCloudflareRetry(false, options);
+      }
     } finally {
       this.cloudflareSyncDepth -= 1;
       if (!settlesRetry && !this.cloudflareRetryTimer) {
