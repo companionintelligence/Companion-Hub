@@ -14,6 +14,7 @@ import { LemonadeBackend } from '../backends/lemonade.backend';
 import { OmlxBackend } from '../backends/omlx.backend';
 import { CloudFallbackService } from '../cloud-fallback.service';
 import { InferenceEndpointService } from '../inference-endpoint.service';
+import { KeptChatModelsService } from '../kept-chat-models.service';
 import { HubPoolPeerService } from '@/modules/hub-pool/hub-pool-peer.service';
 import type { CloudProviderConfig, CuratedModel, HardwareProfile, InferenceBackendType, TrackedModel } from '@ci-hub/common/types';
 import type { HubPoolPeer } from '@/core/database/drizzle/types';
@@ -137,6 +138,7 @@ describe('InferenceEnvResolver', () => {
   let omlxBackend: MockProxy<OmlxBackend>;
   let cloudFallback: MockProxy<CloudFallbackService>;
   let hubPoolPeerService: MockProxy<HubPoolPeerService>;
+  let kept: KeptChatModelsService;
 
   beforeEach(async () => {
     config = mock<ConfigurationService>();
@@ -149,6 +151,7 @@ describe('InferenceEnvResolver', () => {
     omlxBackend = mock<OmlxBackend>();
     cloudFallback = mock<CloudFallbackService>();
     hubPoolPeerService = mock<HubPoolPeerService>();
+    kept = new KeptChatModelsService(config);
     // No connected peers by default — every existing test asserts the pre-pooling env shape, so
     // the pool override must be a no-op unless a test opts in explicitly. The always-on routing
     // switch is pinned OFF here for the same reason; its own cases below turn it back on.
@@ -196,6 +199,7 @@ describe('InferenceEnvResolver', () => {
         // AppCredentialsService both delegate to, so stubbing it would stop these tests from
         // covering the backend/pool decisions at all.
         InferenceEndpointService,
+        { provide: KeptChatModelsService, useFactory: () => kept },
       ],
     }).compile();
 
@@ -1389,6 +1393,64 @@ describe('InferenceEnvResolver', () => {
       const env = await service.resolve({ appSlug: 'ci-memory' });
 
       expect(env.CI_CHAT_MODEL).toBe('qwen3.6:35b');
+    });
+  });
+
+  // #2662: the setup wizard or Settings saved Gemma 4 12B while it downloaded, and the download failed.
+  describe('a chat model an app kept when the chosen one did not download', () => {
+    const gemma270m = makeCapableLlm('gemma3-270m', 'gemma3:270m', { tools: false, contextWindow: 32768 });
+    const qwen35b = makeCapableLlm('qwen3-6-35b', 'qwen3.6:35b', { tools: true, contextWindow: 262144 });
+    const gemma12b = makeCapableLlm('gemma4-12b', 'gemma4:12b', { tools: true, contextWindow: 131072 });
+
+    beforeEach(() => {
+      config.getInferencePreferences.mockReturnValue({ preferredBackend: null, preferredModel: 'gemma4-12b' } as never);
+      modelRegistry.getCuratedModel.mockImplementation((id) => [gemma270m, qwen35b, gemma12b].find((m) => m.id === id));
+      modelRegistry.getRecommendedModelsForHardware.mockReturnValue([qwen35b, gemma12b]);
+      modelRegistry.getCatalog.mockReturnValue([gemma270m, qwen35b, gemma12b]);
+      ollamaBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: ['gemma3:270m', 'qwen3.6:35b'] });
+      kept.keep('ci-memory', 'gemma3:270m', 'gemma4-12b');
+    });
+
+    it('hands that app the model it kept instead of the fallback, and other apps the fallback', async () => {
+      expect((await service.resolve({ appSlug: 'ci-memory' })).CI_CHAT_MODEL).toBe('gemma3:270m');
+      expect((await service.resolve({ appSlug: 'open-webui' })).CI_CHAT_MODEL).toBe('qwen3.6:35b');
+    });
+
+    it('keeps it when the chosen model is dropped, and lets go when the person picks another', async () => {
+      config.getInferencePreferences.mockReturnValue({ preferredBackend: null, preferredModel: null } as never);
+      expect((await service.resolve({ appSlug: 'ci-memory' })).CI_CHAT_MODEL).toBe('gemma3:270m');
+
+      config.getInferencePreferences.mockReturnValue({ preferredBackend: null, preferredModel: 'qwen3-6-35b' } as never);
+      expect((await service.resolve({ appSlug: 'ci-memory' })).CI_CHAT_MODEL).toBe('qwen3.6:35b');
+    });
+
+    it('hands out the chosen model once it is installed, and a fallback once the kept one is gone', async () => {
+      ollamaBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: ['gemma3:270m', 'gemma4:12b'] });
+      expect((await service.resolve({ appSlug: 'ci-memory' })).CI_CHAT_MODEL).toBe('gemma4:12b');
+
+      ollamaBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: ['qwen3.6:35b'] });
+      expect((await service.resolve({ appSlug: 'ci-memory' })).CI_CHAT_MODEL).toBe('qwen3.6:35b');
+    });
+
+    it('does not keep a model the app cannot run', async () => {
+      kept.keep('openclaw', 'gemma3:270m', 'gemma4-12b');
+
+      expect((await service.resolve({ appSlug: 'openclaw' })).CI_CHAT_MODEL).toBe('qwen3.6:35b');
+    });
+
+    it('keeps it through the pool while a node serves it', async () => {
+      hubPoolPeerService.directions.mockReturnValue(POOL_DIRECTIONS_ON);
+      hubPoolPeerService.hasConnectedPeers.mockResolvedValue(true);
+      hubPoolPeerService.listConnectedPeers.mockResolvedValue([makePeer('core-6', ['gemma3:270m'])]);
+      ollamaBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: ['qwen3.6:35b'] });
+      // Ranked first among what the pool serves, so it is the fallback.
+      modelRegistry.getCatalog.mockReturnValue([qwen35b, gemma12b, gemma270m]);
+      expect((await service.resolve({ appSlug: 'open-webui' })).CI_CHAT_MODEL).toBe('qwen3.6:35b');
+
+      const env = await service.resolve({ appSlug: 'ci-memory' });
+
+      expect(env.CI_LLM_BASE_URL).toMatch(/\/api\/inference\/pool\/v1$/);
+      expect(env.CI_CHAT_MODEL).toBe('gemma3:270m');
     });
   });
 

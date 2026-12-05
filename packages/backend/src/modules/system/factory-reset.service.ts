@@ -50,6 +50,7 @@ import { HubPoolPairingPinService } from '@/modules/hub-pool/hub-pool-pairing-pi
 import { AppCredentialsService } from '@/modules/inference/app-credentials.service';
 import { CloudFallbackService } from '@/modules/inference/cloud-fallback.service';
 import { InferenceRouterService } from '@/modules/inference/inference-router.service';
+import { KeptChatModelsService } from '@/modules/inference/kept-chat-models.service';
 import { ModelRegistryService } from '@/modules/inference/model-registry.service';
 import { DOCKERODE } from '@/modules/docker/constants';
 import { Inject, Injectable, type Type } from '@nestjs/common';
@@ -157,7 +158,8 @@ export class FactoryResetService {
 
   /**
    * The model pins and the record of what each app was handed, kept in `state/` beside settings.json
-   * and in memory. The pins came back after the reset and pinned the old Hub's models again.
+   * and in memory. The pins came back after the reset and pinned the old Hub's models again. Also the
+   * chat model each app kept after a failed download, which would go to a new app of the same name.
    */
   private async forgetInferenceState(): Promise<void> {
     // The router also unloads the unpinned models from their engines, which hold them at `keep_alive: -1`.
@@ -169,6 +171,7 @@ export class FactoryResetService {
       await this.forgetIn(ModelRegistryService, 'the pinned models', (registry) => registry.forgetPins());
     }
     await this.forgetIn(AppCredentialsService, 'the record of what apps were handed', (credentials) => credentials.forgetHandouts());
+    await this.forgetIn(KeptChatModelsService, 'the chat models apps kept', (kept) => kept.forget());
   }
 
   /**

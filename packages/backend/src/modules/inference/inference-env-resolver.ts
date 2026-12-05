@@ -8,6 +8,8 @@ import { OllamaBackend } from './backends/ollama.backend';
 import { omlxAppApiKey } from './backends/omlx.backend';
 import { CloudFallbackService, isCloudFallbackAllowed } from './cloud-fallback.service';
 import { InferenceEndpointService } from './inference-endpoint.service';
+import { KeptChatModelsService } from './kept-chat-models.service';
+import { sameModelId } from '@/common/helpers/hub-pool';
 import { handoutIdForCatalogModel, isCatalogModelInstalled, isServedModelForCatalog, trackedPullCounts } from './model-availability.util';
 import {
   appInferenceRequirements,
@@ -127,6 +129,8 @@ export class InferenceEnvResolver {
     // Optional and last, so a resolver built without it sizes from the catalog as before: it only
     // contributes what a model was measured occupying here (see `probeLocalSizing`).
     @Optional() private readonly memoryManager?: MemoryManagerService,
+    // Optional for the same reason: a resolver built without it never keeps a model for an app.
+    @Optional() private readonly keptChatModels?: KeptChatModelsService,
   ) {}
 
   async resolve(options?: InferenceEnvResolveOptions): Promise<StandardizedAiEnv> {
@@ -138,6 +142,8 @@ export class InferenceEnvResolver {
     const fallbackCloud = cloudProviders[0];
 
     const preferences = this.config.getInferencePreferences();
+    // The chat model this app keeps because the one chosen for it did not download (#2662).
+    const kept = options?.appSlug ? (this.keptChatModels?.keptFor(options.appSlug) ?? null) : null;
     // Shared with the credentials.env path: resolves an unknown *or* an unavailable
     // `inferenceBackend` preference down to a healthy local Ollama before anyone considers cloud.
     const {
@@ -160,6 +166,7 @@ export class InferenceEnvResolver {
           inventory: poolRouting.inventory,
           catalog: this.modelRegistry.getCatalog() ?? [],
           preferredId: preferences.preferredModel,
+          keptId: kept?.engineId ?? null,
           requirements,
         })
       : null;
@@ -221,6 +228,7 @@ export class InferenceEnvResolver {
         profile,
         requirements,
         appLabel,
+        kept,
       );
       chatCurated = local.curated;
       chatModel = local.engineId;
@@ -447,6 +455,7 @@ export class InferenceEnvResolver {
     profile: Awaited<ReturnType<HardwareInspectorService['getProfile']>>,
     requirements: AppInferenceRequirements,
     appLabel: string,
+    kept: { engineId: string; choice: string } | null,
   ): { curated?: CuratedModel; engineId?: string; error?: string } {
     const rejected: Array<{ engineId: string; unmet: string[] }> = [];
     const suitable = (model: CuratedModel | undefined): model is CuratedModel => {
@@ -480,6 +489,15 @@ export class InferenceEnvResolver {
     if (backendPreferredCurated && this.isInstalled(backendPreferredCurated, modelsLoaded, listedBy) && suitable(backendPreferredCurated)) {
       chatCurated = backendPreferredCurated;
     } else {
+      // Before any fallback: the model this app kept when the chosen one did not download, while this
+      // engine still has it. A fallback is a model the person may have unticked (#2662).
+      const keptChat = kept ? this.keptLocalChat(kept.engineId, backendType, modelsLoaded, requirements) : null;
+      if (kept && keptChat) {
+        this.logger.info(
+          `[InferenceEnvResolver] ${appLabel}: keeping chat model ${kept.engineId}; the chosen chat model ${kept.choice} did not download`,
+        );
+        return keptChat;
+      }
       /*
        * ⚠ WITH NO MODEL CHOSEN, THE SETUP WIZARD'S DEFAULT, RANKED BY THE LIST THE WIZARD SHOWS.
        * `llmCandidates` is read at `profile.tier` while the wizard reads the onboarding tier: for a card
@@ -547,6 +565,22 @@ export class InferenceEnvResolver {
       return { error: describeNoSuitableChatModel({ appSlug: appLabel, requirements, rejected, scope: 'local' }) };
     }
     return { curated: chatCurated, engineId };
+  }
+
+  /** `engineId`, which an app kept (KeptChatModelsService), while this engine lists it and the app can run it. */
+  private keptLocalChat(
+    engineId: string,
+    backendType: InferenceBackendType,
+    modelsLoaded: string[],
+    requirements: AppInferenceRequirements,
+  ): { curated?: CuratedModel; engineId: string } | null {
+    if (!modelsLoaded.some((id) => sameModelId(id, engineId))) return null;
+    // Matched as the presence check above is, so `gemma3` still meets the `gemma3:latest` row's requirements check.
+    const row = (this.modelRegistry.getCatalog() ?? []).find(
+      (m) => m.backend === backendType && m.modality === 'llm' && (isServedModelForCatalog(m, [engineId]) || sameModelId(m.backendModelId, engineId)),
+    );
+    if (checkModelRequirements(row ?? null, requirements).verdict === 'fails') return null;
+    return { curated: row, engineId };
   }
 
   /** The setup wizard's Default among the models this backend has, skipping ones `suitable` rules out. */

@@ -18,6 +18,7 @@ import { AppLifecycleService } from '../app-lifecycle.service';
 import { InferenceEnvStalenessService } from '@/modules/apps/inference-env-staleness.service';
 import { AppCredentialsService } from '@/modules/inference/app-credentials.service';
 import { InferenceEndpointService } from '@/modules/inference/inference-endpoint.service';
+import { KeptChatModelsService } from '@/modules/inference/kept-chat-models.service';
 import { ModelPullerService } from '@/modules/inference/model-puller.service';
 import { ModelRegistryService } from '@/modules/inference/model-registry.service';
 import { settingsSchema } from '@/app.dto';
@@ -63,6 +64,7 @@ describe('AiAppInferenceRefreshService', () => {
   let dockerRead: MockProxy<DockerReadFacade>;
   let modelPuller: MockProxy<ModelPullerService>;
   let modelRegistry: MockProxy<ModelRegistryService>;
+  let kept: KeptChatModelsService;
   let restarted: AppUrn[];
   let results: Map<AppUrn, InferenceEnvStaleness | Error>;
 
@@ -89,6 +91,8 @@ describe('AiAppInferenceRefreshService', () => {
         : undefined,
     );
 
+    kept = new KeptChatModelsService(configuration);
+
     restarted = [];
     results = new Map();
     // Stands in for restartAiApps' loop over running AI apps: ask, then restart on a yes.
@@ -113,6 +117,7 @@ describe('AiAppInferenceRefreshService', () => {
       dockerRead,
       modelPuller,
       modelRegistry,
+      kept,
     );
   });
 
@@ -316,11 +321,19 @@ describe('AiAppInferenceRefreshService', () => {
       });
 
       it('moves an app to the chosen model when a pool peer already serves it', async () => {
+        endpoints.poolInventory.mockResolvedValue({
+          backends: [
+            { node: 'this Hub', local: true, backend: 'ollama', models: ['gemma3:270m', 'qwen3.6:35b'] },
+            { node: 'core-6', local: false, backend: 'ollama', models: ['gemma4:12b'] },
+          ],
+        });
+        const routed = { routedThroughPool: true, error: null };
         results.set(
           MEMORY,
           swap({
-            current: { routedThroughPool: true, chatModel: 'gemma4:12b', error: null },
-            reasons: ['routing: direct -> pool', 'chat model: gemma3:270m -> gemma4:12b'],
+            generated: { ...routed, chatModel: 'gemma3:270m' },
+            current: { ...routed, chatModel: 'gemma4:12b' },
+            reasons: ['chat model: gemma3:270m -> gemma4:12b'],
           }),
         );
 
@@ -330,11 +343,32 @@ describe('AiAppInferenceRefreshService', () => {
         expect(restarted).toEqual([MEMORY]);
       });
 
+      it('keeps an app on its model when the handout names the chosen one before this node has it', async () => {
+        // With no ranked Ollama model on disk, the resolver emits the chosen tag early: "apps will 404 until it is pulled".
+        results.set(MEMORY, swap({ current: { routedThroughPool: false, chatModel: 'gemma4:12b', error: null } }));
+
+        service.requestRefresh('inference preferences changed');
+        await service.flush();
+
+        expect(restarted).toEqual([]);
+      });
+
+      it('reads what the pool serves once per sweep, however many apps it asks about', async () => {
+        results.set(MEMORY, swap());
+        results.set(HERMES, swap({ current: { routedThroughPool: false, chatModel: 'gemma4:12b', error: null } }));
+
+        service.requestRefresh('inference preferences changed');
+        await service.flush();
+
+        expect(restarted).toEqual([HERMES]);
+        expect(endpoints.poolInventory).toHaveBeenCalledTimes(1);
+      });
+
       it('moves the app once the chosen model lands, without waiting out an automatic restart cooldown', async () => {
         vi.useFakeTimers();
         service.onModuleInit();
-        const landed = modelPuller.onPullLanded.mock.calls[0]?.[0];
-        expect(landed).toBeTypeOf('function');
+        const ended = modelPuller.onPullEnded.mock.calls[0]?.[0];
+        expect(ended).toBeTypeOf('function');
 
         // An automatic sweep restarted Companion Memory a minute ago, for something else.
         results.set(MEMORY, staleness(MEMORY, { stale: true, reasons: ['routing: pool -> direct'] }));
@@ -349,7 +383,7 @@ describe('AiAppInferenceRefreshService', () => {
           MEMORY,
           swap({ reasons: ['chat model: gemma3:270m -> gemma4:12b'], current: { routedThroughPool: false, chatModel: 'gemma4:12b', error: null } }),
         );
-        landed?.('gemma4-12b');
+        ended?.('gemma4-12b', 'landed');
         await vi.advanceTimersByTimeAsync(REFRESH_DEBOUNCE_MS);
 
         expect(restarted).toEqual([MEMORY, MEMORY]);
@@ -360,12 +394,12 @@ describe('AiAppInferenceRefreshService', () => {
 
       it('does not take back an OpenClaw pick when a chosen model lands', async () => {
         service.onModuleInit();
-        const landed = modelPuller.onPullLanded.mock.calls[0]?.[0];
+        const ended = modelPuller.onPullEnded.mock.calls[0]?.[0];
         modelPuller.isPullPending.mockReturnValue(false);
         dockerRead.readRunningAppFile.mockResolvedValue(openClawConfig('ollama/qwen3.6:35b'));
         results.set(CI_OPENCLAW, staleness(CI_OPENCLAW, { stale: false }));
 
-        landed?.('gemma4-12b');
+        ended?.('gemma4-12b', 'landed');
         await service.flush();
 
         expect(restarted).toEqual([]);
@@ -373,12 +407,12 @@ describe('AiAppInferenceRefreshService', () => {
 
       it('sweeps for a chosen embedding or vision model too, and not for a model nobody chose', async () => {
         service.onModuleInit();
-        const landed = modelPuller.onPullLanded.mock.calls[0]?.[0];
+        const ended = modelPuller.onPullEnded.mock.calls[0]?.[0];
 
-        landed?.('qwen3-1-7b');
+        ended?.('qwen3-1-7b', 'landed');
         expect(credentials.invalidateCache).not.toHaveBeenCalled();
 
-        landed?.('nomic-embed-text');
+        ended?.('nomic-embed-text', 'landed');
         await service.flush();
         expect(lifecycle.restartAiApps).toHaveBeenCalledWith(
           expect.objectContaining({ trigger: 'chosen embedding model nomic-embed-text finished downloading' }),
@@ -387,10 +421,131 @@ describe('AiAppInferenceRefreshService', () => {
 
       it('stops listening when the module goes down', () => {
         const stop = vi.fn();
-        modelPuller.onPullLanded.mockReturnValue(stop);
+        modelPuller.onPullEnded.mockReturnValue(stop);
         service.onModuleInit();
         service.onModuleDestroy();
         expect(stop).toHaveBeenCalledTimes(1);
+      });
+
+      describe('when the chosen chat model does not download', () => {
+        // The save that held Companion Memory also changed the embedding model. Once a keep is recorded,
+        // the resolver hands Memory the model it has, so only the embedding is left to differ.
+        const heldAndEmbedding = () =>
+          swap({
+            differences: ['LLM_DEFAULT_CHAT_MODEL', 'LLM_DEFAULT_EMBEDDING_MODEL'],
+            reasons: ['chat model: gemma3:270m -> qwen3.6:35b'],
+          });
+        const keptAndEmbedding = () =>
+          staleness(MEMORY, {
+            stale: true,
+            differences: ['LLM_DEFAULT_EMBEDDING_MODEL'],
+            reasons: ['1 inference setting(s) changed'],
+            generated: { routedThroughPool: false, chatModel: 'gemma3:270m', error: null },
+            current: { routedThroughPool: false, chatModel: 'gemma3:270m', error: null },
+          });
+
+        let ended: ((catalogId: string, outcome: 'landed' | 'failed') => void) | undefined;
+        beforeEach(() => {
+          service.onModuleInit();
+          ended = modelPuller.onPullEnded.mock.calls[0]?.[0];
+          stalenessService.check.mockImplementation(async (appUrn) => {
+            if (appUrn === MEMORY) return kept.keptFor('ci-memory') ? keptAndEmbedding() : heldAndEmbedding();
+            return results.get(appUrn) ?? staleness(appUrn, {});
+          });
+        });
+
+        it('restarts a held app with the rest of the save and keeps its chat model', async () => {
+          modelPuller.isPullPending.mockReturnValue(false);
+          ended?.('gemma4-12b', 'failed');
+          const decisions = await service.flush();
+
+          expect(kept.keptFor('ci-memory')).toEqual({ engineId: 'gemma3:270m', choice: 'gemma4-12b' });
+          expect(restarted).toEqual([MEMORY]);
+          expect(decisions.find((d) => d.appUrn === MEMORY)?.why).toBe(
+            '1 inference setting(s) changed; keeping chat model gemma3:270m, since gemma4-12b did not download',
+          );
+          expect(lifecycle.restartAiApps).toHaveBeenCalledWith(expect.objectContaining({ trigger: 'chosen chat model gemma4-12b did not download' }));
+        });
+
+        it('restarts the app it held inside the automatic cooldown, while another stale app waits it out', async () => {
+          results.set(OPENCLAW, staleness(OPENCLAW, { stale: true, reasons: ['routing: direct -> pool'] }));
+          modelPuller.isPullPending.mockReturnValue(false);
+          service.requestRefresh('pool membership changed', { automatic: true });
+          await service.flush();
+          expect(restarted).toEqual([OPENCLAW, MEMORY]);
+
+          ended?.('gemma4-12b', 'failed');
+          const decisions = await service.flush();
+
+          expect(restarted).toEqual([OPENCLAW, MEMORY, MEMORY]);
+          expect(decisions.find((d) => d.appUrn === OPENCLAW)?.why).toContain('checking again in');
+        });
+
+        it('keeps a model for the failed choice that is still saved when two failures share a sweep', async () => {
+          modelPuller.isPullPending.mockReturnValue(false);
+          configuration.getInferencePreferences.mockReturnValue({ preferredModel: 'qwen3-1-7b' } as never);
+          ended?.('qwen3-1-7b', 'failed');
+          configuration.getInferencePreferences.mockReturnValue({ preferredModel: 'gemma4-12b' } as never);
+          ended?.('gemma4-12b', 'failed');
+          await service.flush();
+
+          expect(kept.keptFor('ci-memory')).toEqual({ engineId: 'gemma3:270m', choice: 'gemma4-12b' });
+        });
+
+        it('leaves an app running when its chat model was all that changed', async () => {
+          stalenessService.check.mockImplementation(async (appUrn) =>
+            appUrn === MEMORY && !kept.keptFor('ci-memory') ? swap() : staleness(appUrn, {}),
+          );
+          modelPuller.isPullPending.mockReturnValue(false);
+          ended?.('gemma4-12b', 'failed');
+          const decisions = await service.flush();
+
+          expect(restarted).toEqual([]);
+          expect(decisions.find((d) => d.appUrn === MEMORY)?.why).toBe(
+            'the chosen chat model gemma4-12b did not download; it keeps chat model gemma3:270m and nothing else changed',
+          );
+        });
+
+        it('keeps the model through later automatic sweeps, and through a save that drops the failed choice', async () => {
+          modelPuller.isPullPending.mockReturnValue(false);
+          ended?.('gemma4-12b', 'failed');
+          await service.flush();
+
+          // The setup wizard saves no chat model once the download has failed.
+          configuration.getInferencePreferences.mockReturnValue({ preferredModel: null, preferredEmbeddingModel: 'nomic-embed-text' } as never);
+          expect(kept.keptFor('ci-memory')?.engineId).toBe('gemma3:270m');
+
+          ended?.('nomic-embed-text', 'landed');
+          await service.flush();
+          expect(kept.keptFor('ci-memory')?.engineId).toBe('gemma3:270m');
+        });
+
+        it('lets go once the person picks another chat model, or the chosen one lands after all', async () => {
+          modelPuller.isPullPending.mockReturnValue(false);
+          ended?.('gemma4-12b', 'failed');
+          await service.flush();
+          expect(kept.keptFor('ci-memory')).not.toBeNull();
+
+          ended?.('gemma4-12b', 'landed');
+          expect(kept.keptFor('ci-memory')).toBeNull();
+
+          ended?.('gemma4-12b', 'failed');
+          await service.flush();
+          configuration.getInferencePreferences.mockReturnValue({ preferredModel: 'qwen3-1-7b' } as never);
+          expect(kept.keptFor('ci-memory')).toBeNull();
+        });
+
+        it('keeps nothing for a model nobody chose, or while the chosen one downloads again', async () => {
+          ended?.('qwen3-1-7b', 'failed');
+          expect(credentials.invalidateCache).not.toHaveBeenCalled();
+
+          // A retry already queued: the sweep holds the app again instead.
+          ended?.('gemma4-12b', 'failed');
+          const decisions = await service.flush();
+          expect(kept.keptFor('ci-memory')).toBeNull();
+          expect(restarted).toEqual([]);
+          expect(decisions.find((d) => d.appUrn === MEMORY)?.why).toContain('is still downloading');
+        });
       });
     });
 

@@ -895,6 +895,17 @@ keys `LLM_API_BASE`, `LLM_API_KEY`, `LLM_DEFAULT_CHAT_MODEL`, `LLM_DEFAULT_EMBED
   Any other failed read restarts OpenClaw too, as a failed staleness check restarts an app on an
   operator's sweep, and the log line says the picker could not be checked. An automatic sweep never
   reads the picker.
+- **Chosen chat model downloading.** While the saved chat model is still downloading, a sweep
+  leaves an app that has a chat model on it rather than move it to a fallback (#2662). When the
+  download lands, `ModelPullerService.onPullEnded` reports it and the Hub sweeps again. When it
+  fails, a sweep restarts those apps with the rest of the save and records the chat model each one
+  has in `KeptChatModelsService`. Both handout paths (`InferenceEnvResolver` and
+  `AppCredentialsService`) then hand that model out in place of a fallback for as long as an engine
+  serves it, until another chat model is saved or the chosen one lands. The record is kept in
+  `state/inference-kept-chat-models.json`, so a Hub restart or update does not hand out the
+  fallback again. A factory reset removes it. Only the apps the failure releases skip the
+  automatic restart cooldown. Tests: `ai-app-inference-refresh.service.test.ts` ("when the chosen
+  chat model does not download"), `kept-chat-models.service.test.ts`.
 
 ## Model loads
 

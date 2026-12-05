@@ -24,6 +24,7 @@ import { RocmInstallerService } from './rocm-installer.service';
 import { AppContainerOriginGuard } from './app-container-origin.guard';
 import { AppCredentialsService } from './app-credentials.service';
 import { InferenceEnvResolver } from './inference-env-resolver';
+import { KeptChatModelsService } from './kept-chat-models.service';
 import { InferenceEndpointService } from './inference-endpoint.service';
 import { InferenceBackendRegistry } from './backends/backend-registry';
 import { OllamaBackend } from './backends/ollama.backend';
@@ -70,6 +71,7 @@ import { InferenceController } from './inference.controller';
     RocmInstallerService,
     AppCredentialsService,
     InferenceEnvResolver,
+    KeptChatModelsService,
     InferenceEndpointService,
     OllamaBackend,
     VllmBackend,
@@ -96,6 +98,7 @@ import { InferenceController } from './inference.controller';
     RocmInstallerService,
     AppCredentialsService,
     InferenceEnvResolver,
+    KeptChatModelsService,
     InferenceEndpointService,
     OllamaBackend,
     VllmBackend,

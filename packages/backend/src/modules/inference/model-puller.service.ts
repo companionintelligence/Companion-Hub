@@ -17,6 +17,9 @@ import { InferenceBackendRegistry } from './backends/backend-registry';
  */
 const MIN_BITS_PER_WEIGHT = 4;
 
+/** How a queued pull ended, for {@link ModelPullerService.onPullEnded}. */
+export type PullOutcome = 'landed' | 'failed';
+
 /**
  * The least memory a model's weights can take once an engine has loaded them, in MB: 4 bits per
  * parameter, and never more than the download.
@@ -44,7 +47,7 @@ export class ModelPullerService {
   private readonly pullQueue: string[] = [];
   private readonly pullActiveIds = new Set<string>();
   private pullWorkerPromise: Promise<void> | null = null;
-  private readonly landedListeners = new Set<(catalogId: string) => void>();
+  private readonly endedListeners = new Set<(catalogId: string, outcome: PullOutcome) => void>();
 
   constructor(
     private readonly logger: LoggerService,
@@ -371,21 +374,22 @@ export class ModelPullerService {
   }
 
   /**
-   * Call `listener` each time a queued pull lands, once the model is no longer pending: downloaded, or
-   * found already installed when its turn came. Not for a failed or refused pull, and not for one
-   * `startPull` never queued. Returns the unsubscribe.
+   * Call `listener` each time a queued pull ends, once the model is no longer pending: `landed` when it
+   * downloaded or was found already installed when its turn came, `failed` when the engine or the
+   * re-check at its turn refused it or the download broke off. Not for a pull `startPull` refused,
+   * which was never pending. Returns the unsubscribe.
    */
-  onPullLanded(listener: (catalogId: string) => void): () => void {
-    this.landedListeners.add(listener);
-    return () => this.landedListeners.delete(listener);
+  onPullEnded(listener: (catalogId: string, outcome: PullOutcome) => void): () => void {
+    this.endedListeners.add(listener);
+    return () => this.endedListeners.delete(listener);
   }
 
-  private notifyPullLanded(catalogId: string): void {
-    for (const listener of this.landedListeners) {
+  private notifyPullEnded(catalogId: string, outcome: PullOutcome): void {
+    for (const listener of this.endedListeners) {
       try {
-        listener(catalogId);
+        listener(catalogId, outcome);
       } catch (err) {
-        this.logger.warn(`[ModelPuller] a listener for ${catalogId} landing failed: ${err instanceof Error ? err.message : String(err)}`);
+        this.logger.warn(`[ModelPuller] a listener for ${catalogId} ending (${outcome}) failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
   }
@@ -451,7 +455,7 @@ export class ModelPullerService {
       throw err;
     } finally {
       this.pullActiveIds.delete(catalogId);
-      if (landed) this.notifyPullLanded(catalogId);
+      this.notifyPullEnded(catalogId, landed ? 'landed' : 'failed');
     }
   }
 
