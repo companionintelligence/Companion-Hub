@@ -427,17 +427,21 @@ ${extension ? '<key>NSExtension</key><dict><key>NSExtensionPointIdentifier</key>
     return bash('ios-ipa-check.sh', {}, [path.join(dir, 'app.ipa')]);
   }
 
-  it('accepts a widget under the app id with its versions', () => {
-    const run = check({ ...app, CFBundleIdentifier: widgetId });
+  const good = { ...app, CFBundleIdentifier: widgetId, CFBundleDisplayName: 'Companion Hub' };
+
+  it('accepts a widget under the app id with a display name and its versions', () => {
+    const run = check(good);
     expect(run.status, run.stdout + run.stderr).toBe(0);
     expect(run.stdout).toContain(`with widget ${widgetId}`);
   });
 
   it.each([
     ['no widget', null, true, 'is missing'],
-    ['another id', { ...app, CFBundleIdentifier: 'com.example.widgets' }, true, "the widget's id is"],
-    ['no extension point', { ...app, CFBundleIdentifier: widgetId }, false, 'extension point'],
-    ['another version', { ...app, CFBundleIdentifier: widgetId, CFBundleShortVersionString: '1.0' }, true, 'CFBundleShortVersionString'],
+    ['another id', { ...good, CFBundleIdentifier: 'com.example.widgets' }, true, "the widget's id is"],
+    ['no extension point', good, false, 'extension point'],
+    ['no display name', { ...app, CFBundleIdentifier: widgetId }, true, 'CFBundleDisplayName'],
+    ['an empty display name', { ...good, CFBundleDisplayName: '' }, true, 'CFBundleDisplayName'],
+    ['another version', { ...good, CFBundleShortVersionString: '1.0' }, true, 'CFBundleShortVersionString'],
   ] as const)('refuses a widget with %s', (_name, widget, extension, message) => {
     const run = check(widget, extension);
     expect(run.status).toBe(1);

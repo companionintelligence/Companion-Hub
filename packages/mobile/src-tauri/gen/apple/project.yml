@@ -149,6 +149,9 @@ targets:
     info:
       path: WidgetExtension/Info.plist
       properties:
+        # An extension needs a display name of its own (nothing in the build
+        # copies the app's into it), and App Store Connect requires one.
+        CFBundleDisplayName: Companion Hub
         # Kept equal to the app's by scripts/set-ios-version.mjs: an extension
         # carries its containing app's versions.
         CFBundleShortVersionString: 0.1.1

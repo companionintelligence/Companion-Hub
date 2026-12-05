@@ -15,12 +15,22 @@ const mobile = 'packages/mobile';
 const apple = `${mobile}/src-tauri/gen/apple`;
 const read = (file: string) => fs.readFileSync(path.join(repoRoot, file), 'utf8');
 
-const appId = (JSON.parse(read(`${mobile}/src-tauri/tauri.conf.json`)) as { identifier: string }).identifier;
+const { identifier: appId, productName } = JSON.parse(read(`${mobile}/src-tauri/tauri.conf.json`)) as { identifier: string; productName: string };
 const widgetPlist = read(`${apple}/WidgetExtension/Info.plist`);
 const appPlist = read(`${apple}/ci-os-hub-mobile_iOS/Info.plist`);
 const plistString = (plist: string, key: string) => plist.match(new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`))?.[1];
+/** The widget target's block of the XcodeGen spec: from its name to the next two-space key, or the end. */
+const widgetSpec = (spec: string) => spec.slice(spec.indexOf('\n  CompanionHubWidgets:\n') + 1).split(/\n {2}\S/)[0] ?? '';
 
 describe('the iOS widget extension', () => {
+  it('carries a display name, in the plist and in the project spec', () => {
+    // An app extension needs its own: nothing in the build copies the app's into it.
+    expect(plistString(widgetPlist, 'CFBundleDisplayName')).toBe(productName);
+    const spec = widgetSpec(read(`${apple}/project.yml`));
+    expect(spec).toContain('type: app-extension');
+    expect(spec).toMatch(new RegExp(`\\n {8}CFBundleDisplayName: ${productName}\\n`));
+  });
+
   it('declares the WidgetKit extension point, in the plist and in the project spec', () => {
     expect(widgetPlist).toMatch(
       /<key>NSExtension<\/key>\s*<dict>\s*<key>NSExtensionPointIdentifier<\/key>\s*<string>com\.apple\.widgetkit-extension<\/string>/,

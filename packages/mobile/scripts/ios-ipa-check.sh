@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that a device IPA carries the widget extension inside the app: under the app's id, declared
-# as a WidgetKit extension and with the app's versions. macOS only (plutil).
+# as a WidgetKit extension, with a display name and with the app's versions. macOS only (plutil).
 #
 # Usage: ios-ipa-check.sh <ipa>
 set -euo pipefail
@@ -29,6 +29,7 @@ widget_id="$(read_key "$widget" CFBundleIdentifier)"
 [ "$widget_id" = "$app_id.widgets" ] || fail "the widget's id is '$widget_id', not '$app_id.widgets'"
 point="$(read_key "$widget" NSExtension.NSExtensionPointIdentifier)"
 [ "$point" = "com.apple.widgetkit-extension" ] || fail "the widget does not declare the WidgetKit extension point (got '$point')"
+[ -n "$(read_key "$widget" CFBundleDisplayName)" ] || fail "the widget has no CFBundleDisplayName, which App Store Connect requires of an extension"
 for key in CFBundleShortVersionString CFBundleVersion; do
   in_app="$(read_key "$app" "$key")"
   in_widget="$(read_key "$widget" "$key")"
