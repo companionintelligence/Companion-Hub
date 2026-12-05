@@ -17,6 +17,7 @@
  */
 import { clearHubConnection, getHubBaseUrlSync, isTauriMobileSync, setHubConnection } from '@/lib/mobile-connection';
 import { isAppUrnLike } from '@/lib/return-to-hub-app';
+import { probeHub } from '@/modules/mobile-connect/portal-client';
 
 const STORE_FILE = 'app-intents.json';
 const KNOWN_HUBS_KEY = 'knownHubs';
@@ -39,8 +40,11 @@ export interface KnownHub {
 /** Where an intent should take the app. `reload` forces a full document load
  * (used when the active Hub base URL changes, so the API client re-initialises). */
 export interface IntentNavigation {
-  path: string;
+  /** Null leaves the person on the screen they are on. */
+  path: string | null;
   reload: boolean;
+  /** The Hub an `open` intent named, when it did not answer: nothing was saved, and the person is to be told. */
+  unanswered?: string;
 }
 
 /**
@@ -144,15 +148,21 @@ export async function resolveIntentNavigation(action: IntentAction, knownHubs: K
     case 'open': {
       const match = matchHubByName(knownHubs, action.hub);
       if (match?.hubUrl) {
-        if (getHubBaseUrlSync() === match.hubUrl) {
+        const inUse = getHubBaseUrlSync();
+        if (inUse === match.hubUrl) {
           return { path: '/', reload: false };
+        }
+        // As in the picker, an address is saved only once its Hub answers: a saved one that never answered sends
+        // every later start of the app to that Hub's sign-in. The Hub in use stays; with none, the picker is next.
+        if (!(await probeHub(match.hubUrl))) {
+          return { path: inUse ? null : '/connect', reload: false, unanswered: match.name };
         }
         // Different Hub → re-point the client and hard-reload so it re-inits.
         await setHubConnection(match.hubUrl);
         return { path: '/', reload: true };
       }
-      // Unknown/unreachable Hub → clear the active connection so the picker can
-      // render instead of the `/connect` loader redirecting back home.
+      // Unknown Hub, or one listed with no address → clear the active connection so
+      // the picker can render instead of the `/connect` loader redirecting back home.
       await clearHubConnection();
       return { path: '/connect', reload: true };
     }
