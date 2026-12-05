@@ -8,12 +8,14 @@ vi.mock('@/lib/update-service', async (importOriginal) => {
   return { ...actual, isDesktopUpdateRunning: () => false };
 });
 
+const { revalidate } = vi.hoisted(() => ({ revalidate: vi.fn(async () => undefined) }));
+
 // HubStatus uses useRevalidator and (via useAppIntentDeepLinks) useNavigate.
 vi.mock('react-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router')>();
   return {
     ...actual,
-    useRevalidator: () => ({ revalidate: vi.fn(), state: 'idle' as const }),
+    useRevalidator: () => ({ revalidate, state: 'idle' as const }),
     useNavigate: () => vi.fn(),
   };
 });
@@ -37,15 +39,18 @@ function renderDockerUnavailable(
 ) {
   let access = dockerAccess;
   let apiLive = hubApiLive;
+  let hubStatus = 'DockerNotAvailable';
   const invoke = vi.fn<(cmd: string) => Promise<unknown>>(async (cmd: string) => {
     if (cmd === 'get_startup_progress_command' && progressHangs) return new Promise<never>(() => undefined);
     switch (cmd) {
       case 'get_hub_status_command':
-        return 'DockerNotAvailable';
+        return hubStatus;
       case 'is_stack_dev_mode_command':
         return false;
       case 'check_docker_access_command':
         return { state: access, detail: PERMISSION_DETAIL };
+      case 'check_hub_status':
+        return apiLive;
       case 'get_startup_progress_command':
         return {
           services: [],
@@ -83,11 +88,19 @@ function renderDockerUnavailable(
     setHubApiLive: (live: boolean) => {
       apiLive = live;
     },
+    /** What the shell's `get_hub_status_command` answers from now on. */
+    setHubStatus: (next: string) => {
+      hubStatus = next;
+    },
+    setDockerAccess: (next: string) => {
+      access = next;
+    },
   };
 }
 
 beforeEach(() => {
   sessionStorage.clear();
+  revalidate.mockClear();
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => ({ ok: false })),
@@ -138,29 +151,89 @@ describe('HubStatus when Docker refuses this user (Companion-Hub#2535)', () => {
     expect(screen.queryByText('Not running')).not.toBeInTheDocument();
     expect(screen.getByText('sudo usermod -aG docker $USER')).toBeInTheDocument();
     expect(screen.queryByText('Hub child')).not.toBeInTheDocument();
+    expect(revalidate).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Companion Hub' }));
 
     expect(await screen.findByText('Hub child')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: "Companion Hub can't use Docker" })).not.toBeInTheDocument();
+    // Loaders that ran while the gate was up run again against the Hub that answers.
+    await vi.waitFor(() => expect(revalidate).toHaveBeenCalled());
   });
 
   it('goes back to the Docker screen when the Hub opened without Docker stops answering', async () => {
-    const { setHubApiLive } = renderDockerUnavailable('permission_denied', undefined, { hubApiLive: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { setHubApiLive } = renderDockerUnavailable('permission_denied', undefined, { hubApiLive: true });
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Open Companion Hub' }, SCREEN_TIMEOUT));
-    expect(await screen.findByText('Hub child')).toBeInTheDocument();
+      fireEvent.click(await screen.findByRole('button', { name: 'Open Companion Hub' }, SCREEN_TIMEOUT));
+      expect(await screen.findByText('Hub child')).toBeInTheDocument();
 
-    setHubApiLive(false);
+      setHubApiLive(false);
 
-    // One missed probe (a poll comes every 2s) doesn't close the app.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 2500));
-    });
-    expect(screen.getByText('Hub child')).toBeInTheDocument();
+      // One missed probe (a poll comes every 2 s) doesn't close the app.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(screen.getByText('Hub child')).toBeInTheDocument();
 
-    expect(await screen.findByRole('heading', { name: "Companion Hub can't use Docker" }, { timeout: 10_000 })).toBeInTheDocument();
-    expect(screen.queryByText('Hub child')).not.toBeInTheDocument();
+      await vi.waitFor(() => expect(screen.getByRole('heading', { name: "Companion Hub can't use Docker" })).toBeInTheDocument(), {
+        timeout: 20_000,
+        interval: 500,
+      });
+      expect(screen.queryByText('Hub child')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the Hub opened without Docker through a start that Docker refuses', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { setHubStatus } = renderDockerUnavailable('permission_denied', undefined, { hubApiLive: true });
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Open Companion Hub' }, SCREEN_TIMEOUT));
+      expect(await screen.findByText('Hub child')).toBeInTheDocument();
+
+      // A start reads as Starting while it runs. The page's own probe finds the Hub answering.
+      // Then the start fails, since Docker still refuses this user.
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => ({ ok: true })),
+      );
+      setHubStatus('Starting');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000);
+      });
+      setHubStatus('DockerNotAvailable');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000);
+      });
+
+      expect(screen.getByText('Hub child')).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: "Companion Hub can't use Docker" })).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the Hub opened without Docker while a read says something else about Docker', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { setDockerAccess } = renderDockerUnavailable('permission_denied', undefined, { hubApiLive: true });
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Open Companion Hub' }, SCREEN_TIMEOUT));
+      expect(await screen.findByText('Hub child')).toBeInTheDocument();
+
+      setDockerAccess('daemon_unavailable');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4500);
+      });
+
+      expect(screen.getByText('Hub child')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('copies the command', async () => {
