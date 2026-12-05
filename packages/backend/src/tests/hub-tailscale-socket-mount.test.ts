@@ -16,10 +16,14 @@ const { readFileSync } = await vi.importActual<typeof import('node:fs')>('node:f
  * reports `notInstalled`, `/inference/pool/identify` answers `nodeFqdn: null`, and Hub Pool
  * pairing cannot complete at all: a peer has no address to dial.
  *
- * The socket must come through the folder ABOVE tailscaled's own. systemd deletes
+ * The socket must also come through the folder ABOVE tailscaled's own. systemd deletes
  * `/run/tailscale` whenever tailscaled stops and makes a new one when it starts, so a bind of
  * that folder keeps the deleted one and the Hub loses Tailscale until it is recreated
  * (CI-Hub#2659). A recursive bind of `/run` would bring every mount under it along.
+ *
+ * The folder's own bind stays beside it. Rootless Docker runs its daemon on a copy of `/run`
+ * whose entries are links into a mount nested under it, which the non-recursive bind leaves
+ * out, so there only the folder bind reaches the socket.
  */
 const REPO_ROOT = path.join(__dirname, '../../../..');
 
@@ -45,12 +49,9 @@ describe('Hub container Tailscale access (Hub Pool nodeFqdn)', () => {
     expect(mount?.bind?.recursive, `${relativePath} would bring every mount under /run into the Hub`).toBe('disabled');
   });
 
-  it.each(COMPOSE_COPIES)("%s no longer binds tailscaled's own socket folder", (relativePath) => {
+  it.each(COMPOSE_COPIES)("%s still binds tailscaled's own socket folder, which rootless Docker needs", (relativePath) => {
     const folder = path.posix.dirname(HOST_TAILSCALE_SOCKETS[0]);
-    const targets = hubVolumes(relativePath).map((volume) =>
-      typeof volume === 'string' ? /:(\/[^:]*)(?::[a-z,]+)?$/.exec(volume)?.[1] : volume.target,
-    );
-    expect(targets).not.toContain(folder);
+    expect(hubVolumes(relativePath)).toContain(`\${TAILSCALE_SOCKET_DIR:-${folder}}:${folder}`);
   });
 
   it.each(COMPOSE_COPIES)('%s mounts the host tailscale binary', (relativePath) => {
