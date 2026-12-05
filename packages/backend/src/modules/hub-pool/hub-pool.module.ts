@@ -1,5 +1,5 @@
 import { forwardRef, Module } from '@nestjs/common';
-import { POOL_PEER_REPORT_READER } from '@/common/helpers/hub-pool-report';
+import { HUB_POOL_REPORT_READER } from '@/common/helpers/hub-pool-report';
 import { LoggerModule } from '@/core/logger/logger.module';
 import { FilesystemModule } from '@/core/filesystem/filesystem.module';
 import { EncryptionModule } from '@/core/encryption/encryption.module';
@@ -63,7 +63,7 @@ import { PoolPeerGuard } from './guards/pool-peer.guard';
     PoolProxyService,
     HubPoolPortalReportService,
     // The check-in reads this node's pool through this token, from `RegistrationService`.
-    { provide: POOL_PEER_REPORT_READER, useExisting: HubPoolPortalReportService },
+    { provide: HUB_POOL_REPORT_READER, useExisting: HubPoolPortalReportService },
     InferenceAccessGuard,
     PoolPeerGuard,
   ],
@@ -77,7 +77,7 @@ import { PoolPeerGuard } from './guards/pool-peer.guard';
     HubPoolLoadService,
     PoolPeerGuard,
     HubPoolPeerRepository,
-    POOL_PEER_REPORT_READER,
+    HUB_POOL_REPORT_READER,
   ],
 })
 export class HubPoolModule {}

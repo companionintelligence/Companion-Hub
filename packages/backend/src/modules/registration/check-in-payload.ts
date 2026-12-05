@@ -29,7 +29,7 @@
  */
 
 import type { HostResources } from '../../common/helpers/host-resources';
-import type { PoolPeerReportEntry } from '../../common/helpers/hub-pool-report';
+import type { HubPoolReport, HubPoolReportPeer } from '../../common/helpers/hub-pool-report';
 import type { TunnelHealth } from '../cloudflare/tunnel-health.service';
 import type { PortalPushKeyCheckInFields } from './portal-push-key.service';
 import type { DegradedReason, ProvisioningPhase } from './registration-state';
@@ -68,20 +68,21 @@ export interface CheckInPayload {
    */
   host_resources?: CheckInHostResources;
   /**
-   * Which devices this Hub shares models with through Hub Pool: each approved, switched-on pairing, by
-   * the peer's Portal device id, and whether this Hub reaches it. Portal replaces the last list whole.
-   * `[]` is an answer (no such pairing, or pooling is off); see `PoolPeerReportReader`.
+   * This Hub's view of Hub Pool, for Portal's Home: each approved, switched-on pairing by the peer's
+   * Portal device id and link state, and the names of the models this Hub offers them. Portal replaces
+   * the last report whole. `peers: []` is an answer (no such pairing, or pooling is off); see
+   * `HubPoolReportReader`.
    */
-  pool_peers?: CheckInPoolPeer[];
+  ai_pool?: CheckInAiPool;
   /** See `PortalPushKeyService`: the fingerprint always, the key itself only until Portal confirms. */
   hub_push_key_prefix?: string;
   hub_push_key?: string;
 }
 
-/** One entry of {@link CheckInPayload.pool_peers}. */
-export interface CheckInPoolPeer {
-  device_id: string;
-  reachable: boolean;
+/** {@link CheckInPayload.ai_pool}. */
+export interface CheckInAiPool {
+  peers: { device_id: string; status: HubPoolReportPeer['status'] }[];
+  models?: string[];
 }
 
 /** {@link CheckInPayload.host_resources}: CPU load in percent, storage in GB, GPU memory in MB. */
@@ -130,8 +131,8 @@ export interface CheckInFacts {
   hostOs?: { platform: string; name: string; version: string } | null;
   /** One reading of the host's CPU, storage and GPU, nullish when it could not be taken in time. */
   hostResources?: HostResources | null;
-  /** The pool pairings by Portal device id, nullish when they could not be established this time. */
-  poolPeers?: readonly PoolPeerReportEntry[] | null;
+  /** The pool pairings and offered models, nullish when they could not be established this time. */
+  aiPool?: HubPoolReport | null;
   /** `null` when the push key could not be prepared this time; the next check-in retries. */
   pushKey?: PortalPushKeyCheckInFields | null;
 }
@@ -198,9 +199,9 @@ export function buildCheckInPayload(facts: CheckInFacts): CheckInPayload {
     payload.host_resources = hostResources;
   }
 
-  // An empty list is sent, not dropped: it is how a Hub that unpaired its last peer says so.
-  if (facts.poolPeers) {
-    payload.pool_peers = facts.poolPeers.slice(0, POOL_PEERS_MAX).map(({ deviceId, reachable }) => ({ device_id: deviceId, reachable }));
+  // An empty peer list is sent, not dropped: it is how a Hub that unpaired its last peer says so.
+  if (facts.aiPool) {
+    payload.ai_pool = describeAiPool(facts.aiPool);
   }
 
   // The push key rides on the check-in because the device key already authenticates it — the one
@@ -215,8 +216,19 @@ export function buildCheckInPayload(facts: CheckInFacts): CheckInPayload {
   return payload;
 }
 
-/** Most pool peers sent; Portal keeps no more. */
+/** Most pool peers and model names sent, and the longest model name: Portal keeps no more. */
 const POOL_PEERS_MAX = 64;
+const POOL_MODELS_MAX = 200;
+const POOL_MODEL_NAME_MAX = 160;
+
+/** The report as it goes on the wire. A name too long to keep is left out, since a cut one names nothing. */
+function describeAiPool({ peers, models }: HubPoolReport): CheckInAiPool {
+  const wire: CheckInAiPool = { peers: peers.slice(0, POOL_PEERS_MAX).map(({ deviceId, status }) => ({ device_id: deviceId, status })) };
+  if (models) {
+    wire.models = models.filter((name) => name.length <= POOL_MODEL_NAME_MAX).slice(0, POOL_MODELS_MAX);
+  }
+  return wire;
+}
 
 /** Longest CPU or GPU name sent; Portal keeps no more. Names longer than this are vendor noise. */
 const RESOURCE_NAME_MAX = 120;
