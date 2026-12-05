@@ -19,10 +19,11 @@ name: Mobile Build
 #   - companion-hub-ios-appstore-ipa-*    → signed for App Store Connect (ios_release=sign or sign-and-upload)
 #
 # The device IPA is built unsigned unless the run asks otherwise. ios_release=sign signs it with the
-# production Environment's Apple secrets; sign-and-upload (from dev only) then sends it to App Store
-# Connect, where it lands in TestFlight and nothing is submitted for review. A run that asks for what
-# it cannot do still builds what it can, and fails. The secrets and how to make them are in
-# packages/mobile/STORE-READINESS.md.
+# production Environment's Apple secrets; sign-and-upload also sends it to App Store Connect, where it
+# lands in TestFlight and nothing is submitted for review. A run that lacks a secret for what it asks
+# still builds what it can, and fails. An upload runs from dev only: asked for from another ref, the
+# planning job fails and no device IPA is built (the Android and Simulator jobs still run). The
+# secrets and how to make them are in packages/mobile/STORE-READINESS.md.
 #
 # The store-ready Android AAB is built, signed and sent to Google Play by
 # mobile-release.yml, which Desktop Release calls for every production release.
@@ -287,10 +288,11 @@ jobs:
           if-no-files-found: error
 
   # ── iOS device IPA (App Store Connect / TestFlight) ──────────────────────
-  # Always built, so a run shows whether the app and its widget build for a
-  # device. Signed only when release-signing says so: manual signing for both
-  # targets, each with its App Store profile. The Apple secrets reach only the
-  # steps that sign or upload, and only in a run that does.
+  # Built whenever release-signing passes, dry runs included, so a run shows
+  # whether the app and its widget build for a device. Signed only when that job
+  # says so: manual signing for both targets, each with its App Store profile.
+  # The Apple secrets reach only the steps that sign or upload, and only in a run
+  # that does.
   ios-release:
     name: Build — iOS (device IPA, ${{ needs.release-signing.outputs.sign == 'true' && 'signed' || 'unsigned' }})
     runs-on: ${{ startsWith(inputs.xcode_version, '27') && 'xcode-27' || 'macos-latest' }}

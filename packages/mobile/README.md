@@ -203,7 +203,8 @@ or `gh workflow run mobile-build.yml --ref dev`. Two inputs:
   signs it for App Store Connect. `sign-and-upload`, from `dev` only, also sends
   it to App Store Connect, where it appears in TestFlight. Nothing is submitted
   for review. A run that asks for something its secrets cannot do builds what it
-  can and then fails, naming the missing secrets.
+  can and then fails, naming the missing secrets. A `sign-and-upload` run from any
+  other ref fails in the planning job and builds no device IPA.
 - `xcode_version`: empty keeps the `macos-latest` default. A version the runner
   image has, such as `26.6` or `27.2` (27.x runs on the `xcode-27` image), selects
   `/Applications/Xcode_<version>.app`.
