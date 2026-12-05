@@ -51,11 +51,18 @@ type Step = 'sign-in' | 'pick';
 /** What the picker has heard from a listed Hub itself. */
 type HubCheck = 'online' | 'offline';
 
-/** The address the app would use for this Hub: its LAN address when that answers, else the one Portal lists. */
-async function hubAddress(device: HubDevice, remoteTunnelUrl: string): Promise<string> {
+/**
+ * The address the app would use for this Hub, and whether the Hub answers there: its LAN address when the Hub itself
+ * answers on it, else the one Portal lists. The quick LAN probe takes any 2xx, which something else holding that
+ * private address on another network can give, so the LAN address is kept only once {@link probeHub} has heard the Hub.
+ */
+async function askHub(device: HubDevice, remoteTunnelUrl: string): Promise<{ address: string; answers: boolean }> {
   const lanCandidate = device.lanUrl || device.lanIp;
-  if (!lanCandidate) return remoteTunnelUrl;
-  return (await resolveHubConnection({ lanAddress: lanCandidate, remoteTunnelUrl, timeoutMs: 1200 })).baseUrl;
+  if (lanCandidate) {
+    const { baseUrl, transport } = await resolveHubConnection({ lanAddress: lanCandidate, remoteTunnelUrl, timeoutMs: 1200 });
+    if (transport === 'lan' && (await probeHub(baseUrl))) return { address: baseUrl, answers: true };
+  }
+  return { address: remoteTunnelUrl, answers: await probeHub(remoteTunnelUrl) };
 }
 
 const TOUCH = 'min-h-[44px]';
@@ -86,11 +93,9 @@ export default function ConnectPage() {
     for (const device of devices) {
       const { hubUrl } = device;
       if (!hubUrl) continue;
-      void hubAddress(device, hubUrl)
-        .then((address) => probeHub(address))
-        .then((answers) => {
-          if (!cancelled) recordCheck(device.id, answers);
-        });
+      void askHub(device, hubUrl).then(({ answers }) => {
+        if (!cancelled) recordCheck(device.id, answers);
+      });
     }
     return () => {
       cancelled = true;
@@ -229,10 +234,9 @@ export default function ConnectPage() {
     setConnectingId(device.id);
     setHubError(null);
     try {
-      const hubUrl = await hubAddress(device, device.hubUrl);
       // Nothing is saved, and the sign-in's code is not spent, until the Hub answers. A saved address that never
       // answered sends every later start of the app to that Hub's sign-in.
-      const answers = await probeHub(hubUrl);
+      const { address: hubUrl, answers } = await askHub(device, device.hubUrl);
       recordCheck(device.id, answers);
       if (!answers) {
         const message = t('MOBILE_CONNECT_HUB_NOT_ANSWERING', { name: device.name });

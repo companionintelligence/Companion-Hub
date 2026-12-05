@@ -1,5 +1,6 @@
+import { resetActiveFetch, setActiveFetch } from '@/lib/runtime-fetch';
 import { render, screen, userEvent as user } from '@/tests/test-utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { OidcCancelledError } from '../oidc';
 import type { HubDevice, HubSessionResult } from '../portal-client';
@@ -31,6 +32,9 @@ vi.mock('sonner', () => ({ toast: { error: toastError, success: vi.fn() } }));
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => {}),
 }));
+/** What the phone's native HTTP client reaches, for the tests that let `probeHub` really ask. */
+const nativeNetwork = vi.hoisted(() => vi.fn<(url: string) => Promise<Response>>());
+vi.mock('@tauri-apps/plugin-http', () => ({ fetch: (input: unknown) => nativeNetwork(String(input)) }));
 
 const listHubDevices = vi.fn();
 const probeHub = vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true);
@@ -319,6 +323,58 @@ describe('ConnectPage', () => {
 
     await vi.waitFor(() => expect(setHubConnection).toHaveBeenCalledWith('https://hub-apple.ci.computer'));
     expect(screen.queryByTestId('connect-hub-error')).not.toBeInTheDocument();
+  });
+
+  describe('a Hub listed with a LAN address', () => {
+    const LAN = 'http://192.168.1.50:5002';
+    const TUNNEL = 'https://hub-apple.ci.computer';
+    const live = () => new Response('{"status":"ok"}', { status: 200 });
+    /** What anything else holding that private address can say: a router's or a captive portal's page, with a 200. */
+    const someWebPage = () => new Response('<!doctype html><title>Sign in to this network</title>', { status: 200 });
+
+    /** Both probes really ask, over a network where each address answers as `answer` says. */
+    async function onNetwork(answer: (url: string) => Response) {
+      const real = await vi.importActual<typeof import('../portal-client')>('../portal-client');
+      probeHub.mockImplementation((address) => real.probeHub(address as string));
+      nativeNetwork.mockImplementation(async (url) => answer(url));
+      setActiveFetch(async (input) => answer(String(input)));
+      signInToPortal.mockResolvedValue(SIGN_IN);
+      listHubDevices.mockResolvedValue([{ ...(devices[0] as HubDevice), lanIp: '192.168.1.50' }]);
+      renderPage();
+      await user.click(screen.getByTestId('oidc-login-btn'));
+      return screen.findByTestId('hub-row-reg-1');
+    }
+    afterEach(resetActiveFetch);
+
+    it('is reached over its tunnel when something else answers at the LAN address', async () => {
+      const row = await onNetwork((url) => (url.startsWith(LAN) ? someWebPage() : live()));
+      await vi.waitFor(() => expect(row).toHaveTextContent('online'));
+
+      await user.click(row);
+
+      await vi.waitFor(() => expect(setHubConnection).toHaveBeenCalledWith(TUNNEL));
+      expect(setHubConnection).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('connect-hub-error')).not.toBeInTheDocument();
+    });
+
+    it('is reached over the LAN when the Hub itself answers there', async () => {
+      const row = await onNetwork(() => live());
+      await vi.waitFor(() => expect(row).toHaveTextContent('online'));
+
+      await user.click(row);
+
+      await vi.waitFor(() => expect(setHubConnection).toHaveBeenCalledWith(LAN));
+    });
+
+    it('is not saved when neither address is the Hub', async () => {
+      const row = await onNetwork((url) => (url.startsWith(LAN) ? someWebPage() : new Response('Bad gateway', { status: 502 })));
+      await vi.waitFor(() => expect(row).toHaveTextContent('not answering'));
+
+      await user.click(row);
+
+      expect(await screen.findByTestId('connect-hub-error')).toHaveTextContent('Apple Hub is not answering');
+      expect(setHubConnection).not.toHaveBeenCalled();
+    });
   });
 
   it('spends the cloud-connect id_token on the chosen Hub instead of asking for a second login', async () => {
