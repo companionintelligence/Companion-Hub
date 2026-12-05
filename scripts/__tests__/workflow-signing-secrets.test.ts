@@ -70,7 +70,10 @@ function runStep(workflow: string, step: string, secrets: Record<string, string>
   expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
   const inherited = fs.readFileSync(seen, 'utf8');
   for (const [name, value] of Object.entries(secrets)) {
-    expect(inherited.split('\n').filter((line) => line.startsWith(`${name}=`)), `${name} reached another program`).toEqual([]);
+    expect(
+      inherited.split('\n').filter((line) => line.startsWith(`${name}=`)),
+      `${name} reached another program`,
+    ).toEqual([]);
     expect(inherited, `the value of ${name} reached another program`).not.toContain(value);
   }
   const imported = () => ({ p12: fs.readFileSync(`${seen}.p12`, 'utf8'), args: fs.readFileSync(`${seen}.import`, 'utf8').split('\n') });
