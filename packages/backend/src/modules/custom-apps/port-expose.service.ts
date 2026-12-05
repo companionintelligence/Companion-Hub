@@ -455,7 +455,8 @@ export class PortExposeService {
       this.logger.info(
         `[Portal] Updated the Private VPN apps Companion Portal lists for this device: ${plan.changes
           .map((entry) => {
-            const wasRefused = refused.has(entry.name.toLowerCase()) || refused.has(entry.slug.toLowerCase());
+            // A removal by its slug only: a subdomain change sends the old slug's removal under the same name as the new entry.
+            const wasRefused = refused.has(entry.slug.toLowerCase()) || (!entry.remove && refused.has(entry.name.toLowerCase()));
             return `${entry.name} (${wasRefused ? 'not kept' : entry.remove ? 'removed' : 'listed'})`;
           })
           .join(', ')}`,
@@ -777,9 +778,13 @@ export function portExposeNeedsPortalRegistry(exposureMode: string | null | unde
   return exposureMode === 'local' || exposureMode === 'tailscale';
 }
 
-/** The registration what the registry holds belongs to. Another one is another device's list. */
-function registrationKey(org: { id: string; tunnelId?: string | null }): string {
-  return `${org.id}/${org.tunnelId ?? ''}`;
+/**
+ * The registration what the registry holds belongs to. Another one is another device's list. A new
+ * pairing writes a new row, so pairing back onto the same device after a factory reset (which may have
+ * released every row) starts over too, and reads the Portal again.
+ */
+function registrationKey(org: { id: string; tunnelId?: string | null; createdAt?: string | null }): string {
+  return `${org.id}/${org.tunnelId ?? ''}/${org.createdAt ?? ''}`;
 }
 
 /** A pairing's apps check stands, or the restore it started has not finished. */

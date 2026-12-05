@@ -5,6 +5,7 @@ import { MarketplaceWhoIsService } from '@/core/portal/marketplace-whois.service
 import { Test, TestingModule } from '@nestjs/testing';
 import { ModuleRef } from '@nestjs/core';
 import { PortExposeService } from '@/modules/custom-apps/port-expose.service';
+import { TailscaleService } from '@/modules/tailscale/tailscale.service';
 import { AppLifecycleService } from '../app-lifecycle.service';
 import { buildRestoreInstallForm } from '../app-rehydration';
 import { HubAccessService } from '../hub-access.service';
@@ -585,6 +586,35 @@ describe('AppLifecycleService', () => {
 
       expect(cloudflareClientService.syncState).toHaveBeenCalledTimes(1);
       expect(portExpose.syncTailnetRegistry).toHaveBeenCalledTimes(2);
+    });
+
+    // Tailscale Serve is local: a Portal slow to take the removals must not hold up Private VPN publishing.
+    it('reconciles Tailscale Serve without waiting for the Private VPN removals sent to the Portal', async () => {
+      let finishRemovals: () => void = () => undefined;
+      const portExpose = {
+        syncAllPortalRegistryEntries: vi.fn().mockResolvedValue(undefined),
+        syncTailnetRegistry: vi.fn((options?: { removalsOnly?: boolean }) =>
+          options?.removalsOnly ? new Promise<void>((resolve) => (finishRemovals = resolve)) : Promise.resolve(),
+        ),
+      };
+      const tailscale = { getStatus: vi.fn().mockResolvedValue({ connected: false }) };
+      vi.mocked((exposureSyncService as any).moduleRef.get).mockImplementation((token: unknown) =>
+        token === PortExposeService ? portExpose : token === TailscaleService ? tailscale : undefined,
+      );
+      registrationService.getDeviceRegistrationInfo.mockResolvedValue({ id: 'org-id', tunnelId: 'tunnel-id', slug: 'acme' } as any);
+      appsRepository.getApps.mockResolvedValue([]);
+      cloudflareClientService.syncState.mockResolvedValue({ ok: true, failed: [], failures: [], synced: 0 });
+
+      const sync = service.syncExposurePublic();
+      await vi.waitFor(() => {
+        expect(tailscale.getStatus).toHaveBeenCalled();
+        expect(portExpose.syncTailnetRegistry).toHaveBeenCalledWith({ removalsOnly: true });
+      });
+      expect(cloudflareClientService.syncState).not.toHaveBeenCalled();
+
+      finishRemovals();
+      await sync;
+      expect(cloudflareClientService.syncState).toHaveBeenCalledTimes(1);
     });
 
     it('should not include Hub route when hubSubdomain is not set', async () => {

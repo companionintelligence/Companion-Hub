@@ -444,8 +444,12 @@ export class ExposureSyncService implements OnModuleDestroy {
    * each trigger owns its own diagnostics and recovery behavior.
    */
   private async syncExposure(options?: ExposureSyncOptions) {
-    await this.syncTailnetRegistry({ removalsOnly: true });
-    await Promise.allSettled([this.triggerCloudflareSync(options), this.triggerTailscaleSync()]);
+    // Only the tunnel sync waits for the registry's removals. Tailscale Serve is local and must not
+    // wait on a slow Portal.
+    await Promise.allSettled([
+      this.syncTailnetRegistry({ removalsOnly: true }).then(() => this.triggerCloudflareSync(options)),
+      this.triggerTailscaleSync(),
+    ]);
     await this.syncTailnetRegistry();
   }
 

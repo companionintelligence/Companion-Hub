@@ -974,6 +974,28 @@ describe('PortExposeService', () => {
       expect(cloudflareClient.getDeviceApplications).toHaveBeenCalledTimes(2);
     });
 
+    // A factory reset that took the apps off the Portal, then a pairing back onto the same device.
+    it('starts over after a new pairing onto the same device, so an app installed again is listed', async () => {
+      deviceRegistrationRepository.getFirstDeviceRegistration.mockResolvedValue({
+        id: 'org-1',
+        tunnelId: 'tunnel-1',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      } as any);
+      appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef')]);
+      await service.syncTailnetRegistry();
+
+      deviceRegistrationRepository.getFirstDeviceRegistration.mockResolvedValue({
+        id: 'org-1',
+        tunnelId: 'tunnel-1',
+        createdAt: '2026-12-02T00:00:00.000Z',
+      } as any);
+      await service.syncTailnetRegistry();
+
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledTimes(2);
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenLastCalledWith({ organizationId: 'org-1', apps: [listed('cyberchef')] });
+      expect(cloudflareClient.getDeviceApplications).toHaveBeenCalledTimes(2);
+    });
+
     it('keeps what it had when the send fails, so the next sync sends it again', async () => {
       appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef')]);
       portalClient.postDeviceApplicationsRegistry.mockRejectedValueOnce(new Error('socket hang up'));

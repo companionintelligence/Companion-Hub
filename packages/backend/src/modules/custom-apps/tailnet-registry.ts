@@ -81,13 +81,26 @@ export function planTailnetRegistry(
     });
   }
 
+  // The registry removes by slug. Another app here on the Private VPN under the same slug (two stores,
+  // one name) shares the row, and a removal took it too. Its entry is sent again instead.
+  const wantedSlugs = new Set([...wanted.values()].map((entry) => entry.slug.toLowerCase()));
+  const sharedSlugs = new Set<string>();
   const removals: Array<[key: string, entry: TailnetRegistryEntry]> = [];
   const upserts: TailnetRegistryEntry[] = [];
   const next = new Map(lastSent);
   for (const [key, entry] of lastSent) {
     const want = wanted.get(key);
     if (!want || want.slug !== entry.slug) {
+      next.delete(key);
+      if (wantedSlugs.has(entry.slug.toLowerCase())) {
+        sharedSlugs.add(entry.slug.toLowerCase());
+        continue;
+      }
       removals.push([key, entry]);
+    }
+  }
+  for (const [key, entry] of next) {
+    if (sharedSlugs.has(entry.slug.toLowerCase())) {
       next.delete(key);
     }
   }
