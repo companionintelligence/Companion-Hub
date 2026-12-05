@@ -743,28 +743,34 @@ export class CloudflareClientService {
    * Ask Companion Portal to drop Cloudflare's cached copies of these apps, named by subdomain.
    *
    * Never throws. `unsupported` is a Portal without the route (404); the copies then expire on
-   * their own, as they always did. `unknown` lists the subdomains the Portal has no record for.
+   * their own, as they always did. `transient` is a refusal that can pass if asked again later: the
+   * Portal's purge budget (429, 3 a minute per device), a 5xx, or a Portal not reached. `unknown`
+   * lists the subdomains the Portal has no record for.
    */
   async purgeAppEdgeCache(
     organizationId: string,
     slugs: string[],
-  ): Promise<{ ok: true; purged: string[]; failed: string[]; unknown: string[] } | { ok: false; unsupported?: boolean; message: string }> {
+  ): Promise<
+    | { ok: true; purged: string[]; failed: string[]; queued: string[]; unknown: string[] }
+    | { ok: false; unsupported?: boolean; transient?: boolean; message: string }
+  > {
     try {
       const { status, data } = await this.portalClient.postDeviceApplicationsPurgeCache({ organizationId, slugs });
 
       if (status >= 200 && status < 300) {
         const names = (value: unknown) => (Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : []);
-        return { ok: true, purged: names(data?.purged), failed: names(data?.failed), unknown: names(data?.unknown) };
+        return { ok: true, purged: names(data?.purged), failed: names(data?.failed), queued: names(data?.queued), unknown: names(data?.unknown) };
       }
 
       return {
         ok: false,
         // A Portal without the route answers its catch-all 404, with no error of this route's own.
         ...(status === 404 && typeof data?.error !== 'string' ? { unsupported: true } : {}),
+        ...(status === 429 || status >= 500 ? { transient: true } : {}),
         message: typeof data?.error === 'string' ? data.error : `Companion Portal answered ${status}`,
       };
     } catch (error) {
-      return { ok: false, message: describeNetworkError(error) };
+      return { ok: false, transient: true, message: describeNetworkError(error) };
     }
   }
 

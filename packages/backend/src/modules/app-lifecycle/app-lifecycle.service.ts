@@ -105,6 +105,14 @@ const STATUSES_MEANING_NOT_RUNNING: ReadonlySet<string> = new Set(['stopped', 's
  */
 export const STATUSES_A_HUB_RESTART_INTERRUPTS: ReadonlySet<string> = new Set(['starting', 'restarting']);
 
+/**
+ * Whether a start or restart left an app's containers as they were: the queue never took it, or it was
+ * refused before it touched a container (`rolledBack`, see `statusAfterFailedCommand`).
+ */
+function keptContainersAfter(result: { success: boolean; errorCode?: string; rolledBack?: boolean }): boolean {
+  return !result.success && (result.rolledBack === true || result.errorCode === QUEUE_UNAVAILABLE_CODE);
+}
+
 /** What a command refused for an app with another operation under way tells the caller, by that operation. */
 const OPERATION_BUSY_MESSAGES: Record<OperationCommand, keyof typeof messages> = {
   install: 'APP_ERROR_INSTALL_IN_PROGRESS',
@@ -1475,6 +1483,9 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
 
     const requestId = crypto.randomUUID();
     this.registerDispatchedCommand(appUrn, requestId, 'start');
+    // A purge a config save left due: this start runs the saved Hub login. Taken at dispatch, as a restart does.
+    const purgeEdgeCacheWhenSettled = this.exposureSyncService.takeEdgeCachePurgeDue(appUrn);
+    let keptOldContainers = !STATUSES_MEANING_NOT_RUNNING.has(app.status);
     this.publishStartWhenQueueUp(appUrn, requestId, {
       appUrn,
       command: 'start',
@@ -1485,6 +1496,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
         const { success, message, errorCode, errorDetail, settingsPath, serviceFailure, movedHostPort, rolledBack } = raw as z.output<
           typeof appEventResultSchema
         >;
+        keptOldContainers = keptOldContainers && keptContainersAfter({ success, errorCode, rolledBack });
         if (success) {
           this.logger.info(`App ${appUrn} started successfully`);
           await this.settleCommandOutcome({
@@ -1550,6 +1562,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
           });
         }
       })
+      .finally(() => (purgeEdgeCacheWhenSettled ? this.sendTakenEdgeCachePurge(appUrn, keptOldContainers) : undefined))
       .catch((err) => this.logLifecycleHandlerError('start', appUrn, err));
 
     return { requestId };
@@ -2575,11 +2588,14 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     const form = this.lifecycleCommandForm(app.config, { skipPull, stopIfNotUp: params.actor.kind !== 'system' });
     // Taken here, not when it settles: a restart dispatched before the save runs the old login, and its purge would come too early.
     const purgeEdgeCacheWhenSettled = this.exposureSyncService.takeEdgeCachePurgeDue(appUrn);
+    // Until the queue answers, the containers that were up are still the old ones.
+    let keptOldContainers = !STATUSES_MEANING_NOT_RUNNING.has(app.status);
     this.publishRegistered(appUrn, requestId, { command: 'restart', appUrn, requestId, form })
       .then(async (raw) => {
         const { success, message, errorCode, errorDetail, settingsPath, serviceFailure, movedHostPort, rolledBack } = raw as z.output<
           typeof appEventResultSchema
         >;
+        keptOldContainers = keptOldContainers && keptContainersAfter({ success, errorCode, rolledBack });
         if (success) {
           this.logger.info(`App ${appUrn} restarted successfully`);
           await this.settleCommandOutcome({
@@ -2619,8 +2635,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
           });
         }
       })
-      // Settled either way: with the new Hub login, or stopped. See `updateAppConfig`.
-      .finally(() => (purgeEdgeCacheWhenSettled ? this.exposureSyncService.purgeEdgeCache(appUrn) : undefined))
+      .finally(() => (purgeEdgeCacheWhenSettled ? this.sendTakenEdgeCachePurge(appUrn, keptOldContainers) : undefined))
       .catch((err) => this.logLifecycleHandlerError('restart', appUrn, err));
 
     return { requestId };
@@ -3432,7 +3447,9 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
      * The Hub login now covers what the app's public address served without it. Cloudflare may still
      * hold copies of those answers and hand them to anyone, so they are purged once the app runs with
      * the login: before that, the old container could fill the cache again. A stopped app serves
-     * nothing, so its purge goes now.
+     * nothing, so its purge goes now. So does one for an app another operation holds, but that
+     * operation was sent the old form (an update) or still has the old container up (a stop), so the
+     * purge also stays due for the start or restart that next applies the save.
      */
     const purgeEdgeCache =
       publishesCloudflarePublicRoute(publicRoutingSnapshotOf(app as AppPublicRoutingSnapshot)) &&
@@ -3462,6 +3479,9 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
         }
       });
     } else if (purgeEdgeCache) {
+      if (app.status === 'stopping' || !STATUSES_MEANING_NOT_RUNNING.has(app.status)) {
+        this.exposureSyncService.markEdgeCachePurgeDue(appUrn);
+      }
       this.fireAndForgetLifecycle('purge-edge-cache-after-config-update', appUrn, () => this.exposureSyncService.purgeEdgeCache(appUrn));
     }
 
@@ -4017,6 +4037,19 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
         return this.restartAndWaitClaimed({ appUrn, skipPull });
       },
     };
+  }
+
+  /**
+   * Sends the purge a start or restart took at dispatch (`takeEdgeCachePurgeDue`) once it settles: with
+   * the new Hub login, or stopped. One that kept the old containers running did neither, and they go on
+   * filling Cloudflare's cache without the login, so the purge is noted again for the command that
+   * replaces them. See `updateAppConfig`.
+   */
+  private async sendTakenEdgeCachePurge(appUrn: AppUrn, keptOldContainers: boolean): Promise<void> {
+    await this.exposureSyncService.purgeEdgeCache(appUrn);
+    if (keptOldContainers) {
+      this.exposureSyncService.markEdgeCachePurgeDue(appUrn);
+    }
   }
 
   /**

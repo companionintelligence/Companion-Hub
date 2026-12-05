@@ -496,7 +496,7 @@ export class PortalClientService {
    */
   async postDeviceApplicationsPurgeCache(payload: { organizationId: string; slugs: string[] }): Promise<{
     status: number;
-    data: { purged?: unknown; failed?: unknown; unknown?: unknown; error?: string };
+    data: { purged?: unknown; failed?: unknown; queued?: unknown; unknown?: unknown; error?: string };
   }> {
     return this.requestWithStatus('post', '/devices/applications/purge-cache', payload);
   }
