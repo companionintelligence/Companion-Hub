@@ -2,7 +2,10 @@ import 'reflect-metadata';
 import { describe, expect, it } from 'vitest';
 import { HOST_OS_READER } from '@/common/helpers/host-os';
 import { HOST_RESOURCES_READER } from '@/common/helpers/host-resources';
+import { POOL_PEER_REPORT_READER } from '@/common/helpers/hub-pool-report';
 import { CloudflareModule } from '../../cloudflare/cloudflare.module';
+import { HubPoolModule } from '../../hub-pool/hub-pool.module';
+import { HubPoolPortalReportService } from '../../hub-pool/hub-pool-portal-report.service';
 import { TunnelHealthService } from '../../cloudflare/tunnel-health.service';
 import { HardwareInspectorService } from '../../inference/hardware-inspector.service';
 import { HostResourcesService } from '../../inference/host-resources.service';
@@ -70,5 +73,21 @@ describe('check-in host resources wiring', () => {
 
   it('is satisfied by the service having the method the check-in calls', () => {
     expect(typeof HostResourcesService.prototype.readHostResources).toBe('function');
+  });
+});
+
+/** And for the pool this Hub is in, which Portal's Home shows beside each device's GPU. */
+describe('check-in pool peers wiring', () => {
+  it('binds POOL_PEER_REPORT_READER in HubPoolModule to HubPoolPortalReportService, and provides and exports it', () => {
+    const providers = (Reflect.getMetadata('providers', HubPoolModule) ?? []) as unknown[];
+    const exports = (Reflect.getMetadata('exports', HubPoolModule) ?? []) as unknown[];
+
+    expect(providers).toContain(HubPoolPortalReportService);
+    expect(providers).toContainEqual({ provide: POOL_PEER_REPORT_READER, useExisting: HubPoolPortalReportService });
+    expect(exports).toContain(POOL_PEER_REPORT_READER);
+  });
+
+  it('is satisfied by the service having the method the check-in calls', () => {
+    expect(typeof HubPoolPortalReportService.prototype.readPoolPeers).toBe('function');
   });
 });

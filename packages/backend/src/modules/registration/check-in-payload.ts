@@ -29,6 +29,7 @@
  */
 
 import type { HostResources } from '../../common/helpers/host-resources';
+import type { PoolPeerReportEntry } from '../../common/helpers/hub-pool-report';
 import type { TunnelHealth } from '../cloudflare/tunnel-health.service';
 import type { PortalPushKeyCheckInFields } from './portal-push-key.service';
 import type { DegradedReason, ProvisioningPhase } from './registration-state';
@@ -66,9 +67,21 @@ export interface CheckInPayload {
    * measured is left out.
    */
   host_resources?: CheckInHostResources;
+  /**
+   * Which devices this Hub shares models with through Hub Pool: each approved, switched-on pairing, by
+   * the peer's Portal device id, and whether this Hub reaches it. Portal replaces the last list whole.
+   * `[]` is an answer (no such pairing, or pooling is off); see `PoolPeerReportReader`.
+   */
+  pool_peers?: CheckInPoolPeer[];
   /** See `PortalPushKeyService`: the fingerprint always, the key itself only until Portal confirms. */
   hub_push_key_prefix?: string;
   hub_push_key?: string;
+}
+
+/** One entry of {@link CheckInPayload.pool_peers}. */
+export interface CheckInPoolPeer {
+  device_id: string;
+  reachable: boolean;
 }
 
 /** {@link CheckInPayload.host_resources}: CPU load in percent, storage in GB, GPU memory in MB. */
@@ -117,6 +130,8 @@ export interface CheckInFacts {
   hostOs?: { platform: string; name: string; version: string } | null;
   /** One reading of the host's CPU, storage and GPU, nullish when it could not be taken in time. */
   hostResources?: HostResources | null;
+  /** The pool pairings by Portal device id, nullish when they could not be established this time. */
+  poolPeers?: readonly PoolPeerReportEntry[] | null;
   /** `null` when the push key could not be prepared this time; the next check-in retries. */
   pushKey?: PortalPushKeyCheckInFields | null;
 }
@@ -183,6 +198,11 @@ export function buildCheckInPayload(facts: CheckInFacts): CheckInPayload {
     payload.host_resources = hostResources;
   }
 
+  // An empty list is sent, not dropped: it is how a Hub that unpaired its last peer says so.
+  if (facts.poolPeers) {
+    payload.pool_peers = facts.poolPeers.slice(0, POOL_PEERS_MAX).map(({ deviceId, reachable }) => ({ device_id: deviceId, reachable }));
+  }
+
   // The push key rides on the check-in because the device key already authenticates it — the one
   // Hub→Portal channel there is. The raw key is present only while undelivered.
   if (facts.pushKey) {
@@ -194,6 +214,9 @@ export function buildCheckInPayload(facts: CheckInFacts): CheckInPayload {
 
   return payload;
 }
+
+/** Most pool peers sent; Portal keeps no more. */
+const POOL_PEERS_MAX = 64;
 
 /** Longest CPU or GPU name sent; Portal keeps no more. Names longer than this are vendor noise. */
 const RESOURCE_NAME_MAX = 120;

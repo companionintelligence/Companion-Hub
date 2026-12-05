@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCheckInPayload } from '../check-in-payload';
+import { buildCheckInPayload, type CheckInFacts } from '../check-in-payload';
 import type { HostResources } from '../../../common/helpers/host-resources';
 
 /**
@@ -185,6 +185,7 @@ describe('buildCheckInPayload', () => {
       degradedReasons: [],
       hostOs: null,
       hostResources: null,
+      poolPeers: null,
     });
 
     expect(payload).toEqual({ device_id: 'device-1', phase: 'locally_ready' });
@@ -281,5 +282,42 @@ describe('buildCheckInPayload host_resources', () => {
     });
     expect(payload.host_resources?.cpu).toEqual({ load_percent: 1, cores: 1 });
     expect(payload.host_resources?.gpu?.name).toHaveLength(120);
+  });
+});
+
+describe('buildCheckInPayload pool_peers', () => {
+  const withPool = (poolPeers: CheckInFacts['poolPeers']) => buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', poolPeers });
+
+  it('names each pooled peer by its Portal device id, with whether this Hub reaches it', () => {
+    const payload = withPool([
+      { deviceId: 'peer-a', reachable: true },
+      { deviceId: 'peer-b', reachable: false },
+    ]);
+
+    expect(payload.pool_peers).toEqual([
+      { device_id: 'peer-a', reachable: true },
+      { device_id: 'peer-b', reachable: false },
+    ]);
+  });
+
+  it('copies the id and reach alone, so nothing else a reader holds about a peer reaches the wire', () => {
+    const entry = { deviceId: 'peer-a', reachable: true, nodeFqdn: 'peer-a.example-tailnet.ts.net' };
+
+    expect(withPool([entry]).pool_peers).toStrictEqual([{ device_id: 'peer-a', reachable: true }]);
+  });
+
+  it('sends an empty list, which says this Hub is pooled with nobody', () => {
+    expect(withPool([]).pool_peers).toEqual([]);
+  });
+
+  it('omits pool_peers when the pool could not be established, so Portal keeps what it has', () => {
+    expect(withPool(null)).not.toHaveProperty('pool_peers');
+    expect(withPool(undefined)).not.toHaveProperty('pool_peers');
+  });
+
+  it('sends no more entries than Portal keeps', () => {
+    const many = Array.from({ length: 70 }, (_, index) => ({ deviceId: `peer-${index}`, reachable: true }));
+
+    expect(withPool(many).pool_peers).toHaveLength(64);
   });
 });

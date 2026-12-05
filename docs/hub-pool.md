@@ -1380,6 +1380,30 @@ exchange when a credential is configured. Only a Hub that is disconnected from i
 an Admin API credential, and without a Portal registration issues none of those calls here (with LAN
 discovery on, it still sends an mDNS query). That is why `getPoolStatus` never touches it.
 
+## What the check-in tells Portal about your pool
+
+A registered Hub reports its pairings on its [check-in](portal-check-in.md), so that Portal can show
+which of your devices share models. The field is `pool_peers`, and `HubPoolPortalReportService`
+builds it. `hub-pool-portal-report.service.test.ts` tests these rules.
+
+```json
+"pool_peers": [{ "device_id": "<the peer's Portal device id>", "reachable": true }]
+```
+
+| On the check-in | Meaning |
+|---|---|
+| An entry | An approved pairing that isn't disabled. A pending request isn't one |
+| `reachable` | `true` while your Hub's row for that peer reads `connected`, and `false` once it reads `unreachable`. See [How it fits together](#how-it-fits-together) |
+| `[]` | You have no such pairing, or pooling is off [in both directions](#kill-switches-three-levels-one-precedence) |
+| No `pool_peers` field | Your Hub can't say this time: it couldn't read its peers or Portal's device list in time, or the list names none of the peers. It never means the pool is empty. Older Hubs never send the field |
+
+Your Hub sends Portal device ids and reachability, and nothing else about the pool: no tailnet names,
+node IDs, keys, models, or load. To find each id, it matches the peer's tailnet name against the list
+[Portal already gives it for discovery](#where-pairing-candidates-come-from), and reuses that list for
+up to an hour while the list names every peer. A peer the list doesn't name, such as a Hub registered
+to another organization, is left out. If two devices report one name, your Hub uses the one that isn't
+`inactive`, and leaves the peer out if that doesn't settle it.
+
 ## Finding a peer by address
 
 `cihub pool probe <address>` and `cihub pool pair <address> --pin <digits>` (`POST
