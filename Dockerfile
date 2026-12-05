@@ -247,7 +247,7 @@ WORKDIR /app
 # would load anything else at runtime, so a missing package shows up there, not
 # as a crash-looping Hub.
 RUN --mount=type=cache,target=/root/.npm \
-    npm install --no-save --omit=dev argon2@0.45.2 class-transformer@0.5.1 @nestjs/mapped-types@12.0.1 @opentelemetry/api@1.10.0 drizzle-orm@0.45.2 pg@8.23.1 ssh2@1.17.0 i18next-fs-backend@2.7.1
+    npm install --no-save --omit=dev argon2@0.45.2 class-transformer@0.5.1 @nestjs/mapped-types@12.0.1 @opentelemetry/api@1.10.0 drizzle-orm@0.45.2 pg@8.23.1 ssh2@1.17.0 i18next-fs-backend@2.7.3
 
 # docker-compose is also registered as a docker CLI plugin under /usr/local/libexec, a system
 # directory the CLI always searches (one of the four compiled into Alpine's docker-cli 27.3.1).

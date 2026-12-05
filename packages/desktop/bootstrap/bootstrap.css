@@ -727,13 +727,6 @@ h2 {
   color: var(--foreground);
 }
 
-.link:focus-visible,
-.command-copy:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
-}
-
 /* Sits just under Start Hub, closer than the stack's gap. */
 .aside {
   margin: -0.75rem 0 0;
@@ -775,6 +768,13 @@ h2 {
   font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
+}
+
+.link:focus-visible,
+.command-copy:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
 }
 
 /* ── Short windows ────────────────────────────────────────────────────────
