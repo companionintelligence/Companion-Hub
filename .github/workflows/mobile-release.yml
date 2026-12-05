@@ -242,14 +242,21 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ needs.version.outputs.sign == 'true' && secrets.ANDROID_KEY_PASSWORD || '' }}
           ANDROID_KEY_STORE_PASSWORD: ${{ needs.version.outputs.sign == 'true' && secrets.ANDROID_KEY_STORE_PASSWORD || '' }}
         run: |
-          echo "$ANDROID_KEY_BASE64" | base64 --decode > upload.keystore
+          # Held by the shell alone, so that no program started here inherits them.
+          key_base64="$ANDROID_KEY_BASE64"
+          key_alias="$ANDROID_KEY_ALIAS"
+          key_password="$ANDROID_KEY_PASSWORD"
+          store_password="$ANDROID_KEY_STORE_PASSWORD"
+          unset ANDROID_KEY_BASE64 ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_KEY_STORE_PASSWORD
+          printf '%s' "$key_base64" | base64 --decode > upload.keystore
+          unset key_base64
           # java.util.Properties reads a backslash as an escape, so each one is doubled.
           esc() { printf '%s' "$1" | sed 's/\\/\\\\/g'; }
           cat > keystore.properties <<EOF
           storeFile=upload.keystore
-          storePassword=$(esc "$ANDROID_KEY_STORE_PASSWORD")
-          keyAlias=$(esc "$ANDROID_KEY_ALIAS")
-          keyPassword=$(esc "$ANDROID_KEY_PASSWORD")
+          storePassword=$(esc "$store_password")
+          keyAlias=$(esc "$key_alias")
+          keyPassword=$(esc "$key_password")
           EOF
 
       # The name and code go in through --config, which Tauri merges over tauri.conf.json and writes

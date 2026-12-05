@@ -372,19 +372,24 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ needs.release-signing.outputs.sign == 'true' && (secrets.APPLE_DISTRIBUTION_CERTIFICATE && secrets.APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD || secrets.APPLE_CERTIFICATE_PASSWORD) || '' }}
         run: |
           set -euo pipefail
+          # Held by the shell alone, so that no program started here inherits them.
+          cert_base64="$APPLE_CERTIFICATE_BASE64"
+          cert_password="$APPLE_CERTIFICATE_PASSWORD"
+          unset APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD
           KEYCHAIN="$RUNNER_TEMP/app-signing.keychain-db"
           KEYCHAIN_PASSWORD="$(uuidgen)"
           echo "::add-mask::$KEYCHAIN_PASSWORD"
           CERT_PATH="$RUNNER_TEMP/cert.p12"
           trap 'rm -f "$CERT_PATH"' EXIT
 
-          printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+          printf '%s' "$cert_base64" | base64 --decode > "$CERT_PATH"
+          unset cert_base64
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" \
+          security import "$CERT_PATH" -P "$cert_password" \
             -A -t cert -f pkcs12 -k "$KEYCHAIN"
-          unset APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD
+          unset cert_password
           # Let codesign use the key without an interactive prompt.
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
@@ -404,11 +409,15 @@ jobs:
           IOS_SIGNING_IDENTITY: ${{ steps.identity.outputs.identity }}
         run: |
           set -euo pipefail
+          # Held by the shell alone, so that no program started here inherits them.
+          app_profile="$APP_PROFILE_BASE64"
+          widget_profile="$WIDGET_PROFILE_BASE64"
+          unset APP_PROFILE_BASE64 WIDGET_PROFILE_BASE64
           work="$RUNNER_TEMP/ios-signing"
           mkdir -p "$work"
-          printf '%s' "$APP_PROFILE_BASE64" | base64 --decode > "$work/app.mobileprovision"
-          printf '%s' "$WIDGET_PROFILE_BASE64" | base64 --decode > "$work/widget.mobileprovision"
-          unset APP_PROFILE_BASE64 WIDGET_PROFILE_BASE64
+          printf '%s' "$app_profile" | base64 --decode > "$work/app.mobileprovision"
+          printf '%s' "$widget_profile" | base64 --decode > "$work/widget.mobileprovision"
+          unset app_profile widget_profile
           for bundle in app widget; do
             security cms -D -i "$work/$bundle.mobileprovision" > "$work/$bundle.plist" 2>/dev/null \
               || { echo "::error::The $bundle's provisioning profile secret does not decode (security cms)."; exit 1; }
