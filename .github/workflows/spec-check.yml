@@ -1,0 +1,280 @@
+# agent-sync-template: ci-spec-check 3
+#
+# Spec check: runs `agentctl spec check --repo . --frozen`. The job fails when:
+# - the registry, .agent-configs/specs.toml, is missing or does not decode;
+# - a registry entry with gate = "required" fails or cannot run;
+# - a stage fails, or model, always or sometimes is skipped because Quint is missing
+#   (replay, proof and explore, which the check does not run, are skipped and do not fail it);
+# - a spec change has not been signed off: the check is frozen, so it fails until a person
+#   runs `agentctl spec accept --repo . --apply` and commits spec/lock.json;
+# - a frontmatter spec has no acceptance that covers it as it is (never accepted, or changed
+#   since), until a person runs `agentctl spec accept --repo . --only ID --apply` and commits it.
+# Everything else is only reported and leaves the job green: warnings, and a registry entry
+# with the default gate, "advisory", that fails or does not run (the check names it as the
+# next step, and `agentctl status` lists it as a problem).
+#
+# `agentctl ci init --repo . --apply` installs this file and records its sha256 in
+# .agent-configs/managed.json. `agentctl skills upgrade` and `ci init --apply` replace it with a
+# newer template only while it still matches that record; once you edit it, it is yours and is
+# left alone (`agentctl ci init --repo . --diff` shows what a newer template would change).
+#
+# Triggers: by hand (workflow_dispatch) unless the owner chose more. Running the check on every
+# pull request and on pushes to the default branch spends hosted-runner minutes, so it is the
+# repository owner's decision (the cost rule in CI Agent Sync's
+# integrations/verification/policy.yaml). `agentctl ci init --repo . --triggers pr --apply` adds
+# those triggers, for pushes to the branch origin/HEAD names (main without one; `--branch NAME`
+# chooses another), and `--triggers manual` takes them away again; either way the file stays
+# managed and upgradable.
+#
+# Least privilege: read-only contents, no secrets, no credentials left in the checkout, every
+# action pinned to a full commit SHA (tag in the comment), install scripts off.
+
+name: Spec check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spec-check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The exact pins in CI Agent Sync's integrations/verification/toolchains.yaml.
+  QUINT_VERSION: "0.34.0"
+  QUINT_EVALUATOR_VERSION: "v0.8.0"
+  APALACHE_VERSION: "0.62.4"
+  LEMMASCRIPT_VERSION: "0.6.14"
+  BOMBADIL_VERSION: "0.8.0"
+  DAFNY_VERSION: "4.11.0"
+  # CI Agent Sync is not published to npm yet (`npm view @companionintelligence/agent-sync
+  # version` answers 404), so this job runs agentctl from source: the public repository at
+  # this full commit, checked after the fetch. The pin must be a commit on main (here #66), so
+  # it stays fetchable; move it deliberately, to another commit on main. Once the package is
+  # published, the "Fetch CI Agent Sync" and "Run the frozen spec check" steps become one:
+  # npx --yes @companionintelligence/agent-sync@<version> spec check --repo . --frozen
+  AGENT_SYNC_REPOSITORY: https://github.com/companionintelligence/CI-Agent-Sync.git
+  AGENT_SYNC_COMMIT: f11070328693448224c90c17bdbd6a8ae647f9c8
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  # Corepack fetches the pnpm or Yarn that package.json names without asking, and never
+  # writes a packageManager field into the checkout.
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+  COREPACK_ENABLE_AUTO_PIN: "0"
+
+jobs:
+  spec-check:
+    name: Spec check (frozen)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Runs before setup-node on purpose: this composite action installs Node 16 and .NET
+      # for itself, and the Node 22 set up next must come first on PATH. Its own steps use
+      # actions/setup-dotnet@v4 and actions/setup-node@v4 by tag, which pinning this SHA
+      # does not pin.
+      - name: Install Dafny
+        uses: dafny-lang/setup-dafny-action@be023fc606339d46ed6b077dcb8614d0279ded31 # v1.9.1
+        with:
+          dafny-version: ${{ env.DAFNY_VERSION }}
+
+      - name: Set up Node 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      # TLC, which checks the step and leadsTo rules, runs on Java 21 or later.
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Quint, LemmaScript and Bombadil at the pinned versions
+        run: |
+          set -euo pipefail
+          # The registry must report the integrity that toolchains.yaml pins for each version.
+          pinned() {
+            actual="$(npm view "$1" dist.integrity)"
+            if [ "$actual" != "$2" ]; then echo "::error::$1 has integrity $actual, not the pinned $2"; exit 1; fi
+          }
+          pinned "@informalsystems/quint@${QUINT_VERSION}" "sha512-+lErYsupIixqctj52iu1ddw+0zQ5P9JUff66XjgNvxCVGht+SXT9OFuHVRbW5Wv25jYSe/A+w/lEar+Tu3SJbg=="
+          pinned "lemmascript@${LEMMASCRIPT_VERSION}" "sha512-JQ3ylVl0QxPguMvi1FyqZklVRqo4qAXbIaEU+vfRynTuZJt0rvVHxO2lI/+TIS6W4Ne/24rlBafE5Trt+HVt4w=="
+          pinned "@antithesishq/bombadil@${BOMBADIL_VERSION}" "sha512-BVMjC4vDR2wOhSS0uWMiS3KqVWb8Y9BdN+KiJwBSXi7+vZ5HkLkBfTCk83Dal5E0Evb3wSOT46SFxLgNCGXbmQ=="
+          # Installed outside the checkout, so package.json and the lockfile stay as they are.
+          # The tools' own dependencies resolve at install time; to lock those as well, add the
+          # tools to devDependencies with exact versions and let `npm ci` install them.
+          npm install --prefix "$RUNNER_TEMP/spec-tools" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund \
+            "@informalsystems/quint@${QUINT_VERSION}" "lemmascript@${LEMMASCRIPT_VERSION}" "@antithesishq/bombadil@${BOMBADIL_VERSION}"
+          echo "$RUNNER_TEMP/spec-tools/node_modules/.bin" >> "$GITHUB_PATH"
+
+      # Quint fetches its evaluator on first use, and Apalache, which carries TLC, on the first
+      # `quint verify`, without checking a checksum; seed both from the release archives whose
+      # sha256 toolchains.yaml pins. QUINT_HOME names the folder for the later steps, since some
+      # repositories' own checks refuse to run Quint without it.
+      - name: Seed the Quint evaluator and Apalache from their checksummed releases
+        run: |
+          set -euo pipefail
+          home="$HOME/.quint"
+          dir="$home/rust-evaluator-${QUINT_EVALUATOR_VERSION}"
+          archive="$RUNNER_TEMP/quint-evaluator.tar.gz"
+          mkdir -p "$dir"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output "$archive" \
+            "https://github.com/quint-co/quint/releases/download/evaluator/${QUINT_EVALUATOR_VERSION}/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz"
+          echo "774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51  $archive" | sha256sum --check -
+          tar -xzf "$archive" -C "$dir"
+          test -x "$dir/quint_evaluator"
+          apalache="$home/apalache-dist-${APALACHE_VERSION}"
+          apalache_archive="$RUNNER_TEMP/apalache.tgz"
+          mkdir -p "$apalache"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output "$apalache_archive" \
+            "https://github.com/apalache-mc/apalache/releases/download/v${APALACHE_VERSION}/apalache.tgz"
+          echo "8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2  $apalache_archive" | sha256sum --check -
+          tar -xzf "$apalache_archive" -C "$apalache"
+          test -x "$apalache/apalache/bin/apalache-mc"
+          echo "QUINT_HOME=$home" >> "$GITHUB_ENV"
+
+      - name: Show the toolchain versions
+        run: |
+          set -euo pipefail
+          node --version
+          java -version 2>&1 | grep -E 'version "21'
+          quint --version | grep -F "$QUINT_VERSION"
+          dafny --version | grep -F "$DAFNY_VERSION"
+          bombadil --version 2>&1 | grep -F "$BOMBADIL_VERSION"
+          test "$(node -p 'require(process.argv[1]).version' "$RUNNER_TEMP/spec-tools/node_modules/lemmascript/package.json")" = "$LEMMASCRIPT_VERSION"
+
+      # The registry entries run their own checks (often `npm test`), so install what the
+      # repository locks, each lockfile frozen and install scripts off: the JavaScript package
+      # manager that package.json's packageManager field names, or else the one whose lockfile
+      # is here (npm, pnpm, Yarn or Bun); Cargo.lock's crates; and spec/package-lock.json, for
+      # specs that keep their own tools. pnpm and Yarn come through corepack, and Bun through
+      # setup-bun, at the version package.json names; Bun with no packageManager field installs
+      # the latest Bun. A packageManager that is not a plain <name>@<version> stops the job, so
+      # nothing else from package.json reaches the log or the step's outputs. Remove
+      # --ignore-scripts (--mode=skip-build for Yarn 2 and later) if a dependency needs its
+      # install script.
+      - name: Find the repository's lockfiles
+        id: locks
+        run: |
+          set -euo pipefail
+          # packageManager only when it reads <name>@<version> (pnpm and Yarn add
+          # +sha512.<hex>); for anything else a marker, so the error does not repeat the file.
+          declared=""
+          if [ -f package.json ]; then
+            declared="$(node -e '
+              let said;
+              try {
+                const field = JSON.parse(require("node:fs").readFileSync("package.json", "utf8"))?.packageManager;
+                said = field === undefined ? "" : typeof field === "string" && /^[a-z]+@[0-9A-Za-z.+_-]+$/.test(field) ? field : "!form";
+              } catch {
+                said = "!json";
+              }
+              process.stdout.write(said);
+            ')"
+          fi
+          case "$declared" in
+            "!json")
+              echo "::error::package.json cannot be read as JSON."
+              exit 1
+              ;;
+            "!form")
+              echo "::error::package.json's packageManager is not <name>@<version>."
+              exit 1
+              ;;
+          esac
+          name="${declared%%@*}"
+          locked=""
+          if [ -f package-lock.json ]; then locked="$locked npm"; fi
+          if [ -f pnpm-lock.yaml ]; then locked="$locked pnpm"; fi
+          if [ -f yarn.lock ]; then locked="$locked yarn"; fi
+          if [ -f bun.lock ] || [ -f bun.lockb ]; then locked="$locked bun"; fi
+          locked="${locked# }"
+          js=""
+          case "$name" in
+            npm | pnpm | yarn | bun)
+              case " $locked " in
+                *" $name "*) js="$name" ;;
+                "  ") echo "package.json names $declared, but there is no lockfile for it; nothing to install." ;;
+                *)
+                  echo "::error::package.json names $declared (packageManager), but the lockfile here is for $locked."
+                  exit 1
+                  ;;
+              esac
+              ;;
+            *)
+              case "$locked" in
+                *" "*)
+                  echo "::error::There are lockfiles for $locked, and no packageManager field in package.json says which one to install."
+                  exit 1
+                  ;;
+                *) js="$locked" ;;
+              esac
+              ;;
+          esac
+          bun_version=""
+          if [ "$js" = bun ]; then
+            bun_version=latest
+            if [ "$name" = bun ]; then
+              bun_version="${declared#bun@}"
+              bun_version="${bun_version%%+*}"
+            fi
+          fi
+          echo "js=$js" >> "$GITHUB_OUTPUT"
+          echo "bun_version=$bun_version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Bun
+        if: steps.locks.outputs.js == 'bun'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ steps.locks.outputs.bun_version }}
+
+      - name: Install the repository's dependencies
+        env:
+          JS_MANAGER: ${{ steps.locks.outputs.js }}
+        run: |
+          set -euo pipefail
+          case "$JS_MANAGER" in
+            npm) npm ci --ignore-scripts --no-audit --no-fund ;;
+            pnpm)
+              corepack enable pnpm
+              pnpm install --frozen-lockfile --ignore-scripts
+              ;;
+            yarn)
+              corepack enable yarn
+              if [ "$(yarn --version | cut -d . -f 1)" -ge 2 ]; then
+                yarn install --immutable --mode=skip-build
+              else
+                yarn install --frozen-lockfile --ignore-scripts --non-interactive
+              fi
+              ;;
+            bun) bun install --frozen-lockfile --ignore-scripts ;;
+            *) echo "No JavaScript lockfile to install from." ;;
+          esac
+          if [ -f Cargo.lock ]; then
+            cargo fetch --locked
+          fi
+          if [ -f spec/package-lock.json ]; then
+            npm ci --prefix spec --ignore-scripts --no-audit --no-fund
+          fi
+
+      - name: Fetch CI Agent Sync at the pinned commit
+        run: |
+          set -euo pipefail
+          store="$RUNNER_TEMP/agent-sync"
+          git init --quiet "$store"
+          git -C "$store" fetch --quiet --depth 1 "$AGENT_SYNC_REPOSITORY" "$AGENT_SYNC_COMMIT"
+          git -C "$store" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$store" rev-parse HEAD)" = "$AGENT_SYNC_COMMIT"
+          cd "$store"
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+      - name: Run the frozen spec check
+        run: node --experimental-strip-types --no-warnings "$RUNNER_TEMP/agent-sync/src/cli.ts" spec check --repo . --frozen

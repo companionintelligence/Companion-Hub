@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "about": "Files and blocks CI Agent Sync manages here. Each sha256 is what it last wrote; an upgrade replaces only content that still matches, so local edits are kept. Commit this file.",
+  "managed": {
+    ".github/workflows/spec-check.yml": {
+      "kind": "file",
+      "template": "ci-spec-check",
+      "version": 3,
+      "sha256": "fbe01fcf24b8bd5add38602dc626f02659b5035cbb414893528fcda91be83fc8"
+    }
+  }
+}
