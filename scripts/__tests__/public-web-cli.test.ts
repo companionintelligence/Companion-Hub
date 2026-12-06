@@ -111,7 +111,8 @@ describe('readHubApiKeySource', () => {
   it('prefers the host-local key over the Portal device key in the same file', () => {
     // The Hub accepts the host-local key from the box; the device key only until Portal holds the
     // push key. A settings.json written by a current Hub carries both.
-    const tmp = mkdtempSync(join(tmpdir(), 'cihub-key-'));
+    // Assigned, not declared: a `const tmp` here hid the describe's `tmp`, so afterEach never removed it.
+    tmp = mkdtempSync(join(tmpdir(), 'cihub-key-'));
     const dir = join(tmp, 'root');
     mkdirSync(join(dir, 'state'), { recursive: true });
     writeFileSync(join(dir, 'state', 'settings.json'), JSON.stringify({ ciHubApiKey: 'device-key', hubLocalKey: 'local-key' }));
