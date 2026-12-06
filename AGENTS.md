@@ -166,9 +166,10 @@ This repository keeps its formal and executable specifications in `.agent-config
 
 | Entry | Tool | Status | Gate |
 | --- | --- | --- | --- |
-| `app-lifecycle` | quint | checked | advisory |
+| `app-lifecycle` | other | checked | advisory |
+| `pool-fail-closed` | other | checked | advisory |
 
-Planned: `pool-fail-closed` (quint).
+Planned: `error-report-consent` (property), `backup-restore` (quint), `sign-in-handoff` (quint), `app-sandbox` (property), `exposure-choice` (property), `desktop-update-signature` (dafny), `app-update-rollback` (quint), `hub-reset-teardown` (property), `untrusted-text-rendering` (property), `agent-tool-gate` (property), `store-catalog-integrity` (property), `memory-connect-consent` (quint), `app-network-isolation` (property), `app-data-paths` (property), `hub-stack-update` (quint), `hub-stack-start` (quint), `app-status-truth` (quint), `deep-link-actions` (bombadil), `data-migrations` (property), `consequential-actions-ui` (bombadil), `sign-in-ui` (bombadil), `port-subnet-allocation` (property), `app-listing-contract` (effect-schema), `keri-module-frozen` (property).
 
 The registry format, the verification policy and the toolchain recipes are in CI-Agent-Sync's [integrations/verification/](https://github.com/companionintelligence/CI-Agent-Sync/tree/main/integrations/verification). Its skills are in [skills/](https://github.com/companionintelligence/CI-Agent-Sync/tree/main/skills): `npx skills add companionintelligence/CI-Agent-Sync`.
 <!-- agent-sync:specs:end -->
