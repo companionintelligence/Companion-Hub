@@ -561,13 +561,6 @@ export class AppHelpers {
     };
   }
 
-  /**
-   * `ProxyTrustService` lives in the network module and is looked up lazily
-   * rather than injected: this helper is constructed in many tests with a
-   * mocked module, and an app's env generation must never fail because the
-   * Docker lookup behind the trust list did. No service, or a bad answer,
-   * simply means no hops are vouched for.
-   */
   /** {@link gatewayAllowedHosts} for this generation, or null (leave it unset) when the Hub can't name the tunnel's Host. */
   private async resolveGatewayAllowedHosts(
     appUrn: AppUrn,
@@ -600,14 +593,51 @@ export class AppHelpers {
     }
   }
 
-  private async resolveTrustedProxyCidrs(appUrn: AppUrn): Promise<string[]> {
+  /**
+   * The hops an app may trust, on the subnet `appSubnet` answers.
+   *
+   * `ProxyTrustService` lives in the network module and is looked up lazily
+   * rather than injected: this helper is constructed in many tests with a
+   * mocked module, and an app's env generation must never fail because the
+   * Docker lookup behind the trust list did. No service, or a bad answer,
+   * simply means no hops are vouched for.
+   */
+  private async resolveTrustedProxyCidrs(appSubnet: () => Promise<string | null | undefined>): Promise<string[]> {
     try {
       const service = this.moduleRef.get(ProxyTrustService, { strict: false });
-      const cidrs = service?.appTrustedProxyCidrs?.(await this.resolveAppSubnet(appUrn));
+      const cidrs = service?.appTrustedProxyCidrs?.(await appSubnet());
       return Array.isArray(cidrs) ? cidrs.filter((cidr): cidr is string => typeof cidr === 'string' && cidr.length > 0) : [];
     } catch {
       return [];
     }
+  }
+
+  /**
+   * Writes HUB_TRUSTED_PROXY_CIDRS in the app's app.env again, for the subnet on the app's row now, and keeps
+   * every other line. Network recovery calls this once it has moved the app and written compose for the new
+   * subnet, before the app starts on it: the env still names Traefik's address on the subnet the app left.
+   *
+   * Not {@link generateEnvFile} again. A move off a refused host port earlier in the same command rewrites base
+   * URLs in app.env and on the row but not in the command's form, so generating from that form would bring
+   * the old port back. And the app.env of a `skipEnv` command is the caller's to keep.
+   */
+  public async refreshTrustedProxyEnv(appUrn: AppUrn): Promise<void> {
+    const appEnv = await this.appFilesManager.getAppEnv(appUrn);
+    if (!appEnv.content) {
+      return;
+    }
+    // The row's subnet is read, not allocated: it is the one compose was just written for.
+    const trustedProxies = await this.resolveTrustedProxyCidrs(async () => (await this.appsRepository.getAppByUrn(appUrn))?.subnet);
+
+    // Line by line, because `EnvUtils`' map leaves comments and empty values out.
+    const isTrustedProxies = (line: string) => line.trimStart().startsWith('HUB_TRUSTED_PROXY_CIDRS=');
+    const lines = appEnv.content.replace(/[\r\n]+$/, '').split('\n');
+    const at = lines.findIndex(isTrustedProxies);
+    const next = lines.filter((line) => !isTrustedProxies(line));
+    if (trustedProxies.length > 0) {
+      next.splice(at === -1 ? next.length : at, 0, `HUB_TRUSTED_PROXY_CIDRS=${trustedProxies.join(',')}`);
+    }
+    await this.appFilesManager.writeAppEnv(appUrn, next.join('\n'));
   }
 
   /**
@@ -812,10 +842,11 @@ export class AppHelpers {
     // past Traefik and the tunnel to the real visitor instead of seeing
     // Traefik for everyone. Re-derived on every generation and REMOVED when
     // nothing can be vouched for. Traefik's address in it is its fixed one on
-    // this app's own network (`traefikAddressOnAppSubnet`); a running app that
-    // still has another, from before apps had networks of their own or from a
-    // subnet that has since changed, is restarted by TrustedProxyRefreshService.
-    const trustedProxies = await this.resolveTrustedProxyCidrs(appUrn);
+    // this app's own network (`traefikAddressOnAppSubnet`). Network recovery
+    // writes it again when it moves the app to another subnet
+    // (`refreshTrustedProxyEnv`), and a running app whose list has an address
+    // it may not trust is restarted by TrustedProxyRefreshService.
+    const trustedProxies = await this.resolveTrustedProxyCidrs(() => this.resolveAppSubnet(appUrn));
     if (trustedProxies.length > 0) {
       envMap.set('HUB_TRUSTED_PROXY_CIDRS', trustedProxies.join(','));
     } else {

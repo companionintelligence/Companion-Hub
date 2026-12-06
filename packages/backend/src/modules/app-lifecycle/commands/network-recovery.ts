@@ -1,5 +1,6 @@
 import { isAbortError, throwIfAborted } from '@/common/abort';
 import { LoggerService } from '@/core/logger/logger.service';
+import { AppHelpers } from '@/modules/apps/app.helpers';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { DockerService } from '@/modules/docker/docker.service';
 import { cidrOverlaps } from '@/modules/network/cidr-overlap';
@@ -37,6 +38,8 @@ export async function removeAppProjectNetworks(moduleRef: ModuleRef, appUrn: App
  * Run compose for an app, removing stale project networks first and retrying
  * with a fresh subnet when Docker reports overlapping bridge ranges, or after
  * `deps.recoverHostPortConflict` moved the app off a host port Docker could not bind.
+ * A fresh subnet gets a fresh compose file, and the app's trusted proxies are written for
+ * it before compose runs again (`AppHelpers.refreshTrustedProxyEnv`).
  *
  * When a `signal` is supplied, an abort kills the underlying `docker compose` process and is
  * re-thrown immediately so a cancellation is never misclassified as a retryable network overlap.
@@ -116,6 +119,8 @@ export async function runComposeWithNetworkRecovery(
       }
       await subnetManager?.releaseSubnet(appUrn);
       await deps.ensureAppDir(appUrn, form, { excludeSubnets: failedSubnets });
+      // app.env was written for the subnet just given up, and still tells the app to trust Traefik's address on it.
+      await moduleRef.get(AppHelpers, { strict: false }).refreshTrustedProxyEnv(appUrn);
     }
   }
 
