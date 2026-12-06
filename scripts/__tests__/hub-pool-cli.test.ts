@@ -26,6 +26,7 @@ import {
   formatPoolRoutingLogLines,
   formatPoolPinLines,
   formatPoolUnpinLines,
+  describeTailscaleNotConnected,
   formatPoolStatusLines,
   formatPoolTimestamp,
   formatPromptCeilingResultLines,
@@ -116,6 +117,81 @@ describe('hub-pool-cli formatters', () => {
     expect(text).toContain('hub-b.example-tailnet.ts.net');
     expect(text).toContain('2026-09-05 10:00:01Z');
     expect(text).toContain('ollama ✓ 2');
+  });
+
+  describe('the Tailscale line of a node the Hub cannot see tailscaled on', () => {
+    // The 2026-12-06 incident: tailscaled's package was upgraded, systemd replaced its socket folder, and
+    // the Hub kept the deleted one. `Node (unknown)` and `not connected` with the host on the tailnet.
+    const disconnected = (tailscaleProblem?: 'socket-folder-replaced' | 'socket-not-found' | null, hubContainer?: string) =>
+      formatPoolStatusLines(
+        status({ localNode: { ...status().localNode, nodeFqdn: null, tailscaleConnected: false, tailscaleProblem, hubContainer } }),
+      ).join('\n');
+    /** The message wraps, so a command can break across lines. */
+    const flat = (text: string) => text.replace(/\s+/g, ' ');
+
+    it('names the restart when the Hub holds a deleted socket folder', () => {
+      const text = disconnected('socket-folder-replaced');
+
+      expect(text).toContain('Node       (unknown)');
+      expect(text).toContain('✗ not connected');
+      expect(flat(text)).toContain("deleted copy of tailscaled's socket folder");
+      expect(flat(text)).toContain('If this stays, run: docker restart ci-hub');
+      expect(text).not.toContain('pooling needs the tailnet');
+    });
+
+    it('does not tell a Hub that mounts /host/run to restart before tailscaled is back', () => {
+      // With tailscaled stopped the folder is gone too, and the Hub reads the same. The restart is conditional on the state staying.
+      const text = flat(disconnected('socket-folder-replaced'));
+
+      expect(text).toContain('Once tailscaled is running on the host, a Hub whose compose file mounts /host/run finds the new folder by itself');
+      expect(text.indexOf('mounts /host/run')).toBeLessThan(text.indexOf('docker restart'));
+    });
+
+    it('still names the restart, with the condition, when the socket is simply not there', () => {
+      const text = flat(disconnected('socket-not-found'));
+
+      expect(text).toContain('If tailscaled is running on the host, run: docker restart ci-hub.');
+      expect(text).toContain('If that does not help, `cihub pool doctor` says why (check C3).');
+    });
+
+    it('wraps the reason under the line instead of printing one 230-character line', () => {
+      for (const problem of ['socket-folder-replaced', 'socket-not-found'] as const) {
+        const lines = disconnected(problem).split('\n');
+        const start = lines.findIndex((line) => line.startsWith('  Tailscale  '));
+        const end = lines.findIndex((line, index) => index > start && /^ {0,2}\S/.test(line));
+
+        const block = lines.slice(start, end);
+        expect(block.length).toBeGreaterThan(1);
+        for (const line of block) expect(line.length).toBeLessThanOrEqual(96);
+        for (const line of block.slice(1)) expect(line.startsWith(`${' '.repeat(15)}`)).toBe(true);
+      }
+    });
+
+    it('names the container the Hub says it runs in, and sanitizes the name it was sent', () => {
+      expect(flat(disconnected('socket-folder-replaced', 'ci-os-hub'))).toContain('run: docker restart ci-os-hub');
+      expect(disconnected('socket-folder-replaced', 'ci-os-hub')).not.toContain('docker restart ci-hub');
+      expect(disconnected('socket-not-found', 'ci-hub\u001b[31m')).not.toContain('\u001b');
+    });
+
+    it('keeps the old line for a Hub that does not say why, and for one with no problem to report', () => {
+      for (const problem of [undefined, null]) {
+        const text = disconnected(problem);
+        expect(text).toContain('✗ not connected — pooling needs the tailnet');
+        expect(text).not.toContain('docker restart');
+      }
+      expect(describeTailscaleNotConnected(undefined)).toBe('pooling needs the tailnet');
+      // Even a container name from a newer Hub changes nothing where there is no problem to name.
+      expect(describeTailscaleNotConnected(null, 'ci-os-hub')).toBe('pooling needs the tailnet');
+    });
+
+    it('says nothing of a problem while connected', () => {
+      const text = formatPoolStatusLines(
+        status({ localNode: { ...status().localNode, tailscaleConnected: true, tailscaleProblem: 'socket-folder-replaced' } }),
+      ).join('\n');
+
+      expect(text).toContain('✓ connected');
+      expect(text).not.toContain('docker restart');
+    });
   });
 
   it('reports the signed-only rollout as safe only when every paired peer is signed', () => {

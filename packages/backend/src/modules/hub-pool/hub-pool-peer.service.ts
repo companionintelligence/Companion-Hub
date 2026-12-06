@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { InferenceBackendType } from '@ci-hub/common/types';
+import { hubContainerName } from '@/common/constants';
 import { TranslatableError } from '@/common/error/translatable-error';
 import { LoggerService } from '@/core/logger/logger.service';
 import { EncryptionService } from '@/core/encryption/encryption.service';
@@ -565,6 +566,8 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
         nodeFqdn: selfStatus.nodeFqdn,
         tailnet: selfStatus.tailnet,
         tailscaleConnected: selfStatus.connected,
+        tailscaleProblem: selfStatus.socketProblem ?? null,
+        ...(selfStatus.socketProblem && { hubContainer: hubContainerName() }),
         // After the first load this is a cache read — `HubPoolIdentityService.summary()` memoizes,
         // and a Hub whose identity is broken pays one query a minute at most. That is what keeps
         // `getPoolStatus`'s "cheap enough for the UI to poll" promise, and the whole status card
@@ -653,7 +656,9 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  private async buildLocalNodeStatus(): Promise<Omit<PoolStatusLocalNode, 'nodeFqdn' | 'tailnet' | 'tailscaleConnected'>> {
+  private async buildLocalNodeStatus(): Promise<
+    Omit<PoolStatusLocalNode, 'nodeFqdn' | 'tailnet' | 'tailscaleConnected' | 'tailscaleProblem' | 'hubContainer'>
+  > {
     const inFlightRequests = this.loadService.localInFlight();
     // Read outside the try: a down backend must not take the pressure band with it, and this is a
     // field read on an in-memory sampler that cannot throw.

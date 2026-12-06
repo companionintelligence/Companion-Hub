@@ -23,16 +23,19 @@
 import { spawnSync } from 'node:child_process';
 import dns from 'node:dns';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isHubContainerRunning, probeHostPort, resolveHubContainerName, runBridgeDoctorSection } from './bridge-diagnostics-cli';
 import { parseEnvFile } from './env-file';
 import { CONTEXT_CAP_FLEET_COMMAND, type PoolPeerProbeFailure, showContextCap, summariseContextCaps, wrapWords } from './hub-pool-cli';
 import { BIND_MOUNT_DIRS } from './lib/bind-mounts';
+import { BUNDLED_HUB_COMPOSE } from './lib/bundled-hub-assets.generated';
 import { cliFail, cliOk, colorize, dim, sanitizeForBox, STEP_ICONS, type Tone } from './lib/cli-ui';
 import { allowedEnvs, type HubEnv } from './lib/cli-types';
 import { readContainerOutput } from './lib/docker-exec-output';
 import { resolveHubContext } from './lib/hub-context';
+import { checkHubTailscaleView, readHubTailscaleView } from './lib/hub-tailscale-view';
 import { resolveProdApplianceContext } from './lib/paths';
 import { readHubApiKey } from './public-web-cli';
 
@@ -1577,7 +1580,19 @@ export interface ComposeDriftInput {
   createdReason: string | null;
   /** This checkout's own `docker-compose.prod.yml`, when the CLI runs from a repo. */
   repo: ComposeDeclaration | null;
+  /**
+   * The compose built into this CLI, which is what `cihub compose refresh` installs. Read only when
+   * there is no checkout copy to compare with: an appliance has none, and a compose file written at
+   * install time is exactly what falls behind the CLI and the image that `pool update` moves.
+   */
+  bundled?: ComposeDeclaration | null;
 }
+
+/** What B3 calls the compose built into the CLI, where it names a file for any other. */
+const BUNDLED_COMPOSE_LABEL = 'the compose built into this cihub';
+
+/** The folder bind that reaches tailscaled's socket on a rootless engine, where the `/host/run` view of `/var/run` never holds it. */
+const TAILSCALE_FOLDER_MOUNT = '/var/run/tailscale';
 
 /** Names of every backend URL variable, flattened. The only env drift worth reporting, and secret-free. */
 const BACKEND_VAR_NAMES = new Set<string>(BACKEND_URL_VARS.flatMap((entry) => entry.vars));
@@ -1598,6 +1613,7 @@ export function checkComposeDrift(input: ComposeDriftInput, env: string): PoolCh
   const id = 'B3';
   const label = 'Compose drift';
   const { image, created, repo } = input;
+  const bundled = input.bundled ?? null;
 
   if (image === null) {
     return {
@@ -1628,6 +1644,8 @@ export function checkComposeDrift(input: ComposeDriftInput, env: string): PoolCh
   const usesRepoCompose = repo !== null && repo.path === created.path;
   const repoOnlyMounts =
     repo === null || usesRepoCompose ? [] : repo.spec.mountTargets.filter((target) => !created.spec.mountTargets.includes(target));
+  const bundledOnlyMounts =
+    repo !== null || bundled === null ? [] : bundled.spec.mountTargets.filter((target) => !created.spec.mountTargets.includes(target));
   const source = `${sanitizeForBox(created.path)} (service ${sanitizeForBox(created.spec.service)})`;
   // A multi-file stack where one file could not be read still produces a declaration — from the rest.
   // Say so, because an incomplete declaration under-reports drift and otherwise looks complete.
@@ -1669,12 +1687,61 @@ export function checkComposeDrift(input: ComposeDriftInput, env: string): PoolCh
     };
   }
 
+  // No checkout to compare with, so the newest compose this node has is the one inside the CLI. A
+  // `pool update` moves the image and the CLI and leaves the installed file as it was, so a node can
+  // keep a file from before a mount existed (C3 reports what a missing Tailscale mount costs).
+  //
+  // The /var/run/tailscale bind on its own is not worth a warning. A Hub that mounts /host/run reaches
+  // a restarted tailscaled through that, and the Hub composes of 0.3.18 and 0.3.19 leave the bind out.
+  // Only a rootless engine needs it, and C3 fails for a Hub there that cannot see tailscaled.
+  const folderBindOnly =
+    bundledOnlyMounts.length > 0 &&
+    bundledOnlyMounts.every((target) => target === TAILSCALE_FOLDER_MOUNT) &&
+    created.spec.mountTargets.includes('/host/run');
+  if (bundledOnlyMounts.length > 0 && !folderBindOnly) {
+    return {
+      id,
+      label,
+      verdict: 'warn',
+      detail: `the installed compose is missing ${bundledOnlyMounts.length} mount(s) the compose built into this cihub declares`,
+      notes: [
+        `Created from ${source}, which is older than ${BUNDLED_COMPOSE_LABEL}.`,
+        `Declared there but not here: ${bundledOnlyMounts.map((target) => sanitizeForBox(target)).join(', ')}`,
+        ...(bundledOnlyMounts.includes('/host/run')
+          ? [
+              "Without /host/run a Hub keeps a deleted copy of tailscaled's socket folder when tailscaled restarts (a Tailscale package upgrade",
+              'does it), and reads `Tailscale ✗ not connected` until it is restarted. C3 reports that state while it lasts.',
+            ]
+          : []),
+        ...(bundledOnlyMounts.includes(TAILSCALE_FOLDER_MOUNT)
+          ? [
+              `Without ${TAILSCALE_FOLDER_MOUNT} a Hub on a rootless engine cannot reach tailscaled at all, because /host/run never holds the socket there.`,
+              'A rootful engine does not need it.',
+            ]
+          : []),
+        'An installed compose file is written once, at install. `cihub pool update` moves the image and leaves it alone.',
+        '`cihub compose refresh` shows what replacing it would change; `--execute` backs the old file up, writes the new one,',
+        'and recreates only the Hub. The comparison is with the file built into this cihub, so update a cihub that is older than the Hub first.',
+      ],
+      commands: ['cihub compose refresh'],
+    };
+  }
+
   return {
     id,
     label,
     verdict: 'ok',
     detail: `container matches ${created.spec.mountTargets.length} mount(s) and ${declaredBackendVars.length} backend URL var(s) declared in its compose`,
-    notes: [`Compared against ${source}.`, ...partial],
+    notes: [
+      `Compared against ${source}.`,
+      ...partial,
+      ...(folderBindOnly
+        ? [
+            `${BUNDLED_COMPOSE_LABEL} also binds ${TAILSCALE_FOLDER_MOUNT}, which this file does not. Only a rootless engine needs it: a Hub that mounts`,
+            '/host/run reaches a restarted tailscaled through that.',
+          ]
+        : []),
+    ],
   };
 }
 
@@ -2899,7 +2966,14 @@ function collectComposeDrift(image: RunningImageIdentity | null, repo: RepoIdent
         }
       : readComposeDeclarations(image.composeFiles, services);
   const repoCompose = repo.root === null ? null : readComposeDeclaration(path.join(repo.root, 'docker-compose.prod.yml'), services).declaration;
-  return { image, created: created.declaration, createdReason: created.reason, repo: repoCompose };
+  const builtIn = repoCompose === null ? parseComposeService(BUNDLED_HUB_COMPOSE, services) : null;
+  return {
+    image,
+    created: created.declaration,
+    createdReason: created.reason,
+    repo: repoCompose,
+    bundled: builtIn === null ? null : { path: BUNDLED_COMPOSE_LABEL, spec: builtIn },
+  };
 }
 
 /** Does the Hub serve each pool route? A 404 is the only answer that means "absent" — 401 proves it exists. */
@@ -2937,6 +3011,38 @@ async function collectSectionB(
 
 async function collectSectionC(apiPort: number, hubAnswering: boolean): Promise<PoolCheck[]> {
   const self = readTailscaleSelf();
+  const checks = await collectTailnetChecks(self, apiPort, hubAnswering);
+  checks.push(collectHubTailscaleView(self));
+  return checks;
+}
+
+/**
+ * C3 — the Hub container can reach the tailscaled that C1 found running.
+ *
+ * Asked only when the answer can matter: a container is running, on a Linux host, with a running
+ * tailscaled. Anything else is decided by the check from what it is handed, with no `docker exec` spent.
+ */
+function collectHubTailscaleView(self: TailscaleSelf): PoolCheck {
+  const container = resolveHubContainerName() ?? null;
+  const thisHost = os.hostname();
+  const worthAsking = container !== null && process.platform === 'linux' && self.available && self.backendState === 'Running';
+  // An engine on another machine (a Docker Desktop VM, a remote DOCKER_HOST) cannot see this host's /var/run, so its Hub is not asked.
+  const engine = { host: worthAsking ? readDockerEngineHost() : null, thisHost };
+  const reading =
+    container !== null && worthAsking && (engine.host === null || engine.host === thisHost)
+      ? readHubTailscaleView(container)
+      : { view: null, reason: null };
+  return checkHubTailscaleView({ platform: process.platform, host: self, engine, container, view: reading.view, viewReason: reading.reason });
+}
+
+/** The host name the Docker engine reports for itself, which is this machine's name when the engine runs here. Null when it does not say. */
+function readDockerEngineHost(): string | null {
+  const result = runCli('docker', ['info', '--format', '{{.Name}}']);
+  return result.ok && result.stdout.length > 0 ? result.stdout : null;
+}
+
+/** C1 and C2: connected and named, and publishing through `tailscale serve`. */
+async function collectTailnetChecks(self: TailscaleSelf, apiPort: number, hubAnswering: boolean): Promise<PoolCheck[]> {
   const checks: PoolCheck[] = [checkTailnet(self)];
 
   if (self.dnsName === null) {

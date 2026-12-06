@@ -1,8 +1,20 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { execFile } from 'node:child_process';
-import { access, constants } from 'node:fs/promises';
+import { access, constants, stat } from 'node:fs/promises';
+import path from 'node:path';
 import { hubContainerName } from '@/common/constants';
 import { hubPortProbeAddress, hubPortProbeHost } from '@/modules/custom-apps/port-expose-reachability';
+
+/**
+ * Why a Hub that holds the host's `tailscale` CLI still cannot reach a tailscaled. Without the CLI there is nothing to diagnose.
+ *
+ * - `socket-folder-replaced`: the folder the compose file binds for the socket was deleted on the host after this container
+ *   started (systemd does that whenever tailscaled stops, and a package upgrade stops it). The Hub keeps the deleted, empty
+ *   folder until the container restarts.
+ * - `socket-not-found`: no socket in either place. Tailscaled is not running, or its socket is where this container cannot
+ *   see it (a compose file older than the `/host/run` mount, or a rootless engine). Only the host can tell which.
+ */
+export type TailscaleSocketProblem = 'socket-folder-replaced' | 'socket-not-found';
 
 export interface TailscalePeerDevice {
   id?: string;
@@ -31,6 +43,8 @@ export interface TailscaleStatus {
   tags?: string[];
   /** This node's stable ID (`Self.ID`), which the Tailscale API takes as a device ID. */
   stableNodeId?: string | null;
+  /** Why no tailscaled could be reached, when the Hub holds the host's CLI and can say. Unset whenever a tailscaled answered. */
+  socketProblem?: TailscaleSocketProblem | null;
 }
 
 export interface TailscaleServeEntry {
@@ -509,6 +523,36 @@ export class TailscaleService {
     return false;
   }
 
+  /**
+   * Why {@link isSocketAvailable} found nothing, when the Hub can say. The CLI has to be a file: where the host has none,
+   * Docker mounts an empty folder in its place, and a folder passes the executable check. A socket that is there but
+   * unusable (a permission, a CLI that fails) is not a missing one, and the Hub cannot say more about it.
+   *
+   * A bind of a folder keeps the folder it was made from, so a folder deleted on the host leaves the container a deleted one
+   * with a link count of 0. A live folder has at least two.
+   */
+  async diagnoseSocketProblem(): Promise<TailscaleSocketProblem | null> {
+    const cli = await stat(this.binaryPath).catch(() => null);
+    if (!cli?.isFile()) {
+      return null;
+    }
+    for (const socket of HOST_TAILSCALE_SOCKETS) {
+      const found = await stat(socket).catch(() => null);
+      if (found?.isSocket()) {
+        return null;
+      }
+    }
+    try {
+      const folder = await stat(path.posix.dirname(HOST_TAILSCALE_SOCKETS[0]));
+      if (folder.nlink === 0) {
+        return 'socket-folder-replaced';
+      }
+    } catch {
+      // No folder at all: the compose file never mounted one, which `socket-not-found` covers.
+    }
+    return 'socket-not-found';
+  }
+
   private parseStatusJson(stdout: string, installed: boolean): TailscaleStatus {
     const notInstalled = notInstalledStatus();
 
@@ -581,7 +625,7 @@ export class TailscaleService {
 
     const strategy = await this.resolveStrategy();
     if (strategy === null) {
-      return notInstalled;
+      return { ...notInstalled, socketProblem: await this.diagnoseSocketProblem() };
     }
 
     return this.getStatusForStrategy(strategy);

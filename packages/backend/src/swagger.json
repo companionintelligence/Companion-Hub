@@ -8746,6 +8746,14 @@
               "additionalProperties": false
             }
           },
+          "socketProblem": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "socket-folder-replaced",
+              "socket-not-found"
+            ]
+          },
           "servePermission": {
             "type": "object",
             "properties": {

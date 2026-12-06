@@ -36,6 +36,8 @@ const tailscaleStatusSchema = z.object({
   backendState: z.string().nullable(),
   authUrl: z.string().nullable(),
   peers: z.array(tailscalePeerDeviceSchema).optional(),
+  /** See `TailscaleSocketProblem`. Set only while no tailscaled can be reached. */
+  socketProblem: z.enum(['socket-folder-replaced', 'socket-not-found']).nullable().optional(),
   servePermission: tailscaleServePermissionSchema,
 });
 

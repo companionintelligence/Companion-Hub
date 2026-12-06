@@ -2680,4 +2680,51 @@ describe('HubPoolPeerService', () => {
       expect(global.fetch).not.toHaveBeenCalled();
     });
   });
+
+  describe('the local node on a Hub that holds the host Tailscale CLI but cannot reach tailscaled', () => {
+    const cannotReach = (socketProblem?: 'socket-folder-replaced' | 'socket-not-found') => ({
+      installed: false,
+      connected: false,
+      version: null,
+      hostname: null,
+      nodeFqdn: null,
+      tailnet: null,
+      ip: null,
+      supportsServices: false,
+      httpsAvailable: false,
+      backendState: null,
+      authUrl: null,
+      ...(socketProblem && { socketProblem }),
+    });
+
+    beforeEach(() => {
+      repo.listAll.mockResolvedValue([]);
+    });
+
+    it('reports why, and which container to restart', async () => {
+      tailscaleService.getStatusCached.mockResolvedValue(cannotReach('socket-folder-replaced'));
+
+      const { localNode } = await service.getPoolStatus();
+
+      expect(localNode).toMatchObject({ tailscaleConnected: false, tailscaleProblem: 'socket-folder-replaced', hubContainer: 'ci-hub' });
+    });
+
+    it("names the older compose file's container when that is the one this Hub runs in", async () => {
+      vi.stubEnv('HUB_CONTAINER_NAME', 'ci-os-hub');
+      tailscaleService.getStatusCached.mockResolvedValue(cannotReach('socket-not-found'));
+
+      const { localNode } = await service.getPoolStatus();
+
+      expect(localNode).toMatchObject({ tailscaleProblem: 'socket-not-found', hubContainer: 'ci-os-hub' });
+    });
+
+    it('names no container, and no problem, when the Hub has nothing to diagnose', async () => {
+      tailscaleService.getStatusCached.mockResolvedValue(cannotReach());
+
+      const { localNode } = await service.getPoolStatus();
+
+      expect(localNode.tailscaleProblem).toBeNull();
+      expect(localNode).not.toHaveProperty('hubContainer');
+    });
+  });
 });

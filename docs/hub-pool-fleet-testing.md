@@ -59,7 +59,7 @@ and tailnet.
 
 **PASS** both nodes report connected and their names differ.
 **FAIL** either shows `✗ not connected`. Hub Pool has no networking of its own; fix Tailscale first
-(see [`private-vpn.md`](private-vpn.md)) and restart this plan.
+(see [`private-vpn.md`](private-vpn.md)) and restart this plan. If `tailscale status` on that host is fine, the Hub lost tailscaled's socket: see [After tailscaled restarts on the host](private-vpn.md#after-tailscaled-restarts-on-the-host).
 
 ### 1.2 Each node can reach the other's Hub over TLS
 

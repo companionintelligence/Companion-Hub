@@ -277,6 +277,7 @@ export type TailscaleStatusDto = {
         online?: boolean;
         os?: string;
     }>;
+    socketProblem?: 'socket-folder-replaced' | 'socket-not-found';
     servePermission: {
         denied: boolean;
         remedy: string;
