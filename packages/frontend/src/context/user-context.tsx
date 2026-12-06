@@ -17,8 +17,8 @@ const UserContext = createContext<UserContextValue | null>(null);
  * What the app renders with before `/user-context` answers, and after it fails.
  *
  * `allowErrorMonitoring` follows the backend's opt-in default: `defaults.allowErrorMonitoring` in
- * `AppController.userContext` is `false`, and a saved choice wins over the `ALLOW_ERROR_MONITORING`
- * seed. Until the answer lands the value is not a decision. Consumers that must tell "not yet
+ * `AppController.userContext` is `false`, and only a saved choice turns it on. `ALLOW_ERROR_MONITORING`
+ * is not a choice. Until the answer lands the value is not a decision. Consumers that must tell "not yet
  * known" from a real answer read `isLoading`, because the DTO is generated from the backend, where
  * the field is a required boolean, so a third state cannot be expressed in this object.
  */

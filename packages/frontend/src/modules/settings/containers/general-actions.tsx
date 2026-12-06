@@ -22,6 +22,7 @@ import { Trans, useTranslation } from 'react-i18next';
 import { UpdateRepoModal } from '../components/update-repo-modal/update-repo-modal';
 import { useState, useEffect, useCallback, useId, useRef } from 'react';
 import { clearClientHubState } from '@/lib/clear-client-hub-state';
+import { resetTelemetryConsent } from '@/lib/telemetry-consent';
 import { handleSessionExpired, holdPageOnSessionExpiry } from '@/lib/session-expired';
 import {
   clearHubSteadySession,
@@ -275,6 +276,8 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
         throw result.error instanceof Error ? result.error : new Error(String(result.error));
       }
       clearClientHubState();
+      // The saved choice is gone, so this page stops reporting on its own cached answer now, not at the next refresh.
+      resetTelemetryConsent();
       factoryResetPhase.current = 'done';
       const portalAppsLeft = (result.data as { portalApps?: string } | undefined)?.portalApps === 'failed';
       // Asked to take the apps off the Portal and it couldn't be reached: say so before leaving, since a

@@ -57,7 +57,10 @@ kind = "invariant"
 tool = "property"
 status = "planned"
 covers = [
-  "packages/backend/src/modules/debug/telemetry-feedback.service.ts",
+  "packages/backend/src/core/error-reporting/telemetry-consent.ts",
+  "packages/backend/src/core/error-reporting/error-reporting.service.ts",
+  "packages/backend/src/core/error-reporting/telemetry-config.controller.ts",
+  "packages/backend/src/common/helpers/env-helpers.ts",
 ]
 notes = "Model the consent gate: a report is sent only when local-only mode and the off switch allow it and the saved choice is on, and an unreadable choice counts as off. Reports come from a person's own machine, so the choice is always theirs."
 

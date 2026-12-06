@@ -693,7 +693,9 @@ Once settings.json is `{}`, the reset also drops what the running Hub still hold
 settings in `userSettings` back to what boot makes of an empty file. Without that, apps were handed
 the old keys until a restart, and the next provider saved wrote them all back to the file. The
 General settings keep their old values until the Hub restarts: boot resolved them into the process
-environment (`generateSystemEnvFile`), and nothing kept the environment as it was before that.
+environment (`generateSystemEnvFile`), and nothing kept the environment as it was before that. The
+error-reporting switch is the exception: the reset clears it at once, in the backend and in the
+browser's answer.
 
 The file is not quite empty: `resetSettings` writes a new `hubLocalKey` into it in the same settings
 turn and the running Hub switches to that key, so the old one is refused at once.

@@ -21,6 +21,11 @@ import { apiFetch } from '@/lib/api-fetch';
 let allowed: boolean | null = null;
 let inFlight: Promise<boolean> | null = null;
 let lastResolvedAt = 0;
+/**
+ * Bumped by every reset. A request remembers the generation it started in, so an answer asked for
+ * before a reset cannot land after it and undo the reset.
+ */
+let generation = 0;
 
 /** Refresh at most this often when driven from the `beforeSend` hot path. */
 export const CONSENT_REFRESH_INTERVAL_MS = 60_000;
@@ -69,8 +74,10 @@ export function setTelemetryAllowed(value: boolean | null, now: number = Date.no
   }
 }
 
+/** Forget the cached answer. A request already out is ignored when it lands, so it cannot undo the reset. */
 export function resetTelemetryConsent(): void {
   const changed = allowed !== null;
+  generation += 1;
   allowed = null;
   inFlight = null;
   lastResolvedAt = 0;
@@ -101,6 +108,8 @@ export function refreshTelemetryConsent(): Promise<boolean> {
     return inFlight;
   }
 
+  const startedIn = generation;
+
   inFlight = apiFetch('/api/config/telemetry', {
     headers: { accept: 'application/json' },
   })
@@ -116,6 +125,11 @@ export function refreshTelemetryConsent(): Promise<boolean> {
     })
     .catch(() => ({ answered: false, enabled: false }))
     .then(({ answered, enabled }) => {
+      // Asked before a reset: the reset stands, and this answer is dropped.
+      if (startedIn !== generation) {
+        return false;
+      }
+
       // A failed read leaves consent UNKNOWN rather than recording a `false`
       // answer: still closed, but the next event retries immediately instead of
       // waiting out the refresh interval. That matters in the desktop shell,
@@ -125,7 +139,10 @@ export function refreshTelemetryConsent(): Promise<boolean> {
       return answered && enabled;
     })
     .finally(() => {
-      inFlight = null;
+      // Only a request from the current generation may clear the marker.
+      if (startedIn === generation) {
+        inFlight = null;
+      }
     });
 
   return inFlight;

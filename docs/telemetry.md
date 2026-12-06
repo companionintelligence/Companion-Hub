@@ -14,12 +14,10 @@ web bundle of the published image, but the Hub sends nothing until you turn on
 **Allow anonymous error monitoring** in Settings → General. A fresh appliance
 has made no choice, so it reports nothing.
 
-`ALLOW_ERROR_MONITORING=true` shows the switch on until you save a choice. The
-web app then reports, because the Hub's answer to it uses that value. The
-backend and the desktop shell report only from a saved choice, so until you save
-one they report nothing. Saving any setting on the Settings form also saves the
-value the switch shows, so the first save turns a seeded `true` into a saved
-choice.
+`ALLOW_ERROR_MONITORING` does not turn reporting on, and it does not show the
+switch on. A Hub whose user has saved no choice reports nothing, whatever that
+variable says. Saving any setting on the Settings form also saves the value the
+switch shows, which is off until you turn it on.
 
 ## Turning it off
 
