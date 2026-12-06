@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   applianceAudienceRefusal,
   extractBearerToken,
+  isAddressedToAppliance,
   portalClaimsIdentity,
   resetPortalJwksCacheForTests,
   verifyPortalIdToken,
@@ -107,6 +108,32 @@ describe('verifyPortalIdToken', () => {
   it('returns null when CI_CLOUD_URL is empty', async () => {
     const claims = await verifyPortalIdToken('tok', { publicCiCloudUrl: '' });
     expect(claims).toBeNull();
+  });
+});
+
+describe('isAddressedToAppliance', () => {
+  const claims = (audiences: string[] | undefined, applianceBinding: number | null = 2) => ({
+    sub: 's',
+    email: null,
+    name: null,
+    audiences,
+    applianceBinding,
+  });
+
+  it('takes only a token that names this Hub', () => {
+    expect(isAddressedToAppliance(claims(['companion-unity-compass', 'urn:ci:device:me']), 'me')).toBe(true);
+    expect(isAddressedToAppliance(claims(['companion-unity-compass', 'urn:ci:device:other']), 'me')).toBe(false);
+  });
+
+  it('never takes an unaddressed token, even an unstamped one that applianceAudienceRefusal lets through', () => {
+    expect(applianceAudienceRefusal(claims(['companion-unity-compass'], null), 'me')).toBeNull();
+    expect(isAddressedToAppliance(claims(['companion-unity-compass'], null), 'me')).toBe(false);
+    expect(isAddressedToAppliance(claims(undefined, null), 'me')).toBe(false);
+  });
+
+  it('never takes the address of a Hub with no device id', () => {
+    expect(isAddressedToAppliance(claims(['companion-unity-compass', 'urn:ci:device:']), '')).toBe(false);
+    expect(isAddressedToAppliance(claims(['companion-unity-compass', 'urn:ci:device:null']), null)).toBe(false);
   });
 });
 
