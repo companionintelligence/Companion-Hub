@@ -15,6 +15,21 @@ import { readPortalInternalUrlOverride, resolveOutboundPortalBaseUrl } from '@/c
 /** First-party Portal client audiences that may pass Traefik with a Bearer JWT. */
 export const DEFAULT_PORTAL_BEARER_AUDIENCES = ['ci-applet', 'ci-hub', 'ci-browser-extension', 'ci-server', 'ci-import-tools', 'ci-even'] as const;
 
+/**
+ * Portal clients that are device apps: Companion Compass, Scan and Avatar on a headset or a phone,
+ * signed in with the Portal's code or QR (the device grant, RFC 8628). Portal mints their access
+ * token for the one Memory the person picked on its `/device` page, addressed to the Hub that Memory
+ * runs on, and Memory confines it to reading history (Companion-Memory `auth.portal.deviceReadClients`).
+ * They pass the edge only to this Hub's own Memory, and only addressed to this Hub
+ * (`AuthController.admitDeviceAppBearer`). CI-Portal's `oidcClients.ts` holds the same list.
+ */
+export const DEVICE_APP_BEARER_AUDIENCES = [
+  'companion-unity-compass',
+  'companion-unity-scan',
+  'companion-unity-avatar',
+  'companion-ios-compass',
+] as const;
+
 export type PortalIdTokenClaims = {
   sub: string;
   email: string | null;
@@ -71,6 +86,16 @@ export function applianceAudienceRefusal(claims: PortalIdTokenClaims, deviceId: 
     return 'unaddressed';
   }
   return null;
+}
+
+/**
+ * Whether a verified token names THIS Hub's appliance in its `aud`. Stricter than
+ * {@link applianceAudienceRefusal}, which still takes an unstamped, unaddressed token from a Portal
+ * older than addressing: a device app's token is never unaddressed (no Portal from before addressing
+ * issued one), so here only the audience itself counts.
+ */
+export function isAddressedToAppliance(claims: PortalIdTokenClaims, deviceId: string | null | undefined): boolean {
+  return Boolean(deviceId) && (claims.audiences ?? []).includes(applianceAudienceFor(deviceId as string));
 }
 
 export type PortalTokenVerifyOptions = {

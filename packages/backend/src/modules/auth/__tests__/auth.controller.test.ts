@@ -1001,6 +1001,114 @@ describe('AuthController', () => {
       expect(res.redirect).not.toHaveBeenCalled();
     });
 
+    describe("a device app's token (Compass, Scan or Avatar signed in with the Portal's code or QR)", () => {
+      const HUB_DEVICE_ID = 'hub-device-1';
+      const MEMORY_HOST = 'ci-memory-core2-team.ci.computer';
+
+      // The default audiences refuse a device app's token; only the device app audiences take it.
+      const deviceAppToken = (claims: Partial<Awaited<ReturnType<typeof verifyPortalIdToken>>>) => {
+        vi.mocked(verifyPortalIdToken).mockImplementation(async (_token, options) =>
+          options.audiences?.includes('companion-unity-compass')
+            ? ({ sub: 'portal-sub', email: 'owner@example.com', name: 'Owner', ...claims } as never)
+            : null,
+        );
+      };
+      const request = (host = MEMORY_HOST) =>
+        ({
+          user: undefined,
+          headers: {
+            authorization: 'Bearer device.app.token',
+            'x-forwarded-host': host,
+            'x-forwarded-uri': '/api/graphql',
+            'x-forwarded-method': 'POST',
+          },
+        }) as unknown as Request;
+      const response = () => {
+        const setHeader = vi.fn();
+        const res = { status: vi.fn().mockReturnThis(), send: vi.fn(), setHeader, redirect: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
+        return { res, setHeader };
+      };
+
+      beforeEach(() => {
+        config.get.mockImplementation((key: string) => (key === 'ciCloudUrl' ? 'https://hub.ci.computer' : (undefined as never)));
+        forwardAuthSecrets.resolveAppUrnForHost.mockImplementation(
+          async (host: string) => (host === MEMORY_HOST ? 'ci-memory:ci-marketplace' : 'opencode:ci-marketplace') as never,
+        );
+        registration.getDeviceId.mockResolvedValue(HUB_DEVICE_ID as never);
+        authService.resolvePairedOrgMembership.mockResolvedValue('member');
+      });
+
+      it('passes a token addressed to this Hub to its Memory, with no identity headers, so Memory holds it to reading history', async () => {
+        deviceAppToken({ audiences: ['companion-unity-compass', `urn:ci:device:${HUB_DEVICE_ID}`], applianceBinding: 2 });
+        const { res, setHeader } = response();
+
+        await authController.traefik(request(), res);
+
+        expect(verifyPortalIdToken).toHaveBeenLastCalledWith(
+          'device.app.token',
+          expect.objectContaining({
+            audiences: ['companion-unity-compass', 'companion-unity-scan', 'companion-unity-avatar', 'companion-ios-compass'],
+          }),
+        );
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(setHeader).not.toHaveBeenCalled();
+        expect(forwardAuthSecrets.resolveForHost).not.toHaveBeenCalled();
+        expect(authService.resolvePairedOrgMembership).toHaveBeenCalledWith('portal-sub');
+      });
+
+      it('refuses it for any app but the Memory', async () => {
+        deviceAppToken({ audiences: ['companion-unity-compass', `urn:ci:device:${HUB_DEVICE_ID}`], applianceBinding: 2 });
+        const { res, setHeader } = response();
+
+        await authController.traefik(request('opencode-core2-team.ci.computer'), res);
+
+        expect(res.status).toHaveBeenCalledWith(403);
+        expect(setHeader).not.toHaveBeenCalled();
+      });
+
+      it('refuses one addressed to another Hub', async () => {
+        deviceAppToken({ audiences: ['companion-ios-compass', 'urn:ci:device:another-hub'], applianceBinding: 2 });
+        const { res } = response();
+
+        await authController.traefik(request(), res);
+
+        expect(res.status).toHaveBeenCalledWith(401);
+        expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
+      });
+
+      it('refuses one addressed to no Hub, stamped or not', async () => {
+        for (const applianceBinding of [2, null]) {
+          deviceAppToken({ audiences: ['companion-unity-scan'], applianceBinding });
+          const { res } = response();
+
+          await authController.traefik(request(), res);
+
+          expect(res.status).toHaveBeenCalledWith(401);
+        }
+      });
+
+      it('refuses every device app token while this Hub has no device id', async () => {
+        registration.getDeviceId.mockResolvedValue('' as never);
+        deviceAppToken({ audiences: ['companion-unity-compass', 'urn:ci:device:'], applianceBinding: 2 });
+        const { res } = response();
+
+        await authController.traefik(request(), res);
+
+        expect(res.status).toHaveBeenCalledWith(401);
+      });
+
+      it("refuses one whose person is not in this Hub's paired organization", async () => {
+        deviceAppToken({ audiences: ['companion-unity-avatar', `urn:ci:device:${HUB_DEVICE_ID}`], applianceBinding: 2 });
+        authService.resolvePairedOrgMembership.mockResolvedValue('not-member');
+        const { res, setHeader } = response();
+
+        await authController.traefik(request(), res);
+
+        expect(res.status).toHaveBeenCalledWith(403);
+        expect(setHeader).not.toHaveBeenCalled();
+      });
+    });
+
     it('should return 200 with a signed X-CI-Hub-User header when user is authenticated', async () => {
       // Arrange: the resolver (not config) is the source of the signing secret —
       // per-app when the forwarded host maps to an installed app (#74).

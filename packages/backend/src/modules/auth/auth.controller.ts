@@ -142,7 +142,15 @@ import {
   parseDesktopChannel,
   type DesktopChannel,
 } from './portal-sso';
-import { applianceAudienceFor, applianceAudienceRefusal, extractBearerToken, portalClaimsIdentity, verifyPortalIdToken } from './portal-token';
+import {
+  applianceAudienceFor,
+  applianceAudienceRefusal,
+  DEVICE_APP_BEARER_AUDIENCES,
+  extractBearerToken,
+  isAddressedToAppliance,
+  portalClaimsIdentity,
+  verifyPortalIdToken,
+} from './portal-token';
 import { loadSessionUser, refuseRevokedSessionUser, sessionIdsFromRequest } from './auth.middleware';
 import { isMemoryProviderApp } from '../memory-connect/memory-provider.predicate';
 import { tailscaleServicesStore } from '../tailscale/tailscale-services.store';
@@ -2242,6 +2250,47 @@ export class AuthController {
     return appUrn != null && isMemoryProviderApp({ urn: appUrn });
   }
 
+  /**
+   * A device app's Portal token at the edge: Companion Compass, Scan or Avatar on a headset or a
+   * phone, signed in with the Portal's code or QR (RFC 8628) for the Memory the person picked on the
+   * Portal's `/device` page. Portal addresses that token to the Hub the Memory runs on, and Memory
+   * confines it to reading history. Its audiences are the device apps
+   * ({@link DEVICE_APP_BEARER_AUDIENCES}), not the default list, so until this the edge refused it and
+   * a headset that signed in could still read nothing from a Memory behind a Hub.
+   *
+   * - Only to this Hub's own Memory (install provenance, as for Memory's API keys), never another app: 403.
+   * - Only addressed to THIS Hub (`urn:ci:device:<this Hub's id>` in `aud`), never unaddressed: 401.
+   * - Only for a member of this Hub's paired organization, as for every Portal Bearer here: 403.
+   * - Passed with NO identity headers. Memory checks the token on the request itself and holds it to
+   *   the `history` scope; signing it in here as the person would hand Memory their full authority.
+   *
+   * Returns the status to answer, or `not-device-app` when the token is not a valid device app token,
+   * which the caller refuses as before.
+   */
+  private async admitDeviceAppBearer(bearer: string, portalBase: string, forwardedHost: string): Promise<200 | 401 | 403 | 'not-device-app'> {
+    if (!portalBase) {
+      return 'not-device-app';
+    }
+    const claims = await verifyPortalIdToken(bearer, { publicCiCloudUrl: portalBase, audiences: [...DEVICE_APP_BEARER_AUDIENCES] });
+    if (!claims) {
+      return 'not-device-app';
+    }
+    if (!(await this.isMemoryProviderHost(forwardedHost))) {
+      this.logger.debug(`Traefik forward auth refused a device app token for ${forwardedHost}: it is only for this Hub's Memory`);
+      return 403;
+    }
+    if (!isAddressedToAppliance(claims, await this.registrationService.getDeviceId())) {
+      this.logger.debug('Traefik forward auth refused a device app token not addressed to this Hub');
+      return 401;
+    }
+    // The refusal itself is logged inside the helper, once per verdict.
+    if (!(await this.isBearerSubjectAuthorizedForThisHub(claims.sub, forwardedHost))) {
+      return 403;
+    }
+    this.logger.debug('Device app token passed to Memory, which checks it itself', { targetHost: forwardedHost });
+    return 200;
+  }
+
   /** See {@link SERVICE_WORKER_RESET_SCRIPT}. Public: Traefik asks for it after the sign-in refused a request. */
   @ApiExcludeEndpoint()
   @Get('/service-worker-reset.js')
@@ -2307,6 +2356,12 @@ export class AuthController {
         const portalBase = (this.config.get('ciCloudUrl') || '').replace(/\/+$/, '');
         const claims = await verifyPortalIdToken(bearer, { publicCiCloudUrl: portalBase });
         if (!claims) {
+          // A headset's or a phone's device app holds a token for this Hub's Memory that the default
+          // audiences do not take (`admitDeviceAppBearer`).
+          const deviceAppVerdict = await this.admitDeviceAppBearer(bearer, portalBase, forwardedHost);
+          if (deviceAppVerdict !== 'not-device-app') {
+            return res.status(deviceAppVerdict).send();
+          }
           this.logger.debug('Traefik forward auth rejected Portal Bearer token');
           return res.status(401).send();
         }
