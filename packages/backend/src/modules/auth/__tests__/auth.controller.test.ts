@@ -1004,6 +1004,18 @@ describe('AuthController', () => {
     describe("a device app's token (Compass, Scan or Avatar signed in with the Portal's code or QR)", () => {
       const HUB_DEVICE_ID = 'hub-device-1';
       const MEMORY_HOST = 'ci-memory-core2-team.ci.computer';
+      const SCAN_HOST = 'ci-web-xr-scan-core2-team.ci.computer';
+      /** An app from a third-party store that calls itself `ci-web-xr-scan`: not Companion Scan. */
+      const SCAN_SQUATTER_HOST = 'scan-squatter-core2-team.ci.computer';
+      /** A host no installed app claims. */
+      const UNCLAIMED_HOST = 'stranger-core2-team.ci.computer';
+      // What the host map resolves each host to; every other host is an installed `opencode`.
+      const APP_URN_BY_HOST: Record<string, string | null> = {
+        [MEMORY_HOST]: 'ci-memory:ci-marketplace',
+        [SCAN_HOST]: 'ci-web-xr-scan:ci-marketplace',
+        [SCAN_SQUATTER_HOST]: 'ci-web-xr-scan:some-other-store',
+        [UNCLAIMED_HOST]: null,
+      };
 
       // The default audiences refuse a device app's token; only the device app audiences take it.
       const deviceAppToken = (claims: Partial<Awaited<ReturnType<typeof verifyPortalIdToken>>>) => {
@@ -1013,13 +1025,13 @@ describe('AuthController', () => {
             : null,
         );
       };
-      const request = (host = MEMORY_HOST) =>
+      const request = (host = MEMORY_HOST, uri = '/api/graphql') =>
         ({
           user: undefined,
           headers: {
             authorization: 'Bearer device.app.token',
             'x-forwarded-host': host,
-            'x-forwarded-uri': '/api/graphql',
+            'x-forwarded-uri': uri,
             'x-forwarded-method': 'POST',
           },
         }) as unknown as Request;
@@ -1031,9 +1043,10 @@ describe('AuthController', () => {
 
       beforeEach(() => {
         config.get.mockImplementation((key: string) => (key === 'ciCloudUrl' ? 'https://hub.ci.computer' : (undefined as never)));
-        forwardAuthSecrets.resolveAppUrnForHost.mockImplementation(
-          async (host: string) => (host === MEMORY_HOST ? 'ci-memory:ci-marketplace' : 'opencode:ci-marketplace') as never,
-        );
+        forwardAuthSecrets.resolveAppUrnForHost.mockImplementation(async (forwardedHost) => {
+          const host = String(forwardedHost);
+          return (host in APP_URN_BY_HOST ? APP_URN_BY_HOST[host] : 'opencode:ci-marketplace') as never;
+        });
         registration.getDeviceId.mockResolvedValue(HUB_DEVICE_ID as never);
         authService.resolvePairedOrgMembership.mockResolvedValue('member');
       });
@@ -1056,7 +1069,7 @@ describe('AuthController', () => {
         expect(authService.resolvePairedOrgMembership).toHaveBeenCalledWith('portal-sub');
       });
 
-      it('refuses it for any app but the Memory', async () => {
+      it('refuses it for any app but the Memory and Companion Scan', async () => {
         deviceAppToken({ audiences: ['companion-unity-compass', `urn:ci:device:${HUB_DEVICE_ID}`], applianceBinding: 2 });
         const { res, setHeader } = response();
 
@@ -1106,6 +1119,200 @@ describe('AuthController', () => {
 
         expect(res.status).toHaveBeenCalledWith(403);
         expect(setHeader).not.toHaveBeenCalled();
+      });
+
+      // Companion Scan's apps (Unity Scan, Scan for Quest, the Capacitor and Tauri shells) sign in as
+      // `companion-unity-scan` and send that token to the person's Scan server, this Hub's own
+      // `ci-web-xr-scan`, which checks it itself.
+      describe("this Hub's Companion Scan app", () => {
+        const SCAN = 'companion-unity-scan';
+        const scanToken = (claims: Partial<Awaited<ReturnType<typeof verifyPortalIdToken>>> = {}) =>
+          deviceAppToken({ audiences: [SCAN, `urn:ci:device:${HUB_DEVICE_ID}`], authorizedParty: SCAN, applianceBinding: 2, ...claims });
+
+        it("passes Scan's own token addressed to this Hub, with no identity headers, so Scan's server checks it itself", async () => {
+          scanToken();
+          const { res, setHeader } = response();
+
+          await authController.traefik(request(SCAN_HOST, '/scans'), res);
+
+          expect(verifyPortalIdToken).toHaveBeenLastCalledWith(
+            'device.app.token',
+            expect.objectContaining({
+              audiences: ['companion-unity-compass', 'companion-unity-scan', 'companion-unity-avatar', 'companion-ios-compass'],
+            }),
+          );
+          expect(res.status).toHaveBeenCalledWith(200);
+          expect(res.redirect).not.toHaveBeenCalled();
+          // Not one identity header, signed or not: the app gets the person's token and nothing else from the Hub.
+          expect(setHeader).not.toHaveBeenCalled();
+          expect(forwardAuthSecrets.resolveForHost).not.toHaveBeenCalled();
+          expect(forwardAuthIdentities.personForPortalSubject).not.toHaveBeenCalled();
+          expect(authService.resolvePairedOrgMembership).toHaveBeenCalledWith('portal-sub');
+        });
+
+        it('refuses it for any other app, however that app is named or installed', async () => {
+          scanToken();
+
+          for (const host of ['opencode-core2-team.ci.computer', SCAN_SQUATTER_HOST, UNCLAIMED_HOST]) {
+            const { res, setHeader } = response();
+
+            await authController.traefik(request(host), res);
+
+            expect(res.status, host).toHaveBeenCalledWith(403);
+            expect(res.status, host).not.toHaveBeenCalledWith(200);
+            expect(setHeader, host).not.toHaveBeenCalled();
+          }
+          expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
+        });
+
+        it("refuses another device app's token, though it is addressed to this Hub and its person belongs", async () => {
+          for (const client of ['companion-unity-compass', 'companion-unity-avatar', 'companion-ios-compass']) {
+            deviceAppToken({ audiences: [client, `urn:ci:device:${HUB_DEVICE_ID}`], authorizedParty: client, applianceBinding: 2 });
+            const { res, setHeader } = response();
+
+            await authController.traefik(request(SCAN_HOST, '/scans'), res);
+
+            expect(res.status, client).toHaveBeenCalledWith(403);
+            expect(res.status, client).not.toHaveBeenCalledWith(200);
+            expect(setHeader, client).not.toHaveBeenCalled();
+          }
+          // Refused before anyone is looked up.
+          expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
+        });
+
+        it("takes the token's client from `azp`, as Scan's server does: Scan in `aud` alone is not enough", async () => {
+          const clientsClaimed: Array<string | null> = ['companion-unity-compass', null, ` ${SCAN}`, 'Companion-Unity-Scan'];
+
+          for (const authorizedParty of clientsClaimed) {
+            scanToken({ audiences: ['companion-unity-compass', SCAN, `urn:ci:device:${HUB_DEVICE_ID}`], authorizedParty });
+            const { res, setHeader } = response();
+
+            await authController.traefik(request(SCAN_HOST, '/scans'), res);
+
+            expect(res.status, String(authorizedParty)).toHaveBeenCalledWith(403);
+            expect(res.status, String(authorizedParty)).not.toHaveBeenCalledWith(200);
+            expect(setHeader, String(authorizedParty)).not.toHaveBeenCalled();
+          }
+        });
+
+        it("refuses Scan's token addressed to another Hub, or to none, with a 401 before it asks about the person", async () => {
+          const notForThisHub: Array<Partial<Awaited<ReturnType<typeof verifyPortalIdToken>>>> = [
+            { audiences: [SCAN, 'urn:ci:device:another-hub'] },
+            // Portal stamps no `azp` on a token it addresses to no appliance.
+            { audiences: [SCAN], authorizedParty: null },
+            { audiences: [SCAN], authorizedParty: null, applianceBinding: null },
+          ];
+
+          for (const claims of notForThisHub) {
+            scanToken(claims);
+            const { res, setHeader } = response();
+
+            await authController.traefik(request(SCAN_HOST, '/scans'), res);
+
+            expect(res.status, JSON.stringify(claims)).toHaveBeenCalledWith(401);
+            expect(res.status, JSON.stringify(claims)).not.toHaveBeenCalledWith(200);
+            expect(setHeader, JSON.stringify(claims)).not.toHaveBeenCalled();
+          }
+          expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
+        });
+
+        it('refuses every token while this Hub has no device id', async () => {
+          registration.getDeviceId.mockResolvedValue('' as never);
+          scanToken({ audiences: [SCAN, 'urn:ci:device:'] });
+          const { res } = response();
+
+          await authController.traefik(request(SCAN_HOST, '/scans'), res);
+
+          expect(res.status).toHaveBeenCalledWith(401);
+          expect(res.status).not.toHaveBeenCalledWith(200);
+        });
+
+        it("refuses one whose person is not in this Hub's paired organization", async () => {
+          scanToken();
+          authService.resolvePairedOrgMembership.mockResolvedValue('not-member');
+          const { res, setHeader } = response();
+
+          await authController.traefik(request(SCAN_HOST, '/scans'), res);
+
+          expect(authService.resolvePairedOrgMembership).toHaveBeenCalledWith('portal-sub');
+          expect(res.status).toHaveBeenCalledWith(403);
+          expect(res.status).not.toHaveBeenCalledWith(200);
+          expect(setHeader).not.toHaveBeenCalled();
+        });
+
+        it("leaves Memory as it was: Scan's token still passes to it, as any device app's does", async () => {
+          scanToken();
+          const { res, setHeader } = response();
+
+          await authController.traefik(request(MEMORY_HOST), res);
+
+          expect(res.status).toHaveBeenCalledWith(200);
+          expect(setHeader).not.toHaveBeenCalled();
+        });
+
+        // The phone shells (Capacitor, Tauri) call Scan from a webview with the Portal token in
+        // `Authorization`, so the browser preflights each request first. A preflight carries no token.
+        describe('a CORS preflight, which carries no token', () => {
+          const preflight = {
+            'x-forwarded-method': 'OPTIONS',
+            origin: 'capacitor://localhost',
+            'access-control-request-method': 'POST',
+            'access-control-request-headers': 'authorization,content-type',
+          };
+          const unauthenticated = (host: string, extra: Record<string, string> = {}, uri = '/scans') =>
+            ({
+              user: undefined,
+              headers: { 'x-forwarded-host': host, 'x-forwarded-uri': uri, 'x-forwarded-proto': 'https', ...extra },
+            }) as unknown as Request;
+
+          it('passes to Scan, whose own CORS policy answers it, with no identity headers and whatever its path', async () => {
+            for (const uri of ['/', '/scans', '/upload-scan', '/rtc-signal']) {
+              const { res, setHeader } = response();
+
+              await authController.traefik(unauthenticated(SCAN_HOST, preflight, uri), res);
+
+              expect(res.status, uri).toHaveBeenCalledWith(200);
+              expect(res.redirect, uri).not.toHaveBeenCalled();
+              expect(setHeader, uri).not.toHaveBeenCalled();
+            }
+            expect(verifyPortalIdToken).not.toHaveBeenCalled();
+            expect(forwardAuthSecrets.resolveForHost).not.toHaveBeenCalled();
+          });
+
+          it('SECURITY: passes to Scan alone: any other app, a copycat of Scan and an unclaimed host still go to the sign-in', async () => {
+            for (const host of ['opencode-core2-team.ci.computer', SCAN_SQUATTER_HOST, UNCLAIMED_HOST]) {
+              const { res } = response();
+
+              await authController.traefik(unauthenticated(host, preflight), res);
+
+              expect(res.status, host).not.toHaveBeenCalledWith(200);
+            }
+          });
+
+          it("SECURITY: on Scan only a real preflight passes, and none of Memory's other exemptions reaches it", async () => {
+            const notPreflights: Array<[string, string, Record<string, string>]> = [
+              ['OPTIONS with no Access-Control-Request-Method', '/scans', { 'x-forwarded-method': 'OPTIONS', origin: 'capacitor://localhost' }],
+              ['OPTIONS with no Origin', '/scans', { 'x-forwarded-method': 'OPTIONS', 'access-control-request-method': 'POST' }],
+              ['a POST dressed in preflight headers', '/scans', { ...preflight, 'x-forwarded-method': 'POST' }],
+              ['a GET with no token', '/scans', {}],
+              ['a path Memory serves without a login', '/api/keys', {}],
+              ['a path Memory serves without a login, with an API key', '/api/authenticate/oidc/native/exchange', { 'x-api-key': 'mem_live_abc' }],
+              ["Memory's sync engine", '/powersync/sync/stream', {}],
+              ["Memory's object store", '/static/companion/824bc2c5-f25c-4b6d-b836-7cd0accdae4c', {}],
+              ['an API key', '/scans', { 'x-api-key': 'mem_live_abc' }],
+            ];
+
+            for (const [label, uri, extra] of notPreflights) {
+              const { res } = response();
+
+              await authController.traefik(unauthenticated(SCAN_HOST, extra, uri), res);
+
+              expect(res.status, label).not.toHaveBeenCalledWith(200);
+            }
+            // Scan has no Memory API keys: nothing was asked about one.
+            expect(memoryApiKeys.check).not.toHaveBeenCalled();
+          });
+        });
       });
     });
 

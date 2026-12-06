@@ -16,16 +16,25 @@ import { readPortalInternalUrlOverride, resolveOutboundPortalBaseUrl } from '@/c
 export const DEFAULT_PORTAL_BEARER_AUDIENCES = ['ci-applet', 'ci-hub', 'ci-browser-extension', 'ci-server', 'ci-import-tools', 'ci-even'] as const;
 
 /**
+ * The Portal client Companion Scan's apps sign in as: Unity Scan on a headset or a phone, Scan for
+ * Quest, and the Capacitor and Tauri shells, all with the device grant. Its token also goes to the
+ * person's Scan server, this Hub's own `ci-web-xr-scan` app, which checks it itself
+ * (`AuthController.admitDeviceAppBearer`); no other device client's does.
+ */
+export const COMPANION_SCAN_DEVICE_CLIENT = 'companion-unity-scan';
+
+/**
  * Portal clients that are device apps: Companion Compass, Scan and Avatar on a headset or a phone,
  * signed in with the Portal's code or QR (the device grant, RFC 8628). Portal mints their access
  * token for the one Memory the person picked on its `/device` page, addressed to the Hub that Memory
  * runs on, and Memory confines it to reading history (Companion-Memory `auth.portal.deviceReadClients`).
- * They pass the edge only to this Hub's own Memory, and only addressed to this Hub
+ * They pass the edge only to this Hub's own Memory, and only addressed to this Hub; Companion Scan's
+ * client ({@link COMPANION_SCAN_DEVICE_CLIENT}) passes to this Hub's own Scan app as well
  * (`AuthController.admitDeviceAppBearer`). CI-Portal's `oidcClients.ts` holds the same list.
  */
 export const DEVICE_APP_BEARER_AUDIENCES = [
   'companion-unity-compass',
-  'companion-unity-scan',
+  COMPANION_SCAN_DEVICE_CLIENT,
   'companion-unity-avatar',
   'companion-ios-compass',
 ] as const;
@@ -42,6 +51,11 @@ export type PortalIdTokenClaims = {
   audiences?: string[];
   /** `ci_appliance_binding`: the version of Portal's addressing contract the token was minted under, or null. */
   applianceBinding?: number | null;
+  /**
+   * `azp`, the Portal client the token was issued to, exactly as signed, or null. Portal stamps it
+   * on a token it addresses to an appliance, beside `aud: [client, urn:ci:device:<id>]`.
+   */
+  authorizedParty?: string | null;
 };
 
 /**
@@ -96,6 +110,16 @@ export function applianceAudienceRefusal(claims: PortalIdTokenClaims, deviceId: 
  */
 export function isAddressedToAppliance(claims: PortalIdTokenClaims, deviceId: string | null | undefined): boolean {
   return Boolean(deviceId) && (claims.audiences ?? []).includes(applianceAudienceFor(deviceId as string));
+}
+
+/**
+ * Whether a verified token was issued to the Portal client `client`, by its `azp`: the claim the app
+ * that checks the token itself (Companion Scan's server) reads, so the Hub and the app agree on a
+ * token's client. A token with no `azp`, or one that only resembles the client (padding, another
+ * case), is issued to no client here.
+ */
+export function isIssuedToClient(claims: PortalIdTokenClaims, client: string): boolean {
+  return Boolean(client) && claims.authorizedParty === client;
 }
 
 export type PortalTokenVerifyOptions = {
@@ -197,7 +221,9 @@ export async function verifyPortalIdToken(token: string, options: PortalTokenVer
     const audiences = (Array.isArray(payload.aud) ? payload.aud : [payload.aud]).filter((aud): aud is string => typeof aud === 'string');
     const binding = payload[APPLIANCE_BINDING_CLAIM];
     const applianceBinding = typeof binding === 'number' && Number.isFinite(binding) ? binding : null;
-    return { sub, email, name, emailVerified: payload.email_verified === true, issuer: tokenIssuer, audiences, applianceBinding };
+    // Kept exactly as signed, not trimmed: a client id decides which app a token may reach.
+    const authorizedParty = typeof payload.azp === 'string' && payload.azp ? payload.azp : null;
+    return { sub, email, name, emailVerified: payload.email_verified === true, issuer: tokenIssuer, audiences, applianceBinding, authorizedParty };
   } catch {
     return null;
   }
