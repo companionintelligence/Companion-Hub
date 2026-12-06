@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applianceAudienceRefusal,
+  COMPANION_SCAN_DEVICE_CLIENT,
+  DEVICE_APP_BEARER_AUDIENCES,
   extractBearerToken,
   isAddressedToAppliance,
+  isIssuedToClient,
   portalClaimsIdentity,
   resetPortalJwksCacheForTests,
   verifyPortalIdToken,
@@ -64,6 +67,29 @@ describe('verifyPortalIdToken', () => {
     expect(claims).toMatchObject({ audiences: ['ci-hub', 'urn:ci:device:dev-1'], applianceBinding: 2 });
   });
 
+  // A device app's access token (Portal's `applianceClaims`): the client first in `aud`, `azp` the client.
+  it('reads the client a token was issued to from `azp`, exactly as it was signed', async () => {
+    const verifyWith = async (payload: Record<string, unknown>) => {
+      resetPortalJwksCacheForTests();
+      return verifyPortalIdToken('tok', {
+        publicCiCloudUrl: 'https://hub.ci.computer',
+        verify: vi.fn().mockResolvedValue({ payload: { sub: 'user-1', ...payload } }) as never,
+        createJwks: vi.fn().mockReturnValue({}) as never,
+      });
+    };
+
+    expect(await verifyWith({ aud: ['companion-unity-scan', 'urn:ci:device:dev-1'], azp: 'companion-unity-scan' })).toMatchObject({
+      authorizedParty: 'companion-unity-scan',
+    });
+    // Not trimmed or folded: a client id decides which app a token may reach.
+    expect(await verifyWith({ azp: ' companion-unity-scan ' })).toMatchObject({ authorizedParty: ' companion-unity-scan ' });
+    // Portal stamps none on a token it addresses to no appliance, and a non-string is no client.
+    expect(await verifyWith({ aud: 'companion-unity-scan' })).toMatchObject({ authorizedParty: null });
+    expect(await verifyWith({ azp: '' })).toMatchObject({ authorizedParty: null });
+    expect(await verifyWith({ azp: ['companion-unity-scan'] })).toMatchObject({ authorizedParty: null });
+    expect(await verifyWith({ azp: 7 })).toMatchObject({ authorizedParty: null });
+  });
+
   it('returns claims when jose verifies the token', async () => {
     const verify = vi.fn().mockResolvedValue({
       payload: { sub: 'user-1', iss: 'https://hub.ci.computer', email: 'op@example.com', email_verified: true, name: 'Op' },
@@ -84,6 +110,7 @@ describe('verifyPortalIdToken', () => {
       issuer: 'https://hub.ci.computer',
       audiences: [],
       applianceBinding: null,
+      authorizedParty: null,
     });
     expect(verify).toHaveBeenCalledWith(
       'tok',
@@ -134,6 +161,46 @@ describe('isAddressedToAppliance', () => {
   it('never takes the address of a Hub with no device id', () => {
     expect(isAddressedToAppliance(claims(['companion-unity-compass', 'urn:ci:device:']), '')).toBe(false);
     expect(isAddressedToAppliance(claims(['companion-unity-compass', 'urn:ci:device:null']), null)).toBe(false);
+  });
+});
+
+describe('isIssuedToClient', () => {
+  const claims = (authorizedParty: string | null | undefined, audiences: string[] = []) => ({
+    sub: 's',
+    email: null,
+    name: null,
+    audiences,
+    authorizedParty,
+  });
+
+  it('takes a token issued to the client by `azp`', () => {
+    expect(isIssuedToClient(claims('companion-unity-scan'), COMPANION_SCAN_DEVICE_CLIENT)).toBe(true);
+  });
+
+  it("never takes another client's token, whatever else its `aud` names", () => {
+    expect(isIssuedToClient(claims('companion-unity-compass'), COMPANION_SCAN_DEVICE_CLIENT)).toBe(false);
+    expect(isIssuedToClient(claims('companion-unity-avatar', ['companion-unity-avatar', 'companion-unity-scan']), COMPANION_SCAN_DEVICE_CLIENT)).toBe(
+      false,
+    );
+  });
+
+  it('never takes a token with no `azp`, or one that only looks like the client', () => {
+    expect(isIssuedToClient(claims(null, ['companion-unity-scan']), COMPANION_SCAN_DEVICE_CLIENT)).toBe(false);
+    expect(isIssuedToClient(claims(undefined, ['companion-unity-scan']), COMPANION_SCAN_DEVICE_CLIENT)).toBe(false);
+    expect(isIssuedToClient(claims(' companion-unity-scan'), COMPANION_SCAN_DEVICE_CLIENT)).toBe(false);
+    expect(isIssuedToClient(claims('Companion-Unity-Scan'), COMPANION_SCAN_DEVICE_CLIENT)).toBe(false);
+  });
+
+  it('never takes any token for an empty client', () => {
+    expect(isIssuedToClient(claims(''), '')).toBe(false);
+    expect(isIssuedToClient(claims(null), '')).toBe(false);
+  });
+});
+
+describe('DEVICE_APP_BEARER_AUDIENCES', () => {
+  it("lists Companion Scan's client, so its token verifies at the edge at all", () => {
+    expect(COMPANION_SCAN_DEVICE_CLIENT).toBe('companion-unity-scan');
+    expect(DEVICE_APP_BEARER_AUDIENCES).toContain(COMPANION_SCAN_DEVICE_CLIENT);
   });
 });
 

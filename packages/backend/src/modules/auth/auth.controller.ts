@@ -145,13 +145,16 @@ import {
 import {
   applianceAudienceFor,
   applianceAudienceRefusal,
+  COMPANION_SCAN_DEVICE_CLIENT,
   DEVICE_APP_BEARER_AUDIENCES,
   extractBearerToken,
   isAddressedToAppliance,
+  isIssuedToClient,
   portalClaimsIdentity,
   verifyPortalIdToken,
 } from './portal-token';
 import { loadSessionUser, refuseRevokedSessionUser, sessionIdsFromRequest } from './auth.middleware';
+import { isCompanionScanApp } from '../apps/companion-scan.predicate';
 import { isMemoryProviderApp } from '../memory-connect/memory-provider.predicate';
 import { tailscaleServicesStore } from '../tailscale/tailscale-services.store';
 
@@ -2251,6 +2254,20 @@ export class AuthController {
   }
 
   /**
+   * Whether the forwarded host belongs to this Hub's own Companion Scan app, the Scan server a
+   * person's headset and phone apps sign in to. Keyed on install provenance as
+   * {@link isMemoryProviderHost} is (`isCompanionScanApp`), so a third-party app named
+   * `ci-web-xr-scan` from another store does not qualify. Unknown host → false.
+   */
+  private async isCompanionScanHost(forwardedHost: string): Promise<boolean> {
+    if (!forwardedHost) {
+      return false;
+    }
+    const appUrn = await this.forwardAuthSecrets.resolveAppUrnForHost(forwardedHost);
+    return appUrn != null && isCompanionScanApp({ urn: appUrn });
+  }
+
+  /**
    * A device app's Portal token at the edge: Companion Compass, Scan or Avatar on a headset or a
    * phone, signed in with the Portal's code or QR (RFC 8628) for the Memory the person picked on the
    * Portal's `/device` page. Portal addresses that token to the Hub the Memory runs on, and Memory
@@ -2258,11 +2275,22 @@ export class AuthController {
    * ({@link DEVICE_APP_BEARER_AUDIENCES}), not the default list, so until this the edge refused it and
    * a headset that signed in could still read nothing from a Memory behind a Hub.
    *
-   * - Only to this Hub's own Memory (install provenance, as for Memory's API keys), never another app: 403.
+   * Two apps on this Hub take it, and each its own clients:
+   *
+   * - This Hub's own Memory (install provenance, as for Memory's API keys): the token of any device app.
+   * - This Hub's own Companion Scan (`ci-web-xr-scan`, install provenance too): ONLY a token issued to
+   *   Scan's client, `companion-unity-scan` (`azp`). Compass's and Avatar's tokens are for Memory; at
+   *   Scan they are 403. Scan's server checks the token itself (signature, issuer, `aud`, `azp`, a
+   *   verified email on its allowlist); the Hub only lets it through.
+   * - Every other app, however it is named or installed: 403.
+   *
+   * For both:
+   *
    * - Only addressed to THIS Hub (`urn:ci:device:<this Hub's id>` in `aud`), never unaddressed: 401.
    * - Only for a member of this Hub's paired organization, as for every Portal Bearer here: 403.
-   * - Passed with NO identity headers. Memory checks the token on the request itself and holds it to
-   *   the `history` scope; signing it in here as the person would hand Memory their full authority.
+   * - Passed with NO identity headers. The app checks the token on the request itself (Memory holds
+   *   it to the `history` scope); signing it in here as the person would hand the app their full
+   *   authority, and Traefik strips any identity header the caller sent.
    *
    * Returns the status to answer, or `not-device-app` when the token is not a valid device app token,
    * which the caller refuses as before.
@@ -2275,19 +2303,27 @@ export class AuthController {
     if (!claims) {
       return 'not-device-app';
     }
-    if (!(await this.isMemoryProviderHost(forwardedHost))) {
-      this.logger.debug(`Traefik forward auth refused a device app token for ${forwardedHost}: it is only for this Hub's Memory`);
+    const forMemory = await this.isMemoryProviderHost(forwardedHost);
+    const forScan = !forMemory && (await this.isCompanionScanHost(forwardedHost));
+    if (!forMemory && !forScan) {
+      this.logger.debug(`Traefik forward auth refused a device app token for ${forwardedHost}: it is only for this Hub's Memory and Companion Scan`);
       return 403;
     }
     if (!isAddressedToAppliance(claims, await this.registrationService.getDeviceId())) {
       this.logger.debug('Traefik forward auth refused a device app token not addressed to this Hub');
       return 401;
     }
+    if (forScan && !isIssuedToClient(claims, COMPANION_SCAN_DEVICE_CLIENT)) {
+      this.logger.debug(
+        `Traefik forward auth refused a device app token for ${forwardedHost}: Companion Scan takes only tokens issued to ${COMPANION_SCAN_DEVICE_CLIENT}`,
+      );
+      return 403;
+    }
     // The refusal itself is logged inside the helper, once per verdict.
     if (!(await this.isBearerSubjectAuthorizedForThisHub(claims.sub, forwardedHost))) {
       return 403;
     }
-    this.logger.debug('Device app token passed to Memory, which checks it itself', { targetHost: forwardedHost });
+    this.logger.debug(`Device app token passed to ${forScan ? 'Companion Scan' : 'Memory'}, which checks it itself`, { targetHost: forwardedHost });
     return 200;
   }
 
@@ -2319,8 +2355,9 @@ export class AuthController {
     // Phone Memory returns to a cookie-less webview, so its API authentication must reach the app.
     // Browser HTML remains on cookie or edge SSO. Memory ONLY: for any other app behind edge auth
     // the same request falls through to the Bearer / session checks below and is refused like
-    // any other anonymous one. Resolved from the forwarded host, which Traefik sets from the
-    // router that matched — not from anything the client sent.
+    // any other anonymous one. The one other pass is a CORS preflight to Companion Scan (below).
+    // Resolved from the forwarded host, which Traefik sets from the router that matched — not
+    // from anything the client sent.
     const apiKey = requestApiKey(req);
     const selfAuthenticating = !forwardAuthUser && (isForwardAuthAppPublicPath(cleanUri) || isCorsPreflight(req));
     if (!forwardAuthUser && (selfAuthenticating || apiKey)) {
@@ -2335,6 +2372,14 @@ export class AuthController {
           this.logger.debug(`Traefik forward auth refused an API key Memory does not accept for ${forwardedHost} ${cleanUri}`);
           return res.status(401).send();
         }
+        return res.status(200).send();
+      }
+      // Companion Scan, for a CORS preflight and nothing else. The phone shells (Capacitor, Tauri) call
+      // Scan from a webview with the person's token in `Authorization`, so the browser preflights each
+      // request, and a preflight carries no token. Sent to the login, the webview refuses the real
+      // request. Scan's own CORS policy answers it and returns no data; the request that follows is
+      // checked below like any other.
+      if (isCorsPreflight(req) && (await this.isCompanionScanHost(forwardedHost))) {
         return res.status(200).send();
       }
       this.logger.debug(`Traefik forward auth: Memory-only exemption refused for ${forwardedHost || '(no host)'} ${cleanUri}`);
@@ -2356,8 +2401,9 @@ export class AuthController {
         const portalBase = (this.config.get('ciCloudUrl') || '').replace(/\/+$/, '');
         const claims = await verifyPortalIdToken(bearer, { publicCiCloudUrl: portalBase });
         if (!claims) {
-          // A headset's or a phone's device app holds a token for this Hub's Memory that the default
-          // audiences do not take (`admitDeviceAppBearer`).
+          // A headset's or a phone's device app holds a token for this Hub's Memory (or, from Companion
+          // Scan's own client, for its Scan app) that the default audiences do not take
+          // (`admitDeviceAppBearer`).
           const deviceAppVerdict = await this.admitDeviceAppBearer(bearer, portalBase, forwardedHost);
           if (deviceAppVerdict !== 'not-device-app') {
             return res.status(deviceAppVerdict).send();
