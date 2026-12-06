@@ -8,10 +8,9 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 // Only so the probe script can be captured and run here in bash; nothing else in this file dials.
 const ssh = vi.hoisted(() => ({ sshCapture: vi.fn() }));
@@ -30,6 +29,10 @@ import {
   omlxHelperInstallScript,
   resolveOmlxHelperVersion,
 } from '../lib/fleet-omlx-helper.js';
+import { tempDirs } from './temp-dirs';
+
+const temp = tempDirs();
+afterAll(temp.removeAll);
 
 const a6000: GpuInfo = {
   vendor: 'nvidia',
@@ -302,8 +305,8 @@ interface NodeState {
 }
 
 function runOnNode(node: NodeState) {
-  const state = mkdtempSync(join(tmpdir(), 'omlx-helper-state-'));
-  const bin = mkdtempSync(join(tmpdir(), 'omlx-helper-bin-'));
+  const state = temp.make('omlx-helper-state-');
+  const bin = temp.make('omlx-helper-bin-');
   writeFileSync(join(bin, 'docker'), FAKE_DOCKER, { mode: 0o755 });
   writeFileSync(join(bin, 'curl'), FAKE_CURL, { mode: 0o755 });
   writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -407,7 +410,7 @@ async function probeScript(): Promise<string> {
 
 /** Runs the probe in bash with `nvidia-smi` and `curl` stubbed, and parses what it printed. */
 async function probeNode(nvidiaSmi: string) {
-  const bin = mkdtempSync(join(tmpdir(), 'omlx-helper-probe-'));
+  const bin = temp.make('omlx-helper-probe-');
   writeFileSync(join(bin, 'nvidia-smi'), `#!/bin/sh\n${nvidiaSmi}`, { mode: 0o755 });
   writeFileSync(join(bin, 'curl'), `#!/bin/sh\ncase "$*" in *:8850/*) printf '%s' '${IDENTITY}' ;; *) exit 7 ;; esac\n`, { mode: 0o755 });
   writeFileSync(join(bin, 'nvidia-container-runtime-hook'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });

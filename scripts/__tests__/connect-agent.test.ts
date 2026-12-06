@@ -1,9 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import {
   backupFile,
   backupPathFor,
@@ -41,6 +41,10 @@ import {
   urlProblem,
   writeFileAtomic,
 } from '../lib/connect-agent';
+import { tempDirs } from './temp-dirs';
+
+const temp = tempDirs();
+afterAll(temp.removeAll);
 
 /**
  * POSIX mode bits are not representable on Windows: NTFS has no group or other
@@ -614,7 +618,7 @@ describe('openclaw config path resolution', () => {
 
 describe('reading an existing config', () => {
   const tmp = (name: string, body: string) => {
-    const path = join(mkdtempSync(join(tmpdir(), 'connect-agent-')), name);
+    const path = join(temp.make('connect-agent-'), name);
     writeFileSync(path, body);
     return path;
   };
@@ -794,7 +798,7 @@ describe('subprocess failure reporting', () => {
 
 describe('backups', () => {
   it('tightens the copy, since the source may be world-readable and hold a token', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'connect-agent-backup-'));
+    const dir = temp.make('connect-agent-backup-');
     const source = join(dir, 'openclaw.json');
     writeFileSync(source, '{"gateway":{"auth":{"token":"secret"}}}');
     chmodSync(source, 0o644);
@@ -819,7 +823,7 @@ describe('backups', () => {
  */
 describe('restore reporting', () => {
   it('confirms a restore that worked', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'connect-agent-restore-'));
+    const dir = temp.make('connect-agent-restore-');
     const target = join(dir, 'openclaw.json');
     const backup = join(dir, 'openclaw.json.bak');
     writeFileSync(target, '{"broken":true}');
@@ -833,7 +837,7 @@ describe('restore reporting', () => {
   });
 
   it('says so, and where the backup still is, when the restore fails', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'connect-agent-restore-'));
+    const dir = temp.make('connect-agent-restore-');
     const target = join(dir, 'openclaw.json');
     const backup = join(dir, 'gone.bak');
     writeFileSync(target, '{"broken":true}');
@@ -866,7 +870,7 @@ describe('backup naming', () => {
 
 /** A minimal npm global prefix: the shim, and the package it points at. */
 function fakePrefix(name: string, bin: unknown, entryFile = 'cli.mjs', parent = tmpdir()) {
-  const prefix = mkdtempSync(join(parent, 'connect-agent-shim-'));
+  const prefix = temp.make('connect-agent-shim-', parent);
   const pkgDir = join(prefix, 'node_modules', name);
   mkdirSync(pkgDir, { recursive: true });
   writeFileSync(join(prefix, `${name}.cmd`), '@ECHO off\n');
@@ -904,7 +908,7 @@ describe('downloadFile', () => {
       res.writeHead(200);
       res.end(payload);
     });
-    const target = join(mkdtempSync(join(tmpdir(), 'connect-agent-dl-')), 'nested', 'archive.tgz');
+    const target = join(temp.make('connect-agent-dl-'), 'nested', 'archive.tgz');
 
     expect(await downloadFile(url, target)).toBeUndefined();
     expect(readFileSync(target).equals(payload)).toBe(true);
@@ -915,7 +919,7 @@ describe('downloadFile', () => {
       res.writeHead(404);
       res.end('{"error":"Not found"}');
     });
-    const target = join(mkdtempSync(join(tmpdir(), 'connect-agent-dl-')), 'archive.tgz');
+    const target = join(temp.make('connect-agent-dl-'), 'archive.tgz');
 
     // The `-f` in `curl -fL`: without it tar gets the JSON and fails with "not in gzip
     // format" instead of the version simply not existing.
@@ -928,13 +932,13 @@ describe('downloadFile', () => {
       res.writeHead(200);
       res.end();
     });
-    const target = join(mkdtempSync(join(tmpdir(), 'connect-agent-dl-')), 'archive.tgz');
+    const target = join(temp.make('connect-agent-dl-'), 'archive.tgz');
 
     expect(await downloadFile(url, target)).toMatch(/empty body/);
   });
 
   it('returns the reason rather than throwing when the host is unreachable', async () => {
-    const target = join(mkdtempSync(join(tmpdir(), 'connect-agent-dl-')), 'archive.tgz');
+    const target = join(temp.make('connect-agent-dl-'), 'archive.tgz');
     // Every caller's next move is to print this inside a message box and exit 2, so a
     // throw here would escape that handler entirely.
     const problem = await downloadFile('http://127.0.0.1:1/nothing', target);
@@ -964,7 +968,7 @@ describe('npm shim resolution', () => {
   // package.json there must cost us that candidate and nothing more. Throwing would
   // abort the whole `connect` run over a broken file in some unrelated npm prefix.
   it('skips a candidate whose package.json is unparseable, and finds the real one', () => {
-    const broken = mkdtempSync(join(tmpdir(), 'connect-agent-broken-'));
+    const broken = temp.make('connect-agent-broken-');
     mkdirSync(join(broken, 'node_modules', 'openclaw'), { recursive: true });
     writeFileSync(join(broken, 'openclaw.cmd'), '@ECHO off\n');
     writeFileSync(join(broken, 'node_modules', 'openclaw', 'package.json'), '{ this is not json');
@@ -981,7 +985,7 @@ describe('npm shim resolution', () => {
   // read and must not be dereferenced blindly either.
   it('skips a package.json that is valid JSON but not an object', () => {
     for (const contents of ['"just-a-string"', '[]', 'null', '42']) {
-      const dir = mkdtempSync(join(tmpdir(), 'connect-agent-nonobj-'));
+      const dir = temp.make('connect-agent-nonobj-');
       mkdirSync(join(dir, 'node_modules', 'openclaw'), { recursive: true });
       writeFileSync(join(dir, 'openclaw.cmd'), '@ECHO off\n');
       writeFileSync(join(dir, 'node_modules', 'openclaw', 'package.json'), contents);
@@ -995,7 +999,7 @@ describe('npm shim resolution', () => {
   // install.
   it('skips a directory that has no package beside the shim and keeps looking', () => {
     const prefix = fakePrefix('openclaw', { openclaw: 'cli.mjs' });
-    const decoy = mkdtempSync(join(tmpdir(), 'connect-agent-decoy-'));
+    const decoy = temp.make('connect-agent-decoy-');
     writeFileSync(join(decoy, 'openclaw.cmd'), '@ECHO off\n');
     expect(npmShimEntry('openclaw', [decoy, prefix])).toBe(join(prefix, 'node_modules', 'openclaw', 'cli.mjs'));
   });
@@ -1085,7 +1089,7 @@ describe('spawning a Windows npm shim', () => {
    * environment block, which does not have that problem.
    */
   it('resolves a prefix whose path is not ASCII', () => {
-    const parent = join(mkdtempSync(join(tmpdir(), 'connect-agent-enc-')), 'José');
+    const parent = join(temp.make('connect-agent-enc-'), 'José');
     mkdirSync(parent, { recursive: true });
     const prefix = fakePrefix('faux-agent', { 'faux-agent': 'cli.mjs' }, 'cli.mjs', parent);
     process.env.PATH = `${prefix}${delimiter}${realPath ?? ''}`;
@@ -1141,7 +1145,7 @@ describe('tar invocation', () => {
   });
 
   it('extracts a real archive with whichever tar is first on PATH', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'connect-agent-tar-'));
+    const dir = temp.make('connect-agent-tar-');
     const source = join(dir, 'pkg');
     mkdirSync(source);
     writeFileSync(join(source, '__init__.py'), '# plugin\n');
@@ -1323,7 +1327,7 @@ describe('writeFileAtomic', () => {
   // writeFileSync's `mode` goes to open(2), which ignores it when the file exists. A
   // config already at 0644 would keep 0644 while gaining a bearer token.
   it('tightens permissions on a file that already existed at 0644', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'connect-agent-perm-'));
+    const dir = temp.make('connect-agent-perm-');
     const target = join(dir, 'config.yaml');
     writeFileSync(target, 'existing\n');
     chmodSync(target, 0o644);
@@ -1334,7 +1338,7 @@ describe('writeFileAtomic', () => {
   });
 
   it('creates a new file at 0600 and leaves no temp file behind', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'connect-agent-perm-'));
+    const dir = temp.make('connect-agent-perm-');
     const target = join(dir, 'nested', 'config.yaml');
 
     writeFileAtomic(target, 'contents\n');
