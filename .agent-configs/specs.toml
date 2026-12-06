@@ -49,3 +49,352 @@ requires = ["node"]
 check = ["pnpm", "--filter", "frontend", "exec", "vitest", "run", "src/modules/settings/components/pool-setup-wizard/poolSpec.node.test.ts"]
 properties = ["alwaysFailClosedWhenCloudOff", "alwaysUnverifiedExcluded", "alwaysUnservableExcluded", "sometimesServingLocally", "sometimesFailingClosed"]
 notes = "Public-safe Hub Pool fail-closed routing, readiness gating, and unverified peer exclusion specification and executable verification."
+
+[[spec]]
+id = "error-report-consent"
+title = "Error reports leave the Hub only with consent"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "packages/backend/src/modules/debug/telemetry-feedback.service.ts",
+]
+notes = "Model the consent gate: a report is sent only when local-only mode and the off switch allow it and the saved choice is on, and an unreadable choice counts as off. Reports come from a person's own machine, so the choice is always theirs."
+
+[[spec]]
+id = "backup-restore"
+title = "A restore changes no app data until its checks pass"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "packages/backend/src/core/archive/**",
+  "packages/frontend/src/modules/app/components/app-backups-card/app-backups-card.tsx",
+]
+notes = "Model backup and restore: a restore checks the archive's entries, links and volumes before it deletes or writes any app data, and a failed check leaves the app's data and its backup files as they were. A backup may be a person's only copy."
+
+[[spec]]
+id = "sign-in-handoff"
+title = "Sign-in handoffs complete at most once, in time, and return only to this Hub or its apps"
+kind = "protocol"
+tool = "quint"
+status = "planned"
+covers = [
+  "packages/backend/src/modules/auth/browser-handoff-confirm.ts",
+  "packages/frontend/src/lib/safe-redirect.ts",
+]
+notes = "Model the desktop, browser and app sign-in tickets: each completes at most once and before it expires, a session token in a link is adopted only by the browser that holds its hand-off cookie, and a redirect after sign-in stays on this Hub or an app address under it. Sign-in links pass through browsers and other apps, so a spent or late ticket must sign in nobody."
+
+[[spec]]
+id = "app-sandbox"
+title = "Apps get only the host access their grants allow"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "packages/backend/src/modules/apps/compose-override-sandbox.ts",
+  "packages/backend/src/modules/docker/bind-mount-guard.ts",
+  "packages/backend/src/modules/custom-apps/custom-apps.service.ts",
+]
+notes = "Generate compose files, overrides, grants and bind mounts: an override with a setting outside the allow-list is refused, extra host access goes only to official store apps on the fixed list, a store listing binds only its data folder, the time zone files and its granted paths, and nothing binds the Hub's protected folders. Apps come from many stores, so each is given only the host access its grants allow."
+
+[[spec]]
+id = "exposure-choice"
+title = "An app is reachable only as widely as its saved mode allows"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "packages/backend/src/modules/apps/app-exposure.helpers.ts",
+  "packages/backend/src/modules/apps/app-public-routing.helpers.ts",
+  "packages/backend/src/modules/apps/gateway-allowed-hosts.ts",
+  "packages/backend/src/modules/public-web/public-web.service.ts",
+  "packages/backend/src/modules/custom-apps/tailnet-registry.ts",
+  "packages/backend/src/modules/auth/guest-dashboard.guard.ts",
+  "packages/backend/src/modules/links/**",
+  "packages/frontend/src/modules/settings/containers/guest-dashboard-settings.tsx",
+  "packages/frontend/src/modules/settings/components/network-section/network-section.tsx",
+  "packages/frontend/src/modules/settings/components/guest-link-dialog/guest-link-dialog.tsx",
+  "packages/frontend/src/modules/dashboard/pages/guest-dashboard.tsx",
+  "packages/frontend/src/modules/dashboard/components/guest-link-tile.tsx",
+  "packages/frontend/src/modules/app/components/install-form/cloudflare-subdomain-field.tsx",
+]
+notes = "Model each app's saved mode with the routes and host ports the Hub keeps for it: a public route exists only in public mode, and host ports stay on loopback unless the operator opens them for an app allowed to leave loopback. Reach decides who can open a person's apps, so guest pages answer only while the guest dashboard is on."
+
+[[spec]]
+id = "desktop-update-signature"
+title = "The desktop installs only signed updates"
+kind = "algorithm"
+tool = "dafny"
+status = "planned"
+covers = [
+  "packages/desktop/src-tauri/src/update_signature.rs",
+  "packages/desktop/src-tauri/src/digest_hex.rs",
+]
+notes = "Prove the accept function over what a download carries: a manifest needs a valid signature from its channel's key, and a digest is spelled the way the manifest spells it. Every desktop runs what it accepts, so anything else leaves the installed app as it is."
+
+[[spec]]
+id = "app-update-rollback"
+title = "A failed app update puts the app back as it was"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "packages/frontend/src/modules/app/pages/app-update-page.tsx",
+  "packages/frontend/src/modules/app/helpers/app-update-state.ts",
+  "packages/frontend/src/modules/app/helpers/use-update-phase.ts",
+]
+notes = "Model the update steps from snapshot to verify, with cancel and the deadline: nothing is replaced before the copies of files, settings and data are complete, and any later failure sets off a rollback from them. A rollback needs time to finish, so it keeps its reserved time and cancel works only before the point of no return."
+
+[[spec]]
+id = "hub-reset-teardown"
+title = "Reset and uninstall go ahead only after a clear yes"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "scripts/lib/host-data-removal.ts",
+  "packages/desktop/src-tauri/windows/installer-hooks.nsh",
+  "packages/desktop/src-tauri/windows/cleanup-on-uninstall.wxs",
+]
+notes = "Model factory reset, command-line teardown and the package hooks: a factory reset needs the operator's permission to manage the Hub and the Hub's name typed in. Teardown asks first unless given --yes and refuses the repository or home folder itself, anything outside both, or anything holding the checkout, and an upgrade deletes nothing, because none of this can be undone."
+
+[[spec]]
+id = "untrusted-text-rendering"
+title = "Text from stores, apps and logs never runs as code in the Hub page"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "packages/frontend/src/components/markdown/markdown.tsx",
+  "packages/frontend/src/lib/log-ansi.ts",
+  "packages/frontend/src/components/logs-terminal/logs-terminal.tsx",
+]
+notes = "Generate Markdown, raw HTML and log lines of every shape: rendered Markdown keeps only safe HTML with no scripts, frames, forms, styles or event handlers, links open with noopener and noreferrer, and log text is escaped before it is colored and cleaned again before it is shown. Store listings and logs come from outside the Hub, while the Hub page holds the operator's session."
+
+[[spec]]
+id = "agent-tool-gate"
+title = "Agent tools act only within the capability they were given"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "packages/backend/src/modules/mcp/dto/**",
+  "packages/common/src/types/mcp-access.ts",
+  "packages/common/src/validation/mcp-command-resolver.ts",
+  "packages/common/src/validation/mcp-install-schema.ts",
+  "packages/common/src/validation/mcp-launch.ts",
+  "packages/frontend/src/components/capability-badge/mcp-access-picker.tsx",
+  "packages/frontend/src/modules/app/components/mcp-access-card/mcp-access-card.tsx",
+]
+notes = "Model agent key capabilities, tool classes, proxied methods and launch specs: a key with no capability only reads, reads are GET, HEAD and OPTIONS, destructive tools need full use or an operator's yes, and Hub-wide tools need the operator's permission to manage the Hub. Agents act without a person watching each step, so tool servers also launch only under fixed rules for host Docker, flags, project and environment keys."
+
+[[spec]]
+id = "store-catalog-integrity"
+title = "A store a user adds cannot take the official store's slug"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "packages/backend/src/core/portal/portal-catalog.service.ts",
+  "packages/frontend/src/modules/settings/components/add-app-store-dialog/add-app-store-dialog.tsx",
+]
+notes = "Generate store names, listings and media types: the slug of a store a user adds never matches the official or a built-in store's after normalising and is one plain folder name, and the offline catalog lists only apps the last sync fetched. Grants follow the official store, so its slug must not be borrowed, and store media is served only as media, with no-sniff and a sandbox policy."
+
+[[spec]]
+id = "memory-connect-consent"
+title = "An app connects to Memory only through a consent its person finished"
+kind = "protocol"
+tool = "quint"
+status = "planned"
+covers = [
+  "packages/backend/src/modules/memory-connect/memory-consumer-url.ts",
+  "packages/frontend/src/modules/app/pages/memory-connect-finishing-page.tsx",
+  "packages/frontend/src/modules/app/pages/memory-connect-return-page.tsx",
+]
+notes = "Model connect requests, callbacks, disconnects and key rotation: a request expires after a fixed time, only the person who started it can finish it, the number waiting at once is capped, and old keys are replaced on a fixed schedule. A connection opens a person's memories, so a disconnect removes the app's access."
+
+[[spec]]
+id = "app-network-isolation"
+title = "Apps reach each other only through active links"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "packages/backend/src/modules/network/prune-idle-managed-networks.ts",
+  "packages/frontend/src/modules/app/components/app-links-card/app-links-card.tsx",
+]
+notes = "Model apps, networks and links through install, request, approval, revoke, provider removal and prune: two apps share a network only through an active link, link networks have no outside route, and a link that waits for approval or lacks its provider attaches nothing. A link declared across two stores, or by one app only, stays off until the person allows it."
+
+[[spec]]
+id = "app-data-paths"
+title = "App data paths stay inside the app's own folders"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "packages/backend/src/modules/docker/app-data-removal.ts",
+  "packages/backend/src/modules/apps/app-data-moves.ts",
+  "packages/backend/src/common/helpers/app-data-path.helper.ts",
+  "packages/backend/src/common/helpers/mount-source.ts",
+]
+notes = "Generate app ids, relative paths and links on disk: every path the Hub writes, moves or deletes for an app resolves inside that app's folders after links are followed, and removal reports success only when nothing remains. One app's data must never be lost to another app's operation, so uninstall and reset touch only the app they name."
+
+[[spec]]
+id = "hub-stack-update"
+title = "A Hub update either finishes or leaves the old Hub running"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "packages/backend/src/modules/system-update/dto/desktop-release.dto.ts",
+  "packages/backend/src/modules/system-update/dto/update-blocks.dto.ts",
+  "packages/frontend/src/lib/desktop-stack-session.ts",
+]
+notes = "Model the update the Hub starts, from its checks to health: a refusal pulls nothing and leaves the settings file as it was, the updater container recreates only the Hub service, and a failure restores the settings file and restarts every container that was running."
+
+[[spec]]
+id = "hub-stack-start"
+title = "The desktop starts the Hub stack in order and retries within a budget"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "packages/desktop/src-tauri/src/login_autostart.rs",
+  "packages/desktop/src-tauri/src/login_start_unit.rs",
+  "scripts/sync-rabbitmq-password.ts",
+  "scripts/start.ts",
+  "scripts/compose-up.ts",
+  "scripts/init-hub-data-dirs.ts",
+  "docker-entrypoint.sh",
+]
+notes = "Model the desktop start with step failures, timers and starts the person asks for: the stack starts only after the database is healthy and the stored credentials match the settings file, and retries follow a fixed schedule and stop after a fixed number. Only a healthy Hub or a start the person asks for resets that count, so a start that keeps failing does not loop forever."
+
+[[spec]]
+id = "app-status-truth"
+title = "The status shown for an app matches what is running"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "packages/backend/src/modules/apps/app-readiness.helpers.ts",
+  "packages/backend/src/modules/docker/pull-progress.ts",
+  "packages/frontend/src/modules/app/helpers/install-queue.ts",
+  "packages/frontend/src/modules/app/helpers/use-install-queue.ts",
+  "packages/frontend/src/modules/app/helpers/use-app-status.ts",
+  "packages/frontend/src/modules/app/components/app-status/app-status.tsx",
+  "packages/frontend/src/lib/app-runtime-monitor.ts",
+]
+notes = "Model app states with command starts and ends, container exits, Hub restarts and sync ticks: at most one install runs, a running or stopped status follows the container state once nothing is in flight, and an install left with no containers after its wait is marked failed. People choose what to start, stop or retry from this status, so a stalled install must not stay marked as installing."
+
+[[spec]]
+id = "deep-link-actions"
+title = "Install links open the app's page and ask; they never install on arrival"
+kind = "ui-flow"
+tool = "bombadil"
+status = "planned"
+covers = [
+  "packages/frontend/src/lib/deep-link-install.ts",
+  "packages/frontend/src/hooks/use-deep-link-install.ts",
+  "packages/frontend/src/components/providers/desktop-install-intent-listener.tsx",
+]
+notes = "Explore install links that arrive at cold start or while the app is open, with confirm, cancel, reload and a second link: no install request is sent before a confirm, and a handled link leaves no copy behind. Any page or app can open these links, so arriving must never be enough to install, and malformed input changes nothing."
+
+[[spec]]
+id = "data-migrations"
+title = "Database migrations run in order, once, before the Hub serves"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "packages/backend/src/core/database/database.module.ts",
+  "packages/backend/src/core/database/database.service.ts",
+  "packages/backend/src/core/database/drizzle/meta/_journal.json",
+]
+notes = "Check the journal and the migration folder: indexes are dense and ordered, timestamps strictly increase, every entry has one SQL file and every file an entry, and applying twice changes nothing. A failed migration must stop startup, so the Hub never serves on a half-migrated database."
+
+[[spec]]
+id = "consequential-actions-ui"
+title = "Actions that remove data ask first and say what they remove"
+kind = "ui-flow"
+tool = "bombadil"
+status = "planned"
+covers = [
+  "packages/frontend/src/modules/app/components/dialogs/app-data-folder-dialog/app-data-folder-dialog.tsx",
+  "packages/frontend/src/modules/app/components/dialogs/cancel-install-dialog/cancel-install-dialog.test.tsx",
+  "packages/frontend/src/modules/app/components/dialogs/cancel-install-dialog/cancel-install-dialog.tsx",
+  "packages/frontend/src/modules/app/components/dialogs/force-stop-dialog/force-stop-dialog.test.tsx",
+  "packages/frontend/src/modules/app/components/dialogs/force-stop-dialog/force-stop-dialog.tsx",
+  "packages/frontend/src/modules/app/components/dialogs/memory-provider-force-warning.tsx",
+  "packages/frontend/src/modules/app/components/dialogs/reset-dialog/reset-dialog.test.tsx",
+  "packages/frontend/src/modules/app/components/dialogs/reset-dialog/reset-dialog.tsx",
+  "packages/frontend/src/modules/app/components/dialogs/update-settings-dialog/update-settings-dialog.test.tsx",
+  "packages/frontend/src/modules/app/components/dialogs/update-settings-dialog/update-settings-dialog.tsx",
+  "packages/frontend/src/modules/dashboard/components/batch-actions-menu.tsx",
+  "packages/frontend/src/modules/settings/components/delete-app-store-dialog/delete-app-store-dialog.tsx",
+  "packages/frontend/src/modules/app/components/app-backups-card/app-backups-card.tsx",
+]
+notes = "Explore reset, force stop, backup restore, store deletion and batch actions: nothing is sent before confirm, cancel sends nothing, and each dialog names what it acts on. These actions cannot be undone, so the factory reset confirm stays disabled until the Hub's name is typed."
+
+[[spec]]
+id = "sign-in-ui"
+title = "Signed-out people never see private pages"
+kind = "ui-flow"
+tool = "bombadil"
+status = "planned"
+covers = [
+  "packages/frontend/src/modules/auth/components/reset-password-form/reset-password-form.test.tsx",
+  "packages/frontend/src/modules/auth/components/reset-password-form/reset-password-form.tsx",
+  "packages/frontend/src/modules/auth/components/totp-form/totp-form.test.tsx",
+  "packages/frontend/src/modules/auth/components/totp-form/totp-form.tsx",
+  "packages/frontend/src/modules/auth/hooks/use-portal-sign-in.ts",
+  "packages/frontend/src/lib/signed-out-reasons.ts",
+  "packages/frontend/src/modules/settings/components/otp-form/otp-form.tsx",
+  "packages/frontend/src/lib/safe-redirect.ts",
+]
+notes = "Explore the sign-in, one-time code, register and reset pages with expiry and sign-out: private content never renders without a session, and the return address after sign-in is this Hub or a host under it with the same scheme. Anyone can open these pages, so an expired session sends the person back to sign-in and the sign-out button clears the Hub state the browser kept."
+
+[[spec]]
+id = "port-subnet-allocation"
+title = "Ports and subnets are never handed out twice"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "packages/backend/src/modules/network/port-allocation.repository.ts",
+  "packages/backend/src/modules/network/subnet-manager.service.ts",
+  "packages/backend/src/modules/network/cidr-overlap.ts",
+  "packages/backend/src/modules/network/subnet-occupancy.ts",
+  "packages/backend/src/modules/custom-apps/custom-app-host-port.ts",
+  "packages/desktop/src-tauri/src/port_manager.rs",
+  "scripts/port-availability.ts",
+  "scripts/heal-hub-ports.ts",
+]
+notes = "Model port and subnet allocation through install, uninstall and conflicts: no port is held by two apps, a port the Hub hands out is outside the reserved ranges, a port the Hub picks itself comes from the dynamic range, and no app subnet overlaps another app's subnet or a Docker network. A clash takes an app or the host's networking down."
+
+[[spec]]
+id = "app-listing-contract"
+title = "App listings and compose files match one shared schema"
+kind = "data-contract"
+tool = "effect-schema"
+status = "planned"
+covers = [
+  "packages/common/src/schemas/utils/converters/v1.ts",
+  "packages/common/src/validation/app-version.ts",
+  "packages/common/src/validation/mcp-command-resolver.ts",
+  "packages/common/src/validation/mcp-install-schema.ts",
+  "packages/common/src/validation/mcp-launch.ts",
+  "packages/common/src/types/app-urn.ts",
+]
+notes = "Write round-trip and refusal tests for the shared app config, compose, label and agent tool schemas, and check that the Hub and store rules accept the same examples. Listings come from outside the Hub, so a listing that fails the check is refused, and none can set a label the Hub sets itself."
+
+[[spec]]
+id = "keri-module-frozen"
+title = "The frozen identifier module stays out of running code"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "packages/backend/src/modules/auth/keri-oobi.guard.ts",
+]
+notes = "Check the import graph and the two OOBI routes: no non-test source imports the frozen KERI module except its round-trip script, and the routes answer 404 with the flag off and 503 with it on, apart from 400 for a blank id. The Hub must not publish an identifier it cannot back with a stored key event log."
