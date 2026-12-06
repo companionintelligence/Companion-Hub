@@ -1,7 +1,7 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { stripAnsi } from '../lib/cli-ui.js';
 import { runDeviceIdDoctorSection } from '../lib/device-id-doctor.js';
 
@@ -10,6 +10,10 @@ const BETA_RED_MACHINE_ID = '5eed5eed5eed5eed5eed5eed5eed5eed';
 const COPIED_DEVICE_ID = 'c0ffee00c0ffee00c0ffee00c0ffee00';
 
 const dir = mkdtempSync(join(tmpdir(), 'cihub-device-id-'));
+
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
 
 function envFile(name: string, body: string): string {
   const path = join(dir, name);

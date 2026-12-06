@@ -13,7 +13,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HubClaimNoDeviceKey } from '../lib/hub-claim.js';
 import { RegistrationPhaseRouteMissing, type RegistrationPhaseResponse } from '../lib/register-hub.js';
 import { HubUnreachableError } from '../public-web-cli.js';
@@ -163,6 +163,10 @@ const envFile = join(dataDir, '.env.prod');
 const composeFile = join(dataDir, 'docker-compose.prod.yml');
 writeFileSync(envFile, 'API_PORT=5002\n');
 writeFileSync(composeFile, 'services: {}\n');
+
+afterAll(() => {
+  rmSync(dataDir, { recursive: true, force: true });
+});
 
 let log: ReturnType<typeof vi.spyOn>;
 

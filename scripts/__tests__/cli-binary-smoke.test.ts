@@ -35,8 +35,15 @@
  * developer's own XDG folders and Hub folder are dropped from the environment the binary gets, so
  * it can only find the throwaway ones under HOME.
  *
+ * A stub `ollama` sits there as well, recording its arguments. The stub docker never reports an
+ * Ollama container, so `cihub models list` runs the host's `ollama list` (cli-models.ts). The real
+ * CLI starts Ollama.app when nothing answers on :11434, and the app takes the environment it was
+ * called with, here the throwaway HOME. It outlives the suite: on 2026-12-05 one run left an app
+ * serving an empty model store, which hid the developer's models from every tool that uses the port.
+ *
  * Two checks keep it that way when the stubs aren't found. Before anything is built, the suite
- * fails unless the PATH it hands the binary finds the stubs first. And the binary always gets
+ * fails unless the PATH it hands the binary finds the stubs (docker, git, ollama and the desktop
+ * app) first. And the binary always gets
  * DOCKER_HOST and CI_HUB_DOCKER_HOST (which the CLI reads first) pointed at a closed port, so the
  * docker commands it runs have no engine to talk to. The second check has a gap. When the CLI
  * picks an engine (envOverridesForContext), it probes the sockets it finds, such as
@@ -47,7 +54,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
 // The release build path itself, not a reimplementation of it: `desktop-release.yml` shells out to
@@ -67,6 +74,12 @@ const SCRIPT_ENTRY_OUTPUT = /sync-(?:rabbitmq|postgres)-password:/;
 
 /** The names `resolveCompanionHubBinary` (cli-update.ts) looks up on PATH for the desktop app. */
 const DESKTOP_APP_NAMES = ['companion-hub', 'Companion Hub'];
+
+/** The host Ollama CLI, which `cihub models` runs when the Hub has no Ollama container (cli-models.ts). */
+const OLLAMA_NAME = 'ollama';
+
+/** Every host command the suite stubs. beforeAll fails unless PATH finds each one in the stub folder first. */
+const STUBBED_COMMANDS = ['docker', 'git', OLLAMA_NAME, ...DESKTOP_APP_NAMES];
 
 /** Port 9 (discard) has no listener, so a docker that reads this fails to connect. */
 const CLOSED_DOCKER_HOST = 'tcp://127.0.0.1:9';
@@ -103,6 +116,7 @@ let fakeDataDir = '';
 let queueStubBin = '';
 let queueDockerLog = '';
 let desktopAppLog = '';
+let ollamaLog = '';
 let noDesktopBin = '';
 
 /**
@@ -114,12 +128,15 @@ function cliPath(stubDir: string): string {
   return `${stubDir}:${process.env.PATH ?? ''}`;
 }
 
+/** A stub `name` in `dir`: it appends how it was called to `log`, then exits 0. */
+function writeRecordingStub(dir: string, name: string, log: string): void {
+  writeFileSync(join(dir, name), ['#!/bin/sh', `echo "$0 $*" >> '${log}'`, 'exit 0', ''].join('\n'));
+  chmodSync(join(dir, name), 0o755);
+}
+
 /** Stand-ins for the desktop app in `dir`: each records how it was called, then exits 0. */
 function writeDesktopAppStubs(dir: string): void {
-  for (const name of DESKTOP_APP_NAMES) {
-    writeFileSync(join(dir, name), ['#!/bin/sh', `echo "$0 $*" >> '${desktopAppLog}'`, 'exit 0', ''].join('\n'));
-    chmodSync(join(dir, name), 0o755);
-  }
+  for (const name of DESKTOP_APP_NAMES) writeRecordingStub(dir, name, desktopAppLog);
 }
 
 /** Where `PATH` finds `name`, by the shell's own lookup, which needs no `which`; '' if nowhere. */
@@ -140,6 +157,10 @@ function assertStubOnPath(name: string, stubDir: string, path: string): void {
 
 function desktopAppCalls(): string[] {
   return existsSync(desktopAppLog) ? readFileSync(desktopAppLog, 'utf-8').split('\n').filter(Boolean) : [];
+}
+
+function ollamaCalls(): string[] {
+  return existsSync(ollamaLog) ? readFileSync(ollamaLog, 'utf-8').split('\n').filter(Boolean) : [];
 }
 
 /**
@@ -242,6 +263,8 @@ describe('compiled cihub binary', () => {
     chmodSync(join(stubBin, 'git'), 0o755);
     desktopAppLog = join(workspace, 'desktop-app-calls.log');
     writeDesktopAppStubs(stubBin);
+    ollamaLog = join(workspace, 'ollama-calls.log');
+    writeRecordingStub(stubBin, OLLAMA_NAME, ollamaLog);
 
     // A second docker for the entry-block test: it reports a running, healthy queue — the state a
     // live node is in — and records every call, so a script that reaches for the broker gets far
@@ -266,6 +289,7 @@ describe('compiled cihub binary', () => {
     chmodSync(join(queueStubBin, 'docker'), 0o755);
     chmodSync(join(queueStubBin, 'git'), 0o755);
     writeDesktopAppStubs(queueStubBin);
+    writeRecordingStub(queueStubBin, OLLAMA_NAME, ollamaLog);
 
     // The whole PATH for `cihub update` on a machine without the desktop app, so no `companion-hub`
     // is anywhere on it: the docker and git stubs, plus `which`, which the CLI looks the app up with.
@@ -281,7 +305,7 @@ describe('compiled cihub binary', () => {
     // anything is built or run. The no-desktop-app PATH is its one folder and nothing else, so
     // there is no real binary it could find.
     for (const dir of [stubBin, queueStubBin]) {
-      for (const name of ['docker', 'git', ...DESKTOP_APP_NAMES]) assertStubOnPath(name, dir, cliPath(dir));
+      for (const name of STUBBED_COMMANDS) assertStubOnPath(name, dir, cliPath(dir));
     }
 
     binary = buildStandaloneCli({ outdir: join(workspace, 'dist') }).outfile;
@@ -361,6 +385,21 @@ describe('compiled cihub binary', () => {
   });
 
   /**
+   * `cihub models list` runs `ollama list` on the host when the Hub has no Ollama container, and the
+   * stub docker never reports one. The real CLI starts Ollama.app when nothing answers on :11434,
+   * with this environment and its throwaway HOME, so the stub has to be what PATH finds (beforeAll
+   * checks that) and the call has to reach it and nothing else.
+   */
+  it.skipIf(skipSuite)('hands `cihub models list` to the stub ollama, not an installed one', () => {
+    const before = ollamaCalls();
+    const { output, status } = runCli(['models', 'list']);
+
+    expectNoCrash(['models', 'list'], output);
+    expect(status).toBe(0);
+    expect(ollamaCalls().slice(before.length)).toEqual([`${join(stubBin, OLLAMA_NAME)} list`]);
+  });
+
+  /**
    * Every command the dispatcher knows, in a form that reaches its module and then refuses: help
    * text, a usage error, a removed-command notice, or a read-only listing. The lifecycle commands
    * (`up`, `down`, `reset`, `clean`, `uninstall`, `setup`, `wizard`) are deliberately absent — they
@@ -413,4 +452,58 @@ describe('compiled cihub binary', () => {
       expect(output.trim().length).toBeGreaterThan(0);
     },
   );
+});
+
+/**
+ * `assertStubOnPath` is all that stops the suite above from running a real docker, git, desktop app or
+ * ollama, so it gets cases of its own: a guard that passes quietly is worse than none. A made-up
+ * command name keeps them independent of what this machine has installed, and none of them needs bun.
+ */
+describe.skipIf(onWindows)('assertStubOnPath', () => {
+  const COMMAND = 'cihub-smoke-stub-probe';
+  let root = '';
+  let stubDir = '';
+  let realDir = '';
+
+  /** The inherited PATH stays behind the two folders, because `pathTo` needs a PATH that finds `sh`. */
+  const pathWith = (...dirs: string[]) => [...dirs, process.env.PATH ?? ''].join(':');
+
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'cihub-smoke-pathcheck-'));
+    stubDir = join(root, 'stub');
+    realDir = join(root, 'real');
+    mkdirSync(stubDir);
+    mkdirSync(realDir);
+  });
+
+  beforeEach(() => {
+    for (const dir of [stubDir, realDir]) {
+      writeFileSync(join(dir, COMMAND), ['#!/bin/sh', 'exit 0', ''].join('\n'));
+      chmodSync(join(dir, COMMAND), 0o755);
+    }
+  });
+
+  afterAll(() => {
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  it('passes when the stub is the first match on PATH', () => {
+    expect(() => assertStubOnPath(COMMAND, stubDir, pathWith(stubDir, realDir))).not.toThrow();
+  });
+
+  it('throws, naming the real command, when it comes before the stub', () => {
+    expect(() => assertStubOnPath(COMMAND, stubDir, pathWith(realDir, stubDir))).toThrow(join(realDir, COMMAND));
+  });
+
+  it('throws, naming the real command, when the stub is gone', () => {
+    rmSync(join(stubDir, COMMAND));
+
+    expect(() => assertStubOnPath(COMMAND, stubDir, pathWith(stubDir, realDir))).toThrow(join(realDir, COMMAND));
+  });
+
+  it('throws when no folder on PATH has the command', () => {
+    rmSync(join(stubDir, COMMAND));
+
+    expect(() => assertStubOnPath(COMMAND, stubDir, pathWith(stubDir))).toThrow('not found');
+  });
 });

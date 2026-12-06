@@ -26,8 +26,10 @@
 other gate looks at the TypeScript instead. v0.2.67 shipped a `cihub pool update` that died on
 `ReferenceError: colorize is not defined` with tsc, Biome and 1000+ unit tests green. The smoke
 suite compiles the binary with the release's own `scripts/build-standalone-cli.cjs` and runs its
-commands against stub `docker`/`git` binaries and a throwaway `HOME` — no real Docker state, no
-network. Add a case there whenever you add a CLI subcommand. It skips locally without bun and
+commands against stub `docker`, `git` and `ollama` binaries and a throwaway `HOME` — no real Docker
+state, no network, and no Ollama.app left running under that `HOME` (the real `ollama` CLI starts the
+app when nothing answers on :11434). Add a case there whenever you add a CLI subcommand, and a stub
+whenever the command you add runs another host program. It skips locally without bun and
 **fails** without bun when `CI` is set, so it can never pass by not running. Windows gets the same
 treatment, a skip locally and a failure when `CI` is set: the stubs are `#!/bin/sh` files Windows
 won't run, so the tests would use the real `docker.exe` and the Hub on it (#1988). Run it on Linux
