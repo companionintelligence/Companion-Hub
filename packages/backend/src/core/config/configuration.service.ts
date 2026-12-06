@@ -604,7 +604,7 @@ export class ConfigurationService {
    * settings had it open.
    */
   public forgetPersistedUserSettings(): void {
-    // `userSettingsFromFile` leaves the switch out, so the reset clears it here: an empty file holds no choice.
+    // An empty file holds no choice, so the switch is cleared explicitly here.
     const reset = { ...userSettingsFromFile(EMPTY_PERSISTED_SETTINGS), allowErrorMonitoring: undefined };
     const kept = Object.entries(this.config.userSettings).filter(([key]) => !PAIRING_KEYS_IN_USER_SETTINGS.includes(key));
 

@@ -84,6 +84,44 @@ describe('refreshTelemetryConsent', () => {
   });
 });
 
+describe('resetTelemetryConsent', () => {
+  it('ignores an answer that was asked for before the reset', async () => {
+    // The answer says on, but the reset overtook the request, so it must not bring the cached answer back.
+    let answerRequest: (response: Response) => void = () => undefined;
+    apiFetch.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        answerRequest = resolve;
+      }),
+    );
+
+    const pending = refreshTelemetryConsent();
+    resetTelemetryConsent();
+    answerRequest(jsonResponse({ enabled: true }));
+
+    await expect(pending).resolves.toBe(false);
+    expect(isTelemetryAllowed()).toBe(false);
+  });
+
+  it('does not let a late answer from before the reset overwrite a newer one', async () => {
+    let answerStaleRequest: (response: Response) => void = () => undefined;
+    apiFetch.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        answerStaleRequest = resolve;
+      }),
+    );
+
+    const stale = refreshTelemetryConsent();
+    resetTelemetryConsent();
+
+    apiFetch.mockResolvedValueOnce(jsonResponse({ enabled: true }));
+    await expect(refreshTelemetryConsent()).resolves.toBe(true);
+
+    answerStaleRequest(jsonResponse({ enabled: false }));
+    await expect(stale).resolves.toBe(false);
+    expect(isTelemetryAllowed()).toBe(true);
+  });
+});
+
 describe('refreshTelemetryConsentIfStale', () => {
   it('does not re-ask inside the refresh interval', async () => {
     apiFetch.mockResolvedValue(jsonResponse({ enabled: true }));
