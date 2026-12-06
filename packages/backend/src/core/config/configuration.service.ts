@@ -469,11 +469,9 @@ export class ConfigurationService {
       version: env.data.CI_HUB_VERSION,
       isProduction: NODE_ENV === 'production',
       userSettings: {
-        // The user's error-reporting consent. This used to be hardcoded `true`, which
-        // silently discarded the switch on every boot. The precedence now lives in one
-        // shared resolver rather than being restated here — `generateSystemEnvFile` had
-        // written the opposite order into the resolved env.
-        allowErrorMonitoring: resolveAllowErrorMonitoring({ setting: settingsValues.allowErrorMonitoring, env: env.data.ALLOW_ERROR_MONITORING }),
+        // The user's error-reporting consent: the saved choice, or unset when there is none. The
+        // environment variable is not read here (see `resolveAllowErrorMonitoring`).
+        allowErrorMonitoring: resolveAllowErrorMonitoring(settingsValues.allowErrorMonitoring),
         ...userSettingsFromFile(settingsValues),
         demoMode: env.data.DEMO_MODE,
         disablePasswordReset: env.data.DISABLE_PASSWORD_RESET,
@@ -550,9 +548,9 @@ export class ConfigurationService {
 
       // Publish error-reporting consent to the `beforeSend` gate so flipping the
       // switch takes effect on the very next capture rather than after the
-      // consent cache TTL — and, before this, rather than never.
-      if (typeof settings.allowErrorMonitoring === 'boolean') {
-        setUserConsent(settings.allowErrorMonitoring);
+      // consent cache TTL. A cleared choice publishes as unset, never as the old value.
+      if ('allowErrorMonitoring' in settings) {
+        setUserConsent(typeof settings.allowErrorMonitoring === 'boolean' ? settings.allowErrorMonitoring : 'unset');
       }
 
       // Update in-memory config for runtime changes.
@@ -594,8 +592,8 @@ export class ConfigurationService {
    * makes of an empty file: no cloud provider keys and no inference, pool or resource settings. The
    * ones the environment supplies stay. That includes the General settings: boot resolved them from
    * settings.json into the environment (`generateSystemEnvFile`), so they keep their old values until
-   * a restart. So does the error-reporting switch, which is no secret and which the reporting
-   * gate holds too (`setUserConsent`).
+   * a restart. The error-reporting switch does not wait for one: no saved choice is no consent, so the
+   * answer and the reporting gate both go to unset now (`setUserConsent`).
    *
    * The pairing goes too: the Portal device key, the move key and the organization id, both the
    * config's own and their copies in `userSettings`. Kept, they let the reset Hub go on asking Portal
@@ -606,10 +604,12 @@ export class ConfigurationService {
    * settings had it open.
    */
   public forgetPersistedUserSettings(): void {
-    const reset = userSettingsFromFile(EMPTY_PERSISTED_SETTINGS);
+    // `userSettingsFromFile` leaves the switch out, so the reset clears it here: an empty file holds no choice.
+    const reset = { ...userSettingsFromFile(EMPTY_PERSISTED_SETTINGS), allowErrorMonitoring: undefined };
     const kept = Object.entries(this.config.userSettings).filter(([key]) => !PAIRING_KEYS_IN_USER_SETTINGS.includes(key));
 
     this.config.userSettings = { ...(Object.fromEntries(kept) as typeof this.config.userSettings), ...reset };
+    setUserConsent('unset');
     this.config.ciHubApiKey = null;
     this.config.ciHubMoveKey = null;
     this.config.ciHubOrganizationId = null;

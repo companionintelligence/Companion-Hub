@@ -22,6 +22,7 @@ import { settingsSchema } from '@/app.dto';
 import { writeSettingsJsonFile } from '@/common/helpers/env-helpers';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { ConfigurationService } from '../configuration.service';
+import { currentUserConsent, resetUserConsentCache, setUserConsent } from '@/core/error-reporting/telemetry-consent';
 
 const mockedFs = vi.mocked(fs);
 const mockedWriteSettingsJsonFile = vi.mocked(writeSettingsJsonFile);
@@ -732,21 +733,16 @@ const APPLIANCE_ENV: Record<string, string> = {
   EXPERIMENTAL_INSECURE_COOKIE: 'false',
 };
 
-describe('ConfigurationService — error-monitoring consent precedence', () => {
-  // The other half of the audited contradiction. generateSystemEnvFile resolved this key env-first
-  // and configure() resolved it settings-first, so the resolved env and the running config could
-  // disagree about a privacy control. Both now call resolveAllowErrorMonitoring; this pins the
-  // configure() half against the same truth table env-helpers.test.ts pins for the boot half.
-
-  // configure() spreads process.env over the .env map, so the environment half of the truth table
-  // has to be set there rather than in APPLIANCE_ENV.
-  function configureWith(setting: boolean | undefined, envValue: string) {
+describe('ConfigurationService — error-monitoring consent', () => {
+  // The saved choice is the only input to the answer. configure() spreads process.env over the .env
+  // map, so the environment variable is set there, and it must change nothing.
+  function configureWith(setting: unknown, envValue: string) {
     process.env.ALLOW_ERROR_MONITORING = envValue;
 
     const svc = Object.create(ConfigurationService.prototype) as unknown as {
       getEnvMap: () => Map<string, string>;
       readPersistedSettings: () => Record<string, unknown>;
-      configure: () => { userSettings: { allowErrorMonitoring: boolean } };
+      configure: () => { userSettings: { allowErrorMonitoring: boolean | undefined } };
     };
     svc.getEnvMap = () => new Map(Object.entries(APPLIANCE_ENV));
     svc.readPersistedSettings = () => ({ allowErrorMonitoring: setting });
@@ -765,16 +761,24 @@ describe('ConfigurationService — error-monitoring consent precedence', () => {
     else process.env.ALLOW_ERROR_MONITORING = savedEnvValue;
   });
 
-  it("keeps the user's opt-out when the environment allows reporting", () => {
-    expect(configureWith(false, 'true')).toBe(false);
+  it('does not turn reporting on from the environment when the user has saved no choice', () => {
+    expect(configureWith(undefined, 'true')).toBeUndefined();
   });
 
-  it("keeps the user's opt-in when the environment forbids reporting", () => {
+  it('keeps a saved opt-in over the environment', () => {
     expect(configureWith(true, 'false')).toBe(true);
   });
 
-  it('takes the environment value when the user has never touched the switch', () => {
-    expect(configureWith(undefined, 'false')).toBe(false);
+  it('keeps a saved opt-out over the environment', () => {
+    expect(configureWith(false, 'true')).toBe(false);
+  });
+
+  it('reads no saved choice as unset, whatever the environment says', () => {
+    expect(configureWith(undefined, 'false')).toBeUndefined();
+  });
+
+  it('reads a saved choice that is not a boolean as no choice, not as on', () => {
+    expect(configureWith('yes', 'true')).toBeUndefined();
   });
 });
 
@@ -938,5 +942,20 @@ describe('ConfigurationService.forgetPersistedUserSettings', () => {
     svc.forgetPersistedUserSettings();
 
     expect(seen).toEqual([{ mdnsKey: true, mdns: false }]);
+  });
+
+  it('clears the error-reporting choice with the rest, so the answer and the next capture both read as unset', () => {
+    const svc = bootWith({ allowErrorMonitoring: true });
+    setUserConsent(true);
+    expect(svc.get('userSettings').allowErrorMonitoring).toBe(true);
+
+    svc.forgetPersistedUserSettings();
+
+    expect(svc.get('userSettings').allowErrorMonitoring).toBeUndefined();
+    expect(currentUserConsent()).toBe('unset');
+  });
+
+  afterEach(() => {
+    resetUserConsentCache();
   });
 });

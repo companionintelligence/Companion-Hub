@@ -698,13 +698,10 @@ describe('ensureSettingsJsonReady', () => {
   });
 });
 
-describe('env-helpers — ALLOW_ERROR_MONITORING precedence', () => {
-  // The audited contradiction: resolve() gave the environment precedence for this key while
-  // ConfigurationService.configure() gave it to the setting, so the resolved env and the config the
-  // Hub actually runs on could report opposite consent. Both now call resolveAllowErrorMonitoring,
-  // which is settings-first — its docblock carries the argument for why this one key does not
-  // follow resolve()'s env-first order, and why CI_TELEMETRY/CI_LOCAL_ONLY are the operator
-  // switches that a dashboard toggle cannot undo.
+describe('env-helpers — ALLOW_ERROR_MONITORING is never a choice', () => {
+  // Error-reporting consent is the user's saved choice and nothing else. The env file records that
+  // choice, and writes the default when there is none. The variable is never read as a choice, so
+  // it cannot turn reporting on.
   let envSnapshot: NodeJS.ProcessEnv;
 
   const setSettings = (settingsJson: Record<string, unknown>, dataEnv = '') => {
@@ -736,9 +733,9 @@ describe('env-helpers — ALLOW_ERROR_MONITORING precedence', () => {
     Object.assign(process.env, envSnapshot);
   });
 
-  it("MUST keep the user's opt-out when the environment allows reporting", async () => {
+  it('MUST NOT turn reporting on when the user has saved no choice, whatever the environment says', async () => {
     process.env.ALLOW_ERROR_MONITORING = 'true';
-    setSettings({ allowErrorMonitoring: false });
+    setSettings({});
 
     const envMap = await generateSystemEnvFile();
 
@@ -754,9 +751,18 @@ describe('env-helpers — ALLOW_ERROR_MONITORING precedence', () => {
     expect(envMap.get('ALLOW_ERROR_MONITORING')).toBe('true');
   });
 
-  it('MUST take the environment value when the user has never touched the switch', async () => {
-    process.env.ALLOW_ERROR_MONITORING = 'false';
-    setSettings({});
+  it("MUST keep the user's opt-out when the environment allows reporting", async () => {
+    process.env.ALLOW_ERROR_MONITORING = 'true';
+    setSettings({ allowErrorMonitoring: false });
+
+    const envMap = await generateSystemEnvFile();
+
+    expect(envMap.get('ALLOW_ERROR_MONITORING')).toBe('false');
+  });
+
+  it('MUST read an unreadable saved choice as no choice, so the environment cannot turn reporting on', async () => {
+    process.env.ALLOW_ERROR_MONITORING = 'true';
+    setSettings({ allowErrorMonitoring: 'yes' });
 
     const envMap = await generateSystemEnvFile();
 
