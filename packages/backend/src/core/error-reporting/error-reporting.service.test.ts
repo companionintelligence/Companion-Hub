@@ -1,8 +1,8 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Sentry from '@sentry/nestjs';
+import { DATA_DIR } from '@/common/constants';
 import { classifyAppFailure, ErrorReportingService } from './error-reporting.service';
 import { resetUserConsentCache, settingsFilePath } from './telemetry-consent';
 
@@ -33,7 +33,7 @@ vi.mock('@sentry/nestjs', () => ({
   }),
 }));
 
-// The saved choice is read from a temp settings file, never from the real data folder.
+// The saved choice is read from a settings file in the in-memory data folder, never from the real one.
 const consentFile = vi.hoisted(() => ({ path: '' }));
 
 vi.mock('./telemetry-consent', async (importOriginal) => {
@@ -48,7 +48,7 @@ vi.mock('./telemetry-consent', async (importOriginal) => {
 let dataDir = '';
 
 beforeAll(() => {
-  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'error-report-consent-'));
+  dataDir = path.join(DATA_DIR, 'error-report-consent');
   consentFile.path = settingsFilePath(dataDir);
 });
 
