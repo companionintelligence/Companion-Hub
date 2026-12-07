@@ -23,6 +23,7 @@ import { writeSettingsJsonFile } from '@/common/helpers/env-helpers';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { ConfigurationService } from '../configuration.service';
 import { currentUserConsent, resetUserConsentCache, setUserConsent } from '@/core/error-reporting/telemetry-consent';
+import { TelemetryConfigController } from '@/core/error-reporting/telemetry-config.controller';
 
 const mockedFs = vi.mocked(fs);
 const mockedWriteSettingsJsonFile = vi.mocked(writeSettingsJsonFile);
@@ -953,6 +954,15 @@ describe('ConfigurationService.forgetPersistedUserSettings', () => {
 
     expect(svc.get('userSettings').allowErrorMonitoring).toBeUndefined();
     expect(currentUserConsent()).toBe('unset');
+  });
+
+  it('answers the reporting endpoint as off once the choice is forgotten', () => {
+    const svc = bootWith({ allowErrorMonitoring: true });
+    setUserConsent(true);
+
+    svc.forgetPersistedUserSettings();
+
+    expect(new TelemetryConfigController().telemetry().enabled).toBe(false);
   });
 
   afterEach(() => {

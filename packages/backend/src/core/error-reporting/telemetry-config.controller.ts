@@ -1,8 +1,7 @@
 import { Controller, Get, HttpCode } from '@nestjs/common';
 import { ApiOperation, ApiResponse } from '@nestjs/swagger';
 
-import { ConfigurationService } from '@/core/config/configuration.service';
-import { type UserConsent, currentUserConsent, resolveConsentDecision } from './telemetry-consent';
+import { currentUserConsent, resolveConsentDecision } from './telemetry-consent';
 
 /**
  * Runtime error-reporting consent, for the components that cannot read
@@ -18,11 +17,12 @@ import { type UserConsent, currentUserConsent, resolveConsentDecision } from './
  * Deliberately unauthenticated: the browser must be able to ask before login,
  * because errors happen on the login page too. It exposes no secret — never the
  * DSN, only whether reporting is permitted and why not.
+ *
+ * The answer is read through the same disk-backed reader as the send gate, so a
+ * damaged settings file turns it off within the reader's cache window.
  */
 @Controller('config')
 export class TelemetryConfigController {
-  constructor(private readonly configuration: ConfigurationService) {}
-
   @Get('telemetry')
   @HttpCode(200)
   @ApiOperation({ summary: 'Whether error reporting is permitted on this Hub' })
@@ -31,22 +31,8 @@ export class TelemetryConfigController {
     // No DSN dimension: the browser and the desktop shell carry their own
     // (`VITE_SENTRY_DSN`, `SENTRY_DESKTOP_DSN`), so answering `no-dsn` from the
     // backend's `SENTRY_DSN` would wrongly silence a client that has one.
-    const { enabled, reason } = resolveConsentDecision({ env: process.env, consent: this.userConsent() });
+    const { enabled, reason } = resolveConsentDecision({ env: process.env, consent: currentUserConsent() });
 
     return { enabled, reason };
-  }
-
-  private userConsent(): UserConsent {
-    try {
-      const value = this.configuration.get('userSettings')?.allowErrorMonitoring;
-
-      if (typeof value === 'boolean') {
-        return value;
-      }
-    } catch {
-      // Configuration may not be ready during early bootstrap.
-    }
-
-    return currentUserConsent();
   }
 }

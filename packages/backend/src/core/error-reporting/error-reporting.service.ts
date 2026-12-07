@@ -17,7 +17,7 @@ import { QUEUE_UNAVAILABLE_CODE } from '@/modules/queue/queue.constants';
 import { DOCKER_HOST_PORT_CONFLICT_PATTERN, extractConflictingHostPort } from '@/modules/network/docker-port-errors';
 import { snapshotHostHealth } from './host-health';
 import { scrubString } from './sentry-scrubber';
-import { type UserConsent, currentUserConsent, resolveTelemetryDecision } from './telemetry-consent';
+import { currentUserConsent, resolveTelemetryDecision } from './telemetry-consent';
 
 export type AppFailurePhase =
   | 'install'
@@ -227,27 +227,8 @@ export class ErrorReportingService {
     return resolveTelemetryDecision({
       env: process.env,
       dsn: process.env.SENTRY_DSN,
-      consent: this.userConsent(),
+      consent: currentUserConsent(),
     }).enabled;
-  }
-
-  /**
-   * Prefer the live in-memory setting — `setUserSettings` updates it in the same
-   * tick as the write — and fall back to the disk-backed value when the
-   * configuration is not ready yet (early bootstrap) or holds no boolean.
-   */
-  private userConsent(): UserConsent {
-    try {
-      const value = this.configuration.get('userSettings')?.allowErrorMonitoring;
-
-      if (typeof value === 'boolean') {
-        return value;
-      }
-    } catch {
-      // Configuration may not be ready during early bootstrap.
-    }
-
-    return currentUserConsent();
   }
 
   addBreadcrumb(category: string, message: string, level: Sentry.SeverityLevel = 'info'): void {

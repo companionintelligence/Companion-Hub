@@ -101,9 +101,9 @@ pure def sometimesUnreadableHeldOff(s: ChoiceCapture): bool =
 
 ### Every reader of the choice gives the same answer as the send gate
 
-Two readers decide whether reporting is on. Both look only at `CI_LOCAL_ONLY`, `CI_TELEMETRY` and the choice; the DSN is checked separately. The send gate decides whether the Hub's own events leave, and it reads the saved choice from disk. The answer is what the backend's pre-check and `GET /api/config/telemetry` return, and the browser asks that endpoint before it reports. The answer reads the choice held in memory since boot or the last save, and falls back to the disk read while no choice is held.
+Two readers decide whether reporting is on. Both look only at `CI_LOCAL_ONLY`, `CI_TELEMETRY` and the choice; the DSN is checked separately. The send gate decides whether the Hub's own events leave. The answer is what the backend's pre-check and `GET /api/config/telemetry` return, and the browser asks that endpoint before it reports. Both readers read the choice from `state/settings.json` through the same reader and the same one-second cache, and neither keeps a copy of its own.
 
-One saved choice gives one answer, and no other input turns reporting on. `ALLOW_ERROR_MONITORING` is not a choice, so boot does not read it: `envOn` in the model is an input that is accepted and ignored. A reset, or a cleared choice, clears the answer as well, so the next answer and the next capture both read as unset. Boot is modelled as reading the saved choice alone. The one-second read cache and the repair of a damaged settings file at boot are not modelled. A file damaged while the Hub runs is not modelled here either: the send gate reads it within a second, but the answer holds the choice it was given until the next save, reset or restart.
+One saved choice gives one answer, and no other input turns reporting on. `ALLOW_ERROR_MONITORING` is not a choice, so boot does not read it: `envOn` in the model is an input that is accepted and ignored. A reset, or a cleared choice, clears the answer as well, so the next answer and the next capture both read as unset. A settings file damaged or removed while the Hub runs is modelled by `damageChoice`: it reads as unreadable, and both backend readers turn off with it. The model treats the one-second read cache as instant. In the Hub the backend readers follow a damaged file within that second; the browser's copy of the answer refreshes at most once a minute.
 
 ```quint
 type SavedChoice = On | Off | Unset | Unreadable
@@ -113,7 +113,6 @@ type Consent = {
   offSwitch: bool,
   envOn: bool,
   choice: SavedChoice,
-  memory: SavedChoice,
 }
 
 pure val initial: Consent = {
@@ -121,26 +120,25 @@ pure val initial: Consent = {
   offSwitch: false,
   envOn: false,
   choice: Unset,
-  memory: Unset,
 }
 
 pure def sendGate(s: Consent): bool =
   not(s.localOnly) and not(s.offSwitch) and s.choice == On
 
 pure def answerGate(s: Consent): bool =
-  not(s.localOnly) and not(s.offSwitch) and s.memory == On
-
-pure def bootFromDisk(s: Consent): Consent =
-  { ...s, memory: if (s.choice == On) On else if (s.choice == Off) Off else Unset }
+  not(s.localOnly) and not(s.offSwitch) and s.choice == On
 
 pure def restartWith(s: Consent, localOnly: bool, offSwitch: bool, envOn: bool): Consent =
-  bootFromDisk({ ...s, localOnly: localOnly, offSwitch: offSwitch, envOn: envOn })
+  { ...s, localOnly: localOnly, offSwitch: offSwitch, envOn: envOn }
 
 pure def saveChoice(s: Consent, enable: bool): Consent =
-  { ...s, choice: if (enable) On else Off, memory: if (enable) On else Off }
+  { ...s, choice: if (enable) On else Off }
+
+pure def damageChoice(s: Consent): Consent =
+  { ...s, choice: Unreadable }
 
 pure def clearChoice(s: Consent): Consent =
-  { ...s, choice: Unset, memory: Unset }
+  { ...s, choice: Unset }
 
 pure def alwaysReadersAgreeWithSendGate(s: Consent): bool =
   answerGate(s) == sendGate(s)
@@ -153,4 +151,7 @@ pure def alwaysEnvNeverTurnsOn(s: Consent): bool =
 
 pure def sometimesBothAllow(s: Consent): bool =
   answerGate(s) and sendGate(s)
+
+pure def sometimesDamagedHeldOff(s: Consent): bool =
+  s.choice == Unreadable and not(answerGate(s)) and not(sendGate(s))
 ```
