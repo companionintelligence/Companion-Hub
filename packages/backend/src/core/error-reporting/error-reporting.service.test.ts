@@ -1,7 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Sentry from '@sentry/nestjs';
 import { classifyAppFailure, ErrorReportingService } from './error-reporting.service';
-import { setUserConsent } from './telemetry-consent';
+import { resetUserConsentCache, settingsFilePath } from './telemetry-consent';
 
 const { scopes } = vi.hoisted(() => ({
   scopes: [] as Array<{
@@ -30,6 +33,42 @@ vi.mock('@sentry/nestjs', () => ({
   }),
 }));
 
+// The saved choice is read from a temp settings file, never from the real data folder.
+const consentFile = vi.hoisted(() => ({ path: '' }));
+
+vi.mock('./telemetry-consent', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./telemetry-consent')>();
+
+  return {
+    ...actual,
+    currentUserConsent: (now?: number) => actual.currentUserConsent(now, consentFile.path),
+  };
+});
+
+let dataDir = '';
+
+beforeAll(() => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'error-report-consent-'));
+  consentFile.path = settingsFilePath(dataDir);
+});
+
+afterAll(() => {
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+/** Write the saved choice the way `state/settings.json` holds it, and forget the memoised answer. */
+function saveChoice(allowErrorMonitoring: unknown): void {
+  fs.mkdirSync(path.dirname(consentFile.path), { recursive: true });
+  fs.writeFileSync(consentFile.path, JSON.stringify({ allowErrorMonitoring }));
+  resetUserConsentCache();
+}
+
+/** No saved choice at all: the file is gone and the memoised answer is forgotten. */
+function forgetChoice(): void {
+  fs.rmSync(consentFile.path, { force: true });
+  resetUserConsentCache();
+}
+
 function lastScope() {
   const scope = scopes.at(-1);
   if (!scope) {
@@ -45,6 +84,7 @@ describe('ErrorReportingService', () => {
     vi.clearAllMocks();
     scopes.length = 0;
     process.env.SENTRY_DSN = 'https://example@ingest.sentry.io/123';
+    saveChoice(true);
   });
 
   afterEach(() => {
@@ -57,7 +97,7 @@ describe('ErrorReportingService', () => {
 
   it('includes the failure message in the Sentry issue title', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -75,7 +115,7 @@ describe('ErrorReportingService', () => {
 
   it('reports user-environment failures as warnings grouped by error class', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -100,7 +140,7 @@ describe('ErrorReportingService', () => {
     ['an app the Portal would not hand out', 'APP_INSTALL_PORTAL_DOWNLOAD_UNAUTHORIZED', 'entitlement-refused'],
   ])('groups %s as a warning by error class', (_label, message, errorClass) => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -112,7 +152,7 @@ describe('ErrorReportingService', () => {
 
   it('names the host port and the remedy when Docker finds it taken', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -131,7 +171,7 @@ describe('ErrorReportingService', () => {
 
   it.each([80, 443])('does not capture a conflict on the Hub ingress port %i, which the save refuses', (port) => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -163,7 +203,7 @@ describe('ErrorReportingService', () => {
     ],
   ])('reports %s as a warning, grouped by cause', (_label, message, errorClass) => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -180,7 +220,7 @@ describe('ErrorReportingService', () => {
     ['has no containers to name', "None of this app's services are running."],
   ])('reports a service that did not come up as a warning under the same cause when its log %s', (_label, message) => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -192,7 +232,7 @@ describe('ErrorReportingService', () => {
 
   it('classifies a structured crash-loop report without needing its app log text', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -209,7 +249,7 @@ describe('ErrorReportingService', () => {
 
   it('groups a manifest a compose file cannot turn into containers as an app-config error', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -221,7 +261,7 @@ describe('ErrorReportingService', () => {
 
   it('groups an image reference that does not resolve as an app-config error', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -237,7 +277,7 @@ describe('ErrorReportingService', () => {
 
   it('groups a catalog that has no entry for the app under the same app-config class', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -248,7 +288,7 @@ describe('ErrorReportingService', () => {
 
   it('groups a missing catalog entry as an app-config error, not per app', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -260,7 +300,7 @@ describe('ErrorReportingService', () => {
 
   it('keeps unclassified failures as errors with per-app grouping', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -280,7 +320,7 @@ describe('ErrorReportingService', () => {
   // path, so it must be classified via errorCode, not by regex-matching the message.
   it('classifies a translated ROCm-missing failure via errorCode, not message text', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -300,7 +340,7 @@ describe('ErrorReportingService', () => {
 
   it('attaches the underlying cause as a scrubbed extra of about 1 KB at most', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -320,7 +360,7 @@ describe('ErrorReportingService', () => {
 
   it('keeps a multi-line failure on one title line, so the cause is not cut off', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -338,7 +378,7 @@ describe('ErrorReportingService', () => {
 
   it('titles a translation key by its cause, and keeps the key as the message', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -356,7 +396,7 @@ describe('ErrorReportingService', () => {
 
   it('titles crash-phase reports as a crash, not "crash failed"', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -377,7 +417,7 @@ describe('ErrorReportingService', () => {
   // carry the host's state, because the host is a customer's and nobody can log in to look.
   it('attaches the host state at the time of the failure', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -405,7 +445,7 @@ describe('ErrorReportingService', () => {
 
   it('groups every hub that could not reach Portal into one warning, whichever app it was installing', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -434,7 +474,7 @@ describe('ErrorReportingService', () => {
 
   it('keeps a Portal error status an error, grouped by cause rather than by app', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -454,7 +494,7 @@ describe('ErrorReportingService', () => {
 
   it('reports a start the queue refused while RabbitMQ was not connected as a warning, grouped by cause across apps', () => {
     const configuration = {
-      get: vi.fn(() => ({ allowErrorMonitoring: true })),
+      get: vi.fn(() => ({})),
     } as any;
     const service = new ErrorReportingService(configuration);
 
@@ -476,7 +516,11 @@ describe('ErrorReportingService', () => {
 describe('ErrorReportingService consent gating', () => {
   const originalEnv = { ...process.env };
 
-  const serviceWith = (allowErrorMonitoring: unknown) => new ErrorReportingService({ get: vi.fn(() => ({ allowErrorMonitoring })) } as any);
+  const serviceWith = (allowErrorMonitoring: unknown) => {
+    saveChoice(allowErrorMonitoring);
+
+    return new ErrorReportingService({ get: vi.fn(() => ({})) } as any);
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -484,6 +528,7 @@ describe('ErrorReportingService consent gating', () => {
     process.env.SENTRY_DSN = 'https://example@ingest.sentry.io/123';
     delete process.env.CI_TELEMETRY;
     delete process.env.CI_LOCAL_ONLY;
+    forgetChoice();
   });
 
   afterEach(() => {
@@ -523,22 +568,21 @@ describe('ErrorReportingService consent gating', () => {
     expect(serviceWith(true).isEnabled()).toBe(false);
   });
 
-  it('falls back to the disk-backed value when configuration is not ready', () => {
+  it('reads the saved choice from disk, whatever the configuration says', () => {
     const service = new ErrorReportingService({
       get: vi.fn(() => {
         throw new Error('configuration not ready');
       }),
     } as any);
 
-    setUserConsent(false);
+    saveChoice(false);
     expect(service.isEnabled()).toBe(false);
 
-    setUserConsent(true);
+    saveChoice(true);
     expect(service.isEnabled()).toBe(true);
   });
 
-  it('falls back to the disk-backed value when the setting is not a boolean', () => {
-    setUserConsent(false);
+  it('treats a saved choice that is not a boolean as off', () => {
     expect(serviceWith('yes').isEnabled()).toBe(false);
     expect(serviceWith(undefined).isEnabled()).toBe(false);
   });

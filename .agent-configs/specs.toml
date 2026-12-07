@@ -61,6 +61,11 @@ covers = [
   "packages/backend/src/core/error-reporting/error-reporting.service.ts",
   "packages/backend/src/core/error-reporting/telemetry-config.controller.ts",
   "packages/backend/src/common/helpers/env-helpers.ts",
+  "packages/backend/src/instrument.ts",
+  "packages/backend/src/core/config/configuration.service.ts",
+  "packages/frontend/src/lib/sentry.ts",
+  "packages/frontend/src/lib/telemetry-consent.ts",
+  "packages/desktop/src-tauri/src/error_reporting.rs",
 ]
 notes = "Model the consent gate: a report is sent only when local-only mode and the off switch allow it and the saved choice is on, and an unreadable choice counts as off. Reports come from a person's own machine, so the choice is always theirs."
 
