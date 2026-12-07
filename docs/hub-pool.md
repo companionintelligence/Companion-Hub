@@ -22,7 +22,7 @@ Check these on every Hub in the pool:
 2. **MagicDNS and HTTPS certificates.** Both are on for the tailnet (Tailscale admin console → DNS). Hubs reach each other at their tailnet names over HTTPS, and a Hub publishes itself at that name once Tailscale connects. To check certificates across many machines, see [The TLS certificate](fleet-setup.md#the-tls-certificate).
 3. **Hub Pool is on.** It is on by default. To check, open **Settings → Network → Hub Pool** or run `cihub pool status`. If it is off, turn it on there or run `cihub pool enable`. If `HUB_POOL_USER_DISABLED=true` is in the Hub's `.env`, the setting cannot override it: remove that line and restart the Hub.
 
-The guide's **Check** step tests items 2 and 3 for you. If a Hub fails any of these, run `cihub pool doctor` on it. Its C1 and C2 checks name a missing tailnet name or a Hub that Tailscale does not publish.
+The guide's **Check** step tests items 2 and 3 for you. If a Hub fails any of these, run `cihub pool doctor` on it. Its C1, C2, and C3 checks name a missing tailnet name, a Hub that Tailscale does not publish, or a Hub that cannot see the host's tailscaled.
 
 ### Set up with the guide
 
@@ -123,7 +123,7 @@ Both Hubs still need to be on the same tailnet, because a peer is stored under i
 - **The scan finds nothing.** The guide shows **No Hubs found**. That is not an error: no unpaired Hub on your tailnet answered. Check these in order:
   1. The other Hub is installed, running, and signed in to this tailnet, and its machine is awake.
   2. MagicDNS and HTTPS certificates are on for the tailnet.
-  3. The other Hub is published over Tailscale. Run `cihub pool doctor` on it: checks C1 and C2 name a missing tailnet name or Serve entry.
+  3. The other Hub is published over Tailscale. Run `cihub pool doctor` on it: checks C1, C2, and C3 name a missing tailnet name, a missing Serve entry, or a Hub that cannot see the host's tailscaled.
 
   The empty state lists the tailnet devices that did not answer as a Hub, which helps you spot a machine that is off or on the wrong account. A device heard only on the local network (LAN discovery, off by default) is unverified and cannot be chosen. Use `cihub pool probe <address>` and a PIN instead.
 - **A request stays pending.** It waits for an operator on the other Hub, and stays open for 24 hours. If the other Hub never shows it, that Hub is ignoring the request. A Hub ignores a request without saying so when it already holds a row for the sender's name. Two causes are common:

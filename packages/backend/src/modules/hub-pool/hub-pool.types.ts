@@ -8,6 +8,7 @@ import {
   type HubPoolPreferences,
   type PoolContainerRollup,
 } from '@/common/helpers/hub-pool';
+import type { TailscaleSocketProblem } from '@/modules/tailscale/tailscale.service';
 import type { PoolPeerProbeFailure } from './hub-pool-probe-failure';
 
 /** One backend's live model availability on a node, as reported by `GET /inference/pool/capabilities`. */
@@ -467,6 +468,10 @@ export interface PoolStatusLocalNode {
   nodeFqdn: string | null;
   tailnet: string | null;
   tailscaleConnected: boolean;
+  /** Why `tailscaleConnected` is false, when the Hub holds the host's Tailscale CLI and can say. Null otherwise. */
+  tailscaleProblem?: TailscaleSocketProblem | null;
+  /** The name `docker restart` takes for this Hub (`ci-hub`, or `ci-os-hub` on the older compose file). Set with `tailscaleProblem`. */
+  hubContainer?: string;
   /** Requests this node's own engines are serving — its apps' and its peers' alike. */
   inFlightRequests: number;
   /** Active media generation workloads (e.g. ComfyUI or diffusion) on this node's GPU. */

@@ -259,11 +259,35 @@ This workflow is ideal for remote maintenance, operator access, and private demo
 - Advertise no subnet route unless you need one (see [Subnet routes](#subnet-routes)). If you set one in **`HUB_TAILSCALE_EXTRA_ARGS`**, keep it to the networks you mean every approved device to reach.
 - If you use the host Tailscale client instead of the sidecar, the Hub reaches its socket through a bind of `/var/run/tailscale` and, once a tailscaled restart leaves that folder empty, through a read-only view of the host's `/var/run` (top level only, at `/host/run` in the container). `packages/backend/src/tests/hub-tailscale-socket-mount.test.ts` checks both mounts. The view also holds the host's other sockets, such as D-Bus. The Hub already has the Docker socket, which gives it as much.
 
+## After tailscaled restarts on the host
+
+If the Hub uses the host's Tailscale client (no sidecar), tailscaled's socket lives in `/run/tailscale`. systemd deletes that folder whenever tailscaled stops and makes a new one when it starts, and a Tailscale package upgrade does both. A container that bound the old folder keeps a deleted, empty copy of it.
+
+The Hub's compose file also mounts the host's `/var/run` (top level only) at `/host/run`, where the new folder and socket appear without a restart. The Hub tries `/var/run/tailscale` first and `/host/run/tailscale` second. Two cases still need a restart of the Hub:
+
+- **The compose file has no `/host/run` mount.** An installed compose file is written once, at install, and `cihub pool update` moves only the image. `cihub pool doctor` check **B3** compares the file with the one built into `cihub`, and `cihub compose refresh` replaces it.
+- **The engine is rootless.** There `/host/run` never holds the socket, because the engine's `/run` is a copy made of links into a mount that the non-recursive bind leaves out. Only the folder mount reaches the socket, and that mount goes stale.
+
+A Hub in this state reads `Tailscale ✗ not connected` and `Node (unknown)` in `cihub pool status`, and every pool peer answers it with 401, while `tailscale status` on the host looks fine. A Hub reads the same way while tailscaled is stopped, and one that mounts `/host/run` finds the new folder by itself once tailscaled runs again. `cihub pool doctor` check **C3** asks the Hub container what it can see. To fix a Hub that stays that way, run `docker restart ci-hub`. A Hub on the older compose file runs as `ci-os-hub`, and `cihub pool status` names the container it is in.
+
+### Keep the folder across restarts
+
+If the engine is rootless, or if a Hub on an older compose file has to survive an upgrade before you refresh it, tell systemd to keep tailscaled's folder. `cihub` does not change this unit for you. Run these commands on the host:
+
+```bash
+sudo mkdir -p /etc/systemd/system/tailscaled.service.d
+printf '[Service]\nRuntimeDirectoryPreserve=yes\n' | sudo tee /etc/systemd/system/tailscaled.service.d/10-runtime-dir-preserve.conf
+sudo systemctl daemon-reload
+```
+
+systemd reads the files of that folder in name order, and the last file to set a key wins, so an `override.conf` that sets `RuntimeDirectoryPreserve` outranks `10-runtime-dir-preserve.conf`. If the folder already holds files, read them with `systemctl cat tailscaled` first, and check the result as shown below. The setting applies from tailscaled's next stop, and a Hub that already holds a deleted folder still needs one restart. To check it, run `systemctl show tailscaled -p RuntimeDirectoryPreserve`, which prints `RuntimeDirectoryPreserve=yes`. To undo it, delete the file and run `sudo systemctl daemon-reload`.
+
 ## Troubleshooting
 
 | Problem | What to check |
 | --- | --- |
-| **Tailscale section says not available** | Make sure the `private-vpn` profile is running, or install Tailscale on the host. The Hub's compose file already mounts the host's socket. With rootless Docker, restart the Hub after a tailscaled restart. |
+| **Tailscale section says not available** | Make sure the `private-vpn` profile is running, or install Tailscale on the host. The Hub's compose file already mounts the host's socket. If tailscaled restarted after the Hub started, see [After tailscaled restarts on the host](#after-tailscaled-restarts-on-the-host). |
+| **`cihub pool status` reads `Tailscale ✗ not connected` and `Node (unknown)`, and `tailscale status` on the host is fine** | The Hub lost tailscaled's socket, typically because tailscaled stopped or restarted, or Tailscale was upgraded, after the Hub started. A Hub that mounts `/host/run` recovers by itself once tailscaled runs. If yours stays that way, run `docker restart ci-hub` (the message in `cihub pool status` names the container). Then run `cihub pool doctor`: check **C3** says what the Hub sees, and **B3** says whether its compose file has the `/host/run` mount that prevents this. See [After tailscaled restarts on the host](#after-tailscaled-restarts-on-the-host). |
 | **Browser login opens but CI-Hub never shows connected** | Wait a few seconds for the status refresh, then revisit **Settings → Network**. Confirm the device appears in the Tailscale admin console. |
 | **Auth key login fails immediately** | Verify the key starts with `tskey-auth-` and is still valid in the Tailscale admin console. |
 | **Remote device cannot reach the Hub or apps** | Confirm the remote device is logged in to the same tailnet and opens the Serve URL (`https://<device-name>.<tailnet>.ts.net/` for the Hub, `:<app-port>/` for an app). Container addresses are not reachable over the tailnet. |

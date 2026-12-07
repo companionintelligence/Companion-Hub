@@ -8,6 +8,7 @@ vi.mock('node:child_process', () => ({
 
 vi.mock('node:fs/promises', () => ({
   access: vi.fn(),
+  stat: vi.fn(),
   constants: { X_OK: 1, R_OK: 4, W_OK: 2 },
 }));
 
@@ -17,7 +18,7 @@ vi.mock('@/modules/custom-apps/port-expose-reachability', async (importOriginal)
   hubPortProbeAddress: () => hubPortProbeAddressMock(),
 }));
 
-import { access } from 'node:fs/promises';
+import { access, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -44,6 +45,8 @@ describe('TailscaleService', () => {
     execFileMock.mockReset();
     vi.mocked(access).mockReset();
     vi.mocked(access).mockRejectedValue(new Error('ENOENT'));
+    vi.mocked(stat).mockReset();
+    vi.mocked(stat).mockRejectedValue(new Error('ENOENT'));
     delete process.env.HUB_TAILSCALE_EXTRA_ARGS;
     service = new TailscaleService();
   });
@@ -194,6 +197,100 @@ describe('TailscaleService', () => {
 
       expect(await service.isSocketAvailable()).toBe(false);
       expect(await service.isCliAvailable()).toBe(false);
+    });
+  });
+
+  describe('why the Hub cannot reach tailscaled', () => {
+    const CLI_PATH = '/usr/bin/tailscale';
+    const SOCKET_FOLDER = '/var/run/tailscale';
+
+    beforeEach(() => {
+      // No sidecar either: every CLI call fails, as `docker exec` into a container that is not there does.
+      execFileMock.mockImplementation(
+        (_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout?: string, stderr?: string) => void) => {
+          process.nextTick(() => cb(new Error('No such container: hub-tailscale'), '', ''));
+        },
+      );
+    });
+
+    /**
+     * What `stat` says about the paths the Hub looks at. A deleted folder that a container still holds
+     * keeps `nlink` 0: measured in a throwaway container, where the same bind also read empty and
+     * refused a new file, while the bind of its parent showed the folder systemd made in its place.
+     */
+    function statSays(entries: Record<string, { file?: boolean; socket?: boolean; nlink?: number }>) {
+      vi.mocked(stat).mockImplementation((async (target: string) => {
+        const entry = entries[target];
+        if (!entry) {
+          throw new Error('ENOENT');
+        }
+        return { isFile: () => entry.file === true, isSocket: () => entry.socket === true, nlink: entry.nlink ?? 1 };
+      }) as unknown as typeof stat);
+    }
+
+    it('says the socket folder was replaced when the Hub holds the CLI and a deleted folder', async () => {
+      // access() fails for every path: the host CLI is mounted but no socket answers anywhere.
+      statSays({ [CLI_PATH]: { file: true }, [SOCKET_FOLDER]: { nlink: 0 } });
+
+      const status = await service.getStatus();
+
+      expect(status).toMatchObject({ installed: false, connected: false, nodeFqdn: null, socketProblem: 'socket-folder-replaced' });
+    });
+
+    it('says only that the socket is missing when the folder was never deleted', async () => {
+      statSays({ [CLI_PATH]: { file: true }, [SOCKET_FOLDER]: { nlink: 2 } });
+
+      expect((await service.getStatus()).socketProblem).toBe('socket-not-found');
+    });
+
+    it('says only that the socket is missing when the compose file mounts no folder at all', async () => {
+      statSays({ [CLI_PATH]: { file: true } });
+
+      expect((await service.getStatus()).socketProblem).toBe('socket-not-found');
+    });
+
+    it.each([HOST_TAILSCALE_SOCKETS[0], HOST_TAILSCALE_SOCKETS[1]])(
+      'does not call a socket missing when one is there but the Hub cannot use it (%s)',
+      async (socket) => {
+        // A socket the Hub's user cannot open, or one whose CLI fails: access() and `tailscale version` said no, stat() sees it.
+        statSays({ [CLI_PATH]: { file: true }, [SOCKET_FOLDER]: { nlink: 0 }, [socket]: { socket: true } });
+
+        expect((await service.getStatus()).socketProblem).toBeNull();
+      },
+    );
+
+    it('has nothing to say on a host with no Tailscale CLI', async () => {
+      statSays({ [SOCKET_FOLDER]: { nlink: 0 } });
+
+      expect((await service.getStatus()).socketProblem).toBeNull();
+    });
+
+    it("has nothing to say where Docker made an empty folder in the CLI mount's place", async () => {
+      // Docker Desktop's VM, or a Linux host without Tailscale: the source of the bind did not exist.
+      // A folder passes an executable check, so only its type shows there is no CLI.
+      statSays({ [CLI_PATH]: { file: false, nlink: 2 }, [SOCKET_FOLDER]: { nlink: 0 } });
+
+      expect((await service.getStatus()).socketProblem).toBeNull();
+    });
+
+    it('reports no problem while a socket answers, whichever folder it is in', async () => {
+      statSays({ [CLI_PATH]: { file: true }, [SOCKET_FOLDER]: { nlink: 0 } });
+      // The stale folder is there, but the parent bind reaches the folder systemd made: the Hub works.
+      vi.mocked(access).mockImplementation(async (file) => {
+        if (file !== CLI_PATH && file !== HOST_TAILSCALE_SOCKETS[1]) {
+          throw new Error('ENOENT');
+        }
+      });
+      execFileMock.mockImplementation(
+        (_cmd: string, args: string[], _opts: unknown, cb: (err: Error | null, stdout?: string, stderr?: string) => void) => {
+          process.nextTick(() => cb(null, args.includes('version') ? '1.98.2\n' : runningStatusJson, ''));
+        },
+      );
+
+      const status = await service.getStatus();
+
+      expect(status.connected).toBe(true);
+      expect(status.socketProblem ?? null).toBeNull();
     });
   });
 

@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { copiedCommandFolder } from './docker-cp-archive';
 
@@ -78,6 +79,7 @@ const {
 } = await import('../pool-diagnostics-cli');
 
 const { stripAnsi } = await import('../lib/cli-ui');
+const { HUB_TAILSCALE_VIEW_SCRIPT } = await import('../lib/hub-tailscale-view');
 const { POOL_SUBCOMMANDS } = await import('../lib/cli-pool');
 
 /** An `HttpProbe`, shaped the way `timedFetch` returns one. */
@@ -1004,6 +1006,133 @@ describe('B3 compose drift', () => {
     expect(check.detail).toContain('missing 4 mount(s) this checkout declares');
     expect(text(check.notes ?? [])).toContain('/var/run/tailscale');
     expect(check.commands).toEqual(['cihub update']);
+  });
+
+  // The 2026-12-06 nodes: a Hub image and a cihub new enough to declare /host/run, over a compose
+  // file written at install time, which `pool update` never touches. With no checkout there is no
+  // repo copy to notice it, so the compose built into the cihub is the reference.
+  describe('against the compose built into this cihub, when there is no checkout', () => {
+    const installed = {
+      path: '/home/ci/.local/share/companion-hub/docker-compose.prod.yml',
+      spec: { service: 'ci-hub', mountTargets: ['/data/state', '/var/run/tailscale'], envNames: ['OLLAMA_URL'] },
+    };
+    const builtIn = (mountTargets: string[]) => ({
+      path: 'the compose built into this cihub',
+      spec: { service: 'ci-hub', mountTargets, envNames: ['OLLAMA_URL'] },
+    });
+    const image = { ...IMAGE, mountTargets: ['/data/state', '/var/run/tailscale'], envNames: ['OLLAMA_URL'] };
+    const input = (overrides: Record<string, unknown>) => ({ image, created: installed, createdReason: null, repo: null, ...overrides }) as never;
+
+    it('warns, and names the mount whose absence stranded the Hub, when the installed compose lacks one the CLI declares', () => {
+      const check = checkComposeDrift(input({ bundled: builtIn(['/data/state', '/var/run/tailscale', '/host/run']) }), 'prod');
+
+      expect(check.verdict).toBe('warn');
+      expect(check.detail).toBe('the installed compose is missing 1 mount(s) the compose built into this cihub declares');
+      const notes = text(check.notes ?? []);
+      expect(notes).toContain('Declared there but not here: /host/run');
+      expect(notes).toContain('keeps a deleted copy of tailscaled');
+      expect(notes).toContain('C3');
+      expect(notes).toContain('`cihub pool update` moves the image and leaves it alone');
+      expect(check.commands).toEqual(['cihub compose refresh']);
+      expect(countPoolIssues([check])).toBe(1);
+      expect(countPoolFailures([check])).toBe(0);
+    });
+
+    it('says nothing about /host/run when the missing mount is some other', () => {
+      const check = checkComposeDrift(input({ bundled: builtIn(['/data/state', '/var/run/tailscale', '/etc/machine-id']) }), 'prod');
+
+      expect(check.verdict).toBe('warn');
+      expect(text(check.notes ?? [])).toContain('Declared there but not here: /etc/machine-id');
+      expect(text(check.notes ?? [])).not.toContain('keeps a deleted copy');
+    });
+
+    // v0.3.18 and v0.3.19 composes declare /host/run and not the folder bind that came back for rootless engines.
+    // Every rootful node installed from them would warn on the next release, for a mount it does not need.
+    describe('when the only mount the installed compose lacks is the folder bind', () => {
+      const withParent = { ...installed, spec: { ...installed.spec, mountTargets: ['/data/state', '/host/run'] } };
+      const onlyFolderBind = () =>
+        checkComposeDrift(
+          input({
+            created: withParent,
+            image: { ...image, mountTargets: ['/data/state', '/host/run'] },
+            bundled: builtIn(['/data/state', '/host/run', '/var/run/tailscale']),
+          }),
+          'prod',
+        );
+
+      it('does not warn, because a Hub that mounts /host/run reaches a restarted tailscaled without it', () => {
+        const check = onlyFolderBind();
+
+        expect(check.verdict).toBe('ok');
+        expect(countPoolIssues([check])).toBe(0);
+        expect(check.commands).toBeUndefined();
+      });
+
+      it('still says what the bind is for, for the rootless engine that needs it', () => {
+        const notes = text(onlyFolderBind().notes ?? []);
+
+        expect(notes).toContain('also binds /var/run/tailscale, which this file does not');
+        expect(notes).toContain('Only a rootless engine needs it');
+      });
+
+      it('warns again when the installed compose has no /host/run either, because then it is the parent view that is missing', () => {
+        const check = checkComposeDrift(
+          input({
+            created: { ...installed, spec: { ...installed.spec, mountTargets: ['/data/state'] } },
+            image: { ...image, mountTargets: ['/data/state'] },
+            bundled: builtIn(['/data/state', '/host/run', '/var/run/tailscale']),
+          }),
+          'prod',
+        );
+
+        expect(check.verdict).toBe('warn');
+        expect(check.detail).toContain('missing 2 mount(s)');
+        expect(text(check.notes ?? [])).toContain('keeps a deleted copy');
+      });
+    });
+
+    it('keeps the folder bind in the warning when another mount is missing too, and says what the bind is for', () => {
+      const withParent = { ...installed, spec: { ...installed.spec, mountTargets: ['/data/state', '/host/run'] } };
+      const check = checkComposeDrift(
+        input({
+          created: withParent,
+          image: { ...image, mountTargets: ['/data/state', '/host/run'] },
+          bundled: builtIn(['/data/state', '/host/run', '/var/run/tailscale', '/etc/machine-id']),
+        }),
+        'prod',
+      );
+
+      expect(check.verdict).toBe('warn');
+      const notes = text(check.notes ?? []);
+      expect(notes).toContain('Declared there but not here: /var/run/tailscale, /etc/machine-id');
+      expect(notes).toContain('rootless engine cannot reach tailscaled at all');
+      expect(notes).toContain('A rootful engine does not need it');
+      expect(notes).not.toContain('keeps a deleted copy');
+      expect(notes).toContain('update a cihub that is older than the Hub first');
+    });
+
+    it('passes a compose that has everything the CLI declares, and does not mind one that has more', () => {
+      expect(checkComposeDrift(input({ bundled: builtIn(['/data/state', '/var/run/tailscale']) }), 'prod').verdict).toBe('ok');
+      expect(checkComposeDrift(input({ bundled: builtIn(['/data/state']) }), 'prod').verdict).toBe('ok');
+    });
+
+    it('compares nothing it was not given, so every caller that builds the input by hand still works', () => {
+      expect(checkComposeDrift(input({}), 'prod').verdict).toBe('ok');
+      expect(checkComposeDrift(input({ bundled: null }), 'prod').verdict).toBe('ok');
+    });
+
+    it('leaves the comparison to the checkout when there is one, because the checkout is the newer copy', () => {
+      const repo = { path: '/home/ci/devel/CI-Hub/docker-compose.prod.yml', spec: installed.spec };
+      const check = checkComposeDrift(input({ repo, bundled: builtIn(['/data/state', '/var/run/tailscale', '/host/run']) }), 'prod');
+      expect(check.verdict).toBe('ok');
+    });
+
+    it('still fails a container missing what its own compose declares, whatever the CLI carries', () => {
+      const staleContainer = { ...image, mountTargets: ['/data/state'] };
+      const check = checkComposeDrift(input({ image: staleContainer, bundled: builtIn(['/data/state', '/var/run/tailscale', '/host/run']) }), 'prod');
+      expect(check.verdict).toBe('fail');
+      expect(check.commands).toEqual(['cihub up prod']);
+    });
   });
 
   it('cannot determine anything without a container or a readable compose, and inflates nothing', () => {
@@ -1933,7 +2062,7 @@ describe('runPoolDoctorSection', () => {
     const section = await runPoolDoctorSection('.env.prod', { env: 'prod' });
     const rendered = text(section.lines);
 
-    for (const id of ['A1', 'A2', 'A3', 'A4', 'B1', 'B2', 'B3', 'B4', 'C1', 'C2', 'D1', 'D2', 'D3', 'F1', 'F2']) expect(rendered).toContain(id);
+    for (const id of ['A1', 'A2', 'A3', 'A4', 'B1', 'B2', 'B3', 'B4', 'C1', 'C2', 'C3', 'D1', 'D2', 'D3', 'F1', 'F2']) expect(rendered).toContain(id);
     expect(rendered).toContain('Hub Pool preflight');
 
     // Structure, in RENDER ORDER — the loop above is a substring check over the joined text, so it
@@ -1953,6 +2082,7 @@ describe('runPoolDoctorSection', () => {
       'B4',
       'C1',
       'C2',
+      'C3',
       'D1',
       'D2',
       'D3',
@@ -2148,6 +2278,47 @@ describe('runPoolDoctorSection', () => {
     // Undetermined, not drift: the container never named a file, so there is nothing to compare.
     expect(b3).toContain('? cannot determine');
     expect(b3).not.toContain('✗');
+    vi.unstubAllGlobals();
+  });
+
+  /**
+   * The unit tests above hand the check a built-in declaration. This one holds the discovery to
+   * account: with no checkout, the declaration has to come out of the compose that is actually built
+   * into the CLI, or the check compares an installed file with nothing and passes it.
+   */
+  it('compares an appliance with no checkout against the compose built into the CLI, on the real run', async () => {
+    const installed = '/home/ci/.local/share/companion-hub/docker-compose.prod.yml';
+    parseEnvFile.mockReturnValue({ API_PORT: '5002', ROOT_FOLDER_HOST: '/data/hub' });
+    existsSync.mockReturnValue(true);
+    statSync.mockReturnValue({ uid: 1000, gid: 1000, mode: 0o40755 });
+    // An install-time file: the state folder and tailscaled's socket folder, and nothing newer.
+    readFileSync.mockReturnValue(
+      [
+        'services:',
+        '  ci-hub:',
+        '    volumes:',
+        '      - ${ROOT_FOLDER_HOST:-.internal}/state:/data/state',
+        '      - ${TAILSCALE_SOCKET_DIR:-/var/run/tailscale}:/var/run/tailscale',
+        '',
+      ].join('\n'),
+    );
+    resolveHubContainerName.mockReturnValue('ci-hub');
+    spawnSync.mockImplementation((command: string, args: string[]) => {
+      if (command === 'docker' && args[0] === 'inspect' && String(args[3]).includes('revision=')) {
+        return { status: 0, stdout: inspectOutput({ composeFiles: installed }) };
+      }
+      return { status: 1, stdout: '', stderr: '' }; // git answers nothing: no checkout
+    });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('fetch failed')));
+
+    const section = await runPoolDoctorSection('.env.prod', { env: 'prod' });
+    const rendered = text(section.lines);
+    const b3 = rendered.split('\n').find((line) => line.includes('B3 Compose drift')) ?? '';
+
+    expect(b3).toContain('the installed compose is missing');
+    expect(b3).toContain('the compose built into this cihub declares');
+    expect(rendered).toContain('/host/run');
+    expect(section.remediationCommands).toContain('cihub compose refresh');
     vi.unstubAllGlobals();
   });
 
@@ -2451,7 +2622,7 @@ describe('runPoolDoctorSection', () => {
 
     expect(rendered).toContain('section A could not be collected (INJECTED FAULT)');
     // Every other section still ran and is still in the report.
-    for (const id of ['B1', 'B2', 'B3', 'B4', 'C1', 'C2', 'D1', 'D2', 'D3']) expect(rendered).toContain(id);
+    for (const id of ['B1', 'B2', 'B3', 'B4', 'C1', 'C2', 'C3', 'D1', 'D2', 'D3']) expect(rendered).toContain(id);
     expect(rendered).toContain('1 section(s) unavailable');
     // ...and the box cannot come out cyan: cli-pool.ts colours it from this number alone.
     expect(section.issueCount).toBeGreaterThanOrEqual(1);
@@ -2684,6 +2855,123 @@ describe('runPoolDoctorSection', () => {
     expect(section.remediationCommands).toContain('sudo ufw allow from 172.18.0.0/16 to 172.18.0.1 port 11434 proto tcp');
     expect(section.issueCount).toBeGreaterThanOrEqual(1);
     vi.unstubAllGlobals();
+  });
+});
+
+describe('C3 in the report — the Hub container against the tailscaled this host runs', () => {
+  const RUNNING = JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'hub-a.example-tailnet.ts.net.' } });
+
+  /** Runs the doctor as a host of this platform; the check reads `process.platform`, so the test sets it. */
+  async function doctorOn(platform: NodeJS.Platform) {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('fetch failed')));
+    try {
+      return await runPoolDoctorSection('.env.prod', { env: 'prod' });
+    } finally {
+      if (original) Object.defineProperty(process, 'platform', original);
+      vi.unstubAllGlobals();
+    }
+  }
+
+  /**
+   * A host whose `tailscale status` says `status` (null: no CLI), with a Hub container printing `probe` for the probe, on a
+   * Docker engine that names itself `engineHost` (this machine's name unless given; null: `docker info` does not answer).
+   */
+  function host(options: { status: string | null; container?: string | null; probe?: string; engineHost?: string | null }) {
+    resolveHubContainerName.mockReturnValue(options.container === undefined ? 'ci-hub' : (options.container ?? undefined));
+    const engineHost = options.engineHost === undefined ? os.hostname() : options.engineHost;
+    spawnSync.mockImplementation((command: string, args: string[]) => {
+      if (command === 'tailscale' && args[0] === 'status')
+        return options.status === null ? { status: 1, stdout: '' } : { status: 0, stdout: options.status };
+      if (command === 'docker' && args[0] === 'info') {
+        return engineHost === null ? { status: 1, stdout: '' } : { status: 0, stdout: `${engineHost}\n` };
+      }
+      if (command === 'docker' && args[0] === 'exec' && args.includes(HUB_TAILSCALE_VIEW_SCRIPT)) {
+        return { status: 0, stdout: options.probe ?? 'probe=1\n', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: '' };
+    });
+  }
+
+  const probeCalls = () =>
+    spawnSync.mock.calls.filter(([command, args]) => command === 'docker' && (args as string[]).includes(HUB_TAILSCALE_VIEW_SCRIPT));
+  const engineAsks = () => spawnSync.mock.calls.filter(([command, args]) => command === 'docker' && (args as string[])[0] === 'info');
+  const c3 = (section: { lines: string[] }) =>
+    text(section.lines)
+      .split('\n')
+      .filter((line) => /^ {2}C3 /.test(line));
+
+  // The 2026-12-06 state: an installed compose with no /host/run, and tailscaled restarted by an upgrade.
+  it('fails with the restart when the Hub holds a deleted copy of the socket folder', async () => {
+    host({ status: RUNNING, probe: 'probe=1\nfolderLinks=0\n' });
+
+    const section = await doctorOn('linux');
+
+    expect(probeCalls()).toHaveLength(1);
+    expect(probeCalls()[0]?.[1]).toEqual(['exec', 'ci-hub', 'sh', '-c', HUB_TAILSCALE_VIEW_SCRIPT]);
+    expect(c3(section)).toHaveLength(1);
+    expect(c3(section)[0]).toContain('the Hub holds a deleted copy of its socket folder');
+    expect(section.remediationCommands).toContain('docker restart ci-hub');
+    expect(section.failureCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it('passes when the Hub reaches the socket, and prints no remedy', async () => {
+    host({ status: RUNNING, probe: 'probe=1\nsocket=/var/run/tailscale/tailscaled.sock\nfolderLinks=2\nparent=1\n' });
+
+    const section = await doctorOn('linux');
+
+    expect(c3(section)[0]).toContain('the Hub sees a tailscaled socket at /var/run/tailscale/tailscaled.sock');
+    expect(section.remediationCommands).not.toContain('docker restart ci-hub');
+  });
+
+  // A Docker Desktop VM or a remote DOCKER_HOST: the engine's containers see their own /var/run, so a missing socket
+  // there says nothing about this host, and a restart would not change it.
+  it('does not ask a Hub whose Docker engine runs on another machine, and fails nothing', async () => {
+    host({ status: RUNNING, probe: 'probe=1\nfolderLinks=0\n', engineHost: 'docker-desktop' });
+
+    const section = await doctorOn('linux');
+
+    expect(engineAsks()).toHaveLength(1);
+    expect(probeCalls()).toHaveLength(0);
+    expect(c3(section)[0]).toContain('not run');
+    expect(c3(section)[0]).toContain('runs on docker-desktop, not on this host');
+    expect(section.remediationCommands).not.toContain('docker restart ci-hub');
+  });
+
+  it('asks the Hub anyway when the engine does not say where it runs', async () => {
+    host({ status: RUNNING, probe: 'probe=1\nfolderLinks=0\n', engineHost: null });
+
+    const section = await doctorOn('linux');
+
+    expect(probeCalls()).toHaveLength(1);
+    expect(c3(section)[0]).toContain('the Hub holds a deleted copy of its socket folder');
+  });
+
+  it('says it could not tell, and fails nothing, when the probe cannot be read', async () => {
+    host({ status: RUNNING, probe: 'OCI runtime exec failed' });
+
+    const section = await doctorOn('linux');
+
+    expect(c3(section)[0]).toContain('cannot determine');
+    expect(section.remediationCommands).not.toContain('docker restart ci-hub');
+  });
+
+  // Each of these decides without asking the container, so none of them spends a `docker exec`.
+  it.each([
+    ['tailscaled is not running here', { status: null }, 'linux' as const, 'missing or did not answer'],
+    ['tailscaled needs a login', { status: JSON.stringify({ BackendState: 'NeedsLogin' }) }, 'linux' as const, 'NeedsLogin'],
+    ['no Hub container is running', { status: RUNNING, container: null }, 'linux' as const, 'no Hub container is running'],
+    ['the host is a Mac, whose Tailscale Docker Desktop cannot hand a container', { status: RUNNING }, 'darwin' as const, 'only a Linux host'],
+  ])('skips it, without a docker exec, when %s', async (_name, options, platform, reason) => {
+    host(options);
+
+    const section = await doctorOn(platform);
+
+    expect(probeCalls()).toHaveLength(0);
+    expect(engineAsks()).toHaveLength(0);
+    expect(c3(section)[0]).toContain('not run');
+    expect(c3(section)[0]).toContain(reason);
   });
 });
 

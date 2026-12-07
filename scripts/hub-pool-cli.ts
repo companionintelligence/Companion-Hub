@@ -185,6 +185,10 @@ export interface PoolStatusResponse {
     nodeFqdn: string | null;
     tailnet: string | null;
     tailscaleConnected: boolean;
+    /** Why the Hub cannot reach tailscaled, when it can say. Absent on a Hub predating it, where "not connected" was all it said. */
+    tailscaleProblem?: PoolTailscaleProblem | null;
+    /** The name `docker restart` takes for this Hub, sent with `tailscaleProblem`. A Hub predating it leaves it out. */
+    hubContainer?: string;
     inFlightRequests: number;
     hardwareTier: string | null;
     backends: PoolBackendCapability[];
@@ -1028,6 +1032,37 @@ function describeDirection(what: string, state: PoolEnabledState, envVar: string
   return `${FAIL} not ${what} — turned off in settings (re-enable with: cihub pool enable ${flag})`;
 }
 
+/** `TailscaleSocketProblem` in the Hub's `tailscale.service.ts`: why a Hub holding the host's CLI cannot reach tailscaled. */
+export type PoolTailscaleProblem = 'socket-folder-replaced' | 'socket-not-found';
+
+/**
+ * What follows "not connected" on the `Tailscale` line. A Hub that lost tailscaled's socket folder reads "not connected" while
+ * the host is on the tailnet, and "pooling needs the tailnet" sent operators to the host. The Hub cannot see the host, so each
+ * text holds whether tailscaled is stopped or running: a Hub that mounts `/host/run` recovers by itself once it runs, and the
+ * restart is for one that does not.
+ */
+export function describeTailscaleNotConnected(problem: PoolTailscaleProblem | null | undefined, hubContainer = 'ci-hub'): string {
+  const restart = `docker restart ${hubContainer}`;
+  switch (problem) {
+    case 'socket-folder-replaced':
+      return `this Hub holds a deleted copy of tailscaled's socket folder (tailscaled stopped or restarted after the Hub started). Once tailscaled is running on the host, a Hub whose compose file mounts /host/run finds the new folder by itself. If this stays, run: ${restart}`;
+    case 'socket-not-found':
+      return `this Hub cannot find tailscaled's socket. If tailscaled is running on the host, run: ${restart}. If that does not help, \`cihub pool doctor\` says why (check C3).`;
+    default:
+      return 'pooling needs the tailnet';
+  }
+}
+
+/** The `Tailscale` line of "This node". The reason after "not connected" can be long, so it wraps under the line's own text. */
+function formatTailscaleLines(localNode: PoolStatusResponse['localNode']): string[] {
+  const label = '  Tailscale  ';
+  if (localNode.tailscaleConnected) return [`${label}${OK} connected`];
+  const reason = describeTailscaleNotConnected(localNode.tailscaleProblem, localNode.hubContainer);
+  return wrapWords(`not connected — ${reason}`, ACTION_WRAP_WIDTH - label.length - 2).map((line, index) =>
+    index === 0 ? `${label}${FAIL} ${line}` : `${' '.repeat(label.length + 2)}${line}`,
+  );
+}
+
 export function formatPoolStatusLines(status: PoolStatusResponse): string[] {
   const counts = status.peerCounts;
   const routing = status.routing;
@@ -1054,7 +1089,7 @@ export function formatPoolStatusLines(status: PoolStatusResponse): string[] {
     '',
     'This node',
     `  Node       ${sanitizeForBox(status.localNode.nodeFqdn ?? '(unknown)')}${status.localNode.tailnet ? `  tailnet ${sanitizeForBox(status.localNode.tailnet)}` : ''}`,
-    `  Tailscale  ${status.localNode.tailscaleConnected ? `${OK} connected` : `${FAIL} not connected — pooling needs the tailnet`}`,
+    ...formatTailscaleLines(status.localNode),
     `  Hardware   ${sanitizeForBox(status.localNode.hardwareTier ?? '-')}`,
     // A live gauge, process-local and zeroed by a restart. Never a request total.
     `  In flight  ${status.localNode.inFlightRequests} request(s) now`,
