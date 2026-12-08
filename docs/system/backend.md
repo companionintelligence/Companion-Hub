@@ -463,6 +463,12 @@ What cancelling an install (`AppLifecycleService.cancelOperation`) does depends 
   that leaves earlier data says so in its message. A failed `compose down`, or the anonymous-volume
   removal before it, counts as something staying: the cancel carries the same code and does not say it
   cleaned up. It carries a host path only when the data stays too. Leftover networks are not checked.
+  Killing `compose up` does not stop a container create the engine already has under way, and that
+  container can land after `down` listed the project, holding its volume. So after `down`,
+  `DockerService.removeAppLeftovers` lists the project's containers in every state (and its volumes, when
+  the app had none before) by the `com.docker.compose.project` label, removes them, waits 2 seconds and
+  looks again, up to 3 times. Anything still listed, or a Docker that cannot be asked, counts as
+  something staying.
 
 ## One lifecycle operation per app
 

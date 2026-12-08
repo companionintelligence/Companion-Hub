@@ -144,6 +144,11 @@ const APP_NETWORK_MEMBER_CONSEQUENCE: Record<AppNetworkMember['role'], string> =
   vpn: 'The app is not reachable at its Private VPN address until this succeeds.',
 };
 
+/** How long {@link DockerService.removeAppLeftovers} gives the engine to finish a container create before it looks again. */
+const APP_LEFTOVER_SETTLE_MS = 2_000;
+/** How many times it looks again before it reports what is still there. */
+const APP_LEFTOVER_LOOKS = 3;
+
 // What Docker uses for a health check that leaves these unset.
 const DOCKER_DEFAULT_HEALTH_INTERVAL_MS = 30_000;
 const DOCKER_DEFAULT_HEALTH_TIMEOUT_MS = 30_000;
@@ -629,6 +634,65 @@ export class DockerService {
         this.logger.warn(`Failed to remove network ${networkName} for ${appUrn}: ${error}`);
       }
     }
+  }
+
+  /**
+   * Removes the containers of an app's Compose project that are still on the engine after `compose down`, and with
+   * `volumes` its volumes too.
+   *
+   * Killing `compose up` stops the client, not the engine. A container create it had already sent finishes after
+   * `down` has listed the project, so `down` misses that container, and the volume it mounts stays with it.
+   *
+   * Containers go in every state, with their anonymous volumes. The project's volumes go only with `volumes`: the
+   * caller passes it when the app had none before. After each pass this waits {@link APP_LEFTOVER_SETTLE_MS} for a
+   * create still under way and looks again, at most {@link APP_LEFTOVER_LOOKS} times, until a look finds nothing.
+   *
+   * @returns The names of what is still there after the last look. Throws when Docker cannot be asked.
+   */
+  public async removeAppLeftovers(appUrn: AppUrn, { volumes }: { volumes: boolean }): Promise<{ containers: string[]; volumes: string[] }> {
+    const filters = { label: [`com.docker.compose.project=${this.getComposeProjectName(appUrn)}`] };
+    const nameOf = (container: Dockerode.ContainerInfo) => container.Names?.[0]?.replace(/^\//, '') || container.Id.slice(0, 12);
+    const look = async () => ({
+      containers: await this.docker.listContainers({ all: true, filters }),
+      volumes: volumes ? ((await this.docker.listVolumes({ filters })).Volumes ?? []) : [],
+    });
+
+    let left = await look();
+    for (let pass = 0; pass < APP_LEFTOVER_LOOKS; pass++) {
+      // Containers first: a volume a container still mounts cannot be removed.
+      for (const container of left.containers) {
+        const name = nameOf(container);
+        try {
+          await this.docker.getContainer(container.Id).remove({ force: true, v: true });
+          this.logger.info(`Removed container ${name} (${container.State}) of ${appUrn}, left after compose down`);
+        } catch (error) {
+          if (!this.isResourceMissingError(error)) {
+            this.logger.warn(`Could not remove container ${name} of ${appUrn}: ${error}`);
+          }
+        }
+      }
+      for (const volume of left.volumes) {
+        try {
+          await this.docker.getVolume(volume.Name).remove();
+          this.logger.info(`Removed volume ${volume.Name} of ${appUrn}, left after compose down`);
+        } catch (error) {
+          if (!this.isResourceMissingError(error)) {
+            this.logger.warn(`Could not remove volume ${volume.Name} of ${appUrn}: ${error}`);
+          }
+        }
+      }
+
+      await new Promise((resolve) => globalThis.setTimeout(resolve, APP_LEFTOVER_SETTLE_MS));
+      left = await look();
+      if (left.containers.length === 0 && left.volumes.length === 0) {
+        break;
+      }
+    }
+
+    return {
+      containers: left.containers.map(nameOf),
+      volumes: left.volumes.map((volume) => volume.Name),
+    };
   }
 
   /**

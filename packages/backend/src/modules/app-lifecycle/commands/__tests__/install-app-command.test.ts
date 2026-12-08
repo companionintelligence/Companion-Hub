@@ -133,6 +133,7 @@ describe('InstallAppCommand — pull policy', () => {
       pullImages: vi.fn().mockResolvedValue(undefined),
       waitForManagedAppContainersReady: vi.fn().mockResolvedValue({ ok: true, message: 'All containers came up' }),
       removeAppNetworks: vi.fn().mockResolvedValue(undefined),
+      removeAppLeftovers: vi.fn().mockResolvedValue({ containers: [], volumes: [] }),
       // Used by install-cancel compensation.
       imageIdLocally: vi.fn().mockResolvedValue(null),
       imageIdsLocally: vi.fn().mockResolvedValue(new Set()),
@@ -893,6 +894,101 @@ describe('InstallAppCommand — pull policy', () => {
       const result = await cancelDuringComposeUp(undefined, (args) => args.startsWith('down'));
 
       expect(result.message).toContain('its app folder, app data and containers or volumes could not be fully removed');
+    });
+  });
+
+  describe('a container Docker finishes creating after compose down', () => {
+    // Killing `compose up` stops the client, not the engine: a container create it had already asked for finishes
+    // after `down` has listed the project. Docker then holds that container and the volume it mounts.
+    let engine: { containers: Set<string>; volumes: Set<string> };
+
+    beforeEach(() => {
+      engine = { containers: new Set(), volumes: new Set() };
+      dockerService.removeAppLeftovers = vi.fn(async (_urn: string, { volumes }: { volumes: boolean }) => {
+        engine.containers.clear();
+        if (volumes) {
+          engine.volumes.clear();
+        }
+        // The volumes are looked at only when they are to go.
+        return { containers: [...engine.containers], volumes: volumes ? [...engine.volumes] : [] };
+      });
+    });
+
+    const cancelWhileCreating = async () => {
+      const ac = new AbortController();
+      dockerService.composeApp = vi.fn(async (_urn: string, args: string) => {
+        composeArgs.push(args);
+        if (args.includes('up --detach')) {
+          ac.abort();
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        if (args.startsWith('down --remove-orphans')) {
+          engine.containers.clear();
+          if (args.includes(' -v ')) {
+            engine.volumes.clear();
+          }
+          // The create the killed `up` sent lands after `down` listed what to remove.
+          engine.containers.add('test-app-db-1');
+          engine.volumes.add('test-app_data-db');
+        }
+      });
+      return (await command.execute(appUrn, {}, { signal: ac.signal, setPhase: vi.fn() })) as Record<string, unknown>;
+    };
+
+    it('removes the container and the volume it holds, and reports a clean cancel', async () => {
+      const result = await cancelWhileCreating();
+
+      expect(engine.containers.size).toBe(0);
+      expect(engine.volumes.size).toBe(0);
+      expect(dockerService.removeAppLeftovers).toHaveBeenCalledWith(appUrn, { volumes: true });
+      expect(result).toMatchObject({ cancelled: true, message: `Install of ${appUrn} was cancelled and cleaned up` });
+      expect(result.warningCode).toBeUndefined();
+    });
+
+    it('looks for leftovers after compose down and before the networks go', async () => {
+      await cancelWhileCreating();
+
+      const down = dockerService.composeApp.mock.invocationCallOrder.at(-1);
+      const [sweep] = dockerService.removeAppLeftovers.mock.invocationCallOrder;
+      // compose up clears stale networks before it runs; the teardown's call is the last one.
+      const networks = dockerService.removeAppNetworks.mock.invocationCallOrder.at(-1);
+      expect(sweep).toBeGreaterThan(down);
+      expect(sweep).toBeLessThan(networks);
+    });
+
+    it('removes the container but keeps volumes that were there before this install', async () => {
+      appVolumes.hasProjectVolumes.mockResolvedValue(true);
+
+      const result = await cancelWhileCreating();
+
+      expect(dockerService.removeAppLeftovers).toHaveBeenCalledWith(appUrn, { volumes: false });
+      expect(engine.containers.size).toBe(0);
+      expect(engine.volumes.has('test-app_data-db')).toBe(true);
+      expect(result.message).toContain('left in place');
+      expect(result.warningCode).toBeUndefined();
+    });
+
+    it('reports a partial clean-up when Docker still lists a container or volume of the app', async () => {
+      dockerService.removeAppLeftovers = vi.fn().mockResolvedValue({ containers: ['test-app-db-1'], volumes: ['test-app_data-db'] });
+
+      const result = await cancelWhileCreating();
+
+      expect(result).toMatchObject({ cancelled: true, warningCode: 'APP_INSTALL_CANCELLED_PARTIAL_REMNANT' });
+      expect(result.warningDetail).toBeUndefined();
+      expect(result.message).toContain('its containers or volumes could not be fully removed');
+      expect(result.message).not.toContain('cleaned up');
+      const logger = (command as any).moduleRef.get(LoggerService);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('test-app-db-1, test-app_data-db'));
+    });
+
+    it('reports a partial clean-up when Docker cannot be asked what is left', async () => {
+      dockerService.removeAppLeftovers = vi.fn().mockRejectedValue(new Error('connect ENOENT /var/run/docker.sock'));
+
+      const result = await cancelWhileCreating();
+
+      expect(result).toMatchObject({ cancelled: true, warningCode: 'APP_INSTALL_CANCELLED_PARTIAL_REMNANT' });
+      expect(result.message).not.toContain('cleaned up');
+      expect(appFilesManager.deleteAppFolder).toHaveBeenCalledWith(appUrn);
     });
   });
 

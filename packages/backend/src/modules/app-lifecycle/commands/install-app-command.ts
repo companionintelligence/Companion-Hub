@@ -608,8 +608,9 @@ export class InstallAppCommand extends AppLifecycleCommand {
    * by an uninstall. A later install starts from the same place a completed one would.
    * @param deadline The command's time limit. The root helper keeps to what is left of it.
    * @returns A human-readable summary for the cancellation result. When something could not be removed (the app's
-   * folder, its data, or the containers and volumes a failed Compose teardown left, or a managed key that could not be
-   * revoked), also the warning the page shows, with the data's location on the host when the data is what stayed.
+   * folder, its data, the containers and volumes a failed Compose teardown left or Docker still lists after it, or a
+   * managed key that could not be revoked), also the warning the page shows, with the data's location on the host when
+   * the data is what stayed.
    */
   private async compensateInstallCancel(
     appUrn: AppUrn,
@@ -669,6 +670,20 @@ export class InstallAppCommand extends AppLifecycleCommand {
     } catch (err) {
       teardownFailed = true;
       logger.warn(`[install-cancel] compose down failed for ${appUrn} (continuing): ${err}`);
+    }
+
+    // A cancel during `compose up` kills the client while the engine may still be creating a container. That
+    // container lands after `down` has listed the project, and its volume stays with it. The next install would read
+    // that volume as data from before (#2730). Anything still listed after a short wait counts as a remnant.
+    try {
+      const left = await dockerService.removeAppLeftovers(appUrn, { volumes: !earlier.volumes });
+      if (left.containers.length > 0 || left.volumes.length > 0) {
+        teardownFailed = true;
+        logger.warn(`[install-cancel] Docker still lists ${[...left.containers, ...left.volumes].join(', ')} of ${appUrn} after compose down`);
+      }
+    } catch (err) {
+      teardownFailed = true;
+      logger.warn(`[install-cancel] could not check ${appUrn} for containers and volumes left after compose down (continuing): ${err}`);
     }
 
     // Safety net for partial-teardown states: remove any leftover project networks.
