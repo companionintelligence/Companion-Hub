@@ -963,7 +963,9 @@ to. The load's origin decides whose window it is, as below, and what may be unlo
   throughout: load the model the way `loadTrackedModel` does when it is not resident, then check the
   pinned-model budget with what it was measured occupying. A pin refused on a measurement is final
   and loads nothing. A pin refused on the catalog figure alone loads first and asks again; a model
-  that then could not be measured on the card stays loaded but unpinned. Pins are persisted and
+  that then could not be measured on the card stays loaded but unpinned. A model that is already
+  pinned is left out of the other pins it is checked against, so pinning it again (the setup wizard
+  asks for every pin after a reload) fits whenever it fitted the first time. Pins are persisted and
   survive a Hub restart; see [Model loading and eviction](#model-loading-and-eviction).
 - **Slots.** The KV cache is charged once per Ollama slot. The slot count is the engine's own
   statement, else `inferenceOllamaSlots`, else 1. It is 1 for the families Ollama 0.34 runs on a

@@ -490,6 +490,19 @@ describe('the load window on the fleet', () => {
       });
     });
 
+    // The setup wizard asks for every pin again when its install screen reloads or it runs a second
+    // time. The pinned total held the model already. The check added it again: 9,916 MB of 7,680.
+    it('pins it again on beta-3-glass, as the setup wizard asks after a reload, without counting it twice', async () => {
+      const ollama = new FakeOllama(16_384, gemma4E4bHeld);
+      const { router, registry } = world({ profile: BETA_3_GLASS, ollama, ollamaSlots: 4 });
+      await expect(router.pinTrackedModel('gemma4-e4b', { origin: 'operator' })).resolves.toEqual({ pinned: true });
+
+      await expect(router.pinTrackedModel('gemma4-e4b', { origin: 'operator' })).resolves.toEqual({ pinned: true });
+
+      expect(ollama.loads).toEqual([{ id: 'gemma4:e4b', ctx: 8_192 }]);
+      expect(registry.getTrackedModel('gemma4-e4b')?.state).toBe('pinned');
+    });
+
     it("loads on a fresh beta-3-glass through /models/load and an operator's MCP hub_load_model, which share the load path", async () => {
       const ollama = new FakeOllama(16_384, gemma4E4bHeld);
       const { router } = world({ profile: BETA_3_GLASS, ollama, ollamaSlots: 4 });

@@ -894,6 +894,25 @@ describe('MemoryManagerService', () => {
       expect(result.canPin).toBe(false);
     });
 
+    // An 8 GB card (7,680 MB for models) already pinning nemotron-3-nano:4b at 4,366 MB. The setup
+    // wizard asks for the same pin again on a reload. On the Hub that reported it the check read 8,732 MB:
+    // the model twice. With nomic-embed-text pinned too, as here, it reads 9,055 MB.
+    it('counts a model that is already pinned once, so pinning it again fits', async () => {
+      const eightGb = makeProfile({ gpu: { ...makeProfile().gpu, vramMb: 8_192, model: 'RTX 3080 Laptop' }, effectiveInferenceMemoryMb: 8_192 });
+      const nemotron = { backend: 'ollama' as const, backendModelId: 'nemotron-3-nano:4b' };
+      modelRegistry.getLoadedModels.mockReturnValue([
+        tracked({ catalogId: 'nemotron-3-nano-4b', ...nemotron, state: 'pinned', pinned: true, memoryUsedMb: 4_366 }),
+        tracked({ catalogId: 'nomic-embed-text', backendModelId: 'nomic-embed-text', state: 'pinned', pinned: true, memoryUsedMb: 323 }),
+      ]);
+
+      await expect(service.canPinModel(eightGb, 4_366, nemotron)).resolves.toEqual({ canPin: true });
+      // Another model of the same size still counts the pins already held.
+      await expect(service.canPinModel(eightGb, 4_366, { backend: 'ollama', backendModelId: 'qwen3:4b' })).resolves.toMatchObject({
+        canPin: false,
+        reason: 'Pinning would use 9055 MB VRAM but only 7680 MB available',
+      });
+    });
+
     // beta-red: the catalog's 10,813 MB for gemma4:e4b is over the 9,728 MB a 3080 has for models,
     // while the card was serving it in 5,550 MiB at that moment.
     it('uses what the model was measured holding here over the catalog figure', async () => {
