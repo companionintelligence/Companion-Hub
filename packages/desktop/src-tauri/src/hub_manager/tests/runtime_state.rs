@@ -315,7 +315,7 @@ fn hub_files_left(data_dir: &std::path::Path) -> Vec<String> {
 }
 
 /// Every launch prepares the bind mounts, usually with the Hub already running. It deleted
-/// `logs/app.log` and `logs/error.log`, and the Hub went on writing to the deleted files, so
+/// `logs/app.log` and `logs/error.log`. The Hub went on writing to the deleted files, so
 /// nothing it logged reached the logs folder until it restarted (Companion-Hub#2722).
 #[test]
 fn a_launch_leaves_the_running_hubs_logs_alone() {
@@ -347,7 +347,7 @@ fn stale_root_owned_files_go_only_while_the_hub_is_down() {
     assert!(hub_files_left(&data_dir).is_empty(), "the Hub is down");
 }
 
-/// A file this user can write is the Hub's own, wherever the Hub runs, and Docker isn't asked about
+/// A file this user can write is the Hub's own, wherever the Hub runs. Docker isn't asked about
 /// the Hub at all. On Windows that is every file: NTFS keeps no Linux owners.
 #[test]
 fn files_this_user_can_write_are_never_stale() {

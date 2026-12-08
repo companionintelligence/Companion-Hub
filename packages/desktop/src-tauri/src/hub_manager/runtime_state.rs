@@ -461,7 +461,7 @@ fn ensure_host_bind_mounts_writable(data_dir: &Path) -> Result<(), String> {
 /// the tunnel folder beside them and `state/settings.json`.
 ///
 /// Every launch runs it, often with the Hub running, so it deletes no log file. A running Hub
-/// goes on writing to a log deleted under it, and nothing it logs reaches the logs folder again
+/// goes on writing to a log deleted under it. Nothing it logs reaches the logs folder again
 /// until it restarts (Companion-Hub#2722). The logs an old root-owned container left are
 /// [`remove_stale_root_owned_files`]'s, on the way to a start.
 pub(crate) fn prepare_host_bind_mounts(data_dir: &Path) -> Result<(), String> {
@@ -541,12 +541,12 @@ fn remove_host_root_owned_state_files(data_dir: &Path) {
 }
 
 /// Deletes the [`HUB_STALE_ROOT_OWNED_FILES`] an older root-owned Hub container left where this
-/// user, and so the Hub running as this user, can't write them. The Hub creates them again.
+/// user (and so the Hub running as this user) can't write them. The Hub creates them again.
 ///
-/// Only on the way to a start and only while the Hub is down: a running Hub has its logs open and
-/// would go on writing to deleted files. `hub_may_be_up` is asked only when there is a file to
-/// delete. On Windows there never is, since NTFS keeps no Linux owners and the Hub runs as root
-/// there anyway ([`resolve_hub_container_identity`]).
+/// Only on the way to a start and only while the Hub is down or about to be replaced: a running Hub
+/// has its logs open and would go on writing to deleted files. `hub_may_be_up` is asked only when
+/// there is a file to delete. On Windows there never is, since NTFS keeps no Linux owners and the
+/// Hub runs as root there anyway ([`resolve_hub_container_identity`]).
 pub(crate) fn remove_stale_root_owned_files(data_dir: &Path, hub_may_be_up: impl FnOnce() -> bool) {
     remove_stale_files(data_dir, is_host_root_owned_unwritable, hub_may_be_up);
 }
@@ -591,7 +591,7 @@ pub(crate) fn remove_stale_files(
                 message
             }
             Err(error) => format!(
-                "Couldn't remove stale root-owned {}: {}. Docker permission repair will run if needed.",
+                "Couldn't remove stale root-owned {}: {}. The Hub can't write it until root's copy is removed or chowned to this user.",
                 path.display(),
                 error
             ),

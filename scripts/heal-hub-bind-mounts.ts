@@ -25,6 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseEnvFile } from './env-file';
 import { BIND_MOUNT_DIRS, DATA_BEARING_BIND_MOUNT_DIRS, RECREATABLE_BIND_MOUNT_DIRS } from './lib/bind-mounts';
+import { BASE_COMMAND } from './lib/cli-types';
 import { HUB_CONTAINER_NAMES } from './lib/compose-discovery';
 import { effectiveDockerHost, pinnedPathStyle } from './lib/docker-engine';
 import { resolveCanonicalDataDir } from './lib/paths';
@@ -178,7 +179,7 @@ export function dockerBindMountPath(hostPath: string): string {
 
 /**
  * Files a prior root-owned Hub container may leave behind, where a Hub running as another account
- * can't write them. Only `removeStaleRootOwnedFiles` deletes them, and only while the Hub is down.
+ * can't write them. Only `removeStaleRootOwnedFiles` deletes them and only while the Hub is down.
  */
 export const STALE_ROOT_OWNED_FILES = [
   ['state', '.env.resolved'],
@@ -933,19 +934,26 @@ export function removeStaleRootOwnedFiles(
   if (stale.length === 0) return [];
   const names = stale.map((filePath) => path.relative(root, filePath));
   if (hubMayBeUp()) {
+    // `up` can't tell whether compose will replace the Hub: plain `compose up` decides that itself,
+    // after this runs. `restart` and `recreate` take the Hub down first, so the files go there.
     console.warn(
-      `heal-hub-bind-mounts: left ${names.join(', ')} in place: root owns them and the Hub's account can't write them, but the Hub may be running with them open.`,
+      `heal-hub-bind-mounts: left ${names.join(', ')} in place: root owns them and the Hub's account can't write them, but the Hub may be running with them open. ${BASE_COMMAND} restart clears them.`,
     );
     return [];
   }
 
   const removed: string[] = [];
   for (const [index, filePath] of stale.entries()) {
+    const name = names[index] ?? filePath;
     try {
       rmSync(filePath, { force: true });
-      removed.push(names[index] ?? filePath);
-    } catch {
-      // Docker heal will overwrite permissions; logs may remain append-only.
+      removed.push(name);
+    } catch (error) {
+      // The Docker heal below never reaches logs/, so say what is left in the Hub's way.
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(
+        `heal-hub-bind-mounts: couldn't remove stale root-owned ${name}: ${detail}. The Hub can't write it until it is removed or chowned.`,
+      );
     }
   }
   if (removed.length > 0) {

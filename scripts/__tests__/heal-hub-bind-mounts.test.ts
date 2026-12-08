@@ -173,7 +173,7 @@ describe('ensureHubBindMountsWritable', () => {
 // and the code under test returns early there.
 describe.skipIf(process.platform === 'win32')('credential files in state/ (settings.json, seed)', () => {
   const tmpRoot = join(process.cwd(), '.tmp-heal-hub-private-state-test');
-  // Read once, before any test stands in for root by mocking these. Windows has none, and skips
+  // Read once, before any test stands in for root by mocking these. Windows has none and skips
   // this block, but still loads it.
   const ownUid = process.getuid?.() ?? 0;
   const ownGid = process.getgid?.() ?? 0;
@@ -407,7 +407,7 @@ describe.skipIf(process.platform === 'win32')('credential files in state/ (setti
 // A Hub owned by someone other than whoever ran cihub. Desktop installs never get here.
 describe.skipIf(process.platform === 'win32')('a Hub owned by another account', () => {
   const tmpRoot = join(process.cwd(), '.tmp-heal-hub-other-account-test');
-  // Windows has none, and skips this block, but still loads it.
+  // Windows has none and skips this block, but still loads it.
   const ownUid = process.getuid?.() ?? 0;
   const ownGid = process.getgid?.() ?? 0;
   const hubUser = { uid: 1234, gid: 2345 };
@@ -497,8 +497,8 @@ describe.skipIf(process.platform === 'win32')('a Hub owned by another account', 
 });
 
 // `cihub up` and `cihub setup` prepare the bind mounts whether or not the Hub is running. They
-// deleted these files every time, and a running Hub went on writing its logs to the deleted files,
-// so nothing it logged reached the logs folder until it restarted (Companion-Hub#2722).
+// deleted these files every time. A running Hub went on writing its logs to the deleted files, so
+// nothing it logged reached the logs folder until it restarted (Companion-Hub#2722).
 describe('files a running Hub holds open', () => {
   const tmpRoot = join(process.cwd(), '.tmp-heal-hub-open-files-test');
   const cliUid = typeof process.getuid === 'function' ? process.getuid() : 1000;
@@ -536,7 +536,7 @@ describe('files a running Hub holds open', () => {
     delete process.env.CI_HUB_CONTAINER_GID;
   });
 
-  it('leaves the files of a running Hub alone, and asks Docker nothing when none is stale', () => {
+  it('leaves the files of a running Hub alone and asks Docker nothing when none is stale', () => {
     const { internalRoot } = makeHubDataLayout(tmpRoot);
     const files = writeHubFiles(internalRoot);
 
