@@ -18,7 +18,8 @@ describe('securityGrantsFor', () => {
   });
 
   afterEach(() => {
-    process.env.ROOT_FOLDER_HOST = saved.root;
+    if (saved.root === undefined) delete process.env.ROOT_FOLDER_HOST;
+    else process.env.ROOT_FOLDER_HOST = saved.root;
     if (saved.appData === undefined) delete process.env.CI_HUB_APP_DATA_PATH;
     else process.env.CI_HUB_APP_DATA_PATH = saved.appData;
   });
@@ -83,13 +84,19 @@ describe('securityGrantsFor', () => {
   });
 
   describe('a custom app or override, written on this Hub', () => {
-    it.each(['/mnt/media', '/media/usb', '/srv/music', '/home/kyle/Music', '/Users/kyle/Pictures', '/opt/other', '${APP_DATA_DIR}/.cache'])(
-      'allows %s',
-      (hostPath) => {
-        expect(deniedFor('my-app:_user', hostPath)).toBe(false);
-        expect(deniedFor('jellyfin:ci-marketplace', hostPath, 'operator')).toBe(false);
-      },
-    );
+    it.each([
+      '/mnt/media',
+      '/media/usb',
+      '/srv/music',
+      '/home/kyle/Music',
+      '/Users/kyle/Pictures',
+      '/host_mnt/Users/kyle/Pictures',
+      '/opt/other',
+      '${APP_DATA_DIR}/.cache',
+    ])('allows %s', (hostPath) => {
+      expect(deniedFor('my-app:_user', hostPath)).toBe(false);
+      expect(deniedFor('jellyfin:ci-marketplace', hostPath, 'operator')).toBe(false);
+    });
 
     it.each([
       ['the Hub data root', '/opt/companion-hub/data'],
@@ -99,6 +106,7 @@ describe('securityGrantsFor', () => {
       ['the home root', '/home'],
       ['a home folder itself', '/home/kyle'],
       ['a macOS home folder', '/Users/kyle'],
+      ['a macOS home folder as Docker Desktop names it', '/host_mnt/Users/kyle'],
       ['ssh keys', '/home/kyle/.ssh'],
       ['a hidden folder anywhere', '/mnt/media/.config'],
       ['snap Docker data', '/var/snap/docker/common/var-lib-docker'],
@@ -142,7 +150,8 @@ describe('a custom app on a Windows Hub', () => {
   });
 
   afterEach(() => {
-    process.env.ROOT_FOLDER_HOST = saved.root;
+    if (saved.root === undefined) delete process.env.ROOT_FOLDER_HOST;
+    else process.env.ROOT_FOLDER_HOST = saved.root;
     if (saved.appData === undefined) delete process.env.CI_HUB_APP_DATA_PATH;
     else process.env.CI_HUB_APP_DATA_PATH = saved.appData;
   });
@@ -171,6 +180,29 @@ describe('a custom app on a Windows Hub', () => {
     ['the top of drive C as Docker Desktop names it', '/c'],
     ['a profile on another drive', 'D:\\Users\\alex\\AppData'],
     ['a profile reached by the long-path prefix', '\\\\?\\C:\\Users\\alex\\AppData\\Local'],
+    ['the folder Docker Desktop keeps every drive in', '/mnt/host'],
+    ['the other folder Docker Desktop keeps every drive in', '/host_mnt'],
+    ['a profile through the folder Docker Desktop keeps every drive in', '/mnt/host/c/Users/alex'],
+    ['local app data through the folder Docker Desktop keeps every drive in', '/mnt/host/c/Users/alex/AppData/Local'],
+    ['local app data through the other folder Docker Desktop keeps every drive in', '/host_mnt/c/Users/alex/AppData/Local'],
+    ['local app data through the old links to the profiles and to it', 'C:\\Documents and Settings\\alex\\Local Settings'],
+    ['local app data under the profile’s short name', 'C:\\Users\\ALEXAN~1\\AppData\\Local'],
+    // A drive other than C can hold profiles (`D:\Users\…`), so its top holds them too.
+    ['the top of another drive', 'D:\\'],
+    ['the top of another drive with forward slashes', 'D:/'],
+    ['the top of another drive as the WSL engine names it', '/mnt/d'],
+    ['the top of another drive as Docker Desktop names it', '/d'],
+    ['the top of another drive through the folder Docker Desktop keeps every drive in', '/host_mnt/d'],
+    // PowerShell runs `Documents\PowerShell\profile.ps1` at every start, so these are `~/.bashrc`.
+    ['the Documents folder itself', 'C:\\Users\\alex\\Documents'],
+    ['the old link to the Documents folder', '/mnt/c/Users/alex/My Documents'],
+    ['the PowerShell profile folder', '/mnt/c/Users/alex/Documents/PowerShell'],
+    ['the Windows PowerShell profile folder', 'C:\\Users\\alex\\Documents\\WindowsPowerShell'],
+    ['a folder of modules PowerShell loads', '/c/Users/alex/documents/windowspowershell/Modules'],
+    ['Documents kept in OneDrive', 'C:\\Users\\alex\\OneDrive\\Documents'],
+    ['the PowerShell profile folder kept in OneDrive', 'C:/Users/alex/OneDrive/Documents/PowerShell'],
+    ['the PowerShell profile folder kept in a work OneDrive', '/mnt/c/Users/alex/OneDrive - Contoso/Documents/WindowsPowerShell'],
+    ['the OneDrive folder, which holds Documents', 'C:\\Users\\alex\\OneDrive'],
   ])('refuses %s', (_label, hostPath) => {
     expect(deniedFor('my-app:_user', hostPath)).toBe(true);
     expect(deniedFor('jellyfin:ci-marketplace', hostPath, 'operator')).toBe(true);
@@ -180,6 +212,8 @@ describe('a custom app on a Windows Hub', () => {
     ['a home folder', 'C:\\Users\\alex'],
     ['app data', '/mnt/c/Users/alex/AppData/Local'],
     ['the top of drive C', '/mnt/c'],
+    ['the top of another drive', 'D:\\'],
+    ['the PowerShell profile folder', 'C:\\Users\\alex\\Documents\\PowerShell'],
   ])('names private folders as the reason it refuses %s', (_label, hostPath) => {
     expect(refusalsFor('my-app:_user', hostPath)).toEqual(['CUSTOM_APP_ERROR_HOST_PATH_PRIVATE']);
   });
@@ -187,13 +221,23 @@ describe('a custom app on a Windows Hub', () => {
   it.each([
     ['a folder in the profile', '/mnt/c/Users/alex/Music'],
     ['a folder in the profile as Windows writes it', 'C:\\Users\\alex\\Documents\\Scans'],
+    ['a folder in Documents kept in OneDrive', '/c/Users/alex/OneDrive/Documents/Projects'],
+    ['a folder in Documents whose name only starts like PowerShell’s', 'C:\\Users\\alex\\Documents\\PowerShellScripts'],
     ['a synced folder in the profile', 'C:/Users/alex/OneDrive/Pictures'],
     ['a folder whose name only starts like app data', '/mnt/c/Users/alex/AppDataBackup'],
     ['a folder on drive C outside the profiles', 'C:\\Media'],
-    ['the top of another drive', 'D:\\'],
+    ['a folder at the top of another drive', 'D:\\Media'],
     ['a folder on another drive', '/mnt/d/Media'],
+    ['a long name with a ~ and digits, which no 8.3 name can be', 'D:\\Photos\\holiday~2024'],
+    ['a folder named like a drive further in', '/mnt/d/Media/c:'],
   ])('allows %s', (_label, hostPath) => {
     expect(deniedFor('my-app:_user', hostPath)).toBe(false);
+  });
+
+  // Docker Desktop's own spelling of the drives: with the Hub at `/c/…` nothing else closes `/mnt`.
+  it('refuses every drive the WSL engine mounts when the Hub is named the way Docker Desktop names it', () => {
+    process.env.ROOT_FOLDER_HOST = '/c/Users/alex/AppData/Roaming/companion-hub';
+    expect(refusalsFor('my-app:_user', '/mnt')).toEqual(['CUSTOM_APP_ERROR_HOST_PATH_PRIVATE']);
   });
 
   describe('with its data moved to another drive', () => {
@@ -205,16 +249,59 @@ describe('a custom app on a Windows Hub', () => {
       ['another app’s data as Windows writes it', 'D:\\CompanionHub\\data\\app-data\\ci-marketplace\\ci-memory'],
       ['the install folder as Docker Desktop names it', '/d/CompanionHub'],
       ['the data root in other letter case', 'd:/companionhub/DATA/'],
-      ['the top of the drive', 'D:\\'],
-      ['the top of the drive as the WSL engine names it', '/mnt/d'],
       ['every drive the WSL engine mounts', '/mnt'],
     ])('refuses %s, naming the Hub’s own folders', (_label, hostPath) => {
       expect(refusalsFor('my-app:_user', hostPath)).toEqual(['CUSTOM_APP_ERROR_HOST_PATH_HUB']);
     });
 
+    it.each([
+      ['the top of the drive', 'D:\\'],
+      ['the top of the drive as the WSL engine names it', '/mnt/d'],
+    ])('refuses %s as the top of a drive', (_label, hostPath) => {
+      expect(refusalsFor('my-app:_user', hostPath)).toEqual(['CUSTOM_APP_ERROR_HOST_PATH_PRIVATE']);
+    });
+
     it('still allows a folder beside them', () => {
       expect(deniedFor('my-app:_user', 'D:\\Media')).toBe(false);
     });
+  });
+
+  // The folder that holds the data root is the whole drive here, so only what sits beside the root is the Hub's.
+  describe.each([
+    ['as Docker Desktop names it', '/d/HubData'],
+    ['as the WSL engine names it', '/mnt/d/HubData'],
+    ['as Windows writes it', 'D:\\HubData'],
+  ])('with its data one folder below the top of a drive, %s', (_label, root) => {
+    beforeEach(() => {
+      process.env.ROOT_FOLDER_HOST = root;
+    });
+
+    it.each([
+      ['another app’s data', '/mnt/d/HubData/app-data/ci-marketplace/ci-memory'],
+      ['the data root as Windows writes it', 'D:\\HubData'],
+      ['the tunnel credentials beside it', '/d/tunnel'],
+      ['the tunnel credentials as the WSL engine names them', '/mnt/d/tunnel/'],
+    ])('refuses %s, naming the Hub’s own folders', (_label, hostPath) => {
+      expect(refusalsFor('my-app:_user', hostPath)).toEqual(['CUSTOM_APP_ERROR_HOST_PATH_HUB']);
+    });
+
+    it.each([
+      ['the .env beside it', 'D:\\.env'],
+      ['the top of the drive', '/d'],
+    ])('refuses %s', (_label, hostPath) => {
+      expect(deniedFor('my-app:_user', hostPath)).toBe(true);
+    });
+
+    it.each(['D:\\Media', '/d/Media', '/mnt/d/Media/Films', 'd:/Backups'])('allows %s, another folder on that drive', (hostPath) => {
+      expect(deniedFor('my-app:_user', hostPath)).toBe(false);
+    });
+  });
+
+  it('protects a data root written the way Windows writes it', () => {
+    process.env.ROOT_FOLDER_HOST = 'D:\\CompanionHub\\data';
+    expect(refusalsFor('my-app:_user', '/mnt/d/CompanionHub/data/app-data/ci-marketplace/ci-memory')).toEqual(['CUSTOM_APP_ERROR_HOST_PATH_HUB']);
+    expect(refusalsFor('my-app:_user', '/d/CompanionHub/.env')).toEqual(['CUSTOM_APP_ERROR_HOST_PATH_PRIVATE']);
+    expect(refusalsFor('my-app:_user', '/d/CompanionHub/tunnel')).toEqual(['CUSTOM_APP_ERROR_HOST_PATH_HUB']);
   });
 });
 
@@ -232,5 +319,22 @@ describe('hubProtectedHostPaths', () => {
   it('protects nothing extra when the root is unset or relative', () => {
     expect(hubProtectedHostPaths({})).toEqual([]);
     expect(hubProtectedHostPaths({ ROOT_FOLDER_HOST: '.internal' })).toEqual([]);
+    expect(hubProtectedHostPaths({ ROOT_FOLDER_HOST: 'C:hub' })).toEqual([]);
+  });
+
+  it.each([
+    ['backslashes', 'C:\\Users\\alex\\hub\\data', ['C:\\Users\\alex\\hub\\data', 'C:\\Users\\alex\\hub', 'C:\\Users\\alex\\hub\\data\\app-data']],
+    ['forward slashes', 'C:/Users/alex/hub/data', ['C:/Users/alex/hub/data', 'C:/Users/alex/hub', 'C:\\Users\\alex\\hub\\data\\app-data']],
+  ])('protects a root Windows writes with %s and the folder that holds it', (_label, root, expected) => {
+    expect(hubProtectedHostPaths({ ROOT_FOLDER_HOST: root })).toEqual(expected);
+  });
+
+  it.each([
+    ['as Docker Desktop names it', '/d/HubData', ['/d/HubData', '/d/.env', '/d/tunnel', '/d/HubData/app-data']],
+    ['as the WSL engine names it', '/mnt/d/HubData', ['/mnt/d/HubData', '/mnt/d/.env', '/mnt/d/tunnel', '/mnt/d/HubData/app-data']],
+    ['as Windows writes it', 'D:\\HubData', ['D:\\HubData', 'D:\\.env', 'D:\\tunnel', 'D:\\HubData\\app-data']],
+    ['at the top of the disk', '/hub', ['/hub', '/.env', '/tunnel', '/hub/app-data']],
+  ])('protects only the .env and tunnel beside a root one folder below the top of a disk, %s', (_label, root, expected) => {
+    expect(hubProtectedHostPaths({ ROOT_FOLDER_HOST: root })).toEqual(expected);
   });
 });

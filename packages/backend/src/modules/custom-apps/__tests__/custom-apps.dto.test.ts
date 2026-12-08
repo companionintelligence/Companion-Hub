@@ -120,11 +120,13 @@ describe('custom app DTOs — reserved labels', () => {
 
   // A Windows profile folder and its AppData hold saved sign-ins, so a save refuses them in every spelling Docker takes.
   it.each([
-    ['an update', UpdateCustomAppDto, {}, '/mnt/c/Users/alex/AppData/Local'],
-    ['a create', CreateCustomAppDto, { name: 'My App' }, 'C:\\Users\\alex\\AppData\\Local'],
-    ['an update', UpdateCustomAppDto, {}, '/mnt/c/Users/alex'],
-    ['a create', CreateCustomAppDto, { name: 'My App' }, 'C:\\Users\\alex'],
-  ])('answers 400 with the reason on %s that mounts %s', (_label, metatype, extra, hostPath) => {
+    ['an update', '/mnt/c/Users/alex/AppData/Local', UpdateCustomAppDto, {}],
+    ['a create', 'C:\\Users\\alex\\AppData\\Local', CreateCustomAppDto, { name: 'My App' }],
+    ['an update', '/mnt/c/Users/alex', UpdateCustomAppDto, {}],
+    ['a create', 'C:\\Users\\alex', CreateCustomAppDto, { name: 'My App' }],
+    ['a create', 'D:\\', CreateCustomAppDto, { name: 'My App' }],
+    ['an update', '/mnt/c/Users/alex/Documents/PowerShell', UpdateCustomAppDto, {}],
+  ])('answers 400 with the reason on %s that mounts %s', (_label, hostPath, metatype, extra) => {
     const service = { name: 'web', image: 'nginx:alpine', isMain: true, internalPort: 80, volumes: [{ hostPath, containerPath: '/data' }] };
     const response = refusal(metatype, { ...extra, config: { schemaVersion: 2, services: [service] } });
 

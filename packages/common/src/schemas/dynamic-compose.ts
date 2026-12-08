@@ -129,7 +129,8 @@ type HostPathRefusal = 'CUSTOM_APP_ERROR_HOST_PATH_DENIED' | 'CUSTOM_APP_ERROR_H
  * - `operator` (the default) — a custom app, or a per-app override, written by someone on this Hub
  *   to point an app at their own files (`/mnt/media`, `~/Music`). The reject-list applies. So do the
  *   Hub's own folders (`grants.protectedHostPaths`), the home folders themselves and any hidden folder
- *   (`.ssh`, `.config`, `.docker`) or Windows `AppData`, which is where a home folder keeps its keys.
+ *   (`.ssh`, `.config`, `.docker`) or Windows `AppData`, which is where a home folder keeps its keys,
+ *   plus the top of a drive and `Documents` on Windows (`isPrivateWindowsLocation`).
  */
 function customAppHostPathRefusal(hostPath: string, grants?: AppSecurityGrants): HostPathRefusal | null {
   // Unresolvable first: a path we cannot canonicalize is one we cannot clear.
@@ -169,6 +170,11 @@ function customAppHostPathRefusal(hostPath: string, grants?: AppSecurityGrants):
     return 'CUSTOM_APP_ERROR_HOST_PATH_HUB';
   }
 
+  // After the Hub's folders, so a Hub kept under `/mnt` is named as the reason.
+  if (holdsWindowsDriveMounts(normalized)) {
+    return 'CUSTOM_APP_ERROR_HOST_PATH_PRIVATE';
+  }
+
   return null;
 }
 
@@ -181,7 +187,8 @@ const sameOrNested = (path: string, root: string) => path === root || path.start
 
 /**
  * A home folder itself (`/home/<user>`, `/Users/<user>`, or their parent), anything under a hidden
- * folder, or a Windows profile folder or its `AppData` (`isPrivateWindowsLocation`). Binding
+ * folder, or on Windows the top of a drive, a profile folder or its `AppData` or `Documents`
+ * (`isPrivateWindowsLocation`). Binding
  * `/home/kyle` hands over `~/.ssh/authorized_keys` and `~/.bashrc`, a host login for a user who is
  * usually in the `docker` group; `/home/kyle/Music` is the bind people mean. `Users` in any letter
  * case, because a Mac disk ignores case.
@@ -191,8 +198,10 @@ function isPrivateHomeLocation(normalized: string): boolean {
   if (segments.some((segment) => segment.startsWith('.'))) {
     return true;
   }
-  const top = segments[0]?.toLowerCase();
-  return ((top === 'home' || top === 'users') && segments.length <= 2) || isPrivateWindowsLocation(normalized);
+  // Docker Desktop on a Mac also takes a home folder as `/host_mnt/Users/<user>`.
+  const home = segments[0]?.toLowerCase() === 'host_mnt' ? segments.slice(1) : segments;
+  const top = home[0]?.toLowerCase();
+  return ((top === 'home' || top === 'users') && home.length <= 2) || isPrivateWindowsLocation(normalized);
 }
 
 /** Where a Windows drive's folders start: `/c`, `/mnt/c` (the WSL engine), or `/host_mnt/c` and `/mnt/host/c` inside Docker Desktop. */
@@ -213,8 +222,10 @@ function windowsDrivePath(normalized: string): { drive: string; names: string[] 
       .map((name) => name.replace(/[. ]+$/, ''))
       .filter(Boolean);
 
-  const lettered = segments.findIndex((segment) => /^[a-z]:$/.test(segment));
-  if (lettered >= 0) {
+  // A drive letter counts only where Docker reads one: first, or after the `?` of `\\?\C:\…`. A
+  // `c:` further in is a folder of that name. The path is on whatever its start says.
+  const lettered = segments[0] === '?' ? 1 : 0;
+  if (/^[a-z]:$/.test(segments[lettered] ?? '')) {
     return { drive: segments[lettered]?.charAt(0) ?? '', names: names(lettered + 1) };
   }
   for (const prefix of WINDOWS_DRIVE_MOUNT_PREFIXES) {
@@ -225,6 +236,24 @@ function windowsDrivePath(normalized: string): { drive: string; names: string[] 
   }
   return null;
 }
+
+/**
+ * A folder that holds every drive under one of the roots `WINDOWS_DRIVE_MOUNT_PREFIXES` names:
+ * `/mnt`, `/mnt/host` or `/host_mnt`. Each one holds the top of drive C under one engine or another.
+ */
+function holdsWindowsDriveMounts(normalized: string): boolean {
+  const segments = normalized.toLowerCase().split('/').filter(Boolean);
+  return (
+    segments.length > 0 &&
+    WINDOWS_DRIVE_MOUNT_PREFIXES.some((prefix) => prefix.length >= segments.length && segments.every((segment, index) => prefix[index] === segment))
+  );
+}
+
+/**
+ * A name in the 8.3 form Windows gives a long one (`DOCUME~1`, `LOCALS~1`): up to eight characters
+ * with a `~` and a digit, then an extension of up to three. A longer name can't be a short name.
+ */
+const isWindowsShortName = (name: string) => /~\d/.test(name) && /^[^.]{1,8}(\.[^.]{1,3})?$/.test(name);
 
 /** `C:\Users` and the link Windows keeps to it for older programs. */
 const WINDOWS_PROFILES_FOLDERS = new Set(['users', 'documents and settings']);
@@ -247,11 +276,43 @@ const WINDOWS_APPDATA_NAMES = new Set([
   'templates',
 ]);
 
+/** `Documents` and the old link Windows keeps to it for older programs. */
+const WINDOWS_DOCUMENTS_NAMES = new Set(['documents', 'my documents']);
+
+/** The folders in `Documents` that PowerShell runs a profile script from when it starts (`$PROFILE`). */
+const POWERSHELL_PROFILE_FOLDERS = new Set(['powershell', 'windowspowershell']);
+
+/** `OneDrive`, or `OneDrive - <organisation>` for a work account. Either can hold `Documents`. */
+const isOneDriveFolder = (name: string) => name === 'onedrive' || name.startsWith('onedrive - ');
+
 /**
- * A Windows profile folder (`C:\Users\<user>`, anyone's), the folder that holds them, the top of drive
- * C or a profile's `AppData`, in any spelling `windowsDrivePath` reads. `AppData` is where Windows
- * keeps what Linux keeps in `~/.config`: browser profiles, saved sign-ins and the desktop app's own.
- * A folder beside it (`Music`, `Documents`) is the bind people mean.
+ * Whether the names below a profile folder are `Documents` (or `OneDrive\Documents`, where OneDrive
+ * keeps it when it backs it up), a folder that holds it, or the PowerShell folders in it. PowerShell
+ * runs `Documents\PowerShell\profile.ps1` each time it starts, as Bash runs `~/.bashrc`. A folder of
+ * your own inside `Documents` (`Documents\Scans`) is fine.
+ */
+function leadsToPowerShellProfile(inProfile: readonly string[]): boolean {
+  let names = inProfile;
+  if (names[0] !== undefined && isOneDriveFolder(names[0])) {
+    if (names.length === 1) {
+      return true;
+    }
+    names = names.slice(1);
+  }
+  const [documents, inDocuments] = names;
+  if (documents === undefined || !WINDOWS_DOCUMENTS_NAMES.has(documents)) {
+    return false;
+  }
+  return inDocuments === undefined || POWERSHELL_PROFILE_FOLDERS.has(inDocuments);
+}
+
+/**
+ * The top of any drive, a Windows profile folder (`C:\Users\<user>`, anyone's), the folder that holds
+ * them, a profile's `AppData` or its `Documents` (`leadsToPowerShellProfile`), in any spelling
+ * `windowsDrivePath` reads. `AppData` is where Windows keeps what Linux keeps in `~/.config`: browser
+ * profiles, saved sign-ins and the desktop app's own. A folder beside it (`Music`, `Pictures`) is the
+ * bind people mean. The top of a drive is refused whichever drive it is, because profiles can live on
+ * any of them.
  *
  * A short 8.3 name (`DOCUME~1`, `LOCALS~1`) can stand for any of these, so a path with one is refused.
  */
@@ -260,17 +321,18 @@ function isPrivateWindowsLocation(normalized: string): boolean {
   if (!place) {
     return false;
   }
-  const [top, profile, inProfile] = place.names;
-  if (place.names.some((name) => /~\d/.test(name))) {
+  const [top, profile, ...inProfile] = place.names;
+  if (place.names.some(isWindowsShortName)) {
     return true;
   }
   if (top === undefined) {
-    return place.drive === 'c';
+    return true;
   }
   if (!WINDOWS_PROFILES_FOLDERS.has(top)) {
     return false;
   }
-  return profile === undefined || inProfile === undefined || WINDOWS_APPDATA_NAMES.has(inProfile);
+  const [first] = inProfile;
+  return profile === undefined || first === undefined || WINDOWS_APPDATA_NAMES.has(first) || leadsToPowerShellProfile(inProfile);
 }
 
 /**
