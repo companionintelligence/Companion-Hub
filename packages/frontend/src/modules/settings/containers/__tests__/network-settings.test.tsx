@@ -444,21 +444,34 @@ describe('NetworkSettingsContainer', () => {
       Element.prototype.scrollIntoView = function (this: Element) {
         scrolled.push(this);
       };
+      // Other parts of the page may make observers of their own. `resized` is the one watching the tab.
+      let watching: unknown = null;
       globalThis.ResizeObserver = class {
+        readonly callback: ResizeObserverCallback;
         constructor(callback: ResizeObserverCallback) {
-          resized = () => callback([], this as unknown as ResizeObserver);
+          this.callback = callback;
         }
-        observe() {}
+        observe(target: Element) {
+          if (target.getAttribute('data-testid') !== 'network-settings') return;
+          watching = this;
+          resized = () => this.callback([], this as unknown as ResizeObserver);
+        }
         unobserve() {}
         disconnect() {
+          if (watching !== this) return;
+          watching = null;
           resized = () => {};
         }
       } as unknown as typeof ResizeObserver;
     });
 
+    // jsdom has neither, so put back exactly what was there: a property set to undefined is not the same as none.
     afterEach(() => {
-      Element.prototype.scrollIntoView = originalScrollIntoView;
-      globalThis.ResizeObserver = originalResizeObserver;
+      vi.useRealTimers();
+      if (originalScrollIntoView) Element.prototype.scrollIntoView = originalScrollIntoView;
+      else delete (Element.prototype as Partial<Element>).scrollIntoView;
+      if (originalResizeObserver) globalThis.ResizeObserver = originalResizeObserver;
+      else delete (globalThis as Partial<typeof globalThis>).ResizeObserver;
     });
 
     const poolScrolls = () => scrolled.filter((element) => element.contains(screen.queryByTestId('hub-pool-card'))).length;
@@ -493,12 +506,44 @@ describe('NetworkSettingsContainer', () => {
       expect(poolScrolls()).toBe(before);
     });
 
+    // Not every scroll fires an event it can see (a screen reader's browse mode, find in page), so it gives up on its own.
+    it('stops bringing the card back 10 s after arriving', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      renderContainer({ section: 'pool' });
+      await waitFor(() => expect(screen.getByTestId('hub-pool-card')).toBeTruthy());
+
+      vi.advanceTimersByTime(9_000);
+      const before = poolScrolls();
+      resized();
+      expect(poolScrolls()).toBe(before + 1);
+
+      vi.advanceTimersByTime(1_000);
+      resized();
+      expect(poolScrolls()).toBe(before + 1);
+    });
+
+    it('moves keyboard focus to the Hub Pool card without scrolling for it', async () => {
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+      try {
+        renderContainer({ section: 'pool' });
+        const card = await screen.findByTestId('hub-pool-card');
+
+        const region = screen.getByRole('region', { name: 'HUB_POOL_SECTION_TITLE' });
+        expect(document.activeElement).toBe(region);
+        expect(region.contains(card)).toBe(true);
+        expect(focus.mock.calls.filter((_, index) => focus.mock.contexts[index] === region)).toEqual([[{ preventScroll: true }]]);
+      } finally {
+        focus.mockRestore();
+      }
+    });
+
     it('scrolls nowhere when the link names no section', async () => {
       renderContainer();
       await waitFor(() => expect(screen.getByTestId('hub-pool-card')).toBeTruthy());
       resized();
 
       expect(scrolled).toEqual([]);
+      expect(document.activeElement).toBe(document.body);
     });
   });
 });
