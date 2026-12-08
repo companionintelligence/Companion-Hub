@@ -133,11 +133,14 @@ fn hub_watchdog_leaves_a_start_in_progress_alone() {
 /// Under load on Windows the Hub's port stopped answering from the host for over two minutes,
 /// while the Hub inside its container kept serving. The watchdog restarted it and cut off its work
 /// (Companion-Hub#2723). A Hub that reads Running, because Docker's health check inside the
-/// container passes, is left running however long its port stays quiet.
+/// container passes, is left running through a stall like that one and one four times as long.
 #[test]
 fn hub_watchdog_leaves_a_healthy_hub_running_when_its_port_stops_answering() {
-    use crate::hub_manager::{decide_hub_watchdog_action, HubStatus, HubWatchdogAction};
-    for failures in [6, 7, 12, 60] {
+    use crate::hub_manager::{
+        decide_hub_watchdog_action, HubStatus, HubWatchdogAction,
+        HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT,
+    };
+    for failures in [6, 7, 12, HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT - 1] {
         assert_eq!(
             decide_hub_watchdog_action(
                 failures,
@@ -172,40 +175,246 @@ fn hub_watchdog_leaves_a_healthy_hub_running_when_its_port_stops_answering() {
     );
 }
 
-/// The tray keeps counting failed checks while it leaves a healthy Hub running. If the Hub then
-/// hangs, Docker's health check fails, the status turns to Starting and the next check restarts it.
-/// One whose container is gone is started, as before.
+/// The way to the port from this computer can also stop for good while the Hub works: the WSL
+/// localhost relay or Docker Desktop's port forwarder. Then only a restart, which sets up the
+/// container's ports again, brings the Hub back, so one that reads Running is restarted after ten
+/// minutes of checks.
 #[test]
-fn hub_watchdog_still_restarts_a_hub_docker_finds_unhealthy_and_starts_a_missing_one() {
-    use crate::hub_manager::{decide_hub_watchdog_action, HubStatus, HubWatchdogAction};
-    let outage = [
-        (5, HubStatus::Running, HubWatchdogAction::None),
-        (
-            6,
-            HubStatus::Running,
-            HubWatchdogAction::LeaveRunningHubAlone,
-        ),
-        (
-            15,
-            HubStatus::Running,
-            HubWatchdogAction::LeaveRunningHubAlone,
-        ),
-        (
-            16,
-            HubStatus::Starting,
-            HubWatchdogAction::RestartWedgedContainer,
-        ),
-    ];
-    for (failures, status, expected) in &outage {
+fn hub_watchdog_restarts_a_running_hub_whose_port_stays_unreachable() {
+    use crate::hub_manager::{
+        decide_hub_watchdog_action, HubStatus, HubWatchdogAction, HUB_WATCHDOG_CHECK_INTERVAL_SECS,
+        HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT, HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD,
+    };
+    let limit = HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT;
+    assert_eq!(u64::from(limit) * HUB_WATCHDOG_CHECK_INTERVAL_SECS, 10 * 60);
+    assert!(limit > HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD);
+
+    for failures in [limit, limit + 1, limit * 3] {
         assert_eq!(
-            decide_hub_watchdog_action(*failures, None, false, false, status, true, false),
-            *expected,
+            decide_hub_watchdog_action(
+                failures,
+                None,
+                false,
+                false,
+                &HubStatus::Running,
+                true,
+                false
+            ),
+            HubWatchdogAction::RestartUnreachableRunningHub,
             "after {failures} failed checks"
         );
     }
+    // The cooldown after a recovery, a stop by the user, a sticky start failure, a start under way
+    // and Docker not answering still come first.
+    let decide = |cooldown, user_stopped, start_failed, docker_available, busy| {
+        decide_hub_watchdog_action(
+            limit,
+            cooldown,
+            user_stopped,
+            start_failed,
+            &HubStatus::Running,
+            docker_available,
+            busy,
+        )
+    };
     assert_eq!(
-        decide_hub_watchdog_action(6, None, false, false, &HubStatus::Stopped, true, false),
-        HubWatchdogAction::StartHub
+        decide(Some(301), false, false, true, false),
+        HubWatchdogAction::RestartUnreachableRunningHub
+    );
+    for (cooldown, user_stopped, start_failed, docker_available, busy) in [
+        (Some(60), false, false, true, false),
+        (None, true, false, true, false),
+        (None, false, true, true, false),
+        (None, false, false, false, false),
+        (None, false, false, true, true),
+    ] {
+        assert_eq!(
+            decide(cooldown, user_stopped, start_failed, docker_available, busy),
+            HubWatchdogAction::None
+        );
+    }
+}
+
+/// `count` checks that each found `check`: `None` where the API answered, else what the Hub read.
+fn checks(check: Option<HubStatus>, count: u32) -> Vec<Option<HubStatus>> {
+    vec![check; count as usize]
+}
+
+/// The tray watchdog's counting over a run of checks, with no cooldown. Returns what the watchdog
+/// decided at each check and whether it logged it.
+fn watch(
+    failures: &mut HubWatchdogFailures,
+    checks: Vec<Option<HubStatus>>,
+) -> Vec<(HubWatchdogAction, bool)> {
+    checks
+        .into_iter()
+        .map(|check| match check {
+            None => {
+                failures.record_success();
+                (HubWatchdogAction::None, false)
+            }
+            Some(status) => {
+                let in_a_row = failures.record_failure(&status);
+                let action =
+                    decide_hub_watchdog_action(in_a_row, None, false, false, &status, true, false);
+                (action, failures.record_action(action))
+            }
+        })
+        .collect()
+}
+
+fn count_of(run: &[(HubWatchdogAction, bool)], action: HubWatchdogAction) -> usize {
+    run.iter().filter(|(taken, _)| *taken == action).count()
+}
+
+fn logged(run: &[(HubWatchdogAction, bool)]) -> Vec<HubWatchdogAction> {
+    run.iter()
+        .filter(|(_, logged)| *logged)
+        .map(|(action, _)| *action)
+        .collect()
+}
+
+/// Through a whole outage of a Hub that reads Running: nothing until the restart threshold, then
+/// left alone and logged once, then restarted at the limit. The restart makes the count start over,
+/// so the next one needs the whole limit again and its stretch is logged again.
+#[test]
+fn hub_watchdog_leaves_a_running_hub_alone_until_the_limit_then_restarts_it_once() {
+    let limit = HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT;
+    let wedge = HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD;
+    let mut failures = HubWatchdogFailures::default();
+
+    let outage = watch(&mut failures, checks(Some(HubStatus::Running), limit));
+    let expected: Vec<(HubWatchdogAction, bool)> = (1..=limit)
+        .map(|check| match check {
+            n if n < wedge => (HubWatchdogAction::None, false),
+            n if n == wedge => (HubWatchdogAction::LeaveRunningHubAlone, true),
+            n if n < limit => (HubWatchdogAction::LeaveRunningHubAlone, false),
+            _ => (HubWatchdogAction::RestartUnreachableRunningHub, true),
+        })
+        .collect();
+    assert_eq!(outage, expected);
+
+    let after_restart = watch(&mut failures, checks(Some(HubStatus::Running), limit - 1));
+    assert_eq!(
+        count_of(
+            &after_restart,
+            HubWatchdogAction::RestartUnreachableRunningHub
+        ),
+        0
+    );
+    assert_eq!(
+        logged(&after_restart),
+        [HubWatchdogAction::LeaveRunningHubAlone]
+    );
+    let at_the_limit = watch(&mut failures, checks(Some(HubStatus::Running), 1));
+    assert_eq!(
+        at_the_limit,
+        [(HubWatchdogAction::RestartUnreachableRunningHub, true)]
+    );
+}
+
+/// The limit counts checks in a row that all read Running. One that reads anything else starts it
+/// over. The stretch after it is logged again.
+#[test]
+fn hub_watchdog_limit_counts_only_checks_in_a_row_that_read_running() {
+    let limit = HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT;
+    let mut failures = HubWatchdogFailures::default();
+    let mut run = watch(&mut failures, checks(Some(HubStatus::Running), limit - 1));
+    run.extend(watch(&mut failures, checks(Some(HubStatus::Starting), 1)));
+    run.extend(watch(
+        &mut failures,
+        checks(Some(HubStatus::Running), limit - 1),
+    ));
+
+    assert_eq!(
+        count_of(&run, HubWatchdogAction::RestartUnreachableRunningHub),
+        0
+    );
+    assert_eq!(
+        logged(&run),
+        [
+            HubWatchdogAction::LeaveRunningHubAlone,
+            HubWatchdogAction::LeaveRunningHubAlone
+        ]
+    );
+}
+
+/// A Hub left running that then reboots on its own reads Starting while it boots, or Stopped if its
+/// container went. It gets the whole grace from the first check that reads so, not a restart or a
+/// start at once for the checks it spent reading Running.
+#[test]
+fn hub_watchdog_gives_a_hub_that_leaves_running_the_whole_grace() {
+    let wedge = HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD;
+    let start = HUB_WATCHDOG_FAILURE_THRESHOLD;
+    let mut failures = HubWatchdogFailures::default();
+    watch(&mut failures, checks(Some(HubStatus::Running), 15));
+    let booting = watch(&mut failures, checks(Some(HubStatus::Starting), wedge));
+    let mut expected = vec![(HubWatchdogAction::None, false); wedge as usize - 1];
+    expected.push((HubWatchdogAction::RestartWedgedContainer, true));
+    assert_eq!(booting, expected);
+
+    let mut failures = HubWatchdogFailures::default();
+    watch(&mut failures, checks(Some(HubStatus::Running), 15));
+    let gone = watch(&mut failures, checks(Some(HubStatus::Stopped), start));
+    let mut expected = vec![(HubWatchdogAction::None, false); start as usize - 1];
+    expected.push((HubWatchdogAction::StartHub, true));
+    assert_eq!(gone, expected);
+
+    // The other way round too: a check that reads Running starts the Starting count over.
+    let mut failures = HubWatchdogFailures::default();
+    let mut run = watch(&mut failures, checks(Some(HubStatus::Starting), wedge - 1));
+    run.extend(watch(&mut failures, checks(Some(HubStatus::Running), 1)));
+    run.extend(watch(
+        &mut failures,
+        checks(Some(HubStatus::Starting), wedge - 1),
+    ));
+    assert_eq!(count_of(&run, HubWatchdogAction::RestartWedgedContainer), 0);
+}
+
+/// A check the API answers, a start and a restart each make every count start over.
+#[test]
+fn hub_watchdog_counts_start_over_after_a_success_a_start_and_a_restart() {
+    let limit = HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT;
+    let wedge = HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD;
+    let start = HUB_WATCHDOG_FAILURE_THRESHOLD;
+    let mut failures = HubWatchdogFailures::default();
+
+    // A success between two long stretches: neither reaches the limit. Each is logged once.
+    let mut run = watch(&mut failures, checks(Some(HubStatus::Running), limit - 1));
+    run.extend(watch(&mut failures, checks(None, 1)));
+    run.extend(watch(
+        &mut failures,
+        checks(Some(HubStatus::Running), limit - 1),
+    ));
+    assert_eq!(
+        count_of(&run, HubWatchdogAction::RestartUnreachableRunningHub),
+        0
+    );
+    assert_eq!(
+        logged(&run),
+        [
+            HubWatchdogAction::LeaveRunningHubAlone,
+            HubWatchdogAction::LeaveRunningHubAlone
+        ]
+    );
+
+    // A start: the next start needs the whole threshold again.
+    let mut failures = HubWatchdogFailures::default();
+    let run = watch(&mut failures, checks(Some(HubStatus::Stopped), start * 2));
+    assert_eq!(count_of(&run, HubWatchdogAction::StartHub), 2);
+    assert_eq!(run[start as usize - 1].0, HubWatchdogAction::StartHub);
+    assert_eq!(run[start as usize * 2 - 1].0, HubWatchdogAction::StartHub);
+
+    // A restart: the same.
+    let mut failures = HubWatchdogFailures::default();
+    let run = watch(
+        &mut failures,
+        checks(Some(HubStatus::Starting), wedge * 2 - 1),
+    );
+    assert_eq!(count_of(&run, HubWatchdogAction::RestartWedgedContainer), 1);
+    assert_eq!(
+        run[wedge as usize - 1].0,
+        HubWatchdogAction::RestartWedgedContainer
     );
 }
 

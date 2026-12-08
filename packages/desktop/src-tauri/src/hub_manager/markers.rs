@@ -330,6 +330,21 @@ pub const HUB_WATCHDOG_FAILURE_THRESHOLD: u32 = 3;
 pub const HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD: u32 = 6;
 /// Minimum time between watchdog-triggered recovery attempts.
 pub const HUB_WATCHDOG_COOLDOWN_SECS: u64 = 300;
+/// Seconds the tray waits after one health check before the next. A check whose requests time out
+/// takes longer: in Companion-Hub#2723 the first and the sixth failed check were 132 s apart.
+pub const HUB_WATCHDOG_CHECK_INTERVAL_SECS: u64 = 10;
+/// Failed checks in a row, each reading `Running`, after which the watchdog restarts a Hub it has
+/// been leaving alone: ten minutes at one check every [`HUB_WATCHDOG_CHECK_INTERVAL_SECS`].
+///
+/// A Hub that reads `Running` works inside its container, so what fails is the way to its port
+/// from this computer, such as the WSL localhost relay or Docker Desktop's port forwarder. Under
+/// load that came back by itself after a little over two minutes (Companion-Hub#2723). A restart
+/// would only have cut off the Hub's work. If it stops for good, only a restart, which sets up the
+/// container's ports again, brings the Hub back to this computer. Ten minutes rides out a stall
+/// four times as long as that one. When the checks time out rather than fail at once, each takes
+/// longer and the wait grows with them.
+pub const HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT: u32 =
+    (10 * 60 / HUB_WATCHDOG_CHECK_INTERVAL_SECS) as u32;
 
 /// Action selected by the tray health watchdog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -340,23 +355,85 @@ pub enum HubWatchdogAction {
     /// The container is up, but Docker's health check doesn't pass and the API doesn't answer.
     /// Restart `ci-hub` only.
     RestartWedgedContainer,
-    /// The API port hasn't answered from this computer for as long as a restart waits, but the
-    /// Hub reports `Running`: Docker's health check inside the container passes. The Hub works,
-    /// so it is left running and the watchdog only logs it.
+    /// The API port hasn't answered the tray for as long as a restart waits, but the Hub reads
+    /// `Running`: Docker's health check inside the container passes. The Hub works, so it is left
+    /// running and the watchdog only logs it.
     LeaveRunningHubAlone,
+    /// The API port still hasn't answered after [`HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT`] checks
+    /// that all read `Running`. Restart `ci-hub` only, so its ports are set up again.
+    RestartUnreachableRunningHub,
+}
+
+/// What the tray watchdog counts from one health check to the next. Here rather than in the tray's
+/// loop so the counting is unit-tested.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HubWatchdogFailures {
+    /// Failed checks in a row that read anything but `Running`. A check that reads `Running` starts
+    /// it over, so a Hub that leaves `Running`, to reboot on its own say, gets the whole grace again.
+    not_running: u32,
+    /// Failed checks in a row that read `Running`. A check that reads anything else starts it over.
+    running: u32,
+    /// Whether this stretch of `running` failures has logged that the Hub is left running.
+    left_alone_logged: bool,
+}
+
+impl HubWatchdogFailures {
+    /// The API answered: every count starts over.
+    pub fn record_success(&mut self) {
+        *self = Self::default();
+    }
+
+    /// A check the API didn't answer, at which the Hub read `hub_status`. Returns the failed checks
+    /// in a row that read the same kind of status, `Running` or not, as
+    /// [`decide_hub_watchdog_action`] takes them.
+    pub fn record_failure(&mut self, hub_status: &HubStatus) -> u32 {
+        if matches!(hub_status, HubStatus::Running) {
+            self.not_running = 0;
+            self.running = self.running.saturating_add(1);
+            self.running
+        } else {
+            self.running = 0;
+            self.left_alone_logged = false;
+            self.not_running = self.not_running.saturating_add(1);
+            self.not_running
+        }
+    }
+
+    /// What the watchdog decided at a failed check. A start or a restart makes every count start
+    /// over. Returns whether to log the decision. A start or a restart is always logged. Leaving a
+    /// running Hub alone is logged only the first time in a stretch.
+    pub fn record_action(&mut self, action: HubWatchdogAction) -> bool {
+        match action {
+            HubWatchdogAction::None => false,
+            HubWatchdogAction::LeaveRunningHubAlone => {
+                !std::mem::replace(&mut self.left_alone_logged, true)
+            }
+            HubWatchdogAction::StartHub
+            | HubWatchdogAction::RestartWedgedContainer
+            | HubWatchdogAction::RestartUnreachableRunningHub => {
+                *self = Self::default();
+                true
+            }
+        }
+    }
 }
 
 /// Pure decision helper for the tray watchdog (unit-tested).
+///
+/// `consecutive_health_failures` counts the failed checks in a row that read the same kind of
+/// status as `hub_status`, `Running` or not ([`HubWatchdogFailures::record_failure`]).
 ///
 /// `hub_status` is what [`get_hub_status`] reported. `Running` or `Starting` means the container
 /// is present and not hard-stopped. Then the watchdog never runs a full `start_hub`, at most a
 /// restart of that one container after a longer threshold.
 ///
-/// Only `Starting` gets that restart. `Running` means Docker's health check, which runs inside the
-/// container, passes (or the API answers on 127.0.0.1), so only the way to the port from this
-/// computer is failing. Under load on Windows that lasted minutes while the Hub kept serving, and
-/// the restart cut off its work (Companion-Hub#2723). A Hub that hangs stops passing that check
-/// and reads `Starting`, and then it is restarted.
+/// `Starting` gets that restart at [`HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD`]. `Running` means
+/// Docker's health check, which runs inside the container, passes (or the API answers on
+/// 127.0.0.1), so only the way to the port from this computer is failing. Under load on Windows
+/// that lasted minutes while the Hub kept serving. The restart cut off its work
+/// (Companion-Hub#2723). So a `Running` Hub is restarted only after
+/// [`HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT`]. A Hub that hangs stops passing that check and reads
+/// `Starting`. Then it gets the shorter threshold, counted from the first check that read it.
 ///
 /// `start_in_progress` is [`hub_stack_busy`]: a start runs, or the app is taking the stack down.
 /// While a start runs, `get_hub_status` reports `Starting` without probing the container, so
@@ -384,19 +461,29 @@ pub fn decide_hub_watchdog_action(
             return HubWatchdogAction::None;
         }
     }
-    if matches!(hub_status, HubStatus::Running | HubStatus::Starting) {
-        if consecutive_health_failures < HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD {
-            return HubWatchdogAction::None;
+    match hub_status {
+        HubStatus::Running
+            if consecutive_health_failures >= HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT =>
+        {
+            HubWatchdogAction::RestartUnreachableRunningHub
         }
-        if matches!(hub_status, HubStatus::Running) {
-            return HubWatchdogAction::LeaveRunningHubAlone;
+        HubStatus::Running
+            if consecutive_health_failures >= HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD =>
+        {
+            HubWatchdogAction::LeaveRunningHubAlone
         }
-        return HubWatchdogAction::RestartWedgedContainer;
+        HubStatus::Running => HubWatchdogAction::None,
+        HubStatus::Starting
+            if consecutive_health_failures >= HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD =>
+        {
+            HubWatchdogAction::RestartWedgedContainer
+        }
+        HubStatus::Starting => HubWatchdogAction::None,
+        _ if consecutive_health_failures >= HUB_WATCHDOG_FAILURE_THRESHOLD => {
+            HubWatchdogAction::StartHub
+        }
+        _ => HubWatchdogAction::None,
     }
-    if consecutive_health_failures >= HUB_WATCHDOG_FAILURE_THRESHOLD {
-        return HubWatchdogAction::StartHub;
-    }
-    HubWatchdogAction::None
 }
 
 /// Backward-compatible wrapper: true only when a full `start_hub` should run.
