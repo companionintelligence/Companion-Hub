@@ -187,13 +187,22 @@ export default function ResourcesPage() {
       action: { label: t('RESOURCES_NOTICE_SHOW_POOL'), onClick: () => setTab('pool') },
     });
   }
-  if (ids.has('stale-pins') || ids.has('env-disabled') || ids.has('capabilities-error')) {
+  if (ids.has('stale-pins') || ids.has('env-disabled')) {
     notices.push({
       id: 'config',
-      key: `${configWarnings.stalePins},${configWarnings.envDisabledDirections},${configWarnings.capabilitiesError}`,
+      key: `${configWarnings.stalePins},${configWarnings.envDisabledDirections}`,
       tone: 'warn',
       text: t('RESOURCES_NOTICE_CONFIG'),
       action: manageHub ? { label: t('RESOURCES_POOL_SETTINGS'), to: POOL_SETTINGS_PATH } : undefined,
+    });
+  }
+  // No pool setting causes this one and the Hub Pool card can only repeat it. The engines are set up on Settings > AI.
+  if (ids.has('capabilities-error')) {
+    notices.push({
+      id: 'engines',
+      tone: 'warn',
+      text: t('RESOURCES_NOTICE_ENGINES'),
+      action: manageHub ? { label: t('RESOURCES_AI_SETTINGS'), to: '/settings?tab=ai' } : undefined,
     });
   }
   if (ids.has('unplaced')) {

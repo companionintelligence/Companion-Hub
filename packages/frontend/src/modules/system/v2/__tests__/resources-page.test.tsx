@@ -9,7 +9,11 @@ import ResourcesPage from '../resources-page';
  */
 
 const access = vi.hoisted(() => ({ manageHub: true }));
-const data = vi.hoisted(() => ({ peers: [] as Record<string, unknown>[], capabilitiesError: null as string | null }));
+const data = vi.hoisted(() => ({
+  peers: [] as Record<string, unknown>[],
+  pins: [] as Record<string, unknown>[],
+  capabilitiesError: null as string | null,
+}));
 
 // One fetch time for the whole run, as react-query keeps `dataUpdatedAt` between renders of the same data.
 // A fresh timestamp per render would read as a new poll on every render, which the pool samples record.
@@ -26,6 +30,7 @@ vi.mock('@/modules/system/use-dashboard-data', async (importOriginal) => ({
       enabled: true,
       localNode: { backends: [{ type: 'ollama', healthy: true, modelsLoaded: ['gemma3:1b'] }], capabilitiesError: data.capabilitiesError },
       peers: data.peers,
+      pins: data.pins,
       settings: { poolHealthPollSeconds: 30 },
     }),
     routingLog: answered({ entries: [], summary: { startedAt: new Date().toISOString() } }),
@@ -68,6 +73,7 @@ describe('Resources page', () => {
     window.localStorage.clear();
     access.manageHub = true;
     data.peers = [];
+    data.pins = [];
     data.capabilitiesError = null;
   });
 
@@ -115,11 +121,32 @@ describe('Resources page', () => {
   });
 
   it('sends a pool setting that is not taking effect to the Hub Pool card on Settings > Network', () => {
-    data.capabilitiesError = 'ollama did not answer';
+    data.pins = [{ id: 'pin-1', model: 'gemma3:1b', targetKind: 'peer', targetAvailable: false }];
     renderAt('/resource-monitor');
 
     expect(screen.getByText("A pool setting isn't taking effect.")).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Pool settings' }).getAttribute('href')).toBe('/settings?tab=network&section=pool');
+    expect(screen.queryByRole('link', { name: 'AI settings' })).toBeNull();
+  });
+
+  // The Hub Pool card could only repeat it: the engines are set up on Settings > AI.
+  it('sends engines this Hub cannot reach to Settings > AI, not the pool settings', () => {
+    data.capabilitiesError = 'ollama did not answer';
+    renderAt('/resource-monitor');
+
+    expect(screen.getByText("This Hub can't reach its own AI engines, so the pool doesn't know which models it has.")).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'AI settings' }).getAttribute('href')).toBe('/settings?tab=ai');
+    expect(screen.queryByText("A pool setting isn't taking effect.")).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Pool settings' })).toBeNull();
+  });
+
+  it('gives a stale pin and unreachable engines a line and a button each', () => {
+    data.pins = [{ id: 'pin-1', model: 'gemma3:1b', targetKind: 'peer', targetAvailable: false }];
+    data.capabilitiesError = 'ollama did not answer';
+    renderAt('/resource-monitor');
+
+    expect(screen.getByRole('link', { name: 'Pool settings' }).getAttribute('href')).toBe('/settings?tab=network&section=pool');
+    expect(screen.getByRole('link', { name: 'AI settings' }).getAttribute('href')).toBe('/settings?tab=ai');
   });
 
   it('shows a member the pool without the buttons that change it', () => {
