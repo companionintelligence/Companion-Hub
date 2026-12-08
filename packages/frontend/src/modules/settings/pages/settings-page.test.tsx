@@ -33,7 +33,7 @@ vi.mock('../containers/logs', () => ({
 }));
 
 vi.mock('../containers/network-settings', () => ({
-  NetworkSettingsContainer: () => <div>Network</div>,
+  NetworkSettingsContainer: ({ section }: { section?: string | null }) => <div>Network{section ? ` at ${section}` : ''}</div>,
 }));
 
 vi.mock('../containers/system-inspector', () => ({
@@ -117,6 +117,12 @@ describe('SettingsPage', () => {
 
     expect(await screen.findByRole('tab', { name: 'COMMON_SYSTEM' })).toBeInTheDocument();
     expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+  });
+
+  it('hands the Network tab the card a link points at', async () => {
+    renderSettingsPage('/settings?tab=network&section=pool');
+
+    expect(await screen.findByText('Network at pool')).toBeInTheDocument();
   });
 
   it('expands only the logs tab to the full available size', async () => {

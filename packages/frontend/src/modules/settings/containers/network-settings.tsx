@@ -6,7 +6,7 @@ import type { HardwareProfile } from '@ci-hub/common/types';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent } from '@/components/ui/Card';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { type RefObject, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Copy, Globe, Monitor, Shield } from 'lucide-react';
 import { useLiveSession } from '@/lib/inference/live-session';
@@ -17,6 +17,7 @@ import { useTailscaleBrowserAuth } from '@/lib/hooks/use-tailscale-browser-auth'
 import { useTailscaleReadinessSync } from '@/lib/hooks/use-tailscale-readiness-sync';
 import { Detail, DetailGrid, LoadingCard, SectionHeader, StatusBadge } from '../components/network-section/network-section';
 import { HubAccountSection } from './hub-account-settings';
+import { POOL_SETTINGS_SECTION } from '../helpers/hub-pool-shared';
 import { HubPoolSection } from './hub-pool-settings';
 import { TailscaleServicesSection } from './tailscale-services-settings';
 
@@ -322,13 +323,53 @@ const LocalNetworkSection = () => {
   );
 };
 
-export const NetworkSettingsContainer = () => (
-  <div className="space-y-6" data-testid="network-settings">
-    <LocalNetworkSection />
-    <TailscaleSidecarSection />
-    <TailscaleServicesSection />
-    <HubPoolSection />
-    <CloudflareSection />
-    <HubAccountSection />
-  </div>
-);
+/** What a person does to move the page. Scrolling from code fires none of them. */
+const USER_SCROLL_EVENTS = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
+
+/**
+ * Brings `target` to the top of the pane and keeps it there until the person scrolls, clicks or types.
+ * Every card on this tab loads its own status, so the cards above it start as placeholders and grow
+ * when their answers land. One scroll on mount would leave the card it was meant for pushed out of
+ * view, so each change in the tab's height scrolls it back.
+ */
+const useKeepInView = (page: RefObject<HTMLElement | null>, target: RefObject<HTMLElement | null>, active: boolean) => {
+  useEffect(() => {
+    const container = page.current;
+    const element = target.current;
+    if (!active || !container || !element) return;
+
+    const place = () => element.scrollIntoView({ block: 'start' });
+    place();
+    if (typeof ResizeObserver === 'undefined') return;
+
+    const observer = new ResizeObserver(place);
+    observer.observe(container);
+    const stop = () => {
+      observer.disconnect();
+      for (const type of USER_SCROLL_EVENTS) document.removeEventListener(type, stop, true);
+    };
+    for (const type of USER_SCROLL_EVENTS) document.addEventListener(type, stop, { capture: true, passive: true });
+    return stop;
+  }, [page, target, active]);
+};
+
+/** `section` comes from the address: `pool` opens the tab at the Hub Pool card (the Resources page links there). */
+export const NetworkSettingsContainer = ({ section }: { section?: string | null }) => {
+  const pageRef = useRef<HTMLDivElement>(null);
+  const poolRef = useRef<HTMLDivElement>(null);
+  useKeepInView(pageRef, poolRef, section === POOL_SETTINGS_SECTION);
+
+  return (
+    <div ref={pageRef} className="space-y-6" data-testid="network-settings">
+      <LocalNetworkSection />
+      <TailscaleSidecarSection />
+      <TailscaleServicesSection />
+      {/* The margin matches the pane's top padding, so the card stops where the first card sits. */}
+      <div ref={poolRef} className="scroll-mt-3">
+        <HubPoolSection />
+      </div>
+      <CloudflareSection />
+      <HubAccountSection />
+    </div>
+  );
+};

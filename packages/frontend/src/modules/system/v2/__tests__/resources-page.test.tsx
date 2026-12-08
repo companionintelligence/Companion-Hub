@@ -9,7 +9,7 @@ import ResourcesPage from '../resources-page';
  */
 
 const access = vi.hoisted(() => ({ manageHub: true }));
-const data = vi.hoisted(() => ({ peers: [] as Record<string, unknown>[] }));
+const data = vi.hoisted(() => ({ peers: [] as Record<string, unknown>[], capabilitiesError: null as string | null }));
 
 // One fetch time for the whole run, as react-query keeps `dataUpdatedAt` between renders of the same data.
 // A fresh timestamp per render would read as a new poll on every render, which the pool samples record.
@@ -24,7 +24,7 @@ vi.mock('@/modules/system/use-dashboard-data', async (importOriginal) => ({
     containers: answered({ sampledAt: new Date().toISOString(), apps: [], history: [], unattributedGpu: null, gpuVramSource: 'absent' }),
     pool: answered({
       enabled: true,
-      localNode: { backends: [{ type: 'ollama', healthy: true, modelsLoaded: ['gemma3:1b'] }] },
+      localNode: { backends: [{ type: 'ollama', healthy: true, modelsLoaded: ['gemma3:1b'] }], capabilitiesError: data.capabilitiesError },
       peers: data.peers,
       settings: { poolHealthPollSeconds: 30 },
     }),
@@ -68,6 +68,7 @@ describe('Resources page', () => {
     window.localStorage.clear();
     access.manageHub = true;
     data.peers = [];
+    data.capabilitiesError = null;
   });
 
   it('opens on Performance and on the tab the address names', () => {
@@ -111,6 +112,14 @@ describe('Resources page', () => {
 
     expect(screen.getByText('1 Hub in your pool is failing its health checks.')).toBeTruthy();
     expect(screen.queryByText(/can't be reached/)).toBeNull();
+  });
+
+  it('sends a pool setting that is not taking effect to the Hub Pool card on Settings > Network', () => {
+    data.capabilitiesError = 'ollama did not answer';
+    renderAt('/resource-monitor');
+
+    expect(screen.getByText("A pool setting isn't taking effect.")).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Pool settings' }).getAttribute('href')).toBe('/settings?tab=network&section=pool');
   });
 
   it('shows a member the pool without the buttons that change it', () => {

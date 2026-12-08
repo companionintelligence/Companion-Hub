@@ -126,7 +126,7 @@ export default () => {
               <TabsContent value="network">
                 {currentTab === 'network' && (
                   <Suspense fallback={<div>{t('SETTINGS_NETWORK_LOADING')}</div>}>
-                    <NetworkSettingsContainer />
+                    <NetworkSettingsContainer section={searchParams.get('section')} />
                   </Suspense>
                 )}
               </TabsContent>

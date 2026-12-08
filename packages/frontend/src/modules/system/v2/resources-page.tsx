@@ -1,6 +1,7 @@
 import { parseHubTimestamp } from '@/components/ui/dense/dense';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useHubAccess } from '@/lib/hooks/use-hub-access';
+import { POOL_SETTINGS_PATH } from '@/modules/settings/helpers/hub-pool-shared';
 import { poolConfigWarnings } from '@/modules/system/pool-config-warnings';
 import {
   bucketWindow,
@@ -40,7 +41,7 @@ import { type TelemetrySpan, useAppNames, useDiskModels, useTelemetry } from './
  * (`pageVerdict`), so a fault is still a fault and an unknown is still an unknown. What changed is
  * where things sit: the twelve-tile rail and its fault chips became one notice above the tabs that
  * appears only when something needs attention, the four per-workload panels and the container table
- * became the Apps table, and the configuration drawer became a link to Settings > AI, where those
+ * became the Apps table, and the configuration drawer became a link to Settings > Network, where those
  * settings are edited.
  *
  * Anyone signed in sees all four tabs. What they see in them is what the Hub lets them read: the
@@ -192,7 +193,7 @@ export default function ResourcesPage() {
       key: `${configWarnings.stalePins},${configWarnings.envDisabledDirections},${configWarnings.capabilitiesError}`,
       tone: 'warn',
       text: t('RESOURCES_NOTICE_CONFIG'),
-      action: manageHub ? { label: t('RESOURCES_POOL_SETTINGS'), to: '/settings?tab=ai' } : undefined,
+      action: manageHub ? { label: t('RESOURCES_POOL_SETTINGS'), to: POOL_SETTINGS_PATH } : undefined,
     });
   }
   if (ids.has('unplaced')) {
