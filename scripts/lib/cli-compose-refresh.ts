@@ -9,18 +9,31 @@
  * hand with sed on core-2 on 2026-10-03 for exactly that reason.
  *
  * The seed is not a way to refresh it: it also rewrites the env file with new JWT, database and
- * RabbitMQ secrets. This command never reads or writes the env file.
+ * RabbitMQ secrets. This command never writes the env file.
  *
  * Dry run by default. `--execute` backs the file up, writes the new one, has Docker Compose resolve
- * it against the node's own env file, and puts the old one back if that fails.
+ * it against the node's own env file, recreates the Hub and puts the old file back if either fails.
+ * Compose gets what `cihub up` gives it (envOverridesForContext): the pinned engine with its TLS
+ * settings, plus the data dir and env file in the form that engine mounts. Without them a Windows
+ * install sent `C:/...` bind sources to the engine in WSL, which refused them.
+ *
+ * Not where the desktop app owns the install: it copies its own compose file over this one every
+ * time it starts the Hub, so a refresh would last until the next start.
  */
 import { copyFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { isDesktopAppEnvFile } from '../init-hub-data-dirs.js';
 import { BUNDLED_HUB_COMPOSE } from './bundled-hub-assets.generated.js';
-import { runCapture, run } from './cli-proc.js';
+import { runBestEffort, runCapture } from './cli-proc.js';
 import { BASE_COMMAND } from './cli-types.js';
 import { cliFail, cliOk, cliWarn, colorize, printMessageBox } from './cli-ui.js';
 import { isApplianceMode } from './cli-repo-context.js';
+import { envOverridesForContext, resolveHubContext } from './hub-context.js';
 import { resolveProdApplianceContext } from './paths.js';
+
+const DESKTOP_OWNED = [
+  'The desktop app owns this Hub: it writes its own copy of this file every time it starts the Hub, so a refresh would not last.',
+  'Update the desktop app instead; its compose file comes with it.',
+];
 
 export interface ComposeRefreshArgs {
   execute: boolean;
@@ -102,7 +115,8 @@ export async function runComposeRefreshCommand(rawArgs: string[]): Promise<void>
     return;
   }
 
-  const current = readFileSync(ctx.composePath, 'utf8');
+  // The desktop app's copy on Windows has CRLF line ends, which made every line read as changed.
+  const current = readFileSync(ctx.composePath, 'utf8').replace(/\r\n/g, '\n');
   const changes = lineChanges(current, BUNDLED_HUB_COMPOSE);
   const lines = [`${ctx.composePath}`, `compose built into this ${BASE_COMMAND}`];
   if (current === BUNDLED_HUB_COMPOSE) {
@@ -118,7 +132,13 @@ export async function runComposeRefreshCommand(rawArgs: string[]): Promise<void>
   if (changes.added.length === 0 && changes.removed.length === 0) {
     lines.push(cliWarn('only line order or blank lines differ'));
   }
+  const desktopOwned = isDesktopAppEnvFile(ctx.envFilePath);
   if (!args.execute) {
+    if (desktopOwned) {
+      lines.push('', ...DESKTOP_OWNED.map((line) => cliWarn(line)), colorize('Dry run: nothing changed. --execute is refused on this Hub.', 'dim'));
+      printMessageBox(title, lines, 'yellow');
+      return;
+    }
     lines.push(
       '',
       colorize(`Dry run — nothing changed. Add --execute to apply${args.recreate ? ' (this also recreates the Hub container only)' : ''}.`, 'dim'),
@@ -126,6 +146,15 @@ export async function runComposeRefreshCommand(rawArgs: string[]): Promise<void>
     printMessageBox(title, lines, 'cyan');
     return;
   }
+  if (desktopOwned) {
+    lines.push('', ...DESKTOP_OWNED.map((line) => cliFail(line)), 'Nothing was changed.');
+    printMessageBox(title, lines, 'red');
+    process.exitCode = 1;
+    return;
+  }
+
+  // Before the file is touched: choosing the engine can stop the command.
+  const envOverrides = envOverridesForContext(resolveHubContext('prod'));
 
   const backup = `${ctx.composePath}.bak-${backupStamp(new Date())}`;
   copyFileSync(ctx.composePath, backup);
@@ -137,7 +166,7 @@ export async function runComposeRefreshCommand(rawArgs: string[]): Promise<void>
   // Compose resolving the new file against THIS node's env file catches a variable the new compose
   // requires and the old env never had, before the running Hub is touched.
   const base = ['compose', '--env-file', ctx.envFilePath, '--project-name', 'ci-hub', '-f', ctx.composePath];
-  const check = runCapture('docker', [...base, 'config', '--quiet']);
+  const check = runCapture('docker', [...base, 'config', '--quiet'], envOverrides);
   if (!check.ok) {
     copyFileSync(backup, ctx.composePath);
     lines.push(cliFail("docker compose could not resolve the new file against this node's env file; the old one is back in place"));
@@ -153,6 +182,20 @@ export async function runComposeRefreshCommand(rawArgs: string[]): Promise<void>
     return;
   }
   printMessageBox(title, [...lines, '', 'Recreating the Hub container only (queue, database and apps are not touched)...'], 'cyan');
-  run('docker', [...base, 'up', '-d', '--no-deps', '--force-recreate', '--no-build', 'ci-hub'], {}, ctx.dataDir);
+  // `config` cannot see a bind source the engine refuses, so `up` can still fail. Put the old file
+  // back then, rather than leave one the Hub cannot start on.
+  if (!runBestEffort('docker', [...base, 'up', '-d', '--no-deps', '--force-recreate', '--no-build', 'ci-hub'], envOverrides, ctx.dataDir)) {
+    copyFileSync(backup, ctx.composePath);
+    printMessageBox(
+      title,
+      [
+        cliFail('docker compose could not recreate the Hub with the new file; the old one is back in place'),
+        `If the Hub is not running now, ${BASE_COMMAND} restart starts it on the old file.`,
+      ],
+      'red',
+    );
+    process.exitCode = 1;
+    return;
+  }
   console.log(cliOk(`done. To undo: cp ${backup} ${ctx.composePath}, then ${BASE_COMMAND} restart`));
 }

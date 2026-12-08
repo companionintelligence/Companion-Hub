@@ -390,11 +390,16 @@ compose (for example `init: true`, which makes `docker restart ci-hub` stop in u
 of waiting out the 10 s grace and being SIGKILLed) reached no node that was already installed.
 
 This replaces it with the compose built into this `cihub` — so the `cihub` must be the release that has
-the fix; run `cihub self-update` first. It never reads or writes the env file, which is why it is not
+the fix; run `cihub self-update` first. It never writes the env file, which is why it is not
 "run the seed again": the seed also generates new JWT, database and RabbitMQ secrets. `--execute` keeps
 the old file as `docker-compose.prod.yml.bak-<stamp>`, has Docker Compose resolve the new one against the
-node's own env file, and puts the old one back if that fails. The recreate touches only `ci-hub`: the
-queue, database, Traefik and installed apps keep running. Appliance installs only.
+node's own env file and puts the old one back if that fails or if the recreate does. Compose runs on the
+engine the Hub is pinned to, with the paths that engine mounts, as `cihub up` does. The recreate touches
+only `ci-hub`: the queue, database, Traefik and installed apps keep running. Appliance installs only.
+
+A Hub the desktop app runs is refused: the app copies its own compose file over this one each time it
+starts the Hub, so a refresh would last only until then. Update the desktop app there instead. The dry
+run still lists the differences.
 
 ### `cihub self-update`
 
