@@ -22,7 +22,7 @@ const path = require('node:path');
  * with both ran the full `cargo tauri build` anyway.
  *
  * Note the desktop CI workflow (.github/workflows/desktop-build.yml) does NOT go
- * through this script — it calls `npx @tauri-apps/cli@2 build` directly — so this
+ * through this script — it calls `npx @tauri-apps/cli@2.13.0 build` directly — so this
  * guard is for local and root-build use, not for that pipeline.
  */
 if (process.env.SKIP_DESKTOP_BUILD === '1') {
@@ -80,8 +80,8 @@ try {
   // Named separately from cargo: "Rust is missing" and "Rust is here but the Tauri
   // CLI is not" need different fixes, and the old message claimed both at once.
   refuse('cargo is installed, but the Tauri CLI (cargo-tauri) is not.', [
-    'cargo install tauri-cli --version "^2" --locked',
-    'or use the published CLI, as CI does: npx --yes @tauri-apps/cli@2 build',
+    'cargo install tauri-cli --version 2.13.0 --locked',
+    'or use the published CLI, as CI does: npx --yes @tauri-apps/cli@2.13.0 build',
   ]);
 }
 

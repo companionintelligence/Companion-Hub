@@ -110,6 +110,8 @@ jobs:
         run: brew install create-dmg
 
       # Use the published CLI via npx (avoids `cargo install` and bogus CARGO_NET_RETRY_LIMIT → `net.retry` errors).
+      # Pinned to the version desktop-release.yml builds with: the Windows installer hooks
+      # (src-tauri/windows/installer-hooks.nsh) are written against this CLI's NSIS template.
       # PR/CI has no TAURI_SIGNING_PRIVATE_KEY; merge off createUpdaterArtifacts so .app/.dmg still build.
       # Release jobs that set TAURI_SIGNING_PRIVATE_KEY can omit `-c` to emit .tar.gz + .sig for the updater.
       # Linux merge-target (tauri.linux.conf.json): deb + rpm only by default so local builds do not require linuxdeploy / librsvg2-dev for AppImage. CI passes -b deb,rpm,appimage on Ubuntu runners where deps are installed.
@@ -132,7 +134,7 @@ jobs:
           retry_build() {
             local attempts=5 attempt backoff
             for attempt in $(seq 1 "$attempts"); do
-              if npx --yes @tauri-apps/cli@2 build "$@"; then
+              if npx --yes @tauri-apps/cli@2.13.0 build "$@"; then
                 return 0
               fi
               if [[ "$attempt" -eq "$attempts" ]]; then
@@ -148,7 +150,7 @@ jobs:
           if [[ "${{ runner.os }}" == "macOS" ]]; then
             retry_build "${args[@]}"
           else
-            npx --yes @tauri-apps/cli@2 build "${args[@]}"
+            npx --yes @tauri-apps/cli@2.13.0 build "${args[@]}"
           fi
 
       - name: Patch Linux deb maintainer scripts

@@ -360,6 +360,8 @@ jobs:
       - name: Install create-dmg
         if: env.BUILD_ENABLED && runner.os == 'macOS'
         run: brew install create-dmg
+      # The Tauri CLI is pinned here and in desktop-build.yml: the Windows installer hooks
+      # (src-tauri/windows/installer-hooks.nsh) are written against its NSIS template.
       - name: Build Tauri app (signed)
         if: env.BUILD_ENABLED && runner.os == 'macOS' && env.APPLE_SIGNING_CONFIGURED
         env:
@@ -383,7 +385,7 @@ jobs:
           retry_build() {
             local attempts=5 attempt backoff
             for attempt in $(seq 1 "$attempts"); do
-              if npx --yes @tauri-apps/cli@2 build "$@"; then
+              if npx --yes @tauri-apps/cli@2.13.0 build "$@"; then
                 return 0
               fi
               if [[ "$attempt" -eq "$attempts" ]]; then
@@ -421,7 +423,7 @@ jobs:
           retry_build() {
             local attempts=5 attempt backoff
             for attempt in $(seq 1 "$attempts"); do
-              if npx --yes @tauri-apps/cli@2 build "$@"; then
+              if npx --yes @tauri-apps/cli@2.13.0 build "$@"; then
                 return 0
               fi
               if [[ "$attempt" -eq "$attempts" ]]; then
@@ -438,7 +440,7 @@ jobs:
             # The required Linux desktop release artifacts are deb/rpm only.
             # AppImage is excluded here because linuxdeploy on GitHub ARM runners
             # is flaky enough to break otherwise successful ARM64 releases.
-            npx --yes @tauri-apps/cli@2 build "${base_args[@]}" -b deb,rpm
+            npx --yes @tauri-apps/cli@2.13.0 build "${base_args[@]}" -b deb,rpm
             sh scripts/patch-deb-maintainer-scripts.sh
           else
             retry_build "${base_args[@]}"

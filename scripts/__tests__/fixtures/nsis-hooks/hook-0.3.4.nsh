@@ -1,0 +1,21 @@
+; NSIS_HOOK_PREUNINSTALL as 0.3.4 and earlier shipped it, comments left out. Their uninstallers
+; are on users' machines and run whenever a newer installer replaces them. The cleanup script
+; of those versions deleted the Hub's data on every run.
+
+!macro NSIS_HOOK_PREUNINSTALL
+  Push $0
+  Push $1
+  StrCmp $UpdateMode "1" ci_hub_skip_cleanup 0
+  DetailPrint "Companion Hub: running uninstall cleanup (Docker resources + app data)..."
+  StrCpy $0 ""
+  IfFileExists "$INSTDIR\uninstall-cleanup.ps1" 0 +2
+    StrCpy $0 "$INSTDIR\uninstall-cleanup.ps1"
+  IfFileExists "$INSTDIR\resources\uninstall-cleanup.ps1" 0 +2
+    StrCpy $0 "$INSTDIR\resources\uninstall-cleanup.ps1"
+  StrCmp $0 "" ci_hub_skip_cleanup 0
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$0"'
+    Pop $1
+  ci_hub_skip_cleanup:
+  Pop $1
+  Pop $0
+!macroend

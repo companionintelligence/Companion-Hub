@@ -168,7 +168,9 @@ Both Windows packaged installers run the bundled cleanup script before removing 
 
 The NSIS hook closes the app first if it is running, with the same prompt Tauri's template shows. The template's own check only comes after the hook, and an open app put back part of what the cleanup had just deleted.
 
-Unlike Scoop, both only run on a real uninstall. In-place updates reuse the install (NSIS, and the hook also skips cleanup when the uninstaller is launched with `/UPDATE`) or set `UPGRADINGPRODUCTCODE` during the major-upgrade removal pass (MSI). WinGet inherits whichever of the two its manifest installs. Running a newer interactive `-setup.exe` and choosing "Uninstall before installing" runs the installed version's uninstaller, confirm page included.
+Unlike Scoop, both only run on a real uninstall. In-place updates reuse the install (NSIS, and the hook also skips cleanup when the uninstaller is launched with `/UPDATE`) or set `UPGRADINGPRODUCTCODE` during the major-upgrade removal pass (MSI). WinGet inherits whichever of the two its manifest installs.
+
+Running a newer interactive `-setup.exe` and leaving its "Already Installed" page on "Uninstall before installing", the default for an upgrade, runs the installed version's uninstaller from the install folder (`_?=`), confirm page included. The hook treats that run like `/UPDATE` and skips the cleanup. It ignores a ticked "Delete the application data" too, so the template keeps the desktop app's `computer.ci.app.hub` folders. Uninstallers from 0.3.20 and earlier don't have that check. 0.3.5's, run this way by 0.3.18's installer with the box ticked, deleted a Hub's data. So the installer, before its first page, moves the installed version's `uninstall-cleanup.ps1` to `uninstall-cleanup.ps1.update-hold` in the install folder, where the old hook doesn't look. When the window closes it puts the script back if that version is still installed. An old uninstaller run with the box ticked still deletes its own `computer.ci.app.hub` folders. The installer hooks need the NSIS template of Tauri CLI 2.13.0, which both desktop workflows pin.
 
 **On Windows the uninstall keeps the Hub's data unless you ask for it to go.** The NSIS
 uninstaller's confirm page has Tauri's "Delete the application data" box, unticked by default,
@@ -185,7 +187,8 @@ and the hook passes it on to `uninstall-cleanup.ps1` as `-DeleteAppData`.
   stopped until you start them, unless the reinstall is a newer version: the Hub restarts
   running apps when it boots on a new version. Anonymous volumes can't be attached to the new
   containers, so they stay behind unused.
-- Ticked: all of that goes too.
+- Ticked: all of that goes too. Only on a real uninstall (Windows Settings, the Start menu): a
+  newer installer replacing the app ignores the box, as described above.
 
 A silent (`/S`) or passive (`/P`) uninstall skips the confirm page, so it keeps the data; that
 covers Chocolatey and WinGet. The `.msi` has no such box and runs the script without
