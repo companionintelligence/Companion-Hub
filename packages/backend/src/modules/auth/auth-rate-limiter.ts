@@ -105,23 +105,9 @@ export class AuthRateLimiter {
    * is, not who someone is.
    */
   public admitRequest(scope: AuthRateScope, request: AuthClientRequest): () => void {
-    const visitor = this.tunnelVisitor(request);
+    const visitor = tunnelVisitor(request);
 
     return visitor ? this.admit(scope, `${TUNNEL_POOL}:${addressKey(visitor)}`, TUNNEL_POOL) : this.admit(scope, authClientKey(request));
-  }
-
-  /** The address in `CF-Connecting-IP` when {@link admitRequest} should believe it, otherwise `undefined`. */
-  private tunnelVisitor(request: AuthClientRequest): string | undefined {
-    // The socket's peer and not `req.ip`, which `HUB_TRUST_PROXY` lets a header rewrite.
-    if (!isThisHostAddress(request.socket?.remoteAddress)) {
-      return undefined;
-    }
-
-    const header = request.headers?.['cf-connecting-ip'];
-    // Normalized so the key is the address alone: `isIP` also accepts a zone suffix of any length.
-    const address = typeof header === 'string' ? normalizeIpLiteral(header) : null;
-
-    return address && isIP(address) ? address : undefined;
   }
 
   /**
@@ -265,6 +251,36 @@ export class AuthRateLimiter {
       }
     }
   }
+}
+
+/** The address in `CF-Connecting-IP` when {@link AuthRateLimiter.admitRequest} should believe it, otherwise `undefined`. */
+function tunnelVisitor(request: AuthClientRequest): string | undefined {
+  // The socket's peer and not `req.ip`, which `HUB_TRUST_PROXY` lets a header rewrite.
+  if (!isThisHostAddress(request.socket?.remoteAddress)) {
+    return undefined;
+  }
+
+  const header = request.headers?.['cf-connecting-ip'];
+  // Normalized so the key is the address alone: `isIP` also accepts a zone suffix of any length.
+  const address = typeof header === 'string' ? normalizeIpLiteral(header) : null;
+
+  return address && isIP(address) ? address : undefined;
+}
+
+/**
+ * The address of whoever sent `request`, as {@link AuthRateLimiter.admitRequest} tells callers apart:
+ * a visitor through the tunnel by `CF-Connecting-IP`, anyone else by the address Express resolved.
+ * `undefined` when the request carries no address.
+ *
+ * A sign-in the Hub passes on to CI Portal names its sender with this, so Portal can count each
+ * visitor's attempts apart from everyone else's on this Hub. It is only as trustworthy as the
+ * limiter's key, since a caller on the machine can choose it. Portal caps what one Hub may send for
+ * that reason. So this decides whose budget a sign-in spends there, never who someone is.
+ */
+export function clientAddress(request: AuthClientRequest): string | undefined {
+  const address = tunnelVisitor(request) ?? normalizeIpLiteral(request.ip ?? request.socket?.remoteAddress);
+
+  return address && isIP(address) ? address : undefined;
 }
 
 /**

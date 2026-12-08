@@ -42,7 +42,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { AuthGuard } from './auth.guard';
-import { AuthRateLimiter, type AuthRateScope } from './auth-rate-limiter';
+import { AuthRateLimiter, type AuthRateScope, clientAddress } from './auth-rate-limiter';
 import { AuthService, type PairedOrgMembership } from './auth.service';
 import { absentRoute, DidAuthFlagGuard, DidAuthJsonGuard, DidAuthSameOriginGuard } from './did-auth.guard';
 import { DidAuthRefusal, type DidAuthPurpose, DidAuthService } from './did-auth.service';
@@ -659,7 +659,9 @@ export class AuthController {
   @Post('/login')
   @ApiResponse({ type: LoginDto })
   async login(@Body() body: LoginBody, @Res({ passthrough: true }) res: Response, @Req() req: Request) {
-    const { sessionId, totpSessionId } = await this.rateLimited('login', req, () => this.authService.login(body));
+    const { sessionId, totpSessionId } = await this.rateLimited('login', req, () =>
+      this.authService.login(body, { visitorAddress: clientAddress(req) }),
+    );
 
     if (totpSessionId) {
       return { success: true, totpSessionId };

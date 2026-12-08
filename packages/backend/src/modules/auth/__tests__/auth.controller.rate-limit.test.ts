@@ -108,6 +108,19 @@ describe('AuthController rate limiting', () => {
       );
     });
 
+    it("passes the visitor's address on with the sign-in, so CI Portal can count it apart from this Hub's other visitors", async () => {
+      const gateway = '172.18.0.1';
+      const body = { username: 'op', password: 'right' } as never;
+      authService.login.mockResolvedValue({ sessionId: 'sid' } as never);
+      authService.getCookieDomain.mockReturnValue(undefined as never);
+
+      await controller.login(body, res(), req(gateway, { socket: { remoteAddress: gateway }, headers: { 'cf-connecting-ip': '198.51.100.20' } }));
+      await controller.login(body, res(), req('192.168.1.50', { socket: { remoteAddress: '192.168.1.50' } }));
+
+      expect(authService.login).toHaveBeenNthCalledWith(1, body, { visitorAddress: '198.51.100.20' });
+      expect(authService.login).toHaveBeenNthCalledWith(2, body, { visitorAddress: '192.168.1.50' });
+    });
+
     it('does not limit someone who signs in successfully, however often', async () => {
       authService.login.mockResolvedValue({ sessionId: 'sid' } as never);
       authService.getCookieDomain.mockReturnValue(undefined as never);

@@ -355,8 +355,10 @@ requests from a Docker bridge gateway, not from Traefik, and does not resolve th
 client address. Express's `req.ip` stays the gateway on that route. The sign-in rate limit alone
 reads the visitor from `CF-Connecting-IP` there, because `localhost:5002` and an app container
 dialing the host arrive from the same gateway; a forged header can only spend a capped shared
-budget (`AuthRateLimiter.admitRequest`). An earlier shape targeted `host.docker.internal:{port}`
-for every app too.
+budget (`AuthRateLimiter.admitRequest`). A password sign-in the Hub passes on to Portal names the
+same visitor in `x-hub-visitor-ip`, next to the device key in `x-device-key`, so Portal's own
+sign-in limit counts each visitor apart and not the whole Hub as one caller (`clientAddress`). An
+earlier shape targeted `host.docker.internal:{port}` for every app too.
 
 ### Three exposure modes
 
