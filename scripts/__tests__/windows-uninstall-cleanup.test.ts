@@ -347,6 +347,8 @@ interface Sandbox {
   env: NodeJS.ProcessEnv;
   log: string;
   state: string;
+  /** What ProgramW6432 and ProgramFiles point at: an empty folder unless a test puts the fake docker in it. */
+  programFiles: string;
 }
 
 const sandboxes: string[] = [];
@@ -374,21 +376,46 @@ function makeSandbox(extraEnv: Record<string, string> = {}): Sandbox {
   const log = path.join(root, 'docker.log');
   fs.writeFileSync(log, '');
 
+  // With no docker on PATH the cleanup looks in Program Files, where the desktop app puts docker.exe. Pointed at an
+  // empty folder here, so it can't reach a real docker.exe on this machine.
+  const programFiles = path.join(root, 'Program Files');
+  fs.mkdirSync(programFiles);
+
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (!['PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT'].includes(key.toUpperCase())) env[key] = value;
+    if (!['PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'PROGRAMW6432', 'PROGRAMFILES'].includes(key.toUpperCase())) env[key] = value;
   }
   env.PATH = (process.platform === 'win32' ? [bin, systemDir] : [bin]).join(path.delimiter);
   env.DOCKER_HOST = 'tcp://127.0.0.1:9';
+  env.ProgramW6432 = programFiles;
+  env.ProgramFiles = programFiles;
+  env.SANDBOX_ROOT = root;
   env.FAKE_DOCKER_PATH = fakeDocker;
   env.FAKE_DOCKER_STATE = state;
   env.FAKE_DOCKER_LOG = log;
-  return { root, env: { ...env, ...extraEnv }, log, state };
+  return { root, env: { ...env, ...extraEnv }, log, state, programFiles };
+}
+
+/** Where the desktop app installs docker.exe for the Docker engine in WSL, as Docker Desktop does. */
+const desktopDockerBin = (sandbox: Sandbox) => path.join(sandbox.programFiles, 'Docker', 'Docker', 'resources', 'bin');
+
+/** Takes the fake docker off PATH and puts it in `dir`, or nowhere when `dir` is null. */
+function moveFakeDocker(sandbox: Sandbox, dir: string | null) {
+  const fake = sandbox.env.FAKE_DOCKER_PATH as string;
+  if (dir === null) {
+    fs.rmSync(fake);
+    return;
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  const moved = path.join(dir, path.basename(fake));
+  fs.renameSync(fake, moved);
+  sandbox.env.FAKE_DOCKER_PATH = moved;
 }
 
 /**
- * A PowerShell script that refuses to run unless `docker` is the fake, optionally defines the cleanup script's
- * functions (and nothing else from it), then runs `body`.
+ * A PowerShell script that refuses to run unless every docker the cleanup could find is the fake (on PATH, or in the
+ * sandbox's Program Files when PATH has none), optionally defines the cleanup script's functions (and nothing else
+ * from it), then runs `body`.
  */
 function harness(body: string, { importFunctions }: { importFunctions: boolean }): string {
   return [
@@ -397,7 +424,14 @@ function harness(body: string, { importFunctions }: { importFunctions: boolean }
     // pwsh 7.3+ on Windows passes arguments to a .cmd file with the old rules, even in its default mode, and to
     // docker.exe with the standard ones. The fake is a .cmd file, so ask for what the real docker gets.
     "$PSNativeCommandArgumentPassing = 'Standard'",
-    "if ((Get-Command docker).Source -ne $env:FAKE_DOCKER_PATH) { throw 'docker is not the fake; refusing to run the cleanup' }",
+    "foreach ($name in 'ProgramW6432', 'ProgramFiles') {",
+    '  $dir = [Environment]::GetEnvironmentVariable($name)',
+    '  if (-not $dir -or -not $dir.StartsWith($env:SANDBOX_ROOT, [StringComparison]::OrdinalIgnoreCase)) {',
+    '    throw "$name is outside the sandbox; refusing to run the cleanup"',
+    '  }',
+    '}',
+    '$harnessDocker = Get-Command docker -ErrorAction SilentlyContinue',
+    "if ($harnessDocker -and $harnessDocker.Source -ne $env:FAKE_DOCKER_PATH) { throw 'docker is not the fake; refusing to run the cleanup' }",
     ...(importFunctions
       ? [
           '$ast = [System.Management.Automation.Language.Parser]::ParseFile($CleanupScript, [ref]$null, [ref]$null)',
@@ -592,6 +626,48 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup that keeps the data unde
   it('with -DryRun lists the containers and no volume', () => {
     expect(dryRunOutput).toContain('[cleanup][DRYRUN] Would run: docker rm -f a99000000002');
     expect(dryRunOutput).not.toContain('docker volume rm');
+  });
+});
+
+// The desktop app's Docker engine in WSL comes with a docker.exe in Docker Desktop's folder, which nothing puts on
+// PATH. The cleanup found no docker, skipped the Docker part and left the Hub and every app running.
+describeEachShell('uninstall-cleanup.ps1 Docker cleanup with docker only in the desktop app folder under %s', (_name, shell) => {
+  let bin: string;
+  let output: string;
+  let removed: string[];
+  let left: FakeEngine;
+  let noDockerOutput: string;
+  let noDockerCalls: string[][];
+
+  beforeAll(() => {
+    const sandbox = makeSandbox();
+    bin = desktopDockerBin(sandbox);
+    moveFakeDocker(sandbox, bin);
+    output = runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
+    removed = removals(sandbox);
+    left = engineAfter(sandbox);
+
+    const empty = makeSandbox();
+    moveFakeDocker(empty, null);
+    noDockerOutput = runPowerShell(shell, empty, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
+    noDockerCalls = dockerCalls(empty);
+  }, 2 * PS_TIMEOUT);
+
+  it("uses the desktop app's docker and says so in the log", () => {
+    expect(output).toContain(`[cleanup][INFO] docker is not on PATH; using the one in ${bin}`);
+  });
+
+  it("removes the Hub's and the apps' containers with it", () => {
+    for (const container of ['a99000000001', 'a99000000002', 'ci-hub', 'ci-hub-db', 'ci-hub-queue', 'traefik', 'cloudflared']) {
+      expect(removed).toContain(`rm -f ${container}`);
+    }
+    expect(names(left.containers)).toEqual(['devdb']);
+  });
+
+  it('skips the Docker part when there is no docker in either place', () => {
+    expect(noDockerOutput).toContain('[cleanup][INFO] Docker is not available; skipping Docker cleanup');
+    expect(noDockerOutput).not.toContain('docker is not on PATH');
+    expect(noDockerCalls).toEqual([]);
   });
 });
 

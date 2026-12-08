@@ -225,6 +225,26 @@ else {
 }
 
 # BEGIN docker cleanup
+# For the Docker engine in WSL, the desktop app installs docker.exe in the folder Docker Desktop uses
+# (engine_alt.rs) and puts that folder on PATH only for its own docker calls (docker_engine.rs). Docker
+# Desktop's installer adds it to PATH; the engine setup doesn't. Without this the cleanup found no
+# docker there and left the Hub and every app running. Looks where the app looks, 64-bit Program Files
+# first.
+function Add-DesktopDockerToPath {
+    if (Get-Command docker -ErrorAction SilentlyContinue) { return }
+    foreach ($root in @($env:ProgramW6432, $env:ProgramFiles)) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        $bin = [IO.Path]::Combine($root, 'Docker', 'Docker', 'resources', 'bin')
+        if (Get-Command ([IO.Path]::Combine($bin, 'docker')) -CommandType Application -ErrorAction SilentlyContinue) {
+            $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH
+            Write-CleanupLog 'INFO' "docker is not on PATH; using the one in $bin"
+            return
+        }
+    }
+}
+
+Add-DesktopDockerToPath
+
 function Get-ContainerNamesByFilter {
     param([string]$Filter)
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
