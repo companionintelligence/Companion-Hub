@@ -280,12 +280,24 @@ reality:
   An app whose containers were all stopped with `docker stop`, such as by the desktop's
   **Stop Hub**, is `stopped`, and so is an installed app with no containers at all.
 - **Taken down, then `stopped`**: an app with the Hub login on whose running containers carry a
-  Traefik router without it. Compose puts the login on every router of such an app, so these
-  containers come from an older Hub and were never rebuilt (their app folder is gone, say). The
-  sync stops and removes them as Stop would, rebuilds the routes and has the app's copies at
-  Cloudflare cleared. **Start** builds the app again with the login. With its folder gone, Start and
-  Restart fail with `app_files_missing` instead. Stop and Uninstall remove the containers by their
-  labels.
+  Traefik router without it, or turn Traefik on with no HTTP router at all (Traefik then makes one
+  with no middlewares). Compose puts the login on every router of such an app, so these containers
+  were made without it and never rebuilt: by an older Hub (their app folder is gone, say), or before
+  the login was turned on and the restart that followed failed. A router the app's user config sets
+  labels on, while that config is on, is the operator's own: it is logged once and left alone. The
+  sync stops and removes the containers, a service before the services it depends on, rebuilds the
+  routes and has the app's copies at Cloudflare cleared. The app's network stays. It holds the app
+  as a stop meanwhile, so a command sent then is refused. It leaves alone an app another command
+  holds or has claimed. A save that restarts a running app holds it from before it writes the new
+  settings until the restart is queued, so the sync can't land between turning the login on and
+  the restart that puts it on the containers. When Docker keeps a container, the app is skipped
+  for that pass and the next pass reads Docker again. **Start** builds the app again with the
+  login. With its folder gone, Start and Restart fail with `app_files_missing` instead. Stop and
+  Uninstall remove the containers by their labels. An uninstall with **Delete all data** leaves a
+  volume another container still uses and reports it as left behind. See "an app routed without the
+  Hub login it has on" in `app-status-sync.service.test.ts`, "holding a running app until its
+  restart is queued" in `app-lifecycle.service.test.ts` and "with the app's folder gone" in the
+  Start, Restart, Stop and Uninstall command tests.
 
 Guards prevent false alarms:
 
