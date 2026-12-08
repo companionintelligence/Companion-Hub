@@ -106,8 +106,8 @@ export function applyDockerEnginePin(overrides: Record<string, string | undefine
  * `C:\...` source ("mount path must be absolute"). An init script that writes under these folders
  * needs the native paths instead (see startApplianceHub).
  *
- * Compose also reads the env file itself, as the Hub's `env_file`, and it cannot open the engine's
- * `/mnt/c/...` form on Windows. It skipped the file without a word, so the Hub started without the
+ * Compose also reads the env file itself, as the Hub's `env_file`. On Windows it cannot open the
+ * engine's `/mnt/c/...` form. It skipped the file without a word, so the Hub started without the
  * file's settings in its environment. ENV_FILE_NATIVE gives it the path as this machine sees it.
  */
 export function envOverridesForContext(ctx: HubContext): Record<string, string | undefined> {

@@ -303,9 +303,9 @@ fn compose_gets_the_env_file_in_the_engines_form_and_the_native_one() {
     }
 }
 
-/// The bundled compose has to read each variable where it is meant for: an `env_file:` that takes
-/// only `ENV_FILE` is the old trap, and a bind that takes `ENV_FILE_NATIVE` hands an engine inside
-/// WSL a `C:\` source it refuses.
+/// The bundled compose has to read each variable where it is meant for. An `env_file:` that takes
+/// only `ENV_FILE` is the old trap. A bind that takes `ENV_FILE_NATIVE` hands an engine inside WSL
+/// a `C:\` source it refuses.
 #[test]
 fn bundled_compose_reads_the_native_env_file_and_binds_the_engines_one() {
     let compose = HUB_COMPOSE_SEED.replace("\r\n", "\n");

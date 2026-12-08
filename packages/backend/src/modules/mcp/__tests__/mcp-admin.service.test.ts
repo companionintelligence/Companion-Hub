@@ -65,7 +65,7 @@ describe('McpAdminService', () => {
     });
 
     // The service runs only inside McpModule, so /api/mcp is being served whatever the environment
-    // says now, and Settings > MCP has to describe the endpoint that is served.
+    // says now. Settings > MCP has to describe the endpoint that is served.
     it('reports MCP as enabled, because it runs only while /api/mcp is served', async () => {
       process.env.MCP_ENABLED = 'false';
       expect((await service.getStatus()).enabled).toBe(true);

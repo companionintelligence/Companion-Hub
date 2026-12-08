@@ -59,7 +59,7 @@ describe('isMcpEnabled', () => {
     expect(isMcpEnabled({})).toBe(true);
   });
 
-  // AppModule decides before ConfigurationService loads the Hub's env file into process.env, and a
+  // AppModule decides before ConfigurationService loads the Hub's env file into process.env. A
   // container can start without that file's values in its environment (compose skipped env_file).
   it("turns MCP off when the Hub's env file says false and the environment has no MCP_ENABLED", () => {
     fs.writeFileSync(dataEnvFile, 'JWT_SECRET=placeholder\nMCP_ENABLED=false\n');
