@@ -55,6 +55,7 @@ export class UninstallAppCommand extends AppLifecycleCommand {
         logger.warn(`Failed to release ports for ${appUrn}: ${err}`);
       }
 
+      let composeDownFailed = false;
       try {
         if (!isPortExpose) {
           // `local` removes only the images compose built for this app; the pulled ones are removed by ID below.
@@ -63,7 +64,19 @@ export class UninstallAppCommand extends AppLifecycleCommand {
           logger.info(`Successfully cleaned up all Docker resources for ${appUrn}`);
         }
       } catch (err) {
+        composeDownFailed = true;
         logger.warn('Error taking down app', appUrn, err);
+      }
+
+      // Compose runs from the app's folder, and with that gone `down` fails while the containers go on
+      // running and, with Delete all data, the volumes stay for the next install to pick up. They go by
+      // their labels instead. One Docker keeps fails the uninstall, so the app isn't dropped from the Hub
+      // while it still runs.
+      if (composeDownFailed) {
+        const removed = await dockerService.removeAppContainersByLabel(appUrn, { removeVolumes: this.deleteAllData });
+        if (removed.length > 0) {
+          logger.info(`Removed the containers of ${appUrn} by their labels: ${removed.join(', ')}`);
+        }
       }
 
       if (!isPortExpose) {

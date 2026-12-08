@@ -3,6 +3,7 @@ import {
   APP_STARTING_MIDDLEWARE,
   PUBLIC_PATHS_LABEL,
   publicPathsLabels,
+  routersWithoutHubLogin,
   TraefikLabelsBuilder,
   withAppStartingPage,
   withHubLoginOnEveryRouter,
@@ -309,6 +310,66 @@ describe('withHubLoginOnEveryRouter', () => {
     const labels = withHubLoginOnEveryRouter({ ...hub }, hub, { requireLogin: true, publicWeb: true });
 
     expect(chain(labels, 'app-sw-reset')).toBe('ci-hub-edge-headers@file,ci-hub-sw-reset@file,ci-hub@file');
+  });
+});
+
+describe('routersWithoutHubLogin', () => {
+  const asDocker = (labels: Record<string, string | boolean>): Record<string, string> =>
+    Object.fromEntries(Object.entries(labels).map(([key, value]) => [key, String(value)]));
+
+  // The routers of a Public web app's container made when the login was off by default.
+  const madeWithTheLoginOff = {
+    'ci-hub.appurn': 'wordpress:ci-marketplace',
+    'traefik.enable': 'true',
+    'traefik.http.routers.wordpress-ci-marketplace.rule': 'Host(`wordpress-dev-org.localhost`)',
+    'traefik.http.routers.wordpress-ci-marketplace.middlewares': 'ci-hub-edge-headers@file,wordpress-ci-marketplace-public-host@docker',
+    'traefik.http.routers.wordpress-ci-marketplace-insecure.rule': 'Host(`wordpress-dev-org.localhost`)',
+    'traefik.http.routers.wordpress-ci-marketplace-insecure.middlewares': 'ci-hub-edge-headers@file,wordpress-ci-marketplace-public-host@docker',
+  };
+
+  it('names each router of a container made with the login off', () => {
+    expect(routersWithoutHubLogin(madeWithTheLoginOff)).toEqual(['wordpress-ci-marketplace', 'wordpress-ci-marketplace-insecure']);
+  });
+
+  it("names none of a container compose builds today with the login on, a listing's own router included", () => {
+    const hub = build({ enableAuth: true });
+    const labels = withHubLoginOnEveryRouter(
+      { ...hub, 'traefik.http.routers.ci-planning-admin.rule': 'Host(`ci-planning-core-2.ci.lan`) && PathPrefix(`/admin`)' },
+      hub,
+      { requireLogin: true, publicWeb: true },
+    );
+
+    expect(routersWithoutHubLogin(asDocker(labels))).toEqual([]);
+  });
+
+  it('names the routers compose builds with the login switched off, which the caller then lets be', () => {
+    expect(routersWithoutHubLogin(asDocker(build({ enableAuth: false })))).toEqual([
+      'ci-planning-ci-marketplace-insecure',
+      'ci-planning-ci-marketplace',
+    ]);
+  });
+
+  it('names a router with no chain at all', () => {
+    expect(routersWithoutHubLogin({ 'traefik.enable': 'true', 'traefik.http.routers.app-admin.rule': 'Host(`a.ci.lan`)' })).toEqual(['app-admin']);
+  });
+
+  it('takes the login under either provider and in any case, and one router under two spellings as one', () => {
+    expect(
+      routersWithoutHubLogin({
+        'traefik.enable': 'True',
+        'traefik.http.routers.App-Admin.rule': 'Host(`a.ci.lan`)',
+        'traefik.http.routers.app-admin.MIDDLEWARES': 'app-headers@docker, CI-HUB@DOCKER',
+        'traefik.http.routers.app-web.middlewares': 'ci-hub@file',
+      }),
+    ).toEqual([]);
+  });
+
+  it('names nothing on a container Traefik does not route', () => {
+    const { 'traefik.enable': _enable, ...unrouted } = madeWithTheLoginOff;
+
+    expect(routersWithoutHubLogin(unrouted)).toEqual([]);
+    expect(routersWithoutHubLogin({ ...madeWithTheLoginOff, 'traefik.enable': 'false' })).toEqual([]);
+    expect(routersWithoutHubLogin(undefined)).toEqual([]);
   });
 });
 

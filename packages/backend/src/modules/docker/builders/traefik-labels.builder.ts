@@ -220,6 +220,36 @@ export function withHubLoginOnEveryRouter(
 }
 
 /**
+ * The HTTP routers on a container's labels whose chain doesn't hold the Hub login, under either
+ * provider's name for it. Empty for a container Traefik doesn't route (no `traefik.enable`, as
+ * Traefik reads it). With the app's login on, {@link withHubLoginOnEveryRouter} puts it on every
+ * router, so a router named here comes from a container an older Hub made, before the login was on
+ * by default or covered a listing's own routers. Router names are compared without regard to case,
+ * as Traefik compares them, and a router keeps the first spelling seen.
+ */
+export function routersWithoutHubLogin(labels: Record<string, string> | undefined): string[] {
+  const enable = Object.entries(labels ?? {}).find(([key]) => key.toLowerCase() === 'traefik.enable')?.[1];
+  // Go's strconv.ParseBool, which is how Traefik reads it.
+  if (!labels || !/^(1|t|true)$/i.test(String(enable ?? '').trim())) {
+    return [];
+  }
+  const routers = new Map<string, { name: string; hasLogin: boolean }>();
+  for (const [key, value] of Object.entries(labels)) {
+    const [, router, option] = HTTP_ROUTER_LABEL.exec(key) ?? [];
+    if (!router || !option) continue;
+    let entry = routers.get(router.toLowerCase());
+    if (!entry) {
+      entry = { name: router, hasLogin: false };
+      routers.set(router.toLowerCase(), entry);
+    }
+    if (option.toLowerCase() === 'middlewares' && middlewareChain(value).some((name) => HUB_FORWARD_AUTH_MIDDLEWARES.has(name.toLowerCase()))) {
+      entry.hasLogin = true;
+    }
+  }
+  return [...routers.values()].filter(({ hasLogin }) => !hasLogin).map(({ name }) => name);
+}
+
+/**
  * Ends every HTTP router in an app container's labels with {@link APP_STARTING_MIDDLEWARE}.
  *
  * Every router, whoever declared it. The ones this builder adds are only some of them: a manifest's

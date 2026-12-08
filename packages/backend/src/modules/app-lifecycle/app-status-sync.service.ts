@@ -1,9 +1,12 @@
 import { LoggerService } from '@/core/logger/logger.service';
 import { SSEService } from '@/core/sse/sse.service';
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import type { AppUrn } from '@ci-hub/common/types';
+import { type AppUrn, servedExposureMode } from '@ci-hub/common/types';
 import type Dockerode from 'dockerode';
 import { DOCKERODE } from '../docker/constants';
+import { removeContainers } from '../docker/app-container-removal';
+import { routersWithoutHubLogin } from '../docker/builders/traefik-labels.builder';
+import { TraefikConfigService } from '../docker/traefik-config.service';
 import { DockerReadFacade } from '../docker/docker-read.facade';
 import { AppFilesManager } from '../apps/app-files-manager';
 import { AppsRepository } from '../apps/apps.repository';
@@ -17,11 +20,19 @@ import { ConfigurationService } from '@/core/config/configuration.service';
 import { AgentNotifyService } from '../agent-notify/agent-notify.service';
 import { ErrorReportingService } from '@/core/error-reporting/error-reporting.service';
 import { NetworkDiagnosticsService } from '../network/network-diagnostics.service';
-import { isPortExposeApp } from '@ci-hub/common/schemas';
+import { isPortExposeApp, requiresHubLogin } from '@ci-hub/common/schemas';
 import { AppOperationRegistry, operationStaleAfterMs } from './app-operation-registry';
+import { ExposureSyncService } from './exposure-sync.service';
 import { parseDbTimestampMs } from '@/common/helpers/db-timestamp';
 
 const LONG_RUNNING_TRANSITIONAL_STATES: AppStatus[] = ['installing', 'updating'];
+
+type AppRow = Awaited<ReturnType<AppsRepository['getApps']>>[number];
+
+/** A container Traefik can send requests to: running, or between two crashes. */
+function isUp(container: Dockerode.ContainerInfo): boolean {
+  return container.State === 'running' || container.State === 'restarting';
+}
 
 interface DockerAppStatus {
   running: number;
@@ -85,6 +96,8 @@ export class AppStatusSyncService {
     @Optional() private readonly dockerReadFacade?: DockerReadFacade,
     @Optional() private readonly statusReportService?: StatusReportService,
     @Optional() private readonly appFilesManager?: AppFilesManager,
+    @Optional() private readonly traefikConfigService?: TraefikConfigService,
+    @Optional() private readonly exposureSyncService?: ExposureSyncService,
   ) {
     if (this.configuration.get('userSettings').eventsTimeout > 5) {
       const eventsTimeout = this.configuration.get('userSettings').eventsTimeout;
@@ -149,10 +162,12 @@ export class AppStatusSyncService {
       const containers = await listContainersMatchingAnyLabelSets(this.docker, managedAppLabelSets());
 
       const dockerStatusMap = new Map<string, DockerAppStatus>();
+      const containersByApp = new Map<string, Dockerode.ContainerInfo[]>();
 
       for (const container of containers) {
         const appUrn = appUrnFromLabels(container.Labels);
         if (!appUrn) continue;
+        containersByApp.set(appUrn, [...(containersByApp.get(appUrn) ?? []), container]);
 
         if (!dockerStatusMap.has(appUrn)) {
           dockerStatusMap.set(appUrn, { running: 0, exitZero: 0, total: 0, startedJustNow: false, failedServices: [] });
@@ -223,6 +238,11 @@ export class AppStatusSyncService {
             this.logger.info(`Synced ${appUrn}: '${app.status}' -> 'running' (port-expose)`);
             syncedCount++;
           }
+          continue;
+        }
+
+        if (await this.takeDownIfRoutedWithoutLogin(app, appUrn, containersByApp.get(appUrn) ?? [])) {
+          syncedCount++;
           continue;
         }
 
@@ -371,6 +391,68 @@ export class AppStatusSyncService {
         totalApps: 0,
       };
     }
+  }
+
+  /**
+   * Takes an app down when Traefik routes any of its running containers without the Hub login while
+   * the app has it on (`requiresHubLogin`). Compose puts the login on every route of such an app
+   * (`withHubLoginOnEveryRouter`), so a route without it is on a container an older Hub made and this
+   * one never rebuilt, as when the app's folder is gone. Traefik reads those routes from the
+   * container's labels, so only taking the container away closes them.
+   *
+   * Every container of the app goes, as Stop takes them, by the IDs this sync listed: one a start has
+   * just made since stays. The app reads Stopped, and a Start builds it again with the login, or says
+   * its files are missing. Left alone while an operation holds the app. Returns whether it took the
+   * app down; a removal Docker refuses leaves the status to the rest of the sync.
+   */
+  private async takeDownIfRoutedWithoutLogin(app: AppRow, appUrn: AppUrn, containers: Dockerode.ContainerInfo[]): Promise<boolean> {
+    if (!requiresHubLogin(app) || this.operationRegistry.get(appUrn)) {
+      return false;
+    }
+    const routers = [...new Set(containers.filter(isUp).flatMap((container) => routersWithoutHubLogin(container.Labels)))];
+    if (routers.length === 0) {
+      return false;
+    }
+
+    let removed: string[];
+    try {
+      removed = await removeContainers(this.docker, containers);
+    } catch (error) {
+      this.logger.error(
+        `App ${appUrn} is routed without the Hub login it has on (${routers.join(', ')}), and taking it down failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      this.errorReportingService?.captureWarning(
+        'Could not take down an app routed without its Hub login',
+        { appUrn, routers },
+        { debounceKey: `app-status-sync:routed-without-login-failed:${appUrn}`, debounceMs: 60 * 60_000 },
+      );
+      return false;
+    }
+
+    this.logger.warn(
+      `App ${appUrn} was routed without the Hub login it has on (${routers.join(', ')}), from containers an older Hub made. ` +
+        `Took them down: ${removed.join(', ')}. Start the app to run it with the login.`,
+    );
+    this.errorReportingService?.captureWarning(
+      'Took down an app routed without its Hub login',
+      { appUrn, routers },
+      { debounceKey: `app-status-sync:routed-without-login:${appUrn}`, debounceMs: 24 * 60 * 60_000 },
+    );
+
+    // A failed install keeps its message and Retry install.
+    if (app.status !== 'stopped' && app.status !== 'install_failed') {
+      if (await this.appRepository.updateAppByIdIfStatus(app.id, app.status, { status: 'stopped' })) {
+        this.sseService.emit('app', { event: 'status_change', appUrn, appStatus: 'stopped' });
+        this.logger.info(`Synced ${appUrn}: '${app.status}' -> 'stopped'`);
+      }
+    }
+    // apps.yml copied the routes from those containers. Rebuilt, it keeps only the app's "stopped" page.
+    await this.traefikConfigService?.regenerateTraefikConfig(0);
+    // Cloudflare may hold copies of what the public address served without the login. Nothing serves it now.
+    if (servedExposureMode(app) === 'cloudflare') {
+      void this.exposureSyncService?.purgeEdgeCache(appUrn);
+    }
+    return true;
   }
 
   /**

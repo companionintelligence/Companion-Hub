@@ -7,6 +7,7 @@ import { TraefikConfigService } from '@/modules/docker/traefik-config.service';
 import type { AppEventFormInput } from '@/modules/queue/entities/app-events';
 import type { HostPortMove } from '@ci-hub/common/schemas';
 import type { AppUrn } from '@ci-hub/common/types';
+import { createAppFilesMissingError } from './app-lifecycle-errors';
 import { AppLifecycleCommand } from './command';
 import { hostPortMoveOf } from './main-host-port';
 
@@ -26,8 +27,10 @@ export class RestartAppCommand extends AppLifecycleCommand {
     try {
       const config = await appFilesManager.getInstalledAppInfo(appUrn);
 
+      // With its folder gone there is no compose to bring the app back up from, so it isn't taken down
+      // either: refused, and the containers it has keep running as they were.
       if (!config) {
-        return { success: true, message: 'App config not found. Skipping...' };
+        return { ...(await this.handleAppError(createAppFilesMissingError(appUrn, 'restart'), appUrn, 'restart')), rolledBack: true };
       }
 
       // Host-device preflight — a device present at install time (e.g. /dev/kfd for ROCm)

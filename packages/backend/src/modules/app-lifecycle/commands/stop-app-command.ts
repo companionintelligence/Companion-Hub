@@ -19,8 +19,21 @@ export class StopAppCommand extends AppLifecycleCommand {
     try {
       const config = await appFilesManager.getInstalledAppInfo(appUrn);
 
+      // With its folder gone `compose down` has nothing to run from, while containers an older Hub
+      // made can still be running. They go by their labels, as `down` would take them, and a
+      // container Docker keeps fails the stop.
       if (!config) {
-        return { success: true, message: 'App config not found. Skipping...' };
+        const removed = await dockerService.removeAppContainersByLabel(appUrn);
+        if (removed.length === 0) {
+          return { success: true, message: `App ${appUrn} has no files and no containers. Nothing to stop` };
+        }
+        // The app is stopped by now, so a network left behind is no reason to say it isn't.
+        await dockerService.removeAppNetworks(appUrn).catch((error: unknown) => {
+          logger.warn(`Could not remove the networks of ${appUrn}: ${error instanceof Error ? error.message : String(error)}`);
+        });
+        await traefikConfigService.regenerateTraefikConfig(0);
+        logger.warn(`App ${appUrn} has no files, so its containers were stopped and removed by their labels: ${removed.join(', ')}`);
+        return { success: true, message: `App ${appUrn} stopped successfully` };
       }
 
       if (isPortExposeApp(config)) {
