@@ -66,6 +66,11 @@ const STATUS_CHECK_GIVE_UP_MS = 60_000;
  * it there for good (#2590).
  */
 const STARTING_SLOW_HINT_MS = 30_000;
+/**
+ * How long the desktop app's first status check waits for the setup code the app reads from the Hub's
+ * data directory. An IPC round trip, so it is there long before this.
+ */
+const DESKTOP_SETUP_CODE_WAIT_MS = 3000;
 const DOMAIN_PROBE_INTERVAL_MS = 5000;
 const MAX_DOMAIN_PROBE_ATTEMPTS = 60;
 const REQUIRED_CONSECUTIVE_PROBES = 2;
@@ -267,7 +272,17 @@ export default function DeviceRegistrationPage() {
   // An unpaired Hub asks for its setup code before it pairs from anywhere but its own machine. The
   // link `cihub setup-code` prints carries it, and so does the desktop app; otherwise it is typed in.
   const [setupCodeInput, setSetupCodeInput] = useState(() => adoptSetupCodeFromUrl() ?? getRegistrationSetupCode() ?? '');
-  const [setupCodeRequired, setSetupCodeRequired] = useState(false);
+  const [setupCodeRequired, setSetupCodeRequiredState] = useState(false);
+  /**
+   * The Hub is asking for its setup code and has not accepted one, for the status poll, which runs
+   * outside render. Reconnect this Hub waits while it is true. Every choice in it needs the code and
+   * the dialog covers the field that takes it.
+   */
+  const setupCodeRequiredRef = useRef(false);
+  const setSetupCodeRequired = useCallback((required: boolean) => {
+    setupCodeRequiredRef.current = required;
+    setSetupCodeRequiredState(required);
+  }, []);
   // Once the Hub has asked, the field stays, and says so when the Hub accepts the code. Hiding it
   // then read as the field vanishing. A code from the link or the desktop app is never asked for.
   const [setupCodeAsked, setSetupCodeAsked] = useState(false);
@@ -279,8 +294,12 @@ export default function DeviceRegistrationPage() {
   const canOfferDeepLinkCode = isTauri && !isLoading && (!registrationStatus || requiresDeviceRegistration(registrationStatus));
 
   const loadDeviceInfo = useCallback(async () => {
+    // The code this check carries. Another can be stored while it is out: the desktop app's, or one
+    // typed in. A check that carried an older code, or none, says nothing about that one. Taking
+    // its refusal as one dropped the desktop app's good code.
+    const sentCode = getRegistrationSetupCode();
     try {
-      const deviceResult = await fetchDeviceRegistrationInfoResult();
+      const deviceResult = await fetchDeviceRegistrationInfoResult(sentCode);
       if (!deviceResult.ok) {
         addHubBreadcrumb('Device registration page could not load device info', { status: deviceResult.status });
         setDeviceInfoError(t('DEVICE_REGISTRATION_DEVICE_INFO_FAILED'));
@@ -293,11 +312,25 @@ export default function DeviceRegistrationPage() {
         registration_url?: string | null;
         setup_code_required?: boolean;
       };
+      setDeviceId(deviceData.device_id ?? null);
+      setHubSentryDeviceId(deviceData.device_id);
+      const base = deviceData.ci_cloud_url?.trim();
+      if (base) {
+        setPortalBaseUrl(base.replace(/\/+$/, ''));
+      }
+      setDeviceInfoError(null);
+      if (getRegistrationSetupCode() !== sentCode) {
+        // A check that carries the code stored now is out already, or goes with the next poll.
+        return;
+      }
+
       const required = deviceData.setup_code_required === true;
       setSetupCodeRequired(required);
       if (required) {
         setSetupCodeAsked(true);
-        if (getRegistrationSetupCode()) {
+        // Nothing in Reconnect this Hub can be done without the code. The dialog would cover its field.
+        setDriftDialogOpen(false);
+        if (sentCode) {
           // The Hub turned the code down. Stop sending it: this page asks again every few seconds,
           // and each ask with a wrong code counts towards the Hub's lockout.
           setRegistrationSetupCode(null);
@@ -307,22 +340,15 @@ export default function DeviceRegistrationPage() {
       } else {
         setSetupCodeError(null);
       }
-      setDeviceId(deviceData.device_id ?? null);
-      setHubSentryDeviceId(deviceData.device_id);
-      const base = deviceData.ci_cloud_url?.trim();
-      if (base) {
-        setPortalBaseUrl(base.replace(/\/+$/, ''));
-      }
       // The device ID and callback URL send Companion Portal into authentication
       // and the Add Device flow.
       setRegistrationUrl(deviceData.registration_url?.trim() || null);
-      setDeviceInfoError(null);
     } catch (error) {
       console.error(error);
       addHubBreadcrumb('Device registration page could not load device info', { error: error instanceof Error ? error.message : String(error) });
       setDeviceInfoError(t('DEVICE_REGISTRATION_DEVICE_INFO_FAILED'));
     }
-  }, [t]);
+  }, [setSetupCodeRequired, t]);
 
   const loadStateDrift = useCallback(async () => {
     try {
@@ -378,7 +404,8 @@ export default function DeviceRegistrationPage() {
             // Not over the error a failed pairing left under the form: the dialog hid the only word on
             // what went wrong. It asks again once the person edits the code or pairs again. Nor during an
             // attempt that started while this check waited, which would leave it over that attempt's error.
-            if (drift?.detected && !storedChoice && !pairingErrorRef.current && !isPairingUnderway()) {
+            // Nor before the Hub has its setup code, which each choice needs and the page asks for first.
+            if (drift?.detected && !storedChoice && !pairingErrorRef.current && !isPairingUnderway() && !setupCodeRequiredRef.current) {
               setDriftDialogOpen(true);
             }
           }
@@ -388,6 +415,9 @@ export default function DeviceRegistrationPage() {
 
       if (isRegistrationOperational(status)) {
         cacheRegistrationStatus(status);
+        // The Hub retired its setup code when it paired. Kept, it went out after a reset, when the
+        // Hub has a new one. It was turned down as wrong before anyone had typed a thing.
+        setRegistrationSetupCode(null);
         // A registered Hub with `tunnel_token_missing` uses the pairing form to
         // restore its public tunnel. Load the device ID and device-scoped Portal
         // Add Device URL as the unregistered path does. Without this data, the
@@ -498,8 +528,20 @@ export default function DeviceRegistrationPage() {
   );
 
   useEffect(() => {
-    void refreshRegistrationStatus();
-  }, [refreshRegistrationStatus]);
+    void (async () => {
+      if (isTauri) {
+        // The desktop app reads this Hub's setup code from its data directory. The first check
+        // carries it. Asked in parallel, that check went out without it and its refusal came back after
+        // the code arrived, which dropped the code. Asked every time, not only with none stored: a code
+        // left from an earlier pairing in this window is one the Hub has retired.
+        const code = await Promise.race([adoptSetupCodeFromDesktop(), sleep(DESKTOP_SETUP_CODE_WAIT_MS).then(() => null)]);
+        if (code) {
+          setSetupCodeInput(code);
+        }
+      }
+      await refreshRegistrationStatus();
+    })();
+  }, [isTauri, refreshRegistrationStatus]);
 
   useEffect(() => {
     // Poll active provisioning phases at the standard interval. Poll an
@@ -643,20 +685,8 @@ export default function DeviceRegistrationPage() {
         setIsPairing(false);
       }
     },
-    [refreshRegistrationStatus, setPairingError, t],
+    [refreshRegistrationStatus, setPairingError, setSetupCodeRequired, t],
   );
-
-  useEffect(() => {
-    if (!isTauri || getRegistrationSetupCode()) {
-      return;
-    }
-    void adoptSetupCodeFromDesktop().then((code) => {
-      if (code) {
-        setSetupCodeInput(code);
-        void loadDeviceInfo();
-      }
-    });
-  }, [isTauri, loadDeviceInfo]);
 
   useEffect(() => {
     if (!isTauri) {
@@ -719,10 +749,33 @@ export default function DeviceRegistrationPage() {
     };
   }, [canOfferDeepLinkCode, pendingDeepLinkCode]);
 
+  /**
+   * The Hub refused a choice in Reconnect this Hub for want of its setup code: a wrong code, the lockout,
+   * or a code the page never had. The dialog closes on the setup code field, which it covered. It
+   * opens again once the Hub accepts a code. `sentCode` is the code the refused call carried.
+   */
+  const askForSetupCode = (sentCode: string | null) => {
+    setDriftDialogOpen(false);
+    setSetupCodeRequired(true);
+    setSetupCodeAsked(true);
+    if (sentCode) {
+      setupCodeRejectedRef.current = true;
+      if (getRegistrationSetupCode() === sentCode) {
+        setRegistrationSetupCode(null);
+      }
+    }
+    setSetupCodeError(t(setupCodeRejectedRef.current ? 'DEVICE_REGISTRATION_SETUP_CODE_WRONG' : 'DEVICE_REGISTRATION_SETUP_CODE_NEEDED'));
+  };
+
   const handleSetupNewDevice = async () => {
     setIsPreparingFresh(true);
     try {
-      const { ok, data } = await prepareFreshRegistrationDetailed();
+      const sentCode = getRegistrationSetupCode();
+      const { ok, data } = await prepareFreshRegistrationDetailed(sentCode);
+      if (data.code === SETUP_CODE_REQUIRED) {
+        askForSetupCode(sentCode);
+        return;
+      }
       if (!ok || !data.success) {
         toast.error(data.message ?? t('DEVICE_REGISTRATION_STATE_DRIFT_PREPARE_FAILED'));
         return;
@@ -745,7 +798,12 @@ export default function DeviceRegistrationPage() {
 
   const handleRestoreExistingDevice = async () => {
     try {
-      const { ok, data } = await markRegistrationRestoreIntentDetailed();
+      const sentCode = getRegistrationSetupCode();
+      const { ok, data } = await markRegistrationRestoreIntentDetailed(sentCode);
+      if (data.code === SETUP_CODE_REQUIRED) {
+        askForSetupCode(sentCode);
+        return;
+      }
       if (!ok || !data.success) {
         toast.error(data.message ?? t('DEVICE_REGISTRATION_STATE_DRIFT_RESTORE_INTENT_FAILED'));
         return;
@@ -1076,9 +1134,10 @@ export default function DeviceRegistrationPage() {
                     setSetupCodeError(null);
                     // Not accepted until the Hub says so for this code.
                     setSetupCodeRequired(true);
-                    // A complete code fetches the Portal link the Hub withheld without one.
+                    // A complete code asks the Hub again: for the Portal link it withheld without one,
+                    // and for Reconnect this Hub, which waits until the Hub accepts a code.
                     if (complete) {
-                      void loadDeviceInfo();
+                      void refreshRegistrationStatus();
                     }
                   }}
                   disabled={isPairing}
