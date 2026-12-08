@@ -31,6 +31,7 @@ import { ReposHelpers } from '../app-stores/repos.helpers';
 import { AppStoreService } from '../app-stores/app-store.service';
 import { AppEventsQueue, appEventResultSchema, appEventSchema } from '../queue/entities/app-events';
 import { QUEUE_UNAVAILABLE_CODE } from '../queue/queue.constants';
+import type { QueueMessageMeta } from '../queue/queue.entity';
 import { AppLifecycleCommandFactory } from './app-lifecycle-command.factory';
 import {
   AppOperationRegistry,
@@ -678,7 +679,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
   ) {
     this.appEventsReplyTimeoutMs = appEventsQueueTimeoutMs(this.config.get('userSettings')?.eventsTimeout);
     this.logger.debug('Subscribing to app events...');
-    this.appEventsQueue.onEvent((data, reply) => this.invokeCommand(data, reply));
+    this.appEventsQueue.onEvent((data, reply, meta) => this.invokeCommand(data, reply, meta));
   }
 
   /**
@@ -945,7 +946,11 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     }
   }
 
-  async invokeCommand(data: z.infer<typeof appEventSchema>, reply: (response: z.output<typeof appEventResultSchema>) => Promise<void>) {
+  async invokeCommand(
+    data: z.infer<typeof appEventSchema>,
+    reply: (response: z.output<typeof appEventResultSchema>) => Promise<void>,
+    meta: QueueMessageMeta = {},
+  ) {
     // This consumer registers before bootstrap has loaded the app stores, so a redelivered command waits for them.
     await this.marketplaceService.whenInitialized();
 
@@ -1051,8 +1056,10 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
                 await this.lifecycleJobService?.updateProgress(job.id, percent).catch(() => null);
               }
             },
-            // The publisher's wait started when the entry was registered, just before the publish.
-            deadline: AppCommandDeadline.untilReply(entry.createdAt, this.appEventsReplyTimeoutMs),
+            // The publisher's wait for the reply began when the message was sent. The Hub holds a command until a
+            // worker is free (`Queue.publish`), so that can be long after the entry was registered. On a queue that
+            // does not sign, the registration stands in for it.
+            deadline: AppCommandDeadline.untilReply(meta.sentAt ?? entry.createdAt, this.appEventsReplyTimeoutMs),
           }
         : undefined;
 

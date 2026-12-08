@@ -9442,6 +9442,19 @@ describe('AppLifecycleService', () => {
       expect(ctx?.signal).toBe(entry.abortController.signal);
     });
 
+    // The Hub holds a command until a worker is free and signs it when it sends it (#2731). The publisher's wait for
+    // the reply starts then, not when the command was registered.
+    it('counts the deadline from when the queue sent the command', async () => {
+      const entry = operationRegistry.register(appUrn, { requestId, command: 'update', tier: 'before_ponr' });
+      const execute = vi.fn().mockResolvedValue({ success: true, message: 'ok' });
+      commandFactory.createCommand.mockReturnValue({ execute } as any);
+      const sentAt = entry.createdAt + 26 * 60_000;
+
+      await service.invokeCommand(update, vi.fn(), { sentAt });
+
+      expect(execute.mock.calls[0]?.[2]?.deadline?.endsAt).toBe(sentAt + 40 * 60_000);
+    });
+
     // A failed update that put the previous version back leaves the app on the status it had (see
     // updateApp); a cancelled one lands on the same.
     it('puts a rolled-back app back on the status it had before the update', async () => {

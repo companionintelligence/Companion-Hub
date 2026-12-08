@@ -1,5 +1,5 @@
 import { LoggerService } from '@/core/logger/logger.service';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 import { AMQPError, type Connection, type RPCClient } from 'rabbitmq-client';
 import { z } from 'zod';
@@ -341,14 +341,14 @@ describe('Queue — per-message authentication', () => {
     expect(body.__hub).toMatchObject({ v: 1, sig: expect.stringMatching(/^[0-9a-f]{64}$/) });
   });
 
-  it('dispatches a validly signed message with the envelope stripped', async () => {
+  it('dispatches a validly signed message with the envelope stripped, and says when it was signed', async () => {
     const { deliver, callback } = signedQueue();
     const reply = vi.fn().mockResolvedValue(undefined);
     const wire = signQueueMessage(KEY, 'app-events-queue', { requestId: 'req-2', command: 'restart' });
 
     await deliver({ body: wire }, reply);
 
-    expect(callback).toHaveBeenCalledWith({ requestId: 'req-2', command: 'restart' }, reply);
+    expect(callback).toHaveBeenCalledWith({ requestId: 'req-2', command: 'restart' }, reply, { sentAt: wire.__hub.ts });
   });
 
   it('SECURITY: refuses an unsigned command — the shape anyone holding the broker password can send', async () => {
@@ -405,5 +405,201 @@ describe('Queue — per-message authentication', () => {
     new Queue(mock<Connection>(), mock<RPCClient>(), mock<EventPublisher>(), 'app-events-queue', 1, schema, result, logger);
 
     expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/no message signing key/));
+  });
+});
+
+describe('Queue — commands waiting for a worker (#2731)', () => {
+  const KEY = deriveQueueSigningKey('hub-jwt-secret');
+  const schema = z.object({ requestId: z.string(), command: z.string().optional() });
+  const result = z.object({ success: z.boolean(), message: z.string() });
+  const minutes = (n: number) => n * 60_000;
+  const wait = (ms: number) => new Promise<void>((resolve) => globalThis.setTimeout(resolve, ms));
+  // The library marks this constructor internal; it is the error RPCClient.send raises.
+  const RealAMQPError = AMQPError as unknown as new (code: string, message: string) => AMQPError;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * A queue on a broker that behaves as RabbitMQ does for the Hub: its consumer takes at most `workers` messages at a
+   * time, in the order they were sent, and a message waits in the broker until a worker is free. A send waits for
+   * its reply, for at most `replyTimeoutMs`. A worker that is still busy at that point keeps going.
+   */
+  function onBroker(workers: number, run: (data: { requestId: string; command?: string }) => Promise<void>, replyTimeoutMs = minutes(45)) {
+    const logger = mock<LoggerService>();
+    const rabbit = mock<Connection>();
+    let handler: ((req: { body: unknown }, reply: (r: unknown) => Promise<void>) => Promise<void>) | undefined;
+    rabbit.createConsumer.mockImplementation(((_opts: unknown, cb: typeof handler) => {
+      handler = cb;
+      return { on: vi.fn(), close: vi.fn().mockResolvedValue(undefined) };
+    }) as never);
+    const inBroker: Array<{ body: unknown; settle: (reply: unknown) => void }> = [];
+    let busy = 0;
+    let outAtOnce = 0;
+    let out = 0;
+    const deliver = () => {
+      while (busy < workers && inBroker.length > 0) {
+        const message = inBroker.shift();
+        if (!message || !handler) return;
+        busy++;
+        void handler({ body: message.body }, async (reply) => message.settle(reply)).finally(() => {
+          busy--;
+          deliver();
+        });
+      }
+    };
+    const rpcClient = mock<RPCClient>();
+    rpcClient.send.mockImplementation(((_queue: string, body: unknown) => {
+      out++;
+      outAtOnce = Math.max(outAtOnce, out);
+      return new Promise((resolve, reject) => {
+        const timer = globalThis.setTimeout(() => {
+          out--;
+          reject(new RealAMQPError('RPC_TIMEOUT', 'RPC response timed out'));
+        }, replyTimeoutMs);
+        inBroker.push({
+          body,
+          settle: (reply) => {
+            globalThis.clearTimeout(timer);
+            out--;
+            resolve({ body: reply });
+          },
+        });
+        deliver();
+      });
+    }) as never);
+    rpcClient.close.mockResolvedValue(undefined);
+    const publisher = mock<EventPublisher>();
+    publisher.publish.mockResolvedValue(undefined);
+    publisher.close.mockResolvedValue(undefined);
+    const queue = new Queue(rabbit, rpcClient, publisher, 'app-events-queue', workers, schema, result, logger, () => true, undefined, KEY);
+    const callback = vi.fn(
+      async (data: { requestId: string; command?: string }, reply: (r: { success: boolean; message: string }) => Promise<void>) => {
+        await run(data);
+        await reply({ success: true, message: `${data.requestId} done` });
+      },
+    );
+    queue.onEvent(callback as never);
+    return { queue, rpcClient, logger, callback, maxOut: () => outAtOnce };
+  }
+
+  it('runs the commands that waited behind a 26-minute install when their turn comes', async () => {
+    // Installs take the install lock inside their worker. The first one downloads for 26 minutes, and the two behind it
+    // wait for the lock in the other two workers, as Companion Memory, Hermes and CyberChef did.
+    let installLock = Promise.resolve();
+    const { queue, logger, callback } = onBroker(3, async ({ requestId, command }) => {
+      if (command !== 'install') return wait(5_000);
+      const turn = installLock.then(() => wait(requestId === 'memory' ? minutes(26) : 20_000));
+      installLock = turn;
+      await turn;
+    });
+
+    const results = Promise.all(
+      [
+        { requestId: 'memory', command: 'install' },
+        { requestId: 'hermes', command: 'install' },
+        { requestId: 'cyberchef', command: 'install' },
+        { requestId: 'openclaw', command: 'restart' },
+        { requestId: 'it-tools', command: 'install' },
+        { requestId: 'uptime-kuma', command: 'install' },
+        { requestId: 'mazanoke', command: 'install' },
+      ].map((event) => queue.publish(event)),
+    );
+    await vi.advanceTimersByTimeAsync(minutes(30));
+
+    expect(await results).toEqual([
+      { success: true, message: 'memory done' },
+      { success: true, message: 'hermes done' },
+      { success: true, message: 'cyberchef done' },
+      { success: true, message: 'openclaw done' },
+      { success: true, message: 'it-tools done' },
+      { success: true, message: 'uptime-kuma done' },
+      { success: true, message: 'mazanoke done' },
+    ]);
+    expect(callback).toHaveBeenCalledTimes(7);
+    expect(logger.error).not.toHaveBeenCalledWith(expect.stringContaining('expired'));
+  });
+
+  it('keeps a command in the Hub, unsigned, until a worker is free, so nothing waits in RabbitMQ', async () => {
+    const { queue, rpcClient, maxOut } = onBroker(1, () => wait(minutes(20)));
+    const start = Date.now();
+
+    const first = queue.publish({ requestId: 'first' });
+    const second = queue.publish({ requestId: 'second' });
+    await vi.advanceTimersByTimeAsync(minutes(1));
+
+    expect(rpcClient.send).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(minutes(40));
+
+    expect(await first).toMatchObject({ success: true });
+    expect(await second).toMatchObject({ success: true });
+    expect(maxOut()).toBe(1);
+    // Signed when it was sent, 20 minutes after it was published.
+    const [, body] = rpcClient.send.mock.calls[1] as [string, { __hub: { ts: number } }];
+    expect(body.__hub.ts).toBe(start + minutes(20));
+  });
+
+  it('tells the worker when the message was sent, which is when the wait for its reply began', async () => {
+    const { queue, callback } = onBroker(1, () => wait(minutes(20)));
+    const start = Date.now();
+
+    void queue.publish({ requestId: 'first' });
+    void queue.publish({ requestId: 'second' });
+    await vi.advanceTimersByTimeAsync(minutes(41));
+
+    expect(callback.mock.calls[1]?.[0]).toEqual({ requestId: 'second' });
+    expect(callback.mock.calls[1]?.[2]).toEqual({ sentAt: start + minutes(20) });
+  });
+
+  it('does not send the next command while a worker is still on one whose reply timed out', async () => {
+    // A download that outlives the 45 minutes the Hub waits for its reply.
+    const { queue, rpcClient, logger } = onBroker(1, ({ requestId }) => wait(requestId === 'big' ? minutes(60) : 5_000));
+
+    const big = queue.publish({ requestId: 'big' });
+    const next = queue.publish({ requestId: 'next' });
+    await vi.advanceTimersByTimeAsync(minutes(50));
+
+    expect(await big).toEqual({ success: false, message: 'RPC response timed out' });
+    expect(rpcClient.send).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(minutes(11));
+
+    expect(await next).toEqual({ success: true, message: 'next done' });
+    expect(logger.error).not.toHaveBeenCalledWith(expect.stringContaining('expired'));
+  });
+
+  it('stops holding a timed-out command after as long again, in case its worker never answers', async () => {
+    const { queue, rpcClient } = onBroker(1, ({ requestId }) => (requestId === 'stuck' ? new Promise<void>(() => undefined) : wait(5_000)));
+
+    void queue.publish({ requestId: 'stuck' });
+    void queue.publish({ requestId: 'next' });
+    await vi.advanceTimersByTimeAsync(minutes(89));
+
+    expect(rpcClient.send).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(minutes(2));
+
+    expect(rpcClient.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets go of a timed-out command when the connection is replaced', async () => {
+    const { queue, rpcClient } = onBroker(1, ({ requestId }) => (requestId === 'stuck' ? new Promise<void>(() => undefined) : wait(5_000)));
+
+    void queue.publish({ requestId: 'stuck' });
+    void queue.publish({ requestId: 'next' });
+    await vi.advanceTimersByTimeAsync(minutes(46));
+    expect(rpcClient.send).toHaveBeenCalledTimes(1);
+
+    // A new connection redelivers or drops what the old one had; its worker is not the one the old command held.
+    queue.rebindConnection(mock<Connection>(), rpcClient, mock<EventPublisher>());
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(rpcClient.send).toHaveBeenCalledTimes(2);
   });
 });

@@ -9,6 +9,54 @@ import { QueueNonceCache, signQueueMessage, verifyQueueMessage } from './message
 import type { EventPublisher } from './event.publisher';
 import type { QueueConnectionState } from './queue.factory';
 
+/** What the consumer knows about a message besides its payload. */
+export interface QueueMessageMeta {
+  /**
+   * When the Hub signed and sent it (ms since epoch), which is when the publisher began to wait for its reply. Absent
+   * on a queue without a signing key.
+   */
+  sentAt?: number;
+}
+
+/** The function a queue's worker runs for each message it takes. */
+export type QueueConsumer<T extends z.ZodType, R extends z.ZodType> = (
+  data: z.output<T> & { eventId: string },
+  reply: (response: z.input<R>) => Promise<void>,
+  meta: QueueMessageMeta,
+) => Promise<void>;
+
+/** A queue's workers as the Hub's own publishes see them: `size` at a time, handed out in the order they were asked for. */
+class WorkerSlots {
+  private taken = 0;
+  private readonly waiting: Array<() => void> = [];
+
+  constructor(private readonly size: number) {}
+
+  /** Resolves once a slot is free, with the function that gives it back. Giving it back twice is harmless. */
+  async take(): Promise<() => void> {
+    if (this.taken < this.size) {
+      this.taken++;
+    } else {
+      // The slot passes straight to this caller when it is given back, so `taken` does not change.
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+    }
+
+    let given = false;
+    return () => {
+      if (given) {
+        return;
+      }
+      given = true;
+      const next = this.waiting.shift();
+      if (next) {
+        next();
+      } else {
+        this.taken--;
+      }
+    };
+  }
+}
+
 export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; message: string }>> {
   private static readonly TRANSIENT_QUEUE_ERROR = /channel creation failed; connection is closing|connection is closing|socket closed/i;
   // Connection.acquire() raises both of these before the RPC client writes a
@@ -18,8 +66,16 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
   // the command runs.
   private static readonly NOT_DISPATCHED_QUEUE_ERROR = /channel creation failed|channel aquisition timed out/i;
   private cronTasks: ScheduledTask[] = [];
-  private consumerCallback?: (data: z.output<T> & { eventId: string }, reply: (response: z.input<R>) => Promise<void>) => Promise<void>;
+  private consumerCallback?: QueueConsumer<T, R>;
   private activeConsumer?: Consumer;
+  /**
+   * A publish takes one of these before its message is signed and sent, and gives it back with the reply. A command
+   * that finds every worker busy waits here, in the Hub. It used to wait in RabbitMQ, signed when it was queued, and
+   * a worker that took it more than ten minutes later refused it as expired (#2731). Cron sends do not take one.
+   */
+  private readonly workerSlots: WorkerSlots;
+  /** Slots of commands whose reply timed out while their worker may still be on them, by request id. */
+  private readonly heldPastReply = new Map<string, () => void>();
 
   constructor(
     private rabbit: Connection,
@@ -40,6 +96,7 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
      */
     private signingKey?: string,
   ) {
+    this.workerSlots = new WorkerSlots(Math.max(1, this.workers));
     if (!this.signingKey) {
       this.logger.warn(`Queue '${this.queueName}' has no message signing key: messages will be neither signed nor verified.`);
     }
@@ -54,17 +111,18 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
     return this.signingKey ? signQueueMessage(this.signingKey, this.queueName, payload as Record<string, unknown>) : payload;
   }
 
-  public onEvent(callback: (data: z.output<T> & { eventId: string }, reply: (response: z.input<R>) => Promise<void>) => Promise<void>) {
+  public onEvent(callback: QueueConsumer<T, R>) {
     this.consumerCallback = callback;
     this.registerConsumer(callback);
   }
 
-  private registerConsumer(callback: (data: z.output<T> & { eventId: string }, reply: (response: z.input<R>) => Promise<void>) => Promise<void>) {
+  private registerConsumer(callback: QueueConsumer<T, R>) {
     try {
       this.activeConsumer = this.rabbit.createConsumer(
         { queue: this.queueName, concurrency: this.workers, queueOptions: { durable: true, arguments: HUB_QUEUE_ARGUMENTS } },
         async (req, reply) => {
           let body = req.body;
+          const meta: QueueMessageMeta = {};
 
           // Authenticate before anything else runs. A message that fails here
           // never reaches the callback: it is answered (so a legitimate but
@@ -85,13 +143,14 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
               return;
             }
             body = verified.payload;
+            meta.sentAt = verified.sentAt;
           }
 
           let rpcSuccess = false;
           let rpcResultMessage = '';
 
           try {
-            await callback(body, reply);
+            await callback(body, reply, meta);
             rpcSuccess = true;
             rpcResultMessage = 'RPC processed successfully.';
           } catch (error) {
@@ -100,6 +159,11 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
             rpcSuccess = false;
             rpcResultMessage = error instanceof Error ? error.message : String(error);
           } finally {
+            // A command whose reply timed out kept its worker's slot until now.
+            if (typeof body?.requestId === 'string') {
+              this.heldPastReply.get(body.requestId)?.();
+            }
+
             const eventToPublish = {
               queueName: this.queueName,
               requestData: body,
@@ -157,6 +221,11 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
     this.rpcClient = rpcClient;
     this.publisher = publisher;
 
+    // The old connection's messages are redelivered or gone, so the slots held for them past their reply come back.
+    for (const release of [...this.heldPastReply.values()]) {
+      release();
+    }
+
     if (this.consumerCallback) {
       try {
         this.registerConsumer(this.consumerCallback);
@@ -187,28 +256,70 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
       throw new Error('Invalid event data');
     }
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const res = await this.rpcClient.send(this.queueName, this.outbound(eventData.data));
-        const response = this.resultSchema.safeParse(res.body);
+    // Signed below, once a worker can take it, so the time it waits for one does not count against its signature.
+    const giveBack = await this.workerSlots.take();
+    let keepSlot = false;
+    try {
+      // The wait can be long, and RabbitMQ can have gone away meanwhile.
+      if (!this.isConnectionReady()) {
+        const result = this.unavailableResult();
+        this.logger.warn(result.message);
+        return result;
+      }
 
-        if (response.success) {
-          return response.data;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const sentAt = Date.now();
+        try {
+          const res = await this.rpcClient.send(this.queueName, this.outbound(eventData.data));
+          const response = this.resultSchema.safeParse(res.body);
+
+          if (response.success) {
+            return response.data;
+          }
+
+          throw new Error('Invalid response schema');
+        } catch (err) {
+          if (attempt === 0 && this.shouldRetry(err)) {
+            this.logger.warn(`Transient queue error for ${this.queueName}; retrying once: ${this.getErrorMessage(err)}`);
+            await sleep(250);
+            continue;
+          }
+
+          keepSlot = this.holdSlotPastReply(err, (eventData.data as { requestId?: unknown }).requestId, giveBack, Date.now() - sentAt);
+          return this.toFailureResult(err);
         }
+      }
 
-        throw new Error('Invalid response schema');
-      } catch (err) {
-        if (attempt === 0 && this.shouldRetry(err)) {
-          this.logger.warn(`Transient queue error for ${this.queueName}; retrying once: ${this.getErrorMessage(err)}`);
-          await sleep(250);
-          continue;
-        }
-
-        return this.toFailureResult(err);
+      return { success: false, message: 'Queue publish failed after retry' };
+    } finally {
+      if (!keepSlot) {
+        giveBack();
       }
     }
+  }
 
-    return { success: false, message: 'Queue publish failed after retry' };
+  /**
+   * A command can outlive the wait for its reply: an install whose download takes longer, say. Its worker is still on
+   * it, so its slot stays taken until the worker finishes it. If the worker never does, the slot comes back after as
+   * long again as the reply was waited for. Returns whether it kept the slot.
+   */
+  private holdSlotPastReply(err: unknown, requestId: unknown, giveBack: () => void, waitedMs: number): boolean {
+    if (!(err instanceof AMQPError && err.code === 'RPC_TIMEOUT') || typeof requestId !== 'string') {
+      return false;
+    }
+
+    const release = () => {
+      globalThis.clearTimeout(timer);
+      if (this.heldPastReply.get(requestId) === release) {
+        this.heldPastReply.delete(requestId);
+      }
+      giveBack();
+    };
+    const timer = globalThis.setTimeout(release, waitedMs);
+    timer.unref?.();
+    this.heldPastReply.get(requestId)?.();
+    this.heldPastReply.set(requestId, release);
+    return true;
   }
 
   public publishRepeatable(data: z.input<T>, cronPattern: string) {

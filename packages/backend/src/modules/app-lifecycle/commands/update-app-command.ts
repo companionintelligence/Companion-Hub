@@ -157,7 +157,7 @@ export class UpdateAppCommand extends AppLifecycleCommand {
     };
 
     // ⚠ ONE DEADLINE FOR THE WHOLE UPDATE. The service waits for the reply for a fixed time from when
-    // it queued the update (`AppCommandDeadline.untilReply`). The update's own work, the pull, the
+    // it sent the update (`AppCommandDeadline.untilReply`). The update's own work, the pull, the
     // backup and the health wait included, ends `UPDATE_ROLLBACK_RESERVE_MS` before that deadline, so
     // a rollback still fits. The rollback's restore gets what is left of it.
     const workEndsAt = ctx?.deadline ? ctx.deadline.endsAt - UPDATE_ROLLBACK_RESERVE_MS : undefined;

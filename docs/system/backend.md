@@ -419,6 +419,14 @@ there. Operator-facing walkthrough: [`docs/editor-inference.md`](../editor-infer
 
 RabbitMQ consumers handle long-running install/update operations. Frontend polls + SSE for progress.
 
+Each work queue sends at most as many commands as it has workers (`Queue.publish`). A command that
+finds them all busy waits in the Hub and is signed when it is sent, so one queued behind a long
+download is not refused as expired: the 10-minute window of its signature (`message-signing.ts`)
+starts at the send. A command that outlives the wait for its reply keeps its worker's slot until the
+worker finishes it, or for as long again if it never does, and a reconnect frees those slots. The
+command's deadline (`AppCommandDeadline.untilReply`) counts from the send too. Cron sends do not
+wait for a slot.
+
 An install's progress ticks (`status_change` with `progress`) carry `downloadedBytes` and
 `totalBytes` once Docker has reported layer sizes. `SSEService` keeps the latest tick of each
 install still running and sends it to every new `app` subscriber after the hello, so a page opened
