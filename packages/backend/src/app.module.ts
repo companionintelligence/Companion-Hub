@@ -10,7 +10,7 @@ import { APP_FILTER, APP_PIPE } from '@nestjs/core';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
-import { APP_DIR } from './common/constants';
+import { APP_DIR, DATA_DIR } from './common/constants';
 import { MainExceptionFilter } from './common/error/exception.filter';
 import { FilesystemModule } from './core/filesystem/filesystem.module';
 import { HealthModule } from './core/health/health.module';
@@ -122,7 +122,8 @@ if (hasFrontendBundle) {
 if (process.env.NODE_ENV !== 'production') {
   imports.push(DebugModule);
 }
-if (isMcpEnabled(process.env)) {
+// The Hub's env file is read as well as process.env: ConfigurationService has not loaded it yet.
+if (isMcpEnabled(process.env, path.join(DATA_DIR, '.env'))) {
   imports.push(McpModule);
 } else {
   // Answers /api/mcp-admin so Settings > MCP can say "Disabled" instead of failing to load.

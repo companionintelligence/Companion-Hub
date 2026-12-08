@@ -59,8 +59,9 @@ export class McpAdminService {
   /** Overall MCP server status for the admin screen. */
   async getStatus(): Promise<McpAdminStatus> {
     return {
-      // MCP_ENABLED gates the module at import time, so it's read-only here (toggle via `cihub mcp`).
-      enabled: process.env.MCP_ENABLED !== 'false',
+      // This service exists only when AppModule imported McpModule, so /api/mcp is being served. With
+      // MCP off, McpDisabledController answers this route instead (toggle via `cihub mcp`).
+      enabled: true,
       server: this.mcpService.getServerInfo(),
       protocolVersion: LATEST_PROTOCOL_VERSION,
       protocolVersions: [...HUB_MCP_PROTOCOL_VERSIONS],
