@@ -11,6 +11,7 @@ import { LoggerService } from '@/core/logger/logger.service';
 import { AppLifecycleService } from './app-lifecycle.service';
 import { HubAccessService } from './hub-access.service';
 import { AppRehydrationService } from './app-rehydration.service';
+import { CatalogStillDownloadingError } from './app-rehydration';
 import { PairingAppRestoreService } from './pairing-app-restore.service';
 import {
   AcknowledgeRestoreResponseDto,
@@ -31,6 +32,9 @@ interface RehydrateBody {
   force?: boolean;
   source?: 'restore';
 }
+
+/** What `POST rehydrate` answers while the app catalog is still downloading, so the restore page waits. */
+export const CATALOG_DOWNLOADING = 'CATALOG_DOWNLOADING';
 
 @UseGuards(AuthGuard)
 @Controller('app-lifecycle')
@@ -86,14 +90,28 @@ export class AppLifecycleController {
     return AcknowledgeRestoreResponseDto.parse({ success: true }, { reportOnly: true });
   }
 
+  /**
+   * ⚠ A CATALOG STILL DOWNLOADING IS NOT A FAILED RESTORE. The restore waits a minute for the download
+   * (`CATALOG_DOWNLOAD_WAIT_MS`) and gives up for this pass if it is still going. The restore after
+   * pairing tries again at its next pass. Passed on as an error, it read "App restore failed" on the
+   * restore page while the Hub restored the apps seconds later. So it is answered with a code. The page
+   * asks again until a run finishes. It joins the one under way when there is one.
+   */
   @Post('rehydrate')
   async executeRehydrate(@Body() body: RehydrateBody, @Req() req: Request) {
-    return this.appRehydrationService.executeRehydrate({
-      force: body.force,
-      source: body.source,
-      operatorUserId: req.user?.id,
-      actor: this.whois.lifecycleActor(req, 'install'),
-    });
+    try {
+      return await this.appRehydrationService.executeRehydrate({
+        force: body.force,
+        source: body.source,
+        operatorUserId: req.user?.id,
+        actor: this.whois.lifecycleActor(req, 'install'),
+      });
+    } catch (error) {
+      if (error instanceof CatalogStillDownloadingError) {
+        return { success: false, code: CATALOG_DOWNLOADING, message: error.message };
+      }
+      throw error;
+    }
   }
 
   /** Hub-provisioned trust material held by this app (managed key prefix, forward-auth state). */

@@ -56,6 +56,8 @@ vi.mock('sonner', () => ({
   },
 }));
 
+const WAITING_FOR_CATALOG = 'This Hub is still downloading its app catalog. Your apps are restored as soon as the download ends.';
+
 describe('RestoreAppsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -461,6 +463,102 @@ describe('RestoreAppsPage', () => {
       await userEvent.click(await screen.findByRole('button', { name: 'Continue to setup' }));
       expect(navigate).toHaveBeenCalledWith('/onboarding', { replace: true });
       expect(sessionStorage.getItem('ci-hub-registration-drift-choice')).toBeNull();
+    });
+  });
+
+  /*
+   * A pairing right after a factory reset meets the app catalog download the reset started. The restore
+   * waits a minute for it and gives up for that pass. The Hub tries again 15 s on. The page read that
+   * pass as a failed restore and kept saying so while the Hub restored the apps.
+   */
+  describe('while the app catalog is still downloading', () => {
+    const stillDownloading = sdkOk({
+      success: false,
+      code: 'CATALOG_DOWNLOADING',
+      message: 'CI Portal lists 1 app(s) for this device, but the app catalog is still downloading, so they cannot be restored yet',
+    });
+    const summary = {
+      completedAt: '2026-12-08T10:45:00.000Z',
+      restored: [{ name: 'CyberChef', urn: 'cyberchef:ci-marketplace', status: 'running', usesAi: false }],
+      notRestored: [],
+      aiModelChosen: false,
+    };
+
+    beforeEach(() => {
+      sessionStorage.clear();
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const underWay = sdkOk({ completed: false, restoreIntent: true, checking: false, noticePending: true });
+      // Asked by the page's gate, then by the page. The summary is there once a run has finished.
+      getRehydrateStatus.mockImplementation(async () => {
+        const lastRun = await executeRehydrate.mock.results.at(-1)?.value;
+        return lastRun?.data?.success === true
+          ? sdkOk({ completed: true, restoreIntent: true, checking: false, noticePending: true, summary })
+          : underWay;
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('says it is waiting for the catalog rather than that the restore failed, then shows the restore', async () => {
+      executeRehydrate
+        .mockResolvedValueOnce(stillDownloading)
+        .mockResolvedValueOnce(stillDownloading)
+        .mockResolvedValue(
+          sdkOk({
+            success: true,
+            message: 'Queued 1 install(s) and 0 start(s) from Portal',
+            plan: { portalAppCount: 1, items: [{ portalApp: { name: 'CyberChef', slug: 'cyberchef' }, action: 'install', hasExistingData: false }] },
+            queued: ['cyberchef:ci-marketplace'],
+            started: [],
+            skipped: [],
+          }),
+        );
+      const { toast } = await import('sonner');
+
+      await act(async () => {
+        render(<RestoreAppsPage />);
+      });
+
+      expect(await screen.findByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
+      expect(screen.queryByText('App restore failed. You can retry from the app store or Settings.')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+
+      // It asks again while the download goes on. Each request waits on the Hub for the download.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_100);
+      });
+      await waitFor(() => expect(executeRehydrate).toHaveBeenCalledTimes(2));
+      expect(screen.getByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_100);
+      });
+      expect(await screen.findByText('Your apps are back on this Hub')).toBeInTheDocument();
+      expect(executeRehydrate).toHaveBeenCalledTimes(3);
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('stops asking and shows the failure when a later attempt fails for another reason', async () => {
+      executeRehydrate.mockResolvedValueOnce(stillDownloading).mockResolvedValue(sdkFail(500));
+
+      await act(async () => {
+        render(<RestoreAppsPage />);
+      });
+      expect(await screen.findByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_100);
+      });
+      expect(await screen.findByText('App restore failed. You can retry from the app store or Settings.')).toBeInTheDocument();
+      expect(screen.queryByText(WAITING_FOR_CATALOG)).not.toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(executeRehydrate).toHaveBeenCalledTimes(2);
     });
   });
 });

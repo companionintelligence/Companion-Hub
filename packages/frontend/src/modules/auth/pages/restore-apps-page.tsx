@@ -25,6 +25,11 @@ import {
 const STATUS_POLL_MS = 2_000;
 /** How long the apps check may take before the page offers to go on to setup without it. */
 const CHECKING_SLOW_MS = 20_000;
+/**
+ * What the Hub answers a restore with while its app catalog is still downloading. The restore waits a
+ * minute for the download, then gives up for that pass. The Hub tries again on its own.
+ */
+const CATALOG_DOWNLOADING = 'CATALOG_DOWNLOADING';
 
 interface RehydrationPlanItem {
   portalApp: { name: string; slug: string };
@@ -44,6 +49,8 @@ interface RehydrationExecuteResult {
   alreadyCompleted?: boolean;
   /** An install was refused for this account, so the restore was not recorded as done. */
   incomplete?: boolean;
+  /** `CATALOG_DOWNLOADING` comes with `success: false`. Nothing was restored yet and nothing failed. */
+  code?: string;
   plan: RehydrationPlan;
   queued: string[];
   started: string[];
@@ -63,6 +70,12 @@ function RestoreAppsContent() {
   const [summary, setSummary] = useState<RestoreSummaryData | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkingSlow, setCheckingSlow] = useState(false);
+  /**
+   * How many answers in a row said the Hub's app catalog is still downloading. The restore goes on once
+   * the download ends. Counted, so each answer starts the wait before the next ask.
+   */
+  const [catalogWaits, setCatalogWaits] = useState(0);
+  const waitingForCatalog = catalogWaits > 0;
   const startedRef = useRef(false);
   const { data: installQueue, isLoading: isQueueLoading } = useInstallQueue();
 
@@ -120,6 +133,14 @@ function RestoreAppsContent() {
       throw new Error(t('RESTORE_APPS_EXECUTE_FAILED'));
     }
 
+    // The restore goes on once the download ends. This page asks again until then (below). Shown as a
+    // failure, it sent people to install the apps by hand while the Hub restored them.
+    if (data.code === CATALOG_DOWNLOADING) {
+      setCatalogWaits((waits) => waits + 1);
+      return;
+    }
+    setCatalogWaits(0);
+
     if (!executeResult.ok || !data.success) {
       throw new Error(data.message ?? t('RESTORE_APPS_EXECUTE_FAILED'));
     }
@@ -161,6 +182,7 @@ function RestoreAppsContent() {
     try {
       await runRehydrate();
     } catch (executeError) {
+      setCatalogWaits(0);
       showFailure(executeError);
     } finally {
       setIsExecuting(false);
@@ -259,6 +281,16 @@ function RestoreAppsContent() {
       }
     };
   }, [checking, navigate, readStatus, restore]);
+
+  // Asks again while the app catalog downloads. Each request waits on the Hub for the download. It joins
+  // the restore the Hub runs on its own when there is one, so the restore shows here as it finishes.
+  useEffect(() => {
+    if (catalogWaits === 0) {
+      return;
+    }
+    const timer = setTimeout(() => void restore(), STATUS_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [catalogWaits, restore]);
 
   // A summary with apps still installing is read again, so each one shows when it is up or has failed.
   useEffect(() => {
@@ -376,7 +408,12 @@ function RestoreAppsContent() {
           </div>
         ) : null}
 
-        {isExecuting ? (
+        {waitingForCatalog ? (
+          <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground" role="status">
+            <Loader2 className="h-5 w-5 animate-spin text-primary" aria-hidden />
+            <span>{t('RESTORE_APPS_WAITING_FOR_CATALOG')}</span>
+          </div>
+        ) : isExecuting ? (
           <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin text-primary" aria-hidden />
             <span>{t('RESTORE_APPS_EXECUTING')}</span>
