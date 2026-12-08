@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
@@ -671,6 +671,31 @@ describe('AiSettingsContainer', () => {
     await waitFor(() => {
       expect(screen.getByText('Downloading 42%')).toBeInTheDocument();
     });
+  });
+
+  it('says on the model card why its download failed, not only in the save toast', async () => {
+    const reason =
+      'pull model manifest: 412: The model you are attempting to pull requires a newer version of Ollama. Please download the latest version at: https://ollama.com/download';
+    fetchInferenceOnboardingProfile.mockResolvedValue(profileWithInstalled([], [llm('o1', 'ollama')]));
+    fetchInferencePreferences.mockResolvedValue({ preferredBackend: 'ollama' });
+    fetchInferenceTrackedModels.mockResolvedValue([
+      {
+        catalogId: 'o1',
+        backend: 'ollama',
+        backendModelId: 'o1',
+        state: 'error',
+        errorMessage: reason,
+        pinned: false,
+        memoryUsedMb: 0,
+        requestCount: 0,
+      },
+    ] as never);
+
+    renderAiSettings();
+
+    const card = await screen.findByTestId('model-card-Model o1');
+    await waitFor(() => expect(within(card).getByText('Error')).toBeInTheDocument());
+    expect(within(card).getByTestId('model-error-o1')).toHaveTextContent(reason);
   });
 
   it('only pulls models compatible with the selected backend', async () => {
