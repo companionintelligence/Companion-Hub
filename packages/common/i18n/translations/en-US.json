@@ -955,6 +955,7 @@
   "SERVER_ERROR_NOT_ALLOWED_IN_DEMO": "Not allowed in demo mode",
   "PORTAL_URL_NOT_CONFIGURED": "CI Account URL is not configured. Set CI_CLOUD_URL and restart the Hub.",
   "PORTAL_REQUEST_FAILED": "CI Account request failed ({{status}}) for {{path}}.",
+  "PORTAL_UNREACHABLE": "Can't reach CI Portal right now. Try again in a moment.",
   "INFERENCE_ERROR_MODEL_ID_REQUIRED": "A model ID is required.",
   "TAILSCALE_ERROR_CLI_UNAVAILABLE": "Tailscale CLI is not available. Start the hub-tailscale sidecar (private-vpn compose profile) or install Tailscale on the host.",
   "SERVER_ERROR_NOT_ALLOWED_IN_DEV": "Not allowed in dev mode",

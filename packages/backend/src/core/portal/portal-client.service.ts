@@ -2,12 +2,13 @@ import { TranslatableError } from '@/common/error/translatable-error';
 import { buildPortalAxiosConfig, readPortalInternalUrlOverride, resolveOutboundPortalBaseUrl } from '@/common/helpers/portal-url';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { HttpStatus, Injectable } from '@nestjs/common';
-import axios, { type AxiosInstance } from 'axios';
+import axios, { type AxiosInstance, type AxiosResponse } from 'axios';
 import type { PublicDnsFailure } from '@/modules/cloudflare/cloudflare-client.service';
 import type { TunnelCustomDomain } from '@ci-hub/common/types';
 import type { PORT_EXPOSE_KIND } from '@ci-hub/common/schemas';
 import * as crypto from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
+import { PortalUnreachableError } from './portal-unreachable.error';
 
 export const DEFAULT_OFFLINE_ENTITLEMENT_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -149,12 +150,21 @@ export class PortalClientService {
       headers.Pragma = 'no-cache';
     }
     const params = init?.bypassCache ? { ...init.params, _ts: String(Date.now()) } : init?.params;
-    const response = await this.apiClient.get<T>(path.replace(/^\//, ''), {
-      headers,
-      params,
-      validateStatus: () => true,
-      ...(init?.timeoutMs ? { timeout: init.timeoutMs } : {}),
-    });
+    let response: AxiosResponse<T>;
+    try {
+      response = await this.apiClient.get<T>(path.replace(/^\//, ''), {
+        headers,
+        params,
+        validateStatus: () => true,
+        ...(init?.timeoutMs ? { timeout: init.timeoutMs } : {}),
+      });
+    } catch (error) {
+      // Every status resolves (validateStatus), so an axios error here is a request Portal never answered.
+      if (axios.isAxiosError(error) && !error.response) {
+        throw new PortalUnreachableError(error);
+      }
+      throw error;
+    }
     if (response.status < 200 || response.status >= 300) {
       throw new TranslatableError('PORTAL_REQUEST_FAILED', { status: String(response.status), path }, HttpStatus.BAD_GATEWAY);
     }

@@ -5,6 +5,7 @@ import type { Request, Response } from 'express';
 import { ZodError } from 'zod';
 import { buildPortalSsoErrorRedirectUrl, resolveRequestOriginFallback } from '@/modules/auth/portal-sso';
 import { ApiKeyStoreUnavailableError, isDatabaseCredentialError, isTransientDbError } from '@/modules/api-keys/api-key.errors';
+import { PortalUnreachableError } from '@/core/portal/portal-unreachable.error';
 import { TranslatableError } from './translatable-error';
 
 /** The error a stream raises when its client hangs up before the stream has finished. */
@@ -84,6 +85,8 @@ export class MainExceptionFilter implements ExceptionFilter {
       this.logger.error(`An error occured while calling: ${request.url}`, exception);
     } else if (databaseUnavailable) {
       this.logger.warn(`Database unavailable while calling: ${request.url}`);
+    } else if (exception instanceof PortalUnreachableError) {
+      this.logger.warn(`Portal unreachable while calling: ${request.url} (${exception.message})`);
     }
 
     if (this.tryRedirectPortalSsoError(request, response)) {
