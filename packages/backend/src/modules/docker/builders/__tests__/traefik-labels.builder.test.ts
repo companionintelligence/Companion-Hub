@@ -4,6 +4,7 @@ import {
   PUBLIC_PATHS_LABEL,
   publicPathsLabels,
   routersWithoutHubLogin,
+  TRAEFIK_DEFAULT_ROUTER,
   TraefikLabelsBuilder,
   withAppStartingPage,
   withHubLoginOnEveryRouter,
@@ -353,7 +354,7 @@ describe('routersWithoutHubLogin', () => {
     expect(routersWithoutHubLogin({ 'traefik.enable': 'true', 'traefik.http.routers.app-admin.rule': 'Host(`a.ci.lan`)' })).toEqual(['app-admin']);
   });
 
-  it('takes the login under either provider and in any case, and one router under two spellings as one', () => {
+  it('takes the login under either provider and in any case and one router under two spellings as one', () => {
     expect(
       routersWithoutHubLogin({
         'traefik.enable': 'True',
@@ -362,6 +363,31 @@ describe('routersWithoutHubLogin', () => {
         'traefik.http.routers.app-web.middlewares': 'ci-hub@file',
       }),
     ).toEqual([]);
+  });
+
+  // Traefik makes a router of its own for it, with no middlewares, on the container's name.
+  it('names the router Traefik makes for a container that turns Traefik on and declares none', () => {
+    expect(
+      routersWithoutHubLogin({
+        'ci-hub.appurn': 'wordpress:ci-marketplace',
+        'traefik.enable': 'true',
+        'traefik.http.services.app.loadbalancer.server.port': '80',
+      }),
+    ).toEqual([TRAEFIK_DEFAULT_ROUTER]);
+    expect(routersWithoutHubLogin({ 'traefik.enable': 'true' })).toEqual([TRAEFIK_DEFAULT_ROUTER]);
+  });
+
+  // Traefik's Docker provider then builds no HTTP configuration for the container at all.
+  it('names nothing on a container that declares only TCP or UDP', () => {
+    expect(routersWithoutHubLogin({ 'traefik.enable': 'true', 'traefik.tcp.routers.app-db.rule': 'HostSNI(`*`)' })).toEqual([]);
+    expect(routersWithoutHubLogin({ 'traefik.enable': 'true', 'traefik.udp.services.app-dns.loadbalancer.server.port': '53' })).toEqual([]);
+    expect(
+      routersWithoutHubLogin({
+        'traefik.enable': 'true',
+        'traefik.tcp.routers.app-db.rule': 'HostSNI(`*`)',
+        'traefik.http.services.app.loadbalancer.server.port': '80',
+      }),
+    ).toEqual([TRAEFIK_DEFAULT_ROUTER]);
   });
 
   it('names nothing on a container Traefik does not route', () => {

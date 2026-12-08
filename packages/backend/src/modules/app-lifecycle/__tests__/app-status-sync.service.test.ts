@@ -821,7 +821,7 @@ describe('AppStatusSyncService', () => {
   });
 
   /*
-   * WordPress installed when the Hub login was off by default, and its folder deleted by an update
+   * WordPress installed when the Hub login was off by default and its folder deleted by an update
    * while its containers went on running. Nothing rebuilt them, so Traefik went on routing the public
    * address from their labels with no login while the app's settings had it on.
    */
@@ -857,6 +857,7 @@ describe('AppStatusSyncService', () => {
       Status: 'Up 2 hours',
       Labels: { 'ci-hub.appurn': appUrn },
     };
+    const userComposePath = '/data/user-config/ci-marketplace/wordpress/docker-compose.yml';
     let containers: Map<string, { stop: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> }>;
     let traefikConfigService: MockProxy<TraefikConfigService>;
     let exposureSyncService: MockProxy<ExposureSyncService>;
@@ -870,6 +871,7 @@ describe('AppStatusSyncService', () => {
       traefikConfigService.regenerateTraefikConfig.mockResolvedValue();
       exposureSyncService = mock<ExposureSyncService>();
       exposureSyncService.purgeEdgeCache.mockResolvedValue();
+      appFilesManager.getUserComposeFile.mockResolvedValue({ path: userComposePath, content: null });
 
       const config = mock<ConfigurationService>();
       config.get.mockImplementation((key: string) => (key === 'userSettings' ? { eventsTimeout: 5 } : {}));
@@ -901,7 +903,7 @@ describe('AppStatusSyncService', () => {
       await service.syncAllAppStatuses();
 
       for (const container of containers.values()) {
-        expect(container.stop).toHaveBeenCalledWith({ t: 10 });
+        expect(container.stop).toHaveBeenCalledWith();
         expect(container.remove).toHaveBeenCalledWith({ force: true, v: false });
       }
       expect(appRepository.updateAppByIdIfStatus).toHaveBeenCalledWith(21, 'running', { status: 'stopped' });
@@ -969,6 +971,31 @@ describe('AppStatusSyncService', () => {
       expect(docker.getContainer).not.toHaveBeenCalled();
     });
 
+    // A Restart a person asked for holds only a claim while its entitlement check asks the Portal.
+    it('leaves an app a command has claimed but not dispatched yet', async () => {
+      appRepository.getApps.mockResolvedValue([row()] as never);
+      docker.listContainers.mockResolvedValue([web(), db] as never);
+      operationRegistry.claim(appUrn as never, 'restart');
+
+      await service.syncAllAppStatuses();
+
+      expect(docker.getContainer).not.toHaveBeenCalled();
+    });
+
+    it('holds the app while it takes it down, so a start sent meanwhile is refused instead of racing it', async () => {
+      appRepository.getApps.mockResolvedValue([row()] as never);
+      docker.listContainers.mockResolvedValue([web(), db] as never);
+      let claimDuringRemoval: ReturnType<AppOperationRegistry['claim']> | undefined;
+      containers.get('web')?.stop.mockImplementation(async () => {
+        claimDuringRemoval = operationRegistry.claim(appUrn as never, 'start');
+      });
+
+      await service.syncAllAppStatuses();
+
+      expect(claimDuringRemoval).toEqual({ claimed: false, busy: { command: 'stop', stage: 'claimed' } });
+      expect(operationRegistry.liveOperation(appUrn as never)).toBeUndefined();
+    });
+
     it('leaves an app whose routed container is already stopped', async () => {
       appRepository.getApps.mockResolvedValue([row({ status: 'stopped' })] as never);
       docker.listContainers.mockResolvedValue([{ ...web(), State: 'exited', Status: 'Exited (0) 2 hours ago' }] as never);
@@ -978,14 +1005,16 @@ describe('AppStatusSyncService', () => {
       expect(docker.getContainer).not.toHaveBeenCalled();
     });
 
-    it('says so and leaves the status to the rest of the sync when Docker keeps a container', async () => {
-      appRepository.getApps.mockResolvedValue([row()] as never);
+    // The database is gone by then while what Docker listed still has it running. The next pass reads Docker again.
+    it('says so and leaves the status alone this pass when Docker keeps a container', async () => {
+      appRepository.getApps.mockResolvedValue([row({ status: 'stopped' })] as never);
       docker.listContainers.mockResolvedValue([web(), db] as never);
       containers.get('web')?.remove.mockRejectedValue(Object.assign(new Error('conflict'), { statusCode: 409 }));
 
-      await service.syncAllAppStatuses();
+      const result = await service.syncAllAppStatuses();
 
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('taking it down failed'));
+      expect(containers.get('db')?.remove).toHaveBeenCalled();
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Taking it down failed'));
       expect(errorReportingService.captureWarning).toHaveBeenCalledWith(
         'Could not take down an app routed without its Hub login',
         { appUrn, routers: ['wordpress-ci-marketplace-insecure'] },
@@ -993,6 +1022,101 @@ describe('AppStatusSyncService', () => {
       );
       expect(appRepository.updateAppByIdIfStatus).not.toHaveBeenCalled();
       expect(traefikConfigService.regenerateTraefikConfig).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ syncedCount: 0, skippedCount: 1 });
+    });
+
+    /*
+     * The operator's own user config may add a router of the app's without the login. The app sandbox
+     * lets it. Compose lays it over the Hub's labels on every start, so it is no sign of an older Hub.
+     */
+    describe("with a router from the app's user config", () => {
+      const withLogin = `${chain},ci-hub@file`;
+      const adminRouter = {
+        'traefik.http.routers.wordpress-ci-marketplace-admin.rule': 'Host(`wordpress-dev-org.localhost`) && PathPrefix(`/wp-admin`)',
+        'traefik.http.routers.wordpress-ci-marketplace-admin.service': 'wordpress-ci-marketplace',
+      };
+      const override = [
+        'services:',
+        '  wordpress:',
+        '    labels:',
+        '      - traefik.http.routers.wordpress-ci-marketplace-admin.rule=Host(`wordpress-dev-org.localhost`) && PathPrefix(`/wp-admin`)',
+        '      - traefik.http.routers.wordpress-ci-marketplace-admin.service=wordpress-ci-marketplace',
+        '',
+      ].join('\n');
+      const webWith = (middlewares: string) => ({ ...web(middlewares), Labels: { ...web(middlewares).Labels, ...adminRouter } });
+
+      beforeEach(() => {
+        appFilesManager.getUserComposeFile.mockResolvedValue({ path: userComposePath, content: override });
+      });
+
+      it('leaves it as configured and says so once', async () => {
+        appRepository.getApps.mockResolvedValue([row({ userConfigEnabled: true })] as never);
+        docker.listContainers.mockResolvedValue([webWith(withLogin), db] as never);
+
+        await service.syncAllAppStatuses();
+        await service.syncAllAppStatuses();
+
+        expect(docker.getContainer).not.toHaveBeenCalled();
+        expect(appRepository.updateAppByIdIfStatus).not.toHaveBeenCalled();
+        const notes = logger.info.mock.calls.filter(([message]) => String(message).includes('user config routes'));
+        expect(notes).toEqual([[expect.stringContaining('wordpress-ci-marketplace-admin')]]);
+        expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('older Hub'));
+      });
+
+      it('still takes down the routers an older Hub made, naming only those', async () => {
+        appRepository.getApps.mockResolvedValue([row({ userConfigEnabled: true })] as never);
+        docker.listContainers.mockResolvedValue([webWith(chain), db] as never);
+
+        await service.syncAllAppStatuses();
+
+        expect(containers.get('web')?.remove).toHaveBeenCalled();
+        expect(errorReportingService.captureWarning).toHaveBeenCalledWith(
+          'Took down an app routed without its Hub login',
+          { appUrn, routers: ['wordpress-ci-marketplace-insecure'] },
+          expect.anything(),
+        );
+      });
+
+      // The Hub still puts its login on that router, so a container without it there is an older Hub's.
+      it("still counts one of the Hub's own routers the user config changes but leaves the chain of", async () => {
+        appFilesManager.getUserComposeFile.mockResolvedValue({
+          path: userComposePath,
+          content: 'services:\n  wordpress:\n    labels:\n      traefik.http.routers.wordpress-ci-marketplace-insecure.priority: "100"\n',
+        });
+        appRepository.getApps.mockResolvedValue([row({ userConfigEnabled: true })] as never);
+        docker.listContainers.mockResolvedValue([web(), db] as never);
+
+        await service.syncAllAppStatuses();
+
+        expect(containers.get('web')?.remove).toHaveBeenCalled();
+      });
+
+      it("leaves one of the Hub's own routers whose chain the user config sets", async () => {
+        appFilesManager.getUserComposeFile.mockResolvedValue({
+          path: userComposePath,
+          content: `services:\n  wordpress:\n    labels:\n      traefik.http.routers.wordpress-ci-marketplace-insecure.middlewares: "${chain}"\n`,
+        });
+        appRepository.getApps.mockResolvedValue([row({ userConfigEnabled: true })] as never);
+        docker.listContainers.mockResolvedValue([web(), db] as never);
+
+        await service.syncAllAppStatuses();
+
+        expect(docker.getContainer).not.toHaveBeenCalled();
+      });
+
+      it('counts it like any other router once the user config is turned off', async () => {
+        appRepository.getApps.mockResolvedValue([row({ userConfigEnabled: false })] as never);
+        docker.listContainers.mockResolvedValue([webWith(withLogin), db] as never);
+
+        await service.syncAllAppStatuses();
+
+        expect(containers.get('web')?.remove).toHaveBeenCalled();
+        expect(errorReportingService.captureWarning).toHaveBeenCalledWith(
+          'Took down an app routed without its Hub login',
+          { appUrn, routers: ['wordpress-ci-marketplace-admin'] },
+          expect.anything(),
+        );
+      });
     });
   });
 });
