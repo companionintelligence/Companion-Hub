@@ -691,6 +691,15 @@ describe('CustomAppService', () => {
       expect(filesystem.writeTextFile).not.toHaveBeenCalled();
     });
 
+    it('refuses a device whose host half is in the Hub’s folders', async () => {
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1 } as any);
+      const config = { schemaVersion: 2, services: [{ name: 'web', image: 'nginx', isMain: true, devices: [`${otherAppsData}:/dev/x`] }] } as any;
+
+      await expect(service.updateCustomApp('myapp:_user' as any, config)).rejects.toThrow('CUSTOM_APP_ERROR_DEVICE_NOT_ALLOWED');
+
+      expect(filesystem.writeTextFile).not.toHaveBeenCalled();
+    });
+
     it("still saves a folder of the person's own", async () => {
       appsRepository.getAppByUrn.mockResolvedValue({ id: 1 } as any);
 

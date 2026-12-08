@@ -152,9 +152,10 @@ export class CustomAppService {
   }
 
   /**
-   * Refuse a host folder Start would refuse, in a service or an override. The schema holds a save to the
-   * same sandbox but can't know this Hub's own folders, which only the Hub knows (`securityGrantsFor`),
-   * so without this a save took a mount that every Start then refused. Read as loosely as the ports are.
+   * Refuse a host folder or device Start would refuse, in a service or an override. The schema holds a
+   * save to the same sandbox but can't know this Hub's own folders, which only the Hub knows
+   * (`securityGrantsFor`), so without this a save took a mount that every Start then refused. Read as
+   * loosely as the ports are.
    */
   private assertHostPathsAllowed(appUrn: AppUrn, config: CreateCustomAppDto['config']): void {
     const grants = securityGrantsFor(appUrn);
@@ -168,7 +169,9 @@ export class CustomAppService {
         .map((volume) => volume?.hostPath)
         .filter((hostPath): hostPath is string => typeof hostPath === 'string')
         .map((hostPath) => ({ hostPath }));
-      const [refusal] = collectServiceSecurityViolations({ volumes }, grants);
+      // A device's host half is held to the same folders (`isDeniedDeviceHostPath`).
+      const devices = (Array.isArray(service?.devices) ? service.devices : []).filter((device): device is string => typeof device === 'string');
+      const [refusal] = collectServiceSecurityViolations({ volumes, devices }, grants);
       if (refusal) {
         throw new TranslatableError(refusal.message as TranslationKey, { hostPath: refusal.hostPath }, HttpStatus.BAD_REQUEST);
       }
