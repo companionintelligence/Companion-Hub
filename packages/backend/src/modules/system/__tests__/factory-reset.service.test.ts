@@ -20,6 +20,8 @@ import { PairingAppRestoreService } from '@/modules/app-lifecycle/pairing-app-re
 import { ExposureSyncService } from '@/modules/app-lifecycle/exposure-sync.service';
 import { clearPairingAppCheck } from '@/modules/app-lifecycle/registration-recovery-state';
 import { APP_DATA_DIR, TUNNEL_DIR } from '@/common/constants';
+import { generateSystemEnvFile } from '@/common/helpers/env-helpers';
+import { EnvUtils } from '@/modules/env/env.utils';
 import { TranslatableError } from '@/common/error/translatable-error';
 import * as schema from '@/core/database/drizzle/schema';
 import { app } from '@/core/database/drizzle/schema';
@@ -656,20 +658,28 @@ describe('FactoryResetService: data folders', () => {
  * services the reset reaches that way.
  */
 function resetOnDisk(
-  options: { rootFolderHost?: string; userSettings?: Record<string, unknown>; fileSettings?: Record<string, string>; moduleRef?: ModuleRef } = {},
+  options: {
+    rootFolderHost?: string;
+    userSettings?: Record<string, unknown>;
+    fileSettings?: Record<string, string>;
+    moduleRef?: ModuleRef;
+    configuration?: ConfigurationService;
+  } = {},
 ) {
   const logger = mock<LoggerService>();
-  const configuration = Object.assign(Object.create(ConfigurationService.prototype) as ConfigurationService, {
-    logger,
-    config: {
-      demoMode: false,
-      rootFolderHost: options.rootFolderHost ?? '/opt/ci-hub',
-      directories: { dataDir: '/data' },
-      userSettings: { ...options.userSettings },
-      // What boot lifts out of settings.json into the config itself (`ciHubApiKey`, `hubLocalKey`...).
-      ...options.fileSettings,
-    },
-  });
+  const configuration =
+    options.configuration ??
+    Object.assign(Object.create(ConfigurationService.prototype) as ConfigurationService, {
+      logger,
+      config: {
+        demoMode: false,
+        rootFolderHost: options.rootFolderHost ?? '/opt/ci-hub',
+        directories: { dataDir: '/data' },
+        userSettings: { ...options.userSettings },
+        // What boot lifts out of settings.json into the config itself (`ciHubApiKey`, `hubLocalKey`...).
+        ...options.fileSettings,
+      },
+    });
   const db = {
     execute: vi.fn().mockResolvedValue(undefined),
     delete: vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) })),
@@ -741,11 +751,9 @@ describe('FactoryResetService: settings the Hub holds in memory', () => {
     expect(configuration.getInferenceCloudProviders()).toEqual([]);
   });
 
-  it('puts the settings it read from settings.json back to their defaults, and keeps the ones from the environment', async () => {
+  it('puts the settings it read from settings.json back to their defaults', async () => {
     // As boot leaves them on a Hub that was then paired, and set up in Settings, in this process.
     setUp({
-      timeZone: 'Europe/Berlin',
-      maxBackups: 7,
       inferenceBackend: 'vllm',
       inferenceVllmApiKey: 'vllm-key-before-the-reset',
       defaultAppCpuLimit: '2',
@@ -760,11 +768,7 @@ describe('FactoryResetService: settings the Hub holds in memory', () => {
 
     await service.execute();
 
-    expect(JSON.parse(JSON.stringify(configuration.get('userSettings')))).toEqual({
-      timeZone: 'Europe/Berlin',
-      maxBackups: 7,
-      autoAllocateAppResources: true,
-    });
+    expect(JSON.parse(JSON.stringify(configuration.get('userSettings')))).toEqual({ autoAllocateAppResources: true });
     expect(configuration.getInferencePreferences()).toMatchObject({ preferredBackend: null, preferredVllmApiKey: null });
     expect(configuration.getHubPoolPreferences()).toMatchObject({ poolMdnsEnabled: false, poolPins: [] });
   });
@@ -784,6 +788,71 @@ describe('FactoryResetService: settings the Hub holds in memory', () => {
     expect(configuration.get('ciHubMoveKey')).toBeNull();
     expect(configuration.get('ciHubOrganizationId')).toBeNull();
     expect(configuration.get('userSettings')).not.toHaveProperty('ciHubApiKey');
+  });
+});
+
+/*
+ * Boot resolves the General settings from settings.json into `process.env` before Nest starts
+ * (`generateSystemEnvFile`), and the config reads them from there. A reset emptied the file, but the
+ * running Hub kept the old time zone, guest dashboard and backup count until a restart. Settings showed
+ * them, and the General form, which sends every field, wrote them back to the file on its next save.
+ */
+describe('FactoryResetService: the General settings the running Hub holds', () => {
+  const envBefore = { ...process.env };
+  const GENERAL_KEYS = ['TZ', 'LOG_LEVEL', 'GUEST_DASHBOARD', 'MAX_BACKUPS', 'THEME_COLOR', 'CI_HUB_APP_DATA_PATH'];
+
+  /** A Hub booted with `saved` in settings.json, as main.ts boots it. */
+  async function bootWithSaved(saved: Record<string, unknown>) {
+    vol.writeFileSync('/data/.env', 'ROOT_FOLDER_HOST=/opt/ci-hub\nTZ=Europe/Paris\n');
+    vol.writeFileSync(SETTINGS_PATH, JSON.stringify(saved));
+    await generateSystemEnvFile();
+
+    const configuration = Object.assign(Object.create(ConfigurationService.prototype) as ConfigurationService, {
+      logger: mock<LoggerService>(),
+      envUtils: new EnvUtils(),
+      envPath: '/data/.env',
+    });
+    Object.assign(configuration, { config: (configuration as unknown as { configure: () => unknown }).configure() });
+    return configuration;
+  }
+
+  beforeEach(() => {
+    Object.assign(process.env, { CI_CLOUD_URL: 'https://cloud.example.com', CI_HUB_VERSION: '0.0.0', POSTGRES_PASSWORD: 'postgres' });
+    for (const key of GENERAL_KEYS) delete process.env[key];
+  });
+
+  afterEach(() => {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in envBefore)) delete process.env[key];
+    }
+    Object.assign(process.env, envBefore);
+  });
+
+  it('go back to what the Hub has without a saved one, and the next save does not write the old ones back', async () => {
+    const configuration = await bootWithSaved({ timeZone: 'Pacific/Chatham', guestDashboard: true, maxBackups: 7, logLevel: 'debug' });
+    expect(configuration.get('userSettings')).toMatchObject({ timeZone: 'Pacific/Chatham', guestDashboard: true, maxBackups: 7 });
+    const { service } = resetOnDisk({ configuration });
+
+    await service.execute();
+
+    const general = { timeZone: 'Europe/Paris', guestDashboard: false, maxBackups: 0, logLevel: 'info', appDataPath: '/opt/ci-hub' };
+    expect(configuration.get('userSettings')).toMatchObject(general);
+    expect(process.env.TZ).toBe('Europe/Paris');
+
+    // As the General form saves: every field it shows, as it shows them.
+    const { timeZone, guestDashboard, maxBackups } = configuration.get('userSettings');
+    await configuration.setUserSettings({ timeZone, guestDashboard, maxBackups });
+    expect(onDisk()).toMatchObject({ timeZone: 'Europe/Paris', guestDashboard: false, maxBackups: 0 });
+  });
+
+  it('forget one saved in Settings since the boot', async () => {
+    const configuration = await bootWithSaved({});
+    await configuration.setUserSettings({ timeZone: 'Pacific/Chatham', guestDashboard: true });
+    const { service } = resetOnDisk({ configuration });
+
+    await service.execute();
+
+    expect(configuration.get('userSettings')).toMatchObject({ timeZone: 'Europe/Paris', guestDashboard: false });
   });
 });
 

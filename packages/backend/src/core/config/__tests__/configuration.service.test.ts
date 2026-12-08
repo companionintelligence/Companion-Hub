@@ -15,11 +15,13 @@ vi.mock('@/common/helpers/env-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/common/helpers/env-helpers')>()),
   ensureSettingsJsonReady: vi.fn(async () => undefined),
   writeSettingsJsonFile: vi.fn(async () => undefined),
+  // What boot records; it does not run here.
+  environmentWithoutSettingsFile: vi.fn(() => new Map()),
 }));
 
 import fs from 'node:fs';
 import { settingsSchema } from '@/app.dto';
-import { writeSettingsJsonFile } from '@/common/helpers/env-helpers';
+import { environmentWithoutSettingsFile, writeSettingsJsonFile } from '@/common/helpers/env-helpers';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { ConfigurationService } from '../configuration.service';
 import { currentUserConsent, resetUserConsentCache, setUserConsent } from '@/core/error-reporting/telemetry-consent';
@@ -967,5 +969,93 @@ describe('ConfigurationService.forgetPersistedUserSettings', () => {
 
   afterEach(() => {
     resetUserConsentCache();
+  });
+
+  /*
+   * Boot resolves the General settings from settings.json into `process.env` (`generateSystemEnvFile`),
+   * and the config reads them there. After a reset the file had none, but the running Hub kept the old
+   * time zone, guest dashboard and app data path until a restart. Settings showed them, and the General
+   * form, which sends every field, saved them back.
+   */
+  describe('the General settings', () => {
+    const envBefore = { ...process.env };
+
+    afterEach(() => {
+      for (const key of Object.keys(process.env)) {
+        if (!(key in envBefore)) delete process.env[key];
+      }
+      Object.assign(process.env, envBefore);
+      vi.mocked(environmentWithoutSettingsFile).mockReturnValue(new Map());
+    });
+
+    /** Boot with `saved` in settings.json, which it put in `process.env`, noting what each key is without the file. */
+    function bootWithSaved(saved: Record<string, string>, withoutFile: Record<string, string>) {
+      Object.assign(process.env, saved);
+      vi.mocked(environmentWithoutSettingsFile).mockReturnValue(new Map(Object.entries(withoutFile)));
+      return bootWith({});
+    }
+
+    it('go back to what boot makes of no settings.json, and the process runs in that time zone again', () => {
+      const svc = bootWithSaved(
+        { TZ: 'Europe/London', GUEST_DASHBOARD: 'true', MAX_BACKUPS: '7', CI_HUB_APP_DATA_PATH: '/srv/hub-data', LOG_LEVEL: 'debug' },
+        { TZ: 'America/New_York', GUEST_DASHBOARD: 'false', MAX_BACKUPS: '0', CI_HUB_APP_DATA_PATH: '/host', LOG_LEVEL: 'info' },
+      );
+      expect(svc.get('userSettings')).toMatchObject({
+        timeZone: 'Europe/London',
+        guestDashboard: true,
+        maxBackups: 7,
+        appDataPath: '/srv/hub-data',
+        logLevel: 'debug',
+      });
+
+      svc.forgetPersistedUserSettings();
+
+      expect(svc.get('userSettings')).toMatchObject({
+        timeZone: 'America/New_York',
+        guestDashboard: false,
+        maxBackups: 0,
+        appDataPath: '/host',
+        logLevel: 'info',
+      });
+      // App data paths are read from here before the settings.
+      expect(process.env).toMatchObject({ TZ: 'America/New_York', CI_HUB_APP_DATA_PATH: '/host' });
+    });
+
+    it('forget one saved without a restart since, which boot never read', async () => {
+      const svc = bootWith({});
+      const atBoot = svc.get('userSettings');
+      await svc.setUserSettings({
+        timeZone: 'Europe/London',
+        guestDashboard: true,
+        themeColor: 'green',
+        appsRepoUrl: 'https://example.com/apps.git',
+      });
+
+      svc.forgetPersistedUserSettings();
+
+      expect(svc.get('userSettings')).toEqual(atBoot);
+    });
+
+    // It comes with the pairing, and the next pairing sets it.
+    it('keep the domain the pairing set', async () => {
+      const svc = Object.assign(bootWith({}), { envUtils: new EnvUtils() });
+      await svc.setDomain('ci0.pw');
+
+      svc.forgetPersistedUserSettings();
+
+      expect(svc.get('userSettings').domain).toBe('ci0.pw');
+    });
+
+    it('stay as they are until a restart when the environment cannot be read', () => {
+      const svc = bootWithSaved({ TZ: 'Europe/London' }, { TZ: 'America/New_York' });
+      svc.getEnvMap = () => {
+        throw new Error('EACCES: permission denied');
+      };
+
+      svc.forgetPersistedUserSettings();
+
+      expect(svc.get('userSettings').timeZone).toBe('Europe/London');
+      expect(process.env.TZ).toBe('Europe/London');
+    });
   });
 });

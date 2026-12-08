@@ -6,7 +6,13 @@ import { clampContextCap } from '@/common/helpers/inference-context-cap';
 import { clampOllamaSlots } from '@/common/helpers/inference-ollama-slots';
 import { clampOllamaKeepAliveSeconds } from '@/common/helpers/inference-ollama-keep-alive';
 import { APP_DATA_DIR, APP_DIR, ARCHITECTURES, DATA_DIR, DEFAULT_LOCAL_DOMAIN } from '@/common/constants';
-import { ensureSettingsJsonReady, resolveAllowErrorMonitoring, resolveHubDomain, writeSettingsJsonFile } from '@/common/helpers/env-helpers';
+import {
+  ensureSettingsJsonReady,
+  environmentWithoutSettingsFile,
+  resolveAllowErrorMonitoring,
+  resolveHubDomain,
+  writeSettingsJsonFile,
+} from '@/common/helpers/env-helpers';
 import {
   DEFAULT_POOL_HEALTH_POLL_SECONDS,
   DEFAULT_POOL_LOCAL_AFFINITY,
@@ -282,6 +288,37 @@ function userSettingsFromFile(settingsValues: PersistedSettingsValues) {
 }
 
 /**
+ * The General settings, which boot takes from the environment once `generateSystemEnvFile` has
+ * resolved settings.json into it. The domain is not one of them: it comes with the pairing.
+ */
+function generalSettingsFromEnvironment(env: z.infer<typeof envSchema>) {
+  return {
+    demoMode: env.DEMO_MODE,
+    disablePasswordReset: env.DISABLE_PASSWORD_RESET,
+    guestDashboard: env.GUEST_DASHBOARD,
+    timeZone: env.TZ,
+    localDomain: env.LOCAL_DOMAIN,
+    port: env.NGINX_PORT || 80,
+    sslPort: env.NGINX_PORT_SSL || 443,
+    listenIp: env.INTERNAL_IP, // TODO: Check if this is correct
+    internalIp: env.INTERNAL_IP,
+    postgresPort: env.POSTGRES_PORT,
+    dnsIp: env.DNS_IP,
+    appDataPath: env.CI_HUB_APP_DATA_PATH,
+    forwardAuthUrl: env.CI_HUB_FORWARD_AUTH_URL,
+    persistTraefikConfig: env.PERSIST_TRAEFIK_CONFIG,
+    eventsTimeout: env.QUEUE_TIMEOUT_IN_MINUTES,
+    advancedSettings: env.ADVANCED_SETTINGS,
+    logLevel: env.LOG_LEVEL,
+    maxBackups: env.MAX_BACKUPS,
+    themeColor: env.THEME_COLOR,
+    experimental: {
+      insecureCookie: env.EXPERIMENTAL_INSECURE_COOKIE,
+    },
+  };
+}
+
+/**
  * Credentials the pairing callback saves through `setUserSettings`, which copies every key it saves
  * into `userSettings`. Boot never puts them there.
  */
@@ -473,29 +510,8 @@ export class ConfigurationService {
         // environment variable is not read here (see `resolveAllowErrorMonitoring`).
         allowErrorMonitoring: resolveAllowErrorMonitoring(settingsValues.allowErrorMonitoring),
         ...userSettingsFromFile(settingsValues),
-        demoMode: env.data.DEMO_MODE,
-        disablePasswordReset: env.data.DISABLE_PASSWORD_RESET,
-        guestDashboard: env.data.GUEST_DASHBOARD,
-        timeZone: env.data.TZ,
+        ...generalSettingsFromEnvironment(env.data),
         domain,
-        localDomain: env.data.LOCAL_DOMAIN,
-        port: env.data.NGINX_PORT || 80,
-        sslPort: env.data.NGINX_PORT_SSL || 443,
-        listenIp: env.data.INTERNAL_IP, // TODO: Check if this is correct
-        internalIp: env.data.INTERNAL_IP,
-        postgresPort: env.data.POSTGRES_PORT,
-        dnsIp: env.data.DNS_IP,
-        appDataPath: env.data.CI_HUB_APP_DATA_PATH,
-        forwardAuthUrl: env.data.CI_HUB_FORWARD_AUTH_URL,
-        persistTraefikConfig: env.data.PERSIST_TRAEFIK_CONFIG,
-        eventsTimeout: env.data.QUEUE_TIMEOUT_IN_MINUTES,
-        advancedSettings: env.data.ADVANCED_SETTINGS,
-        logLevel: env.data.LOG_LEVEL,
-        maxBackups: env.data.MAX_BACKUPS,
-        themeColor: env.data.THEME_COLOR,
-        experimental: {
-          insecureCookie: env.data.EXPERIMENTAL_INSECURE_COOKIE,
-        },
       },
       domain,
       localDomain: env.data.LOCAL_DOMAIN,
@@ -590,10 +606,14 @@ export class ConfigurationService {
    * Forget the user settings this process has from settings.json, for a factory reset that has just
    * emptied it (`replaceHubLocalKey` covers the one key it writes there). They go back to what boot
    * makes of an empty file: no cloud provider keys and no inference, pool or resource settings. The
-   * ones the environment supplies stay. That includes the General settings: boot resolved them from
-   * settings.json into the environment (`generateSystemEnvFile`), so they keep their old values until
-   * a restart. The error-reporting switch does not wait for one: no saved choice is no consent, so the
-   * answer and the reporting gate both go to unset now (`setUserConsent`).
+   * error-reporting switch goes to unset at once: no saved choice is no consent, so the answer and the
+   * reporting gate both go to unset now (`setUserConsent`).
+   *
+   * So do the General settings (time zone, guest dashboard, app data path, log level and the rest),
+   * which boot resolved from settings.json into the environment (`generalSettingsWithoutFile`). They
+   * kept their old values until a restart, and the General form, which sends every field, wrote them
+   * back to the emptied file on its next save. A setting saved without a restart since, which boot
+   * never read, goes too. The domain stays: it comes with the pairing, and the next one sets it.
    *
    * The pairing goes too: the Portal device key, the move key and the organization id, both the
    * config's own and their copies in `userSettings`. Kept, they let the reset Hub go on asking Portal
@@ -606,14 +626,45 @@ export class ConfigurationService {
   public forgetPersistedUserSettings(): void {
     // An empty file holds no choice, so the switch is cleared explicitly here.
     const reset = { ...userSettingsFromFile(EMPTY_PERSISTED_SETTINGS), allowErrorMonitoring: undefined };
-    const kept = Object.entries(this.config.userSettings).filter(([key]) => !PAIRING_KEYS_IN_USER_SETTINGS.includes(key));
+    const general = this.generalSettingsWithoutFile();
 
-    this.config.userSettings = { ...(Object.fromEntries(kept) as typeof this.config.userSettings), ...reset };
+    if (general) {
+      this.config.userSettings = { ...general, domain: this.config.domain, ...reset };
+      this.config.localDomain = general.localDomain;
+    } else {
+      const kept = Object.entries(this.config.userSettings).filter(([key]) => !PAIRING_KEYS_IN_USER_SETTINGS.includes(key));
+      this.config.userSettings = { ...(Object.fromEntries(kept) as typeof this.config.userSettings), ...reset };
+    }
     setUserConsent('unset');
     this.config.ciHubApiKey = null;
     this.config.ciHubMoveKey = null;
     this.config.ciHubOrganizationId = null;
-    this.notifyUserSettingsListeners([...Object.keys(reset), ...PAIRING_KEYS_IN_USER_SETTINGS]);
+    this.notifyUserSettingsListeners([...Object.keys(reset), ...Object.keys(general ?? {}), ...PAIRING_KEYS_IN_USER_SETTINGS]);
+  }
+
+  /**
+   * The General settings as boot resolves them with no settings.json: from the environment the Hub
+   * started with, the data env file and the defaults (`environmentWithoutSettingsFile`). Those values
+   * go back into `process.env` as well, where boot put the saved ones: the process runs in the time
+   * zone there, and app data paths are read from there first. Undefined when that environment doesn't
+   * parse, which leaves the General settings as they are.
+   */
+  private generalSettingsWithoutFile(): ReturnType<typeof generalSettingsFromEnvironment> | undefined {
+    try {
+      const withoutFile = Object.fromEntries(environmentWithoutSettingsFile());
+      const env = envSchema.safeParse({ ...Object.fromEntries(this.getEnvMap()), ...process.env, ...withoutFile });
+      if (!env.success) {
+        this.logger.warn('Factory reset left the General settings as they were until a restart: the environment does not parse');
+        return undefined;
+      }
+      Object.assign(process.env, withoutFile);
+      return generalSettingsFromEnvironment(env.data);
+    } catch (error) {
+      this.logger.warn(
+        `Factory reset left the General settings as they were until a restart: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
   }
 
   /**
