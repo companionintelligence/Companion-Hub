@@ -2153,7 +2153,8 @@ appliance), `hub-context.ts` (env file, compose files, and working directory for
 context), `cli-prompt.ts` (every confirmation, so the non-TTY refusal is worded the same everywhere),
 `cli-proc.ts` (process execution), `cli-ui.ts` (colors, boxes, help and man rendering),
 `cli-compose-env.ts` (env file and compose profile handling), `docker-engine.ts` (engine discovery
-and pinning), `cli-version-skew.ts` (the CLI-vs-stack comparison the three update entry points
+and pinning), `docker-cli-path.ts` (on Windows, the desktop app's `docker.exe` when PATH has none,
+added by `start.ts` before any command runs), `cli-version-skew.ts` (the CLI-vs-stack comparison the three update entry points
 share) and `cli-self-update.ts` (which channel owns this binary, and the in-place replacement).
 
 `cli-fleet.ts` owns argument parsing and the eight subcommand runners only; the work is in
