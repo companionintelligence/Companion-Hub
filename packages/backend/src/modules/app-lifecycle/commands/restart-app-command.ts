@@ -28,7 +28,7 @@ export class RestartAppCommand extends AppLifecycleCommand {
       const config = await appFilesManager.getInstalledAppInfo(appUrn);
 
       // With its folder gone there is no compose to bring the app back up from, so it isn't taken down
-      // either: refused, and the containers it has keep running as they were.
+      // either. The restart is refused. The containers it has keep running as they were.
       if (!config) {
         return { ...(await this.handleAppError(createAppFilesMissingError(appUrn, 'restart'), appUrn, 'restart')), rolledBack: true };
       }

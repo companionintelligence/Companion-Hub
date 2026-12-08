@@ -186,7 +186,7 @@ describe('StartAppCommand — pull policy', () => {
     expect(upCmd).not.toContain('--pull');
   });
 
-  // An app whose folder an update deleted. The start used to say it worked, and the Hub's boot set the app
+  // An app whose folder an update deleted. The start used to say it worked and the Hub's boot set the app
   // Running on whatever containers an older Hub had left. It fails now and leaves the app as it was.
   it.each([
     ['a start from the page', {}],
