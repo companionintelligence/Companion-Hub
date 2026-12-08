@@ -576,7 +576,6 @@
   "SETTINGS_ACTIONS_UPDATE_HOST_UNREACHABLE": "Could not reach the host updater. Run companion-hub update in a terminal on this machine.",
   "SETTINGS_ACTIONS_UPDATE_NO_DOWNLOAD_URL": "No download URL available for this platform.",
   "SETTINGS_ACTIONS_UPDATE_REPO_MODAL_BUTTON": "Оновити",
-  "SETTINGS_ACTIONS_UPDATE_REPO_MODAL_SUBTITLE": "Це призведе до скидання вашого репозиторію та витягне останні зміни з GitHub",
   "SETTINGS_ACTIONS_UPDATE_REPO_SUBTITLE": "Використовуйте цю кнопку, щоб оновити свої магазини додатків",
   "SETTINGS_ACTIONS_UPDATE_REPO_SUCCESS": "Додаток магазинів успішно оновлено",
   "SETTINGS_ACTIONS_UPDATE_REPO_TITLE": "Оновлення магазини додатків",

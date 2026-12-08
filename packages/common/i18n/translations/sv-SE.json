@@ -575,7 +575,6 @@
   "SETTINGS_ACTIONS_UPDATE_HOST_UNREACHABLE": "Could not reach the host updater. Run companion-hub update in a terminal on this machine.",
   "SETTINGS_ACTIONS_UPDATE_NO_DOWNLOAD_URL": "No download URL available for this platform.",
   "SETTINGS_ACTIONS_UPDATE_REPO_MODAL_BUTTON": "Uppdatera",
-  "SETTINGS_ACTIONS_UPDATE_REPO_MODAL_SUBTITLE": "Detta kommer att återställa dina appbutiker och dra de senaste ändringarna från GitHub",
   "SETTINGS_ACTIONS_UPDATE_REPO_SUBTITLE": "Använd denna knapp för att uppdatera dina appbutiker",
   "SETTINGS_ACTIONS_UPDATE_REPO_SUCCESS": "Appbutiker redigerades framgångsrikt",
   "SETTINGS_ACTIONS_UPDATE_REPO_TITLE": "Uppdatera appbutiker",

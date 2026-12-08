@@ -575,7 +575,6 @@
   "SETTINGS_ACTIONS_UPDATE_HOST_UNREACHABLE": "Could not reach the host updater. Run companion-hub update in a terminal on this machine.",
   "SETTINGS_ACTIONS_UPDATE_NO_DOWNLOAD_URL": "No download URL available for this platform.",
   "SETTINGS_ACTIONS_UPDATE_REPO_MODAL_BUTTON": "Frissítés",
-  "SETTINGS_ACTIONS_UPDATE_REPO_MODAL_SUBTITLE": "Ez visszaállítja az alkalmazásboltjaidat, és letölti a legfrissebb változtatásokat a GitHubról",
   "SETTINGS_ACTIONS_UPDATE_REPO_SUBTITLE": "Használja ezt a gombot az Alkalmazásboltjai frissítéséhez",
   "SETTINGS_ACTIONS_UPDATE_REPO_SUCCESS": "Az Alkalmazásboltok sikeresen frissítve",
   "SETTINGS_ACTIONS_UPDATE_REPO_TITLE": "Frissítsd az Alkalmazásboltokat",

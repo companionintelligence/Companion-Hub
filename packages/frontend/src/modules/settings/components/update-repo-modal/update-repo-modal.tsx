@@ -13,7 +13,12 @@ export const UpdateRepoModal = () => {
 
   const updateRepo = useMutation({
     ...pullAppStoresMutation(),
-    onSuccess: () => {
+    onSuccess: (data) => {
+      // A store the Hub couldn't pull (Portal down, say) is a 201 with `success: false`, not an error status.
+      if (data?.success === false) {
+        toast.error(t(data.message ?? 'APP_STORES_UPDATE_ERROR'));
+        return;
+      }
       toast.success(t('SETTINGS_ACTIONS_UPDATE_REPO_SUCCESS'));
       UpdateRepoModalDisclosure.close();
     },
@@ -34,7 +39,7 @@ export const UpdateRepoModal = () => {
             <DialogTitle>{t('SETTINGS_ACTIONS_UPDATE_REPO_TITLE')}</DialogTitle>
           </DialogHeader>
           <DialogDescription>
-            <span className="text-muted-foreground">{t('SETTINGS_ACTIONS_UPDATE_REPO_MODAL_SUBTITLE')}</span>
+            <span className="text-muted-foreground">{t('SETTINGS_ACTIONS_UPDATE_APP_STORES_MODAL_SUBTITLE')}</span>
           </DialogDescription>
           <DialogFooter>
             <Button loading={updateRepo.isPending} onClick={() => updateRepo.mutate({})}>

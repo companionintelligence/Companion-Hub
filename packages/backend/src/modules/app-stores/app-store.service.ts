@@ -1,4 +1,4 @@
-import { TranslatableError } from '@/common/error/translatable-error';
+import { TranslatableError, type TranslationKey } from '@/common/error/translatable-error';
 import { PortalClientService } from '@/core/portal/portal-client.service';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
@@ -7,7 +7,7 @@ import slugify from 'slugify';
 import type { UpdateAppStoreBodyDto } from '../marketplace/dto/marketplace.dto';
 import { MarketplaceCacheBus } from '../marketplace/marketplace-cache.bus';
 import { RepoEventsQueue } from '../queue/entities/repo-events';
-import { CI_MARKETPLACE_STORE_SLUG } from '@/core/portal/portal.constants';
+import { CI_MARKETPLACE_STORE_SLUG, PORTAL_TIMEOUT_CODE, PORTAL_UNREACHABLE_CODE } from '@/core/portal/portal.constants';
 import { AppStoreRepository } from './app-store.repository';
 import { ReposHelpers } from './repos.helpers';
 
@@ -110,24 +110,34 @@ export class AppStoreService implements OnApplicationBootstrap, OnApplicationShu
     }
   }
 
-  /** Sync enabled app stores — CI Marketplace (`ci_cloud_api`) and legacy git stores. */
-  public async pullRepositories() {
+  /**
+   * Sync enabled app stores — CI Marketplace (`ci_cloud_api`) and legacy git stores.
+   *
+   * `message` is a translation key for why a pull failed, when the reason is one a person can act on:
+   * `APP_STORES_UPDATE_PORTAL_UNREACHABLE` when Portal did not answer.
+   */
+  public async pullRepositories(): Promise<{ success: boolean; message?: TranslationKey }> {
     const repositories = await this.appStoreRepository.getEnabledAppStores();
 
     // A store that can't be reached keeps its last catalog. Say so rather than report success: an app
     // page's Check for updates would otherwise call an app up to date from a catalog it never refreshed.
     let success = true;
+    let portalUnanswered = false;
     for (const repo of repositories) {
       this.logger.debug(`Syncing app store ${repo.slug} (${repo.type ?? 'git'})`);
       const result = await this.repoHelpers.pullRepo(repo.url, repo.slug, repo.type ?? 'git');
       if (result && typeof result === 'object' && 'success' in result && result.success === false) {
         success = false;
+        const errorCode = 'errorCode' in result ? result.errorCode : undefined;
+        if (errorCode === PORTAL_UNREACHABLE_CODE || errorCode === PORTAL_TIMEOUT_CODE) {
+          portalUnanswered = true;
+        }
       }
     }
 
     this.marketplaceCacheBus.invalidate();
 
-    return { success };
+    return portalUnanswered ? { success, message: 'APP_STORES_UPDATE_PORTAL_UNREACHABLE' } : { success };
   }
 
   /** Whether a CI Marketplace catalog download is under way, from any caller (`ReposHelpers.isDownloadingCatalog`). */
