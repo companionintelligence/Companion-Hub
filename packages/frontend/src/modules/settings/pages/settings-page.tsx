@@ -4,7 +4,7 @@ import { useHubAccess } from '@/lib/hooks/use-hub-access';
 import { cn } from '@/lib/utils';
 import { Suspense, lazy, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router';
+import { useLocation, useNavigationType, useSearchParams } from 'react-router';
 import { AppStoresContainer } from '../containers/app-stores-container';
 
 const UserSettingsContainer = lazy(() => import('../containers/user-settings').then((module) => ({ default: module.UserSettingsContainer })));
@@ -32,6 +32,11 @@ export default () => {
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = searchParams.get('tab');
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  // Back and Forward put the page where that entry was left (`usePageScrollRestoration`), so only a
+  // followed link or the first page of a fresh load jumps to the card the address names.
+  const linkedSection = navigationType !== 'POP' || location.key === 'default' ? searchParams.get('section') : null;
   const { userSettings, user } = useAppContext();
   const { manageHub, isPending: hubAccessPending } = useHubAccess();
   const showsTab = (value: string) => manageHub || MEMBER_TABS.has(value);
@@ -126,7 +131,7 @@ export default () => {
               <TabsContent value="network">
                 {currentTab === 'network' && (
                   <Suspense fallback={<div>{t('SETTINGS_NETWORK_LOADING')}</div>}>
-                    <NetworkSettingsContainer section={searchParams.get('section')} />
+                    <NetworkSettingsContainer section={linkedSection} />
                   </Suspense>
                 )}
               </TabsContent>
