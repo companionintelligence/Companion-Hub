@@ -337,25 +337,36 @@ pub enum HubWatchdogAction {
     None,
     /// Containers missing / stopped — full compose `start_hub`.
     StartHub,
-    /// Docker reports Running/Starting but the API is unreachable — restart `ci-hub` only.
+    /// The container is up, but Docker's health check doesn't pass and the API doesn't answer.
+    /// Restart `ci-hub` only.
     RestartWedgedContainer,
+    /// The API port hasn't answered from this computer for as long as a restart waits, but the
+    /// Hub reports `Running`: Docker's health check inside the container passes. The Hub works,
+    /// so it is left running and the watchdog only logs it.
+    LeaveRunningHubAlone,
 }
 
 /// Pure decision helper for the tray watchdog (unit-tested).
 ///
-/// `api_container_up` is true when [`get_hub_status`] reports `Running` or `Starting`
-/// (container present and not hard-stopped). In that case we never call full
-/// `start_hub` — only an optional single-container bounce after a longer threshold.
+/// `hub_status` is what [`get_hub_status`] reported. `Running` or `Starting` means the container
+/// is present and not hard-stopped. Then the watchdog never runs a full `start_hub`, at most a
+/// restart of that one container after a longer threshold.
+///
+/// Only `Starting` gets that restart. `Running` means Docker's health check, which runs inside the
+/// container, passes (or the API answers on 127.0.0.1), so only the way to the port from this
+/// computer is failing. Under load on Windows that lasted minutes while the Hub kept serving, and
+/// the restart cut off its work (Companion-Hub#2723). A Hub that hangs stops passing that check
+/// and reads `Starting`, and then it is restarted.
 ///
 /// `start_in_progress` is [`hub_stack_busy`]: a start runs, or the app is taking the stack down.
 /// While a start runs, `get_hub_status` reports `Starting` without probing the container, so
-/// `api_container_up` says nothing about it. The watchdog leaves the start or the stop to finish.
+/// `hub_status` says nothing about it. The watchdog leaves the start or the stop to finish.
 pub fn decide_hub_watchdog_action(
     consecutive_health_failures: u32,
     cooldown_elapsed_secs: Option<u64>,
     user_stopped: bool,
     start_failed: bool,
-    api_container_up: bool,
+    hub_status: &HubStatus,
     docker_available: bool,
     start_in_progress: bool,
 ) -> HubWatchdogAction {
@@ -373,11 +384,14 @@ pub fn decide_hub_watchdog_action(
             return HubWatchdogAction::None;
         }
     }
-    if api_container_up {
-        if consecutive_health_failures >= HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD {
-            return HubWatchdogAction::RestartWedgedContainer;
+    if matches!(hub_status, HubStatus::Running | HubStatus::Starting) {
+        if consecutive_health_failures < HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD {
+            return HubWatchdogAction::None;
         }
-        return HubWatchdogAction::None;
+        if matches!(hub_status, HubStatus::Running) {
+            return HubWatchdogAction::LeaveRunningHubAlone;
+        }
+        return HubWatchdogAction::RestartWedgedContainer;
     }
     if consecutive_health_failures >= HUB_WATCHDOG_FAILURE_THRESHOLD {
         return HubWatchdogAction::StartHub;
@@ -416,7 +430,7 @@ pub(crate) fn should_trigger_hub_watchdog_for(
             cooldown_elapsed_secs,
             user_stopped,
             start_failed,
-            false,
+            &HubStatus::Stopped,
             docker_available,
             false,
         ),

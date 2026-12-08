@@ -7,31 +7,31 @@ use crate::hub_manager::*;
 
 #[test]
 fn hub_watchdog_decision() {
-    use crate::hub_manager::{decide_hub_watchdog_action, HubWatchdogAction};
+    use crate::hub_manager::{decide_hub_watchdog_action, HubStatus, HubWatchdogAction};
     // `docker_available` is passed explicitly — probing the real daemon would make this
     // test fail on any machine without Docker installed.
     assert_eq!(
-        decide_hub_watchdog_action(2, None, false, false, false, true, false),
+        decide_hub_watchdog_action(2, None, false, false, &HubStatus::Stopped, true, false),
         HubWatchdogAction::None
     );
     assert_eq!(
-        decide_hub_watchdog_action(3, None, false, false, false, true, false),
+        decide_hub_watchdog_action(3, None, false, false, &HubStatus::Stopped, true, false),
         HubWatchdogAction::StartHub
     );
     assert_eq!(
-        decide_hub_watchdog_action(3, None, true, false, false, true, false),
+        decide_hub_watchdog_action(3, None, true, false, &HubStatus::Stopped, true, false),
         HubWatchdogAction::None
     );
     assert_eq!(
-        decide_hub_watchdog_action(3, None, false, true, false, true, false),
+        decide_hub_watchdog_action(3, None, false, true, &HubStatus::Stopped, true, false),
         HubWatchdogAction::None
     );
     assert_eq!(
-        decide_hub_watchdog_action(3, Some(60), false, false, false, true, false),
+        decide_hub_watchdog_action(3, Some(60), false, false, &HubStatus::Stopped, true, false),
         HubWatchdogAction::None
     );
     assert_eq!(
-        decide_hub_watchdog_action(3, Some(301), false, false, false, true, false),
+        decide_hub_watchdog_action(3, Some(301), false, false, &HubStatus::Stopped, true, false),
         HubWatchdogAction::StartHub
     );
 }
@@ -54,79 +54,158 @@ fn hub_watchdog_wrapper_reports_only_start_hub() {
 
 #[test]
 fn hub_watchdog_skips_compose_up_when_container_is_up() {
-    use crate::hub_manager::{decide_hub_watchdog_action, HubWatchdogAction};
+    use crate::hub_manager::{decide_hub_watchdog_action, HubStatus, HubWatchdogAction};
     // Three failures used to trigger start_hub — must not when the container is already up.
     assert_eq!(
-        decide_hub_watchdog_action(3, None, false, false, true, true, false),
+        decide_hub_watchdog_action(3, None, false, false, &HubStatus::Starting, true, false),
         HubWatchdogAction::None
     );
     assert_eq!(
-        decide_hub_watchdog_action(5, None, false, false, true, true, false),
+        decide_hub_watchdog_action(5, None, false, false, &HubStatus::Starting, true, false),
         HubWatchdogAction::None
     );
     assert_eq!(
-        decide_hub_watchdog_action(6, None, false, false, true, true, false),
+        decide_hub_watchdog_action(6, None, false, false, &HubStatus::Starting, true, false),
         HubWatchdogAction::RestartWedgedContainer
     );
     assert_eq!(
-        decide_hub_watchdog_action(6, Some(60), false, false, true, true, false),
+        decide_hub_watchdog_action(6, Some(60), false, false, &HubStatus::Starting, true, false),
         HubWatchdogAction::None
     );
     assert_eq!(
-        decide_hub_watchdog_action(3, None, false, false, false, true, false),
+        decide_hub_watchdog_action(3, None, false, false, &HubStatus::Stopped, true, false),
         HubWatchdogAction::StartHub
     );
     assert_eq!(
-        decide_hub_watchdog_action(6, None, true, false, true, true, false),
+        decide_hub_watchdog_action(6, None, true, false, &HubStatus::Starting, true, false),
         HubWatchdogAction::None
     );
     assert_eq!(
-        decide_hub_watchdog_action(3, None, false, false, false, false, false),
+        decide_hub_watchdog_action(3, None, false, false, &HubStatus::Stopped, false, false),
         HubWatchdogAction::None
     );
 }
 
 #[test]
 fn hub_watchdog_starts_a_missing_hub_instead_of_restarting_it() {
-    use crate::hub_manager::{decide_hub_watchdog_action, HubWatchdogAction};
+    use crate::hub_manager::{decide_hub_watchdog_action, HubStatus, HubWatchdogAction};
     // With no container the status reads Stopped, so the outage takes the full start path at
     // the normal threshold, however long it has lasted. Nothing is restarted.
     assert_eq!(
-        decide_hub_watchdog_action(3, None, false, false, false, true, false),
+        decide_hub_watchdog_action(3, None, false, false, &HubStatus::Stopped, true, false),
         HubWatchdogAction::StartHub
     );
     assert_eq!(
-        decide_hub_watchdog_action(6, None, false, false, false, true, false),
+        decide_hub_watchdog_action(6, None, false, false, &HubStatus::Stopped, true, false),
         HubWatchdogAction::StartHub
     );
     assert_eq!(
-        decide_hub_watchdog_action(6, Some(301), false, false, false, true, false),
+        decide_hub_watchdog_action(6, Some(301), false, false, &HubStatus::Stopped, true, false),
         HubWatchdogAction::StartHub
     );
 }
 
 #[test]
 fn hub_watchdog_leaves_a_start_in_progress_alone() {
-    use crate::hub_manager::{decide_hub_watchdog_action, HubWatchdogAction};
+    use crate::hub_manager::{decide_hub_watchdog_action, HubStatus, HubWatchdogAction};
     // While a start runs, get_hub_status reports Starting without probing, so the API looks up
     // even when the container is missing or still being created. A restart from here would
     // bounce a container compose is still waiting on, so the watchdog does nothing at all.
     assert_eq!(
-        decide_hub_watchdog_action(6, None, false, false, true, true, true),
+        decide_hub_watchdog_action(6, None, false, false, &HubStatus::Starting, true, true),
         HubWatchdogAction::None
     );
     assert_eq!(
-        decide_hub_watchdog_action(12, None, false, false, true, true, true),
+        decide_hub_watchdog_action(12, None, false, false, &HubStatus::Starting, true, true),
         HubWatchdogAction::None
     );
     assert_eq!(
-        decide_hub_watchdog_action(6, None, false, false, false, true, true),
+        decide_hub_watchdog_action(6, None, false, false, &HubStatus::Stopped, true, true),
         HubWatchdogAction::None
     );
     // The same failures are acted on once the start has finished.
     assert_eq!(
-        decide_hub_watchdog_action(6, None, false, false, true, true, false),
+        decide_hub_watchdog_action(6, None, false, false, &HubStatus::Starting, true, false),
         HubWatchdogAction::RestartWedgedContainer
+    );
+}
+
+/// Under load on Windows the Hub's port stopped answering from the host for over two minutes,
+/// while the Hub inside its container kept serving. The watchdog restarted it and cut off its work
+/// (Companion-Hub#2723). A Hub that reads Running, because Docker's health check inside the
+/// container passes, is left running however long its port stays quiet.
+#[test]
+fn hub_watchdog_leaves_a_healthy_hub_running_when_its_port_stops_answering() {
+    use crate::hub_manager::{decide_hub_watchdog_action, HubStatus, HubWatchdogAction};
+    for failures in [6, 7, 12, 60] {
+        assert_eq!(
+            decide_hub_watchdog_action(
+                failures,
+                None,
+                false,
+                false,
+                &HubStatus::Running,
+                true,
+                false
+            ),
+            HubWatchdogAction::LeaveRunningHubAlone,
+            "after {failures} failed checks"
+        );
+    }
+    // Before the restart threshold there is nothing to say yet.
+    assert_eq!(
+        decide_hub_watchdog_action(5, None, false, false, &HubStatus::Running, true, false),
+        HubWatchdogAction::None
+    );
+    // A stop by the user, a sticky start failure and a start under way still come first.
+    assert_eq!(
+        decide_hub_watchdog_action(6, None, true, false, &HubStatus::Running, true, false),
+        HubWatchdogAction::None
+    );
+    assert_eq!(
+        decide_hub_watchdog_action(6, None, false, true, &HubStatus::Running, true, false),
+        HubWatchdogAction::None
+    );
+    assert_eq!(
+        decide_hub_watchdog_action(6, None, false, false, &HubStatus::Running, true, true),
+        HubWatchdogAction::None
+    );
+}
+
+/// The tray keeps counting failed checks while it leaves a healthy Hub running. If the Hub then
+/// hangs, Docker's health check fails, the status turns to Starting and the next check restarts it.
+/// One whose container is gone is started, as before.
+#[test]
+fn hub_watchdog_still_restarts_a_hub_docker_finds_unhealthy_and_starts_a_missing_one() {
+    use crate::hub_manager::{decide_hub_watchdog_action, HubStatus, HubWatchdogAction};
+    let outage = [
+        (5, HubStatus::Running, HubWatchdogAction::None),
+        (
+            6,
+            HubStatus::Running,
+            HubWatchdogAction::LeaveRunningHubAlone,
+        ),
+        (
+            15,
+            HubStatus::Running,
+            HubWatchdogAction::LeaveRunningHubAlone,
+        ),
+        (
+            16,
+            HubStatus::Starting,
+            HubWatchdogAction::RestartWedgedContainer,
+        ),
+    ];
+    for (failures, status, expected) in &outage {
+        assert_eq!(
+            decide_hub_watchdog_action(*failures, None, false, false, status, true, false),
+            *expected,
+            "after {failures} failed checks"
+        );
+    }
+    assert_eq!(
+        decide_hub_watchdog_action(6, None, false, false, &HubStatus::Stopped, true, false),
+        HubWatchdogAction::StartHub
     );
 }
 

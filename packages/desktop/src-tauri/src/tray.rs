@@ -176,6 +176,15 @@ fn describe_hub_status(status: &crate::hub_manager::HubStatus) -> String {
     }
 }
 
+/// What the watchdog logs when it leaves a Hub running that Docker finds healthy but whose API port
+/// doesn't answer from this computer.
+fn running_but_unreachable_message(api_port: u16, consecutive_failures: u32) -> String {
+    format!(
+        "Hub API port {api_port} hasn't answered from this computer for {consecutive_failures} checks in a row, \
+         but Docker reports ci-hub healthy, so the watchdog leaves it running."
+    )
+}
+
 fn stack_dev_mode_enabled() -> bool {
     std::env::var("CI_HUB_STACK_DEV")
         .ok()
@@ -560,6 +569,7 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
         let mut last_ok: Option<bool> = None;
         let mut consecutive_failures: u32 = 0;
         let mut last_watchdog_start: Option<std::time::Instant> = None;
+        let mut reported_running_but_unreachable = false;
         loop {
             let api_port = crate::port_manager::read_api_port(&env_path_for_health);
             // Try resolved port first, then local source-dev port
@@ -600,6 +610,7 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
 
             if ok {
                 consecutive_failures = 0;
+                reported_running_but_unreachable = false;
                 let _ = status_ref.set_text("Status: Connected ✓");
                 let _ = start_ref.set_enabled(false);
                 let _ = stop_ref.set_enabled(true);
@@ -614,7 +625,8 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
                         | crate::hub_manager::HubStatus::Starting
                 );
                 // The decision reads the container only through `hub_status`. A missing
-                // container reads Stopped, which routes to the start path.
+                // container reads Stopped, which routes to the start path. One Docker finds
+                // healthy reads Running, and it is left running.
                 // A sticky start failure holds the watchdog until its automatic retry is due. The
                 // retry fires only while the Hub is down, so it never restarts a container that
                 // came up on its own.
@@ -635,13 +647,24 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
                         stack_dev_mode
                             || crate::hub_manager::is_user_stopped(&data_dir_for_watchdog),
                         start_failed && !retry_due,
-                        api_container_up,
+                        &hub_status,
                         crate::hub_manager::is_docker_available(),
                         crate::hub_manager::hub_stack_busy(),
                     )
                 };
                 match action {
                     crate::hub_manager::HubWatchdogAction::None => {}
+                    // Once per outage. The failures keep counting, so the restart follows at the
+                    // next check that finds the Hub no longer healthy.
+                    crate::hub_manager::HubWatchdogAction::LeaveRunningHubAlone => {
+                        if !reported_running_but_unreachable {
+                            reported_running_but_unreachable = true;
+                            let _ = crate::hub_manager::append_desktop_log(
+                                "tray.watchdog",
+                                &running_but_unreachable_message(api_port, consecutive_failures),
+                            );
+                        }
+                    }
                     crate::hub_manager::HubWatchdogAction::StartHub => {
                         let message = if retry_due {
                             format!(
