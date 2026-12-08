@@ -1,4 +1,10 @@
-import { fetchLemonadeInstallStatus, fetchOllamaInstallStatus, fetchOmlxInstallStatus, fetchVllmInstallStatus } from '@/lib/inference/inference-api';
+import {
+  cancelInferenceModelPull,
+  fetchLemonadeInstallStatus,
+  fetchOllamaInstallStatus,
+  fetchOmlxInstallStatus,
+  fetchVllmInstallStatus,
+} from '@/lib/inference/inference-api';
 import {
   describePullStartError,
   ensurePullStarted,
@@ -73,6 +79,10 @@ export function useModelPullOrchestrator({
   const [backendReady, setBackendReady] = useState(false);
   // Downloads the Hub refused to start. They are never tracked, so each poll would otherwise drop them.
   const refusedByIdRef = useRef<Record<string, string>>({});
+  // Downloads this hook asked the Hub for. One that is unticked is stopped (see below).
+  const startedIdsRef = useRef(new Set<string>());
+  // The stop asked for each unticked model, so ticking it again starts a download only after it.
+  const stoppingByIdRef = useRef(new Map<string, Promise<unknown>>());
 
   const installedSet = useMemo(() => new Set(installedCatalogIds), [installedCatalogIds]);
   const pullTargets = pullableModelIds ?? selectedModelIds;
@@ -124,7 +134,9 @@ export function useModelPullOrchestrator({
     if (!orchestratorEnabled) return;
 
     for (const modelId of modelsNeedingDownload) {
-      void ensurePullStarted(modelId, bestEffort)
+      startedIdsRef.current.add(modelId);
+      void (stoppingByIdRef.current.get(modelId) ?? Promise.resolve())
+        .then(() => ensurePullStarted(modelId, bestEffort))
         .catch((err: unknown) => describePullStartError(err))
         .then((reason) => {
           const { [modelId]: _previous, ...others } = refusedByIdRef.current;
@@ -133,6 +145,25 @@ export function useModelPullOrchestrator({
         });
     }
   }, [orchestratorEnabled, modelsNeedingDownload, bestEffort]);
+
+  // A model unticked after its download was asked for: the Hub drops it from the queue or stops it, so
+  // a model ticked by mistake neither downloads in full nor holds up the ones behind it. A model that
+  // has finished downloading stays; the Hub leaves it alone.
+  useEffect(() => {
+    if (!enabled) return;
+    const wanted = new Set(pullTargets);
+    for (const modelId of [...startedIdsRef.current]) {
+      if (wanted.has(modelId)) continue;
+      startedIdsRef.current.delete(modelId);
+      const { [modelId]: _refused, ...others } = refusedByIdRef.current;
+      refusedByIdRef.current = others;
+      const stopping = cancelInferenceModelPull(modelId).catch(() => undefined);
+      stoppingByIdRef.current.set(modelId, stopping);
+      void stopping.then(() => {
+        if (stoppingByIdRef.current.get(modelId) === stopping) stoppingByIdRef.current.delete(modelId);
+      });
+    }
+  }, [enabled, pullTargets]);
 
   useEffect(() => {
     if (!orchestratorEnabled) return;

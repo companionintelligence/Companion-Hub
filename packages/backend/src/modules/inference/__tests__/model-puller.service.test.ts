@@ -159,7 +159,7 @@ describe('ModelPullerService.evaluatePull', () => {
       expect((await service.evaluatePull('qwen3-8b-mlx')).canPull).toBe(true);
       await service.pullModel('qwen3-8b-mlx');
 
-      expect(omlxBackend.pullModel).toHaveBeenCalledWith('mlx-community/Qwen3-8B-4bit', expect.any(Function));
+      expect(omlxBackend.pullModel).toHaveBeenCalledWith('mlx-community/Qwen3-8B-4bit', expect.any(Function), expect.any(AbortSignal));
       expect(modelRegistry.updateModelState).toHaveBeenCalledWith('qwen3-8b-mlx', 'pulled');
     });
 
@@ -477,6 +477,7 @@ describe('ModelPullerService.startPull', () => {
   let hostMetrics: MockProxy<HostMetricsService>;
   let modelRegistry: MockProxy<ModelRegistryService>;
   let ollamaBackend: MockProxy<OllamaBackend>;
+  let lemonadeBackend: MockProxy<LemonadeBackend>;
 
   beforeEach(async () => {
     const hardwareInspector = mock<HardwareInspectorService>();
@@ -485,6 +486,7 @@ describe('ModelPullerService.startPull', () => {
     hostMetrics = mock<HostMetricsService>();
     modelRegistry = mock<ModelRegistryService>();
     ollamaBackend = mock<OllamaBackend>();
+    lemonadeBackend = mock<LemonadeBackend>();
 
     hardwareInspector.getProfile.mockResolvedValue(profile);
     memoryManager.calculateBudget.mockResolvedValue({
@@ -531,7 +533,7 @@ describe('ModelPullerService.startPull', () => {
         { provide: HostMetricsService, useValue: hostMetrics },
         { provide: OllamaBackend, useValue: ollamaBackend },
         { provide: VllmBackend, useValue: mock<VllmBackend>() },
-        { provide: LemonadeBackend, useValue: mock<LemonadeBackend>() },
+        { provide: LemonadeBackend, useValue: lemonadeBackend },
         { provide: OmlxBackend, useValue: mock<OmlxBackend>() },
         InferenceBackendRegistry,
       ],
@@ -636,6 +638,111 @@ describe('ModelPullerService.startPull', () => {
     await service.startPull('phi-4-mini');
     await new Promise((r) => setTimeout(r, 10));
     expect(ended).toHaveLength(2);
+  });
+
+  // The setup wizard asks for this when a model is unticked while it downloads.
+  describe('cancelPull', () => {
+    const settle = () => new Promise((r) => setTimeout(r, 10));
+    const tiny = { ...curated, id: 'gemma3-270m', backendModelId: 'gemma3:270m' } as CuratedModel;
+    const small = { ...curated, id: 'qwen3-0-6b', backendModelId: 'qwen3:0.6b' } as CuratedModel;
+    const lemonadeRow = { ...curated, id: 'qwen3-8-27b-lemonade', backend: 'lemonade', backendModelId: 'Qwen3.8-27B-GGUF' } as CuratedModel;
+
+    beforeEach(() => {
+      const rows = [curated, tiny, small, lemonadeRow];
+      modelRegistry.getCuratedModel.mockImplementation((id: string) => rows.find((row) => row.id === id));
+      modelRegistry.getModelsForTier.mockReturnValue(rows);
+      lemonadeBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [] });
+    });
+
+    it('drops a model still waiting in the queue, so the ones behind it are not held up', async () => {
+      const asked: string[] = [];
+      let finishFirst: () => void = () => undefined;
+      ollamaBackend.pullModel.mockImplementation(async (modelId) => {
+        asked.push(modelId);
+        if (modelId === 'phi4-mini') {
+          await new Promise<void>((resolve) => {
+            finishFirst = resolve;
+          });
+        }
+      });
+      const ended: string[] = [];
+      service.onPullEnded((catalogId, outcome) => ended.push(`${catalogId} ${outcome}`));
+      await service.startPull('phi-4-mini');
+      await service.startPull('gemma3-270m');
+      await service.startPull('qwen3-0-6b');
+      await settle();
+
+      expect(service.cancelPull('gemma3-270m')).toEqual({ catalogId: 'gemma3-270m', outcome: 'dropped' });
+      expect(service.isPullPending('gemma3-270m')).toBe(false);
+      finishFirst();
+      await settle();
+
+      expect(asked).toEqual(['phi4-mini', 'qwen3:0.6b']);
+      expect(ended).toEqual(['gemma3-270m failed', 'phi-4-mini landed', 'qwen3-0-6b landed']);
+    });
+
+    it('stops the Ollama download that is running and forgets the model instead of recording an error', async () => {
+      ollamaBackend.pullModel.mockImplementation(
+        (_modelId, _onProgress, signal) =>
+          new Promise<void>((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new Error('Stopped downloading phi4-mini')));
+          }),
+      );
+      const ended: string[] = [];
+      service.onPullEnded((catalogId, outcome) => ended.push(`${catalogId} ${outcome}`));
+      await service.startPull('phi-4-mini');
+      await service.startPull('gemma3-270m');
+      await settle();
+
+      expect(service.cancelPull('phi-4-mini')).toEqual({ catalogId: 'phi-4-mini', outcome: 'stopped' });
+      await settle();
+
+      expect(service.isPullPending('phi-4-mini')).toBe(false);
+      expect(modelRegistry.removeTrackedModel).toHaveBeenCalledWith('phi-4-mini');
+      expect(modelRegistry.updateModelState).not.toHaveBeenCalledWith('phi-4-mini', 'error', expect.anything());
+      expect(ended).toEqual(['phi-4-mini failed']);
+      // The next one in the queue starts at once.
+      expect(ollamaBackend.pullModel).toHaveBeenLastCalledWith('gemma3:270m', expect.any(Function), expect.any(AbortSignal));
+    });
+
+    it('leaves a Lemonade download it has handed over running and says so: Lemonade finishes it anyway', async () => {
+      let finish: () => void = () => undefined;
+      lemonadeBackend.pullModel.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      await service.startPull('qwen3-8-27b-lemonade');
+      await settle();
+
+      const result = service.cancelPull('qwen3-8-27b-lemonade');
+
+      expect(result.outcome).toBe('refused');
+      expect(result.message).toMatch(/Lemonade cannot stop a download/);
+      expect(service.isPullPending('qwen3-8-27b-lemonade')).toBe(true);
+      finish();
+      await settle();
+      expect(modelRegistry.updateModelState).toHaveBeenCalledWith('qwen3-8-27b-lemonade', 'pulled');
+    });
+
+    it('forgets a download that failed, so its card stops showing the error', () => {
+      modelRegistry.getTrackedModel.mockReturnValue({
+        catalogId: 'phi-4-mini',
+        state: 'error',
+        errorMessage: 'pull model manifest: 412',
+      } as TrackedModel);
+
+      expect(service.cancelPull('phi-4-mini')).toEqual({ catalogId: 'phi-4-mini', outcome: 'cleared' });
+      expect(modelRegistry.removeTrackedModel).toHaveBeenCalledWith('phi-4-mini');
+    });
+
+    it('leaves a model that is downloaded alone', () => {
+      modelRegistry.getTrackedModel.mockReturnValue({ catalogId: 'phi-4-mini', state: 'pulled' } as TrackedModel);
+
+      expect(service.cancelPull('phi-4-mini')).toEqual({ catalogId: 'phi-4-mini', outcome: 'not_found' });
+      expect(modelRegistry.removeTrackedModel).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -769,7 +876,7 @@ describe('ModelPullerService download gate on the fleet', () => {
     await new Promise((r) => setTimeout(r, 10));
 
     expect(result.status).toBe('queued');
-    expect(ollamaBackend.pullModel).toHaveBeenCalledWith('gemma4:e4b', expect.any(Function));
+    expect(ollamaBackend.pullModel).toHaveBeenCalledWith('gemma4:e4b', expect.any(Function), expect.any(AbortSignal));
     expect(logger.warn).not.toHaveBeenCalledWith(expect.stringMatching(/The catalog estimates/));
   });
 
@@ -780,7 +887,7 @@ describe('ModelPullerService download gate on the fleet', () => {
     await new Promise((r) => setTimeout(r, 10));
 
     expect(result.status).toBe('queued');
-    expect(ollamaBackend.pullModel).toHaveBeenCalledWith('phi4-reasoning:14b', expect.any(Function));
+    expect(ollamaBackend.pullModel).toHaveBeenCalledWith('phi4-reasoning:14b', expect.any(Function), expect.any(AbortSignal));
     expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/^\[ModelPuller\] phi4-reasoning-14b: The catalog estimates 11371 MB/));
   });
 

@@ -1,4 +1,5 @@
 import {
+  cancelPullModel,
   getCloudPolicy,
   getCloudProviders,
   getLemonadeStatus,
@@ -22,6 +23,7 @@ import {
   updatePreferences,
   updateRocmInstallState,
 } from '@/api-client/sdk.gen';
+import type { CancelModelPullResponseDto } from '@/api-client/types.gen';
 import type { CloudProviderStatus, CloudProviderType, InferenceBackendType, TrackedModel } from '@ci-hub/common/types';
 import type {
   CloudProviderInput,
@@ -89,6 +91,14 @@ export interface PullStartReply {
 
 export async function startInferenceModelPull(modelId: string, bestEffort = true): Promise<PullStartReply | null> {
   return ((await unwrap(startPullModel({ body: { modelId, bestEffort } } as Parameters<typeof startPullModel>[0]))) ?? null) as PullStartReply | null;
+}
+
+/**
+ * Ask the Hub to stop wanting `modelId`: drop it from the download queue, stop its download, or forget
+ * a download of it that failed. A model already downloaded is left alone.
+ */
+export async function cancelInferenceModelPull(modelId: string): Promise<CancelModelPullResponseDto> {
+  return unwrap(cancelPullModel({ body: { modelId } }));
 }
 
 export async function fetchRocmInstallStatus<T = unknown>(): Promise<T | null> {

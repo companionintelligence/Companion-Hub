@@ -316,12 +316,26 @@ export class OllamaBackend implements InferenceBackend {
     }
   }
 
-  async pullModel(modelId: string, onProgress?: (progress: PullProgress) => void): Promise<void> {
+  /**
+   * Download `modelId`, reporting each progress line. When `signal` aborts, the Hub hangs up and this
+   * rejects with "Stopped downloading <model>". Ollama stops a blob's download once no client waits on
+   * it but keeps what it fetched (`<blob>-partial` and `-partial-<n>` beside its blobs): the next pull
+   * of the model resumes from there. Ollama deletes them on its next start once they are an hour
+   * old (`PruneLayers`, unless `OLLAMA_NOPRUNE` is set).
+   */
+  async pullModel(modelId: string, onProgress?: (progress: PullProgress) => void, signal?: AbortSignal): Promise<void> {
+    const stopped = () => new Error(`Stopped downloading ${modelId}`);
+    if (signal?.aborted) throw stopped();
     this.logger.info(`[Ollama] Pulling model: ${modelId}`);
 
     try {
       const url = await this.resolveUrl();
-      const response = await axios.post(`${url}/api/pull`, { name: modelId, stream: true }, { responseType: 'stream', timeout: 0 });
+      // With the signal, axios closes the connection on abort, before or after Ollama has answered.
+      const response = await axios.post(
+        `${url}/api/pull`,
+        { name: modelId, stream: true },
+        { responseType: 'stream', timeout: 0, ...(signal ? { signal } : {}) },
+      );
 
       await new Promise<void>((resolve, reject) => {
         // Ollama's /api/pull streams NDJSON with HTTP 200 even on failure: a failed pull is
@@ -389,11 +403,20 @@ export class OllamaBackend implements InferenceBackend {
           resolve();
         });
         response.data.on('error', (streamErr: Error) => {
+          if (signal?.aborted) {
+            reject(stopped());
+            return;
+          }
           this.logger.error(`[Ollama] Pull stream failed for ${modelId}: ${streamErr.message}`);
           reject(streamErr);
         });
       });
     } catch (err) {
+      if (signal?.aborted) {
+        // Asked for, not a failure: Ollama is still there at the same address.
+        this.logger.info(`[Ollama] Stopped downloading ${modelId}`);
+        throw stopped();
+      }
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.error(`[Ollama] Pull failed for ${modelId}: ${msg}`);
       this.invalidateResolvedUrl();

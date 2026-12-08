@@ -170,6 +170,8 @@ const GUARDED_ROUTE_TOOLS: Record<string, string[]> = {
   'HubPoolController.updatePoolSettings': [],
   'HubPoolController.upgradePeer': [],
   'HubPoolController.upsertPoolPin': [],
+  // The setup wizard stops a download it started when the model is unticked. No MCP tool stops one.
+  'InferenceController.cancelPullModel': [],
   'InferenceController.installOllama': [],
   'InferenceController.loadModel': ['hub_load_model'],
   'InferenceController.pinModel': ['hub_pin_model'],

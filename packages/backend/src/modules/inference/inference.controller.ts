@@ -48,6 +48,8 @@ import { HubManagerGuard } from '@/modules/auth/hub-manager.guard';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import type { CloudProviderStatus, CloudProviderType, ModelContextPlan } from '@ci-hub/common/types';
 import {
+  CancelModelPullBody,
+  CancelModelPullResponseDto,
   CloudFallbackPolicyDto,
   LoadModelBody,
   UnloadModelBody,
@@ -627,6 +629,18 @@ export class InferenceController {
       }
       throw err;
     }
+  }
+
+  /**
+   * Stop wanting a model: drop it from the download queue, stop its download, or forget a download
+   * of it that failed. The setup wizard calls this when a model is unticked while it downloads. Same
+   * guards as starting a download, which this undoes.
+   */
+  @UseGuards(AuthGuard, HubManagerGuard, DemoModeGuard)
+  @Post('models/pull/cancel')
+  @ApiResponse({ type: CancelModelPullResponseDto })
+  cancelPullModel(@Body() body: CancelModelPullBody): CancelModelPullResponseDto {
+    return CancelModelPullResponseDto.parse(this.modelPuller.cancelPull(body.modelId), { reportOnly: true });
   }
 
   /**

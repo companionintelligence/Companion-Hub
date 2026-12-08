@@ -2,13 +2,13 @@ import { Injectable } from '@nestjs/common';
 import type { KvCacheChoice } from './backends/lemonade-kv-cache.util';
 import { LoggerService } from '@/core/logger/logger.service';
 import { HostMetricsService } from '@/modules/system/host-metrics.service';
-import type { CuratedModel, HardwareProfile, HardwareTier, PullProgress } from '@ci-hub/common/types';
+import type { CuratedModel, HardwareProfile, HardwareTier, InferenceBackendType, PullProgress } from '@ci-hub/common/types';
 import { embedderRunsOnCpu } from './embedder-placement';
 import { ModelRegistryService } from './model-registry.service';
 import { HardwareInspectorService } from './hardware-inspector.service';
 import { MemoryManagerService } from './memory-manager.service';
 import { isCatalogModelInstalled, isPulledState, isServedModelForCatalog, trackedPullCounts } from './model-availability.util';
-import type { PullEvaluation, PullStartResult } from './pull-evaluation.types';
+import type { PullCancelResult, PullEvaluation, PullStartResult } from './pull-evaluation.types';
 import { InferenceBackendRegistry } from './backends/backend-registry';
 
 /**
@@ -19,6 +19,16 @@ const MIN_BITS_PER_WEIGHT = 4;
 
 /** How a queued pull ended, for {@link ModelPullerService.onPullEnded}. */
 export type PullOutcome = 'landed' | 'failed';
+
+/**
+ * The engines whose download stops when the Hub hangs up on it: Ollama cancels a pull whose client
+ * goes away. The Hub cannot tell whether Lemonade's `/v1/pull` or oMLX's download task would stop, so
+ * a download handed to them runs to the end.
+ */
+const ENGINES_THAT_STOP_A_DOWNLOAD: ReadonlySet<InferenceBackendType> = new Set(['ollama']);
+
+/** How each engine is named in a message. */
+const ENGINE_NAMES: Record<InferenceBackendType, string> = { ollama: 'Ollama', vllm: 'vLLM', lemonade: 'Lemonade', omlx: 'oMLX', localai: 'LocalAI' };
 
 /**
  * The least memory a model's weights can take once an engine has loaded them, in MB: 4 bits per
@@ -46,6 +56,8 @@ export function weightsFloorMb(model: Pick<CuratedModel, 'parameterScale' | 'req
 export class ModelPullerService {
   private readonly pullQueue: string[] = [];
   private readonly pullActiveIds = new Set<string>();
+  /** The pull running now, if any, by catalog id: how to stop it and whether its engine would. */
+  private readonly runningPulls = new Map<string, { controller: AbortController; engine: InferenceBackendType | null }>();
   private pullWorkerPromise: Promise<void> | null = null;
   private readonly endedListeners = new Set<(catalogId: string, outcome: PullOutcome) => void>();
 
@@ -309,6 +321,43 @@ export class ModelPullerService {
     return this.pullWorkerPromise;
   }
 
+  /**
+   * Stop wanting `catalogId`: drop it from the queue, stop its running download or forget a download
+   * of it that failed. The setup wizard asks for this when a model is unticked, so a model ticked by
+   * mistake does not download in full or hold up the ones behind it. A model already downloaded is
+   * left alone. So is a download an engine outside {@link ENGINES_THAT_STOP_A_DOWNLOAD} has begun.
+   */
+  cancelPull(catalogId: string): PullCancelResult {
+    const queuedAt = this.pullQueue.indexOf(catalogId);
+    if (queuedAt >= 0) {
+      this.pullQueue.splice(queuedAt, 1);
+      this.pullActiveIds.delete(catalogId);
+      this.logger.info(`[ModelPuller] Dropped ${catalogId} from the download queue`);
+      this.notifyPullEnded(catalogId, 'failed');
+      return { catalogId, outcome: 'dropped' };
+    }
+
+    const running = this.runningPulls.get(catalogId);
+    if (running) {
+      if (running.engine && !ENGINES_THAT_STOP_A_DOWNLOAD.has(running.engine)) {
+        return {
+          catalogId,
+          outcome: 'refused',
+          message: `${ENGINE_NAMES[running.engine]} cannot stop a download it has started, so ${catalogId} downloads to the end.`,
+        };
+      }
+      this.logger.info(`[ModelPuller] Stopping the download of ${catalogId}`);
+      running.controller.abort();
+      return { catalogId, outcome: 'stopped' };
+    }
+
+    if (this.modelRegistry.getTrackedModel(catalogId)?.state === 'error') {
+      this.modelRegistry.removeTrackedModel(catalogId);
+      return { catalogId, outcome: 'cleared' };
+    }
+    return { catalogId, outcome: 'not_found' };
+  }
+
   /** Whether `catalogId` is queued or downloading right now, from the setup wizard, Settings or a pre-pull. */
   isPullPending(catalogId: string): boolean {
     return (
@@ -376,8 +425,8 @@ export class ModelPullerService {
   /**
    * Call `listener` each time a queued pull ends, once the model is no longer pending: `landed` when it
    * downloaded or was found already installed when its turn came, `failed` when the engine or the
-   * re-check at its turn refused it or the download broke off. Not for a pull `startPull` refused,
-   * which was never pending. Returns the unsubscribe.
+   * re-check at its turn refused it, the download broke off, or {@link cancelPull} dropped or stopped
+   * it. Not for a pull `startPull` refused, which was never pending. Returns the unsubscribe.
    */
   onPullEnded(listener: (catalogId: string, outcome: PullOutcome) => void): () => void {
     this.endedListeners.add(listener);
@@ -397,12 +446,19 @@ export class ModelPullerService {
   /** Pull a model by catalog ID — queue worker only; use startPull or pullAndWait externally. */
   async pullModel(catalogId: string, onProgress?: (progress: PullProgress) => void, tier?: HardwareTier): Promise<void> {
     let landed = false;
+    // Until the engine has the download, any engine's pull can be stopped: nothing has been asked of it.
+    const run = { controller: new AbortController(), engine: null as InferenceBackendType | null };
+    this.runningPulls.set(catalogId, run);
+    let trackedPulling = false;
     try {
       const curated = this.modelRegistry.getCuratedModel(catalogId);
       if (!curated) {
         throw new Error(`Model ${catalogId} not found in catalog`);
       }
       const evaluation = await this.evaluatePull(catalogId, tier);
+      if (run.controller.signal.aborted) {
+        throw new Error(`Stopped downloading ${catalogId}`);
+      }
 
       if (evaluation.alreadyInstalled) {
         this.markAlreadyInstalled(catalogId);
@@ -419,10 +475,12 @@ export class ModelPullerService {
       let lastLoggedPercent = -1;
       let lastLoggedStatus = '';
 
+      run.engine = curated.backend;
       this.modelRegistry.trackModel(catalogId, 'pulling');
+      trackedPulling = true;
       this.logger.info(`[ModelPuller] Pulling ${catalogId} via ${curated.backend} (backendId: ${curated.backendModelId})`);
 
-      await backend.pullModel(curated.backendModelId, (progress) => {
+      const reportProgress = (progress: PullProgress) => {
         this.modelRegistry.updatePullProgress(catalogId, progress.percent);
         const rawPercent = Number.isFinite(progress.percent) ? Math.max(0, Math.min(100, Math.round(progress.percent))) : null;
         const status = progress.status?.trim() || 'pulling';
@@ -438,12 +496,20 @@ export class ModelPullerService {
         }
 
         onProgress?.(progress);
-      });
+      };
+
+      await backend.pullModel(curated.backendModelId, reportProgress, run.controller.signal);
 
       this.modelRegistry.updateModelState(catalogId, 'pulled');
       this.logger.info(`[ModelPuller] Successfully pulled ${catalogId}`);
       landed = true;
     } catch (err) {
+      if (run.controller.signal.aborted) {
+        // Asked for, not a failure: nothing is left to show for it, so the entry this pull made goes.
+        if (trackedPulling) this.modelRegistry.removeTrackedModel(catalogId);
+        this.logger.info(`[ModelPuller] Stopped downloading ${catalogId}`);
+        throw err;
+      }
       if (err instanceof Error && err.message.startsWith('Pull blocked')) {
         throw err;
       }
@@ -454,6 +520,7 @@ export class ModelPullerService {
       this.logger.error(`[ModelPuller] Failed to pull ${catalogId}: ${msg}`);
       throw err;
     } finally {
+      this.runningPulls.delete(catalogId);
       this.pullActiveIds.delete(catalogId);
       this.notifyPullEnded(catalogId, landed ? 'landed' : 'failed');
     }

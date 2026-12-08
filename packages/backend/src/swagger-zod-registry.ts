@@ -74,6 +74,8 @@ import {
   UpdatePortExposeAppDto,
 } from './modules/custom-apps/dto/custom-apps.dto';
 import {
+  CancelModelPullBody,
+  CancelModelPullResponseDto,
   CloudFallbackPolicyDto,
   LoadModelBody,
   OnboardingProfileQueryDto,
@@ -198,6 +200,8 @@ export const SWAGGER_ZOD_DTOS: ZodDto[] = [
   RuntimeModelsQueryDto,
   LoadModelBody,
   UnloadModelBody,
+  CancelModelPullBody,
+  CancelModelPullResponseDto,
   UpdateInferencePreferencesBody,
   UpdateRocmInstallStateBody,
   PairingUpgradeBody,

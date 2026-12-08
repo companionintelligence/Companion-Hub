@@ -2,12 +2,15 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useModelPullOrchestrator } from '@/lib/hooks/use-model-pull-orchestrator';
 
-const { fetchOllamaInstallStatus, fetchVllmInstallStatus, fetchOmlxInstallStatus, fetchLemonadeInstallStatus } = vi.hoisted(() => ({
-  fetchOllamaInstallStatus: vi.fn(),
-  fetchVllmInstallStatus: vi.fn(),
-  fetchOmlxInstallStatus: vi.fn(),
-  fetchLemonadeInstallStatus: vi.fn(),
-}));
+const { fetchOllamaInstallStatus, fetchVllmInstallStatus, fetchOmlxInstallStatus, fetchLemonadeInstallStatus, cancelInferenceModelPull } = vi.hoisted(
+  () => ({
+    fetchOllamaInstallStatus: vi.fn(),
+    fetchVllmInstallStatus: vi.fn(),
+    fetchOmlxInstallStatus: vi.fn(),
+    fetchLemonadeInstallStatus: vi.fn(),
+    cancelInferenceModelPull: vi.fn(),
+  }),
+);
 
 const { fetchTrackedModels, ensurePullStarted } = vi.hoisted(() => ({
   fetchTrackedModels: vi.fn(),
@@ -19,6 +22,7 @@ vi.mock('@/lib/inference/inference-api', () => ({
   fetchVllmInstallStatus,
   fetchOmlxInstallStatus,
   fetchLemonadeInstallStatus,
+  cancelInferenceModelPull,
 }));
 
 vi.mock('@/lib/inference/tracked-models', async (importOriginal) => {
@@ -38,7 +42,65 @@ describe('useModelPullOrchestrator', () => {
     fetchOmlxInstallStatus.mockResolvedValue({ ready: true, running: true });
     fetchLemonadeInstallStatus.mockResolvedValue({ ready: true, running: true });
     ensurePullStarted.mockResolvedValue(undefined);
+    cancelInferenceModelPull.mockResolvedValue({ catalogId: 'gemma3-270m', outcome: 'stopped' });
     fetchTrackedModels.mockResolvedValue([{ catalogId: 'phi-4-mini', state: 'pulling', pullProgress: 42 }] as never);
+  });
+
+  describe('a model unticked while it downloads', () => {
+    const props = (selectedModelIds: string[], installedCatalogIds: string[] = []) => ({
+      selectedModelIds,
+      installedCatalogIds,
+      enabled: true,
+      bestEffort: true,
+    });
+
+    it('asks the Hub to stop its download and no other', async () => {
+      const { rerender } = renderHook((p) => useModelPullOrchestrator(p), { initialProps: props(['phi-4-mini', 'gemma3-270m']) });
+      await waitFor(() => expect(ensurePullStarted).toHaveBeenCalledWith('gemma3-270m', true));
+
+      rerender(props(['phi-4-mini']));
+
+      await waitFor(() => expect(cancelInferenceModelPull).toHaveBeenCalledWith('gemma3-270m'));
+      expect(cancelInferenceModelPull).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a model it never downloaded alone, such as one already installed', async () => {
+      const { rerender } = renderHook((p) => useModelPullOrchestrator(p), { initialProps: props(['qwen3-8b', 'phi-4-mini'], ['qwen3-8b']) });
+      await waitFor(() => expect(ensurePullStarted).toHaveBeenCalledWith('phi-4-mini', true));
+
+      rerender(props(['phi-4-mini'], ['qwen3-8b']));
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      expect(cancelInferenceModelPull).not.toHaveBeenCalled();
+    });
+
+    it('starts it again when it is ticked again, once the Hub has stopped it', async () => {
+      let stopped: (value: unknown) => void = () => undefined;
+      cancelInferenceModelPull.mockReturnValue(
+        new Promise((resolve) => {
+          stopped = resolve;
+        }),
+      );
+      const { rerender } = renderHook((p) => useModelPullOrchestrator(p), { initialProps: props(['phi-4-mini', 'gemma3-270m']) });
+      await waitFor(() => expect(ensurePullStarted).toHaveBeenCalledWith('gemma3-270m', true));
+      rerender(props(['phi-4-mini']));
+      await waitFor(() => expect(cancelInferenceModelPull).toHaveBeenCalledWith('gemma3-270m'));
+      ensurePullStarted.mockClear();
+
+      rerender(props(['phi-4-mini', 'gemma3-270m']));
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      // Started now, the stop that is still on its way would end the new download.
+      expect(ensurePullStarted).not.toHaveBeenCalledWith('gemma3-270m', true);
+
+      await act(async () => {
+        stopped({ catalogId: 'gemma3-270m', outcome: 'stopped' });
+      });
+      await waitFor(() => expect(ensurePullStarted).toHaveBeenCalledWith('gemma3-270m', true));
+    });
   });
 
   it('starts pulls when selection changes and ollama is ready', async () => {

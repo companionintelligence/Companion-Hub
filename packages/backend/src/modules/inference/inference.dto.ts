@@ -131,6 +131,24 @@ export class LoadModelBody extends createZodDto(modelOnBackendSchema) {}
 
 export class UnloadModelBody extends createZodDto(modelOnBackendSchema) {}
 
+/** A catalog model whose download the Hub should stop or forget (`POST models/pull/cancel`). */
+const cancelModelPullBodySchema = z.object({
+  modelId: z.string().trim().min(1),
+});
+
+export class CancelModelPullBody extends createZodDto(cancelModelPullBodySchema) {}
+
+const cancelModelPullResponseSchema = z.object({
+  catalogId: z.string(),
+  // `dropped`: it was waiting in the queue; `stopped`: its download was stopped; `cleared`: a failed
+  // download of it was forgotten; `refused`: its engine finishes a download it has started
+  // (`message` says so); `not_found`: it was not queued, downloading or failed.
+  outcome: z.enum(['dropped', 'stopped', 'cleared', 'refused', 'not_found']),
+  message: z.string().optional(),
+});
+
+export class CancelModelPullResponseDto extends createZodDto(cancelModelPullResponseSchema) {}
+
 export const rocmInstallPhaseSchema = z.enum(['idle', 'downloading', 'installing', 'reboot_required', 'failed', 'completed']);
 
 const updateRocmInstallStateSchema = z.object({
