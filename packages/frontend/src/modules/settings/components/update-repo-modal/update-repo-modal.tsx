@@ -2,21 +2,25 @@ import { pullAppStoresMutation } from '@/api-client/@tanstack/react-query.gen';
 import { Button } from '@/components/ui/Button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/Dialog';
 import { useDisclosure } from '@/lib/hooks/use-disclosure';
+import { invalidateStoreCatalogQueries } from '@/lib/invalidate-store-catalog-queries';
 import type { TranslatableError } from '@/types/error.types';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 
 export const UpdateRepoModal = () => {
   const UpdateRepoModalDisclosure = useDisclosure();
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
 
   const updateRepo = useMutation({
     ...pullAppStoresMutation(),
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
+      // The pull rewrote the catalogs, so the App Store page must not keep showing the old one.
+      await invalidateStoreCatalogQueries(queryClient);
       // A store the Hub couldn't pull (Portal down, say) is a 201 with `success: false`, not an error status.
       if (data?.success === false) {
-        toast.error(t(data.message ?? 'APP_STORES_UPDATE_ERROR'));
+        toast.error(t(data.message || 'APP_STORES_UPDATE_ERROR'));
         return;
       }
       toast.success(t('SETTINGS_ACTIONS_UPDATE_REPO_SUCCESS'));

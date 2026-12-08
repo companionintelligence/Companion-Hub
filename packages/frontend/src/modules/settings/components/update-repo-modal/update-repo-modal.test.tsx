@@ -22,9 +22,9 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-async function clickUpdate() {
+async function clickUpdate(queryClient = new QueryClient()) {
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <UpdateRepoModal />
     </QueryClientProvider>,
   );
@@ -71,6 +71,21 @@ describe('UpdateRepoModal', () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith('APP_STORES_UPDATE_ERROR'));
     expect(toastSuccess).not.toHaveBeenCalled();
     expect(dialog).toBeInTheDocument();
+  });
+
+  // Settings > App Stores and the App Store page refresh their lists after a pull. This dialog did not, so the
+  // store kept showing the catalog from before the update.
+  it.each([
+    ['every store was pulled', { success: true }],
+    ['a store could not be pulled', { success: false }],
+  ])('refreshes the store catalog when %s', async (_label, data) => {
+    pullAppStores.mockResolvedValue({ data });
+    const queryClient = new QueryClient();
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await clickUpdate(queryClient);
+
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ predicate: expect.any(Function) }));
   });
 
   it('says Portal could not be reached when that is why', async () => {

@@ -111,7 +111,7 @@ export class AppStoreService implements OnApplicationBootstrap, OnApplicationShu
   }
 
   /**
-   * Sync enabled app stores — CI Marketplace (`ci_cloud_api`) and legacy git stores.
+   * Sync every enabled app store, CI Marketplace (`ci_cloud_api`) and legacy git stores alike.
    *
    * `message` is a translation key for why a pull failed, when the reason is one a person can act on:
    * `APP_STORES_UPDATE_PORTAL_UNREACHABLE` when Portal did not answer.
