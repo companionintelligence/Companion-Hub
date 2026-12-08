@@ -782,12 +782,14 @@ export class InferenceController {
     // The tier the Hub's own handouts read too (`installedDefaultChatModel`), so the wizard's Default and
     // the model apps get with none chosen come from the same list.
     const tier = onboardingTier(profile, (gpu, ram) => this.hardwareInspector.computeTier(gpu, ram));
-    // Probed before the model lists, not after: the probe reads Lemonade's registry, which decides
-    // which Lemonade rows the lists below may offer (ModelRegistryService.getModelsForTier).
-    const lemonadeHealth =
+    // Probed before the model lists, not after: the probes read Lemonade's registry and Ollama's version,
+    // which decide which of their rows the lists below may offer (ModelRegistryService.getModelsForTier).
+    const [lemonadeHealth, ollamaHealth] = await Promise.all([
       installBackend === 'lemonade'
-        ? await this.lemonadeBackend.healthCheck().catch(() => ({ running: false, healthy: false, modelsLoaded: [] as string[] }))
-        : null;
+        ? this.lemonadeBackend.healthCheck().catch(() => ({ running: false, healthy: false, modelsLoaded: [] as string[] }))
+        : null,
+      this.ollamaBackend.healthCheck().catch(() => ({ running: false, healthy: false, modelsLoaded: [] as string[] })),
+    ]);
     const recommendedModels = this.modelRegistry.getRecommendedModelsForHardware(tier, profile);
     // Keep rows for an explicitly selected host-served backend visible even when its server lives
     // on another OS (for example, a Linux Hub pointing at a Mac's Speculative inference endpoint).
@@ -812,11 +814,6 @@ export class InferenceController {
     const catalog = this.modelRegistry.getCatalog();
     const getTrackedState = (id: string) => this.modelRegistry.getTrackedModel(id)?.state;
 
-    const ollamaHealth = await this.ollamaBackend.healthCheck().catch(() => ({
-      running: false,
-      healthy: false,
-      modelsLoaded: [] as string[],
-    }));
     // Settings > AI ticks what this lists. Once Ollama answers, its list decides for its own models,
     // or a model removed with `ollama rm` stays ticked and the next Save downloads it again.
     const ollamaListedBy = ollamaHealth.running && ollamaHealth.healthy ? 'ollama' : null;

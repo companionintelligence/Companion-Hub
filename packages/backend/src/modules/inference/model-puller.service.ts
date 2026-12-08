@@ -10,6 +10,7 @@ import { MemoryManagerService } from './memory-manager.service';
 import { isCatalogModelInstalled, isPulledState, isServedModelForCatalog, trackedPullCounts } from './model-availability.util';
 import type { PullEvaluation, PullStartResult } from './pull-evaluation.types';
 import { InferenceBackendRegistry } from './backends/backend-registry';
+import { ollamaTooOldReason } from './backends/ollama.backend';
 
 /**
  * No quantization the catalog carries stores a weight in fewer bits: q4_0 and the q4_K family keep
@@ -127,13 +128,17 @@ export class ModelPullerService {
     // Before the tier check, which would otherwise misreport this as a hardware limit: the registry
     // drops such a row from every tier (ModelRegistryService.engineOffers).
     if (backend.offersModel?.(curated.backendModelId) === false) {
+      const version = backend.serverVersion?.() ?? null;
+      const minimum = curated.requirements.minEngineVersion;
       return {
         catalogId,
         alreadyInstalled: false,
         canPull: false,
         reason:
-          `${curated.backend} on this node does not list ${curated.backendModelId} in its model registry, so it cannot download it. ` +
-          `Upgrade ${curated.backend}, or choose a model it lists.`,
+          curated.backend === 'ollama' && version && minimum
+            ? ollamaTooOldReason(version, curated.backendModelId, minimum)
+            : `${curated.backend} on this node does not list ${curated.backendModelId} in its model registry, so it cannot download it. ` +
+              `Upgrade ${curated.backend}, or choose a model it lists.`,
         requiredDiskMb,
         requiredMemoryMb,
         availableDiskMb,

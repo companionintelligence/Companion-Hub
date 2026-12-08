@@ -14,8 +14,9 @@ import { sameModelId } from '@/common/helpers/hub-pool';
 import { omlxModelsMatch } from '@/common/helpers/omlx-model-id';
 import { CURATED_MODELS } from './catalog/curated-models';
 import { isServedModelForCatalog } from './model-availability.util';
-// A value import: Nest reads the constructor's parameter types from emitted decorator metadata.
+// Value imports: Nest reads the constructor's parameter types from emitted decorator metadata.
 import { LemonadeBackend } from './backends/lemonade.backend';
+import { OllamaBackend } from './backends/ollama.backend';
 import { readPinnedModels, removePinnedModels, writePinnedModels } from './pinned-models-record';
 
 // ─── Hardware-fit selection tuning ──────────────────────────────────────────
@@ -164,11 +165,12 @@ export class ModelRegistryService implements OnModuleInit {
 
   /**
    * `@Optional()` so the many tests that build a registry from the logger alone keep working; with no
-   * Lemonade backend nothing is filtered, as before. See {@link engineOffers}.
+   * Lemonade or Ollama backend nothing is filtered, as before. See {@link engineOffers}.
    */
   constructor(
     private readonly logger: LoggerService,
     @Optional() private readonly lemonade?: LemonadeBackend,
+    @Optional() private readonly ollama?: OllamaBackend,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -292,18 +294,21 @@ export class ModelRegistryService implements OnModuleInit {
   }
 
   /**
-   * False only when the model's engine has read its server's registry and the model is not in it.
+   * False only when the model's engine has said it cannot supply the model.
    *
    * The Lemonade rows name models in lemonade-server 2026.39.1's registry, but a host runs whatever
    * Lemonade it has — every fleet Lemonade node runs the 10.2.0 apt package, which lacks 13 of the 41
    * rows, among them every default the recommender picked for a Lemonade node (Gemma-4-12B-it-GGUF on
    * a 3080, Qwen3.8-27B-GGUF on a 7900 XTX, Qwen3.6-35B-A3B-GGUF on Strix Halo). Offering, recommending
-   * or pre-pulling those ends in a failed download. An engine that has not been read (or cannot list
-   * its registry) filters nothing.
+   * or pre-pulling those ends in a failed download. An Ollama older than a row's `minEngineVersion` is
+   * refused that row's download by Ollama's registry (HTTP 412): Settings > AI offered Gemma 4 E2B to
+   * Ollama 0.30.8, which needs 0.30.9. An engine that has not been read (or cannot say) filters nothing,
+   * and a model the engine already has stays offered.
    */
   private engineOffers(model: CuratedModel): boolean {
-    if (model.backend !== 'lemonade') return true;
-    return this.lemonade?.offersModel(model.backendModelId) !== false;
+    if (model.backend === 'lemonade') return this.lemonade?.offersModel(model.backendModelId) !== false;
+    if (model.backend === 'ollama') return this.ollama?.offersModel(model.backendModelId) !== false;
+    return true;
   }
 
   /**

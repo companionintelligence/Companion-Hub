@@ -510,6 +510,28 @@ describe('curated-models (TOON catalog)', () => {
     }
   });
 
+  // registry.ollama.ai answered Ollama 0.30.8 with HTTP 412 for gemma4:e2b; its config blob says `requires` 0.30.9.
+  it("carries the Ollama version each registry build requires, only on Ollama rows that pull from Ollama's registry", () => {
+    for (const id of ['gemma4-e2b', 'gemma4-e4b', 'gemma4-12b', 'gemma4-26b', 'gemma4-26b-mtp', 'gemma4-31b']) {
+      expect(byId.get(id)?.requirements.minEngineVersion, id).toBe('0.30.9');
+    }
+    expect(byId.get('qwen4-35b')?.requirements.minEngineVersion).toBe('0.40.21');
+    expect(byId.get('k2-horizon-0-9b')?.requirements.minEngineVersion).toBe('0.40.4');
+    // A build whose config names no `requires` pulls on any Ollama.
+    expect(byId.get('llama3-2-3b')?.requirements.minEngineVersion).toBeUndefined();
+    expect(byId.get('nomic-embed-text')?.requirements.minEngineVersion).toBeUndefined();
+
+    const withMinimum = CURATED_MODELS.filter((m) => m.requirements.minEngineVersion !== undefined);
+    expect(withMinimum).toHaveLength(58);
+    for (const m of withMinimum) {
+      expect(m.backend, m.id).toBe('ollama');
+      expect(m.backendModelId, m.id).not.toMatch(/^hf\.co\//);
+      expect(m.requirements.minEngineVersion, m.id).toMatch(/^\d+\.\d+\.\d+$/);
+    }
+    // Lemonade's Gemma 4 is another engine's build of the same weights: its registry has no such field.
+    expect(byId.get('gemma4-e2b-lemonade')?.requirements.minEngineVersion).toBeUndefined();
+  });
+
   // The Hub finds an oMLX row among oMLX's listing by the model's own name (`omlxModelsMatch`): oMLX lists a model by its
   // directory or as `<org>--<name>`, never as the repo id. That holds while a repo id has no `--` (Hugging Face bars it,
   // and a cache id splits on the first one) and no two rows share a model name under different organizations.

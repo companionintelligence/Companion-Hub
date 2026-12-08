@@ -342,6 +342,27 @@ describe('ModelPullerService.evaluatePull', () => {
     expect(result.reason).not.toMatch(/hardware tier/);
   });
 
+  // Ollama 0.30.8 asked for gemma4:e2b got HTTP 412 from Ollama's registry, which a save then showed only in a toast.
+  it('refuses an Ollama model this Ollama is too old to download, naming both versions', async () => {
+    const gemma = {
+      ...curated,
+      id: 'gemma4-e2b',
+      backendModelId: 'gemma4:e2b',
+      requirements: { ...curated.requirements, minEngineVersion: '0.30.9' },
+    } as CuratedModel;
+    modelRegistry.getCuratedModel.mockReturnValue(gemma);
+    modelRegistry.getModelsForTier.mockReturnValue([]);
+    ollamaBackend.offersModel.mockReturnValue(false);
+    ollamaBackend.serverVersion.mockReturnValue('0.30.8');
+
+    const result = await service.evaluatePull('gemma4-e2b');
+
+    expect(result.canPull).toBe(false);
+    expect(result.reason).toBe(
+      'Ollama 0.30.8 is too old to download gemma4:e2b, which needs Ollama 0.30.9 or newer. Update Ollama, or choose another model.',
+    );
+  });
+
   it('counts a model Lemonade lists as user.<id> as installed, so a restart does not re-register it', async () => {
     const embedder = {
       ...curated,

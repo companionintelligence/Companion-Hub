@@ -10,7 +10,8 @@ import axios from 'axios';
 import { type DeviceGroupProbe, resolveAmdDeviceGroupIds } from './amd-device-groups.util';
 import { QUARANTINE_STRIKES, ServingQuarantine } from './serving-quarantine';
 import { type ContextCost, estimateContextCost, parseModelGeometry } from '../model-geometry.util';
-import { sameModelId } from '@/common/helpers/hub-pool';
+import { canonicalModelId, sameModelId } from '@/common/helpers/hub-pool';
+import { CURATED_MODELS } from '../catalog/curated-models';
 
 /**
  * Ollama's own default `keep_alive`, the one a model loaded with none gets while `OLLAMA_KEEP_ALIVE`
@@ -28,6 +29,50 @@ function heldForever(expiresAt: string | null | undefined): boolean {
   if (!expiresAt || expiresAt.startsWith('0001-01-01')) return true;
   const at = Date.parse(expiresAt);
   return !Number.isFinite(at) || at - Date.now() > 100 * 365 * 24 * 60 * 60 * 1000;
+}
+
+/**
+ * How long a reading of `/api/version` stands before the health probe reads it again. The probe runs
+ * every few seconds. The version changes only when Ollama itself is replaced.
+ */
+const VERSION_TTL_MS = 60_000;
+
+/**
+ * Whether Ollama `version` is `minimum` or newer, comparing release numbers. A pre-release sorts below
+ * its release (`0.30.9-rc1` is older than `0.30.9`). A leading `v` is ignored.
+ */
+export function ollamaVersionAtLeast(version: string, minimum: string): boolean {
+  const split = (v: string) => {
+    const [core = '', pre] = v.trim().replace(/^v/i, '').split('-', 2);
+    return { nums: core.split('.').map((n) => Number.parseInt(n, 10) || 0), pre };
+  };
+  const have = split(version);
+  const need = split(minimum);
+  for (let i = 0; i < Math.max(have.nums.length, need.nums.length); i++) {
+    const d = (have.nums[i] ?? 0) - (need.nums[i] ?? 0);
+    if (d !== 0) return d > 0;
+  }
+  return !have.pre || Boolean(need.pre);
+}
+
+/** Each catalog Ollama tag's `requirements.minEngineVersion`, keyed by {@link canonicalModelId}. */
+let minimumByTag: Map<string, string> | null = null;
+
+/** The oldest Ollama that can download `modelId`, from the catalog; undefined for a tag it names none for. */
+export function minimumOllamaFor(modelId: string): string | undefined {
+  if (!minimumByTag) {
+    minimumByTag = new Map();
+    for (const model of CURATED_MODELS) {
+      const minimum = model.requirements.minEngineVersion;
+      if (model.backend === 'ollama' && minimum) minimumByTag.set(canonicalModelId(model.backendModelId), minimum);
+    }
+  }
+  return minimumByTag.get(canonicalModelId(modelId));
+}
+
+/** Why an Ollama too old for `modelId` is not asked to download it. Plain text: it ends up in a toast. */
+export function ollamaTooOldReason(version: string, modelId: string, minimum: string): string {
+  return `Ollama ${version} is too old to download ${modelId}, which needs Ollama ${minimum} or newer. Update Ollama, or choose another model.`;
 }
 
 /** Candidate Ollama URLs ordered by likelihood inside a Docker container. */
@@ -73,6 +118,13 @@ export class OllamaBackend implements InferenceBackend {
 
   private static readonly GEOMETRY_TTL_MS = 5 * 60 * 1000;
 
+  /** `/api/version` as last read at `url`; see {@link serverVersion}. */
+  private engineVersion: { url: string; version: string; readAt: number } | null = null;
+  /** The version read in flight, if any, so probes that arrive together send one request. */
+  private versionRead: { url: string; promise: Promise<void> } | null = null;
+  /** What `/api/tags` listed at `url` on the last health probe; see {@link offersModel}. */
+  private onDisk: { url: string; ids: readonly string[] } | null = null;
+
   constructor(
     private readonly logger: LoggerService,
     @Optional() private readonly configuration?: ConfigurationService,
@@ -116,11 +168,55 @@ export class OllamaBackend implements InferenceBackend {
 
   private async probe(url: string): Promise<boolean> {
     try {
-      await axios.get(`${url}/api/version`, { timeout: 3000 });
+      const response = await axios.get(`${url}/api/version`, { timeout: 3000 });
+      this.noteVersion(url, response?.data?.version);
       return true;
     } catch {
       return false;
     }
+  }
+
+  private noteVersion(url: string, version: unknown): void {
+    if (typeof version === 'string' && version.trim()) this.engineVersion = { url, version: version.trim(), readAt: Date.now() };
+  }
+
+  /**
+   * Read `/api/version` again when the last reading is older than {@link VERSION_TTL_MS} or was taken at
+   * another address. Never throws: a read that fails keeps the last reading. The tags read beside it
+   * say whether Ollama answers at all.
+   */
+  private refreshVersion(url: string): Promise<void> {
+    const last = this.engineVersion;
+    if (last && last.url === url && Date.now() - last.readAt < VERSION_TTL_MS) return Promise.resolve();
+    if (this.versionRead?.url === url) return this.versionRead.promise;
+    const promise = axios
+      .get(`${url}/api/version`, { timeout: 5000 })
+      .then((response) => this.noteVersion(url, response?.data?.version))
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.versionRead?.promise === promise) this.versionRead = null;
+      });
+    this.versionRead = { url, promise };
+    return promise;
+  }
+
+  /** The version Ollama reported at the address the Hub uses now, or null before one has been read there. */
+  serverVersion(): string | null {
+    return this.engineVersion?.url === this.resolvedUrl ? this.engineVersion.version : null;
+  }
+
+  /**
+   * Whether this Ollama can supply `modelId`: it has it on disk, or it is new enough to download it.
+   * Ollama's registry refuses a build whose config `requires` a newer Ollama with HTTP 412, so a tag
+   * the catalog gives a `minEngineVersion` above this Ollama's version is not offered. Null until the
+   * version has been read, so callers keep their old behaviour instead of hiding rows.
+   */
+  offersModel(modelId: string): boolean | null {
+    const version = this.serverVersion();
+    if (!version) return null;
+    if (this.onDisk?.url === this.resolvedUrl && this.onDisk.ids.some((id) => sameModelId(id, modelId))) return true;
+    const minimum = minimumOllamaFor(modelId);
+    return !minimum || ollamaVersionAtLeast(version, minimum);
   }
 
   /** Reset resolved URL so the next call re-probes. Called when a request fails with a network error. */
@@ -154,8 +250,10 @@ export class OllamaBackend implements InferenceBackend {
   async healthCheck(): Promise<BackendHealthStatus> {
     try {
       const url = await this.resolveUrl();
-      const response = await axios.get(`${url}/api/tags`, { timeout: 5000 });
+      // Beside the tags, so the version read (at most once a minute) never lengthens the probe.
+      const [response] = await Promise.all([axios.get(`${url}/api/tags`, { timeout: 5000 }), this.refreshVersion(url)]);
       const models = response.data?.models ?? [];
+      this.onDisk = { url, ids: models.map((m: { name: string }) => m.name) };
       // Residency is not a successful answer. A model that loads and then fails every request
       // is in /api/ps the whole time, so releasing it there skipped the backoff. Only a
       // completed request (or a load that actually returns) clears the quarantine.
@@ -318,6 +416,12 @@ export class OllamaBackend implements InferenceBackend {
 
   async pullModel(modelId: string, onProgress?: (progress: PullProgress) => void): Promise<void> {
     this.logger.info(`[Ollama] Pulling model: ${modelId}`);
+    const version = this.serverVersion();
+    const minimum = minimumOllamaFor(modelId);
+    if (version && minimum && this.offersModel(modelId) === false) {
+      // Refused here rather than sent: the registry's 412 reaches the Hub only after the request.
+      throw new Error(ollamaTooOldReason(version, modelId, minimum));
+    }
 
     try {
       const url = await this.resolveUrl();
