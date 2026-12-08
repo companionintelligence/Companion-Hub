@@ -15,6 +15,11 @@ describe('portalErrorTranslationKey', () => {
     expect(portalErrorTranslationKey('org_check_unavailable')).not.toBe(portalErrorTranslationKey('not_org_member'));
   });
 
+  it('names a pairing Portal refuses, rather than calling it a connection problem', () => {
+    expect(portalErrorTranslationKey('portal_rejected')).toBe('AUTH_ERROR_PORTAL_REJECTED_HUB');
+    expect(portalErrorTranslationKey('portal_rejected')).not.toBe(portalErrorTranslationKey('org_check_unavailable'));
+  });
+
   it('falls back to the generic callback error key', () => {
     expect(portalErrorTranslationKey('callback_error')).toBe('AUTH_PORTAL_ERROR_CALLBACK_ERROR');
     expect(portalErrorTranslationKey('unknown')).toBe('AUTH_PORTAL_ERROR_CALLBACK_ERROR');

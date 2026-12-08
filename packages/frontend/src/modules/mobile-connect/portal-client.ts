@@ -303,7 +303,11 @@ export interface HubSignInFailure {
 export type HubSessionResult = { sessionId: string; redirectPath: string } | { failure: HubSignInFailure };
 
 /** Refusals the Hub words itself (backend `TranslatableError`s); the app shows the same sentence. */
-const HUB_WORDED_REFUSALS: ReadonlySet<string> = new Set(['AUTH_ERROR_NOT_ORG_MEMBER', 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE']);
+const HUB_WORDED_REFUSALS: ReadonlySet<string> = new Set([
+  'AUTH_ERROR_NOT_ORG_MEMBER',
+  'AUTH_ERROR_ORG_CHECK_UNAVAILABLE',
+  'AUTH_ERROR_PORTAL_REJECTED_HUB',
+]);
 
 async function hubRefusal(res: Response): Promise<HubSignInFailure> {
   const body = (await res.json().catch(() => null)) as { message?: unknown } | null;

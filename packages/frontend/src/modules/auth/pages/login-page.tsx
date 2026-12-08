@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { Navigate, redirect, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { LoginForm } from '../components/login-form';
 import { DidSignInPanel } from '../components/did-sign-in-panel';
+import { PortalRejectedSignInNotice } from '../components/portal-rejected-sign-in-notice';
 import { TotpForm } from '../components/totp-form/totp-form';
 import { usePortalSignIn } from '../hooks/use-portal-sign-in';
 
@@ -191,6 +192,7 @@ export default () => {
           {t(hubSignInFailure.messageKey, hubSignInFailure.values ?? {})}
         </p>
       ) : null}
+      <PortalRejectedSignInNotice />
       <LoginForm
         onSubmit={(values) => login.mutate({ body: { password: values.password, username: values.email } })}
         loading={login.isPending}

@@ -873,6 +873,81 @@ describe('AuthService', () => {
       expect(userRepository.createUser).not.toHaveBeenCalled();
     });
 
+    describe('while Portal goes on refusing this Hub’s device key (`portal_rejected`)', () => {
+      const rejectedRegistration = { id: 'org-1', provisioningPhase: 'degraded', degradedReasons: '["portal_rejected"]' };
+      const admitNewcomer = () =>
+        authService.admitHubPerson({
+          issuer,
+          subject: 'portal-person',
+          email: 'person@example.com',
+          emailVerified: true,
+        });
+
+      beforeEach(() => {
+        federatedIdentityRepository.findByIssuerSubject.mockResolvedValue(undefined as never);
+        userRepository.getOperators.mockResolvedValue([{ id: 1, username: 'chamberlain@example.com' }] as never);
+      });
+
+      it('says the pairing was refused, not that Portal could not be reached, and still admits nobody new', async () => {
+        // Portal answers WhoIs with the same 401 it gives the check-ins. Trying again never helps, and
+        // "could not reach CI Portal" sent people to retry against a Portal that was up all along.
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(rejectedRegistration as never);
+        portal.whoisApps.mockResolvedValue({ status: 401, body: null });
+
+        await expect(admitNewcomer()).rejects.toMatchObject({ message: 'AUTH_ERROR_PORTAL_REJECTED_HUB', status: 503 });
+        expect(userRepository.createUser).not.toHaveBeenCalled();
+        expect(federatedIdentityRepository.create).not.toHaveBeenCalled();
+      });
+
+      it('says the same when WhoIs fails some other way on such a Hub', async () => {
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(rejectedRegistration as never);
+        portal.whoisApps.mockRejectedValue(new Error('connect ECONNREFUSED'));
+
+        await expect(admitNewcomer()).rejects.toMatchObject({ message: 'AUTH_ERROR_PORTAL_REJECTED_HUB', status: 503 });
+      });
+
+      it('keeps "try again" for a 401 on a Hub that has not been refused for long enough to say so', async () => {
+        // Portal also answers 401 when it cannot read its device table. Until the Hub has seen that for
+        // ten minutes and reads `portal_rejected`, it may be a blip.
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue({
+          id: 'org-1',
+          provisioningPhase: 'publicly_ready',
+          degradedReasons: '[]',
+        } as never);
+        portal.whoisApps.mockResolvedValue({ status: 401, body: null });
+
+        await expect(admitNewcomer()).rejects.toMatchObject({ message: 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE', status: 503 });
+      });
+
+      it('keeps "try again" for a Hub degraded for another reason', async () => {
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue({
+          id: 'org-1',
+          provisioningPhase: 'degraded',
+          degradedReasons: '["cloud_validation_failed"]',
+        } as never);
+        portal.whoisApps.mockResolvedValue({ status: 503, body: null });
+
+        await expect(admitNewcomer()).rejects.toMatchObject({ message: 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE', status: 503 });
+      });
+
+      it('still answers a settled "not a member" as one', async () => {
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(rejectedRegistration as never);
+        portal.whoisApps.mockResolvedValue({ status: 200, body: { organizations: [] } });
+
+        await expect(admitNewcomer()).rejects.toMatchObject({ message: 'AUTH_ERROR_NOT_ORG_MEMBER' });
+      });
+
+      it('still lets in someone already linked on this Hub', async () => {
+        const linked = { id: 1, username: 'chamberlain@example.com', accessStatus: 'active' };
+        federatedIdentityRepository.findByIssuerSubject.mockResolvedValue({ userId: 1, issuer, subject: 'portal-person' } as never);
+        userRepository.getUserById.mockResolvedValue(linked as never);
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(rejectedRegistration as never);
+        portal.whoisApps.mockResolvedValue({ status: 401, body: null });
+
+        await expect(admitNewcomer()).resolves.toMatchObject({ id: 1 });
+      });
+    });
+
     it('refuses, rather than deferring forever, when this Hub is paired to no organization', async () => {
       // An appliance with no device registration is not a Portal wobble: it is a settled local
       // fact. Answering `unknown` told the operator to "try again in a moment" for a condition

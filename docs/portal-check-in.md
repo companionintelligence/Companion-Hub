@@ -71,6 +71,8 @@ Apart from `DEVICE_NOT_ACTIVE`, a check-in never deletes the registration. The t
 
 A banner on every dashboard page reports both states. `cloud_validation_failed` reads "Can't check in with the Portal" rather than saying Portal is down, because a body Portal refused counts toward it and so does a rejected key during the wait above. `portal_rejected` reads "The Portal is refusing this Hub". Someone who may manage the Hub also sees `cihub register --code`. A member reads that an owner or admin has to pair it again.
 
+The banner is behind the sign-in, and `portal_rejected` mostly stops people at the sign-in. Membership is checked through Portal's device WhoIs, which refuses the same key, so a sign-in by anyone not yet linked on this Hub is refused. Any other WhoIs failure answers `503 AUTH_ERROR_ORG_CHECK_UNAVAILABLE`, "try again in a moment". While the registration row reads `portal_rejected`, the refusal is `503 AUTH_ERROR_PORTAL_REJECTED_HUB` instead (`portal_error=portal_rejected` on the CI Account button's redirect), which names the pairing and `cihub register --code`. `/login` reads the same unauthenticated `GET /api/registration/status` and shows the note and the command above the form. It asks every 30 seconds rather than every 3, since anyone who reaches the page can open it. Someone already linked on this Hub still signs in, as during any WhoIs failure.
+
 ### Pairing a registered Hub again
 
 A Hub in `portal_rejected` or `tunnel_token_missing` accepts a new pairing without a reset. So does a Hub whose key Portal is rejecting but whose rejection isn't confirmed yet. Updating a Hub restarts it, which restarts the 10-minute wait, so the remedy below would otherwise be refused right after the update.

@@ -127,6 +127,11 @@ vi.mock('react-router', async () => {
   };
 });
 
+// Reads the registration status with react-query, which this file mocks down to `useMutation`. Its own test covers it.
+vi.mock('../components/portal-rejected-sign-in-notice', () => ({
+  PortalRejectedSignInNotice: () => <div data-testid="login-portal-rejected-slot" />,
+}));
+
 vi.mock('../components/login-form', () => ({
   LoginForm: (props: { loginType: string }) => mockLoginForm(props),
 }));
@@ -161,6 +166,13 @@ describe('LoginPage', () => {
     mockIsMobile.mockReturnValue(false);
     mockHubUrl.mockReturnValue(null);
     mockResolveHint.mockResolvedValue({ email: null, portalBaseUrl: null, source: null, portalReachable: true });
+  });
+
+  it('has room for the note on a Hub whose pairing Portal refuses, above the form', () => {
+    render(<LoginPage />);
+
+    const slot = screen.getByTestId('login-portal-rejected-slot');
+    expect(slot.compareDocumentPosition(screen.getByTestId('login-type')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('defaults the login heading to the local admin account copy', () => {

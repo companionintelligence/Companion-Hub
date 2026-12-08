@@ -41,6 +41,12 @@ export function isPortalCheckInFailing(status: RegistrationStatus): boolean {
   return isDegradedFor(status, 'cloud_validation_failed');
 }
 
+/**
+ * What an owner runs to pair a Hub again, on the computer that runs it. Kept outside the translated messages
+ * so no translation can change what a person types.
+ */
+export const PORTAL_RE_PAIR_COMMAND = 'cihub register --code <code>';
+
 /** Portal has gone on refusing this Hub's device key. No retry helps, only pairing again. */
 export function isPortalRejected(status: RegistrationStatus): boolean {
   return isDegradedFor(status, 'portal_rejected');
