@@ -116,6 +116,13 @@ describe('AI pool tab', () => {
     expect(screen.getByRole('link', { name: 'Turn on pooling' }).getAttribute('href')).toBe(poolSettings);
   });
 
+  it("doesn't offer to turn pooling on when the Hub's .env turned it off", () => {
+    renderTab({ cards: [card('local', 'local', true)], pool: { enabled: false, disabledBy: 'env' } });
+
+    expect(screen.queryByRole('link', { name: 'Turn on pooling' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Pool settings' }).getAttribute('href')).toBe('/settings?tab=network&section=pool');
+  });
+
   it('says when this Hub sends work to no other Hub', () => {
     const { unmount } = renderTab({ pool: { enabled: false } });
     expect(screen.getByText(/Pooling is off/)).toBeTruthy();

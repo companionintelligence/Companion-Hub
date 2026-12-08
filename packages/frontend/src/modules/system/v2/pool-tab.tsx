@@ -102,6 +102,8 @@ export function PoolTab({
 
   if (peers.length === 0) {
     const off = pool?.enabled === false;
+    // Pooling turned off in the Hub's .env locks the switch on the Hub Pool card, so the button can't promise to turn it on.
+    const action = off && pool?.disabledBy === 'env' ? 'RESOURCES_POOL_SETTINGS' : off ? 'RESOURCES_POOL_TURN_ON' : 'RESOURCES_POOL_ADD_HUB';
     return (
       <div className="space-y-4">
         <Card data-testid="resources-pool-empty">
@@ -115,7 +117,7 @@ export function PoolTab({
             </div>
             {manageHub ? (
               <Button asChild variant="outline">
-                <Link to={POOL_SETTINGS_PATH}>{off ? t('RESOURCES_POOL_TURN_ON') : t('RESOURCES_POOL_ADD_HUB')}</Link>
+                <Link to={POOL_SETTINGS_PATH}>{t(action)}</Link>
               </Button>
             ) : null}
           </CardContent>
