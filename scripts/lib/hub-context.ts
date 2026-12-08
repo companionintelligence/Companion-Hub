@@ -105,6 +105,10 @@ export function applyDockerEnginePin(overrides: Record<string, string | undefine
  * engine mounts, as the desktop app passes them. A Docker engine inside WSL2 refuses a native
  * `C:\...` source ("mount path must be absolute"). An init script that writes under these folders
  * needs the native paths instead (see startApplianceHub).
+ *
+ * Compose also reads the env file itself, as the Hub's `env_file`, and it cannot open the engine's
+ * `/mnt/c/...` form on Windows. It skipped the file without a word, so the Hub started without the
+ * file's settings in its environment. ENV_FILE_NATIVE gives it the path as this machine sees it.
  */
 export function envOverridesForContext(ctx: HubContext): Record<string, string | undefined> {
   let overrides = buildEnvOverrides(ctx.envFile);
@@ -113,6 +117,7 @@ export function envOverridesForContext(ctx: HubContext): Record<string, string |
     // After the pin, so the form follows the engine it chose.
     overrides.ROOT_FOLDER_HOST = dockerBindMountPath(ctx.dataDir);
     overrides.ENV_FILE = dockerBindMountPath(ctx.envFile);
+    overrides.ENV_FILE_NATIVE = ctx.envFile;
   }
   return overrides;
 }

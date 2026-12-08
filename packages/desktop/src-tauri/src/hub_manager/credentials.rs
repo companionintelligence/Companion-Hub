@@ -327,7 +327,7 @@ fn recreate_rabbitmq_queue(
         ),
     );
     let output = docker_command()
-        .env("ENV_FILE", compose_env_file_var(env_path))
+        .envs(compose_env_file_vars(env_path))
         .args([
             "compose",
             "--env-file",

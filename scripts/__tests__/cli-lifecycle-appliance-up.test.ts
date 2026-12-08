@@ -54,6 +54,7 @@ vi.mock('../lib/hub-context.js', () => ({
   ensureApplianceInstall: vi.fn(async () => {}),
   envOverridesForContext: () => ({
     ENV_FILE: enginePaths.envFile,
+    ENV_FILE_NATIVE: ctxState.envFile,
     ROOT_FOLDER_HOST: enginePaths.dataDir,
     DOCKER_HOST: 'unix:///pinned/docker.sock',
     ...(ctxState.image ? { CI_HUB_IMAGE: ctxState.image } : {}),
@@ -121,9 +122,14 @@ describe('cihub up on an appliance', () => {
       const call = vi.mocked(runScript).mock.calls.find(([name]) => name === label);
       expect(call?.[2], label).toMatchObject({ ENV_FILE: ctxState.envFile, ROOT_FOLDER_HOST: '/data/companion-hub' });
     }
-    // Compose passes both to the daemon as bind-mount sources, so it gets the engine's form.
+    // Compose passes both to the daemon as bind-mount sources, so it gets the engine's form. It reads
+    // the env file itself as well, so that one also comes as the native path.
     const composeOptions = vi.mocked(runDockerComposeUpOnce).mock.calls[0]?.[1];
-    expect(composeOptions?.envOverrides).toMatchObject({ ENV_FILE: enginePaths.envFile, ROOT_FOLDER_HOST: enginePaths.dataDir });
+    expect(composeOptions?.envOverrides).toMatchObject({
+      ENV_FILE: enginePaths.envFile,
+      ENV_FILE_NATIVE: ctxState.envFile,
+      ROOT_FOLDER_HOST: enginePaths.dataDir,
+    });
   });
 
   it("tells init-hub-data-dirs the env file is the desktop app's, so it keeps the app's keys", async () => {
