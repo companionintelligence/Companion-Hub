@@ -446,6 +446,21 @@ is above the cap this node states. At the cap `/v1` reloads nothing, so the requ
 node that states no cap can't tell what `/v1` would have given the request, so there it may run at a
 smaller window than before. Placement still counts it at the engine's default.
 
+### `max_completion_tokens` on Ollama
+
+OpenAI calls the output limit of a chat completion `max_completion_tokens` and deprecates
+`max_tokens`. Ollama reads only `max_tokens`
+([ollama/ollama#7125](https://github.com/ollama/ollama/issues/7125)), so a request that sent the new
+name ran with no limit: on Ollama 0.40.21, a limit of 16 tokens produced 6,814 over 139 seconds.
+
+The Hub copies a positive integer `max_completion_tokens` into `max_tokens` before a chat completion
+reaches Ollama, whether it goes to `/v1` or to `/api/chat`, and also on a Hub with no peers, where
+`/api/inference/v1/chat/completions` skips the pool. If a request sends both fields,
+`max_completion_tokens` wins, as it does on vLLM and llama.cpp, so the limit doesn't depend on which
+engine serves the request. The Hub changes nothing else: any other value (`0`, a negative number, a
+fraction, or a string) stays ignored by Ollama, and a request for another engine goes as it came. For
+a request that a peer serves, the peer's Hub applies the limit, so the peer needs a build that does.
+
 ## Slot-aware placement
 
 A per-node statement of how many requests the node's engine runs at once, and a pool knob that

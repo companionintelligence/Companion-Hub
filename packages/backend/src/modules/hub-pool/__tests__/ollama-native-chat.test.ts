@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nativeChatPlan, nativeChatPlanAt, nativeChatWindow, openAiChatResponse } from '../ollama-native-chat';
+import { nativeChatPlan, nativeChatPlanAt, nativeChatWindow, openAiChatResponse, withOllamaOutputLimit } from '../ollama-native-chat';
 
 const PNG = 'iVBORw0KGgo=';
 
@@ -29,6 +29,33 @@ function events(text: string): unknown[] {
 }
 
 const at = '2026-11-07T10:00:00.000Z';
+
+describe('withOllamaOutputLimit', () => {
+  it('copies max_completion_tokens to max_tokens without touching the body it was given', () => {
+    const body = { model: 'm', max_completion_tokens: 16, temperature: 0 };
+    expect(withOllamaOutputLimit(body)).toEqual({ model: 'm', max_completion_tokens: 16, max_tokens: 16, temperature: 0 });
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(withOllamaOutputLimit({ max_completion_tokens: 16, max_tokens: null })).toMatchObject({ max_tokens: 16 });
+  });
+
+  it('lets max_completion_tokens win over max_tokens, whether it is lower or higher', () => {
+    expect(withOllamaOutputLimit({ max_completion_tokens: 16, max_tokens: 4096 })).toMatchObject({ max_tokens: 16 });
+    expect(withOllamaOutputLimit({ max_completion_tokens: 4096, max_tokens: 16 })).toMatchObject({ max_tokens: 4096 });
+  });
+
+  it('gives the same body back when there is nothing to change', () => {
+    for (const body of [{ model: 'm' }, { max_tokens: 16 }, { max_completion_tokens: 16, max_tokens: 16 }, { max_completion_tokens: null }]) {
+      expect(withOllamaOutputLimit(body)).toBe(body);
+    }
+  });
+
+  it('leaves a value that is not a positive integer for Ollama to ignore', () => {
+    for (const max_completion_tokens of [0, -1, 1.5, '16', true, 1e300]) {
+      const body = { max_completion_tokens, max_tokens: 8 };
+      expect(withOllamaOutputLimit(body)).toBe(body);
+    }
+  });
+});
 
 describe('nativeChatPlan', () => {
   it('leaves a request that names no window on /v1, since that is all /v1 loses', () => {
@@ -78,6 +105,15 @@ describe('nativeChatPlan', () => {
     });
     expect(nativeChatPlan(turn({ stop: ['a', 3, 'b'] }))?.request.options).toMatchObject({ stop: ['a', 'b'] });
     expect(nativeChatPlan(turn({ stream: true, stream_options: { include_usage: true } }))).toMatchObject({ stream: true, includeUsage: true });
+  });
+
+  it('limits the answer by max_completion_tokens, over max_tokens when both are sent', () => {
+    expect(nativeChatPlan(turn({ max_completion_tokens: 16 }))?.request.options).toEqual({ num_ctx: 65_536, num_predict: 16 });
+    expect(nativeChatPlan(turn({ max_completion_tokens: 16, max_tokens: 4096 }))?.request.options).toMatchObject({ num_predict: 16 });
+    const unsized = { model: 'm', messages: [{ role: 'user', content: 'hi' }], max_completion_tokens: 16 };
+    expect(nativeChatPlanAt(unsized, 32_768)?.request.options).toEqual({ num_ctx: 32_768, num_predict: 16 });
+    // A value that is no limit leaves max_tokens as it was.
+    expect(nativeChatPlan(turn({ max_completion_tokens: -1, max_tokens: 8 }))?.request.options).toMatchObject({ num_predict: 8 });
   });
 
   it('maps reasoning effort to think as Ollama does, and leaves a value it refuses to /v1', () => {

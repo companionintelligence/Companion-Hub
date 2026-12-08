@@ -637,6 +637,73 @@ describe('PoolProxyService', () => {
     });
   });
 
+  // Ollama ignores `max_completion_tokens`: on 0.40.21 a limit of 16 ran 6,814 tokens.
+  describe('the output limit of a chat completion', () => {
+    const MODEL = 'qwen4:35b-a3b';
+    const chat = (extra: Record<string, unknown> = {}) => ({
+      model: MODEL,
+      messages: [{ role: 'user', content: 'hi' }],
+      max_completion_tokens: 16,
+      ...extra,
+    });
+    const answers = (body: unknown) =>
+      vi.mocked(global.fetch).mockResolvedValueOnce(new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } }));
+    function sent(): { url: unknown; body: Record<string, unknown> } {
+      const [url, init] = vi.mocked(global.fetch).mock.calls[0] ?? [];
+      return { url, body: JSON.parse(String(init?.body)) };
+    }
+
+    it("sends it as max_tokens on Ollama's /v1", async () => {
+      answers({ choices: [{ index: 0, finish_reason: 'length', message: { role: 'assistant', content: 'a' } }] });
+
+      await service.forwardToLocalBackendAndRespond('ollama', '/v1/chat/completions', 'POST', chat(), createMockResponse());
+
+      expect(sent()).toEqual({ url: 'http://local-ollama:11434/v1/chat/completions', body: chat({ max_tokens: 16 }) });
+    });
+
+    it("sends it as num_predict when the request goes to Ollama's /api/chat", async () => {
+      answers({ model: MODEL, message: { role: 'assistant', content: 'a' }, done: true, done_reason: 'length' });
+
+      await service.forwardToLocalBackendAndRespond(
+        'ollama',
+        '/v1/chat/completions',
+        'POST',
+        chat({ options: { num_ctx: 65_536 }, max_tokens: 4096 }),
+        createMockResponse(),
+      );
+
+      expect(sent()).toMatchObject({ url: 'http://local-ollama:11434/api/chat', body: { options: { num_ctx: 65_536, num_predict: 16 } } });
+    });
+
+    it("limits an app's request the pool routes to its own Ollama, usage opt-in included", async () => {
+      ollama.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [MODEL] });
+      vi.mocked(global.fetch).mockResolvedValueOnce(
+        new Response('data: {"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+      );
+
+      await service.proxyRequest({
+        path: '/v1/chat/completions',
+        method: 'POST',
+        body: chat({ stream: true }),
+        model: MODEL,
+        res: createMockResponse(),
+      });
+
+      expect(sent().body).toMatchObject({ max_tokens: 16, stream_options: { include_usage: true } });
+    });
+
+    it('leaves another engine the body as it came', async () => {
+      vllm.getBaseUrl.mockReturnValue('http://local-vllm:8000');
+      answers({ choices: [{ index: 0, finish_reason: 'length', message: { role: 'assistant', content: 'a' } }] });
+
+      await service.forwardToLocalBackendAndRespond('vllm', '/v1/chat/completions', 'POST', chat(), createMockResponse());
+
+      expect(sent()).toEqual({ url: 'http://local-vllm:8000/v1/chat/completions', body: chat() });
+    });
+  });
+
   describe('GPU-pressure ranking', () => {
     const MODEL = 'llama3.2:3b';
 
