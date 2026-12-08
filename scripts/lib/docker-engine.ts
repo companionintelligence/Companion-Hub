@@ -29,6 +29,14 @@ export function wslEngineClientCertDir(home: string = os.homedir()): string {
   return path.join(home, '.docker', 'companionhub-wsl');
 }
 
+function normalizedHost(dockerHost: string): string {
+  return dockerHost.trim().replace(/\/+$/, '');
+}
+
+function isWslEngineTlsHost(dockerHost: string): boolean {
+  return normalizedHost(dockerHost) === WSL_ENGINE_TLS_HOST;
+}
+
 /**
  * `env` pointed at `dockerHost`, with the WSL engine's client certificate when that is the host it
  * names. DOCKER_HOST bypasses the TLS settings a Docker context keeps, so they go in as
@@ -38,7 +46,7 @@ export function wslEngineClientCertDir(home: string = os.homedir()): string {
 export function dockerEnvForHost(env: NodeJS.ProcessEnv, dockerHost: string, home: string = os.homedir()): NodeJS.ProcessEnv {
   const next: NodeJS.ProcessEnv = { ...env, DOCKER_HOST: dockerHost };
   delete next.DOCKER_CONTEXT;
-  if (dockerHost.trim().replace(/\/+$/, '') === WSL_ENGINE_TLS_HOST) {
+  if (isWslEngineTlsHost(dockerHost)) {
     next.DOCKER_TLS_VERIFY = '1';
     next.DOCKER_CERT_PATH = wslEngineClientCertDir(home);
   } else {
@@ -46,6 +54,53 @@ export function dockerEnvForHost(env: NodeJS.ProcessEnv, dockerHost: string, hom
     delete next.DOCKER_CERT_PATH;
   }
   return next;
+}
+
+/**
+ * The Docker variables {@link dockerEnvForHost} sets for `dockerHost`, as overrides for a command
+ * whose environment is `{ ...base, ...overrides }` (cli-proc's runners, compose-up). One it drops
+ * is given as undefined, which leaves the inherited value out of the child's environment.
+ *
+ * Setting DOCKER_HOST alone, as `cihub up` and `reset` did, sent plain HTTP to the WSL engine,
+ * which takes only TLS. Every compose call failed with "Client sent an HTTP request to an
+ * HTTPS server". The TLS settings of a host the caller named in DOCKER_HOST stay: they are its own.
+ */
+export function dockerHostOverrides(
+  dockerHost: string,
+  base: NodeJS.ProcessEnv = process.env,
+  home: string = os.homedir(),
+): Record<string, string | undefined> {
+  const env = dockerEnvForHost(base, dockerHost, home);
+  const callersOwnHost =
+    !isWslEngineTlsHost(dockerHost) && typeof base.DOCKER_HOST === 'string' && normalizedHost(base.DOCKER_HOST) === normalizedHost(dockerHost);
+  const tls = callersOwnHost ? base : env;
+  return {
+    DOCKER_HOST: env.DOCKER_HOST,
+    DOCKER_CONTEXT: undefined,
+    DOCKER_TLS_VERIFY: tls.DOCKER_TLS_VERIFY,
+    DOCKER_CERT_PATH: tls.DOCKER_CERT_PATH,
+  };
+}
+
+/**
+ * `docker` flags that reach `dockerHost` from any shell, whatever its DOCKER_HOST or context says,
+ * with the WSL engine's client certificate when that is the host. `--host` alone would send plain
+ * HTTP there.
+ */
+export function dockerHostFlags(dockerHost: string, home: string = os.homedir()): string[] {
+  if (!isWslEngineTlsHost(dockerHost)) return ['--host', dockerHost];
+  const certDir = wslEngineClientCertDir(home);
+  return [
+    '--host',
+    dockerHost,
+    '--tlsverify',
+    '--tlscacert',
+    path.join(certDir, 'ca.pem'),
+    '--tlscert',
+    path.join(certDir, 'cert.pem'),
+    '--tlskey',
+    path.join(certDir, 'key.pem'),
+  ];
 }
 
 export type DockerEngineKind = 'desktop' | 'system' | 'wsl-engine' | 'rootless' | 'other';
