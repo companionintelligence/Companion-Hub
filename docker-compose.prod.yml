@@ -332,8 +332,9 @@ services:
       # compose `environment:` interpolates from the host shell and overrides env_file.
     # The compose client reads env_file, so it needs a path on the machine running compose. ENV_FILE
     # is the engine's path for the /data/.env bind above. With the engine inside WSL that is a
-    # /mnt/c/... path that compose on Windows cannot open, and `required: false` skips it without a
-    # word. The desktop app and cihub pass the native path as ENV_FILE_NATIVE.
+    # /mnt/c/... path that compose on Windows cannot open. `required: false` then skips it without a
+    # word. The desktop app and an installed cihub pass the native path as ENV_FILE_NATIVE. In a
+    # checkout cihub leaves it empty, since ENV_FILE is a relative path there that works for both.
     env_file:
       - path: ${ENV_FILE_NATIVE:-${ENV_FILE:-.env}}
         required: false

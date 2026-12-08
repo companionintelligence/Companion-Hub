@@ -772,7 +772,8 @@ describe('envOverridesForContext', () => {
     const overrides = envOverridesForContext(resolveHubContext('local'));
 
     expect(overrides.ENV_FILE).toBe('.env.local');
-    expect(overrides.ENV_FILE_NATIVE).toBeUndefined();
+    // Empty rather than unset, so a value left in the shell cannot outrank ENV_FILE.
+    expect(overrides.ENV_FILE_NATIVE).toBe('');
     expect(overrides.ROOT_FOLDER_HOST).toBeUndefined();
     expect(overrides.DOCKER_HOST).toBeUndefined();
     expect(overrides.CI_HUB_DOCKER_PATH_STYLE).toBeUndefined();

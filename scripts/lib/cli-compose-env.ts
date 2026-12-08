@@ -263,6 +263,10 @@ export function buildEnvOverrides(envFileName: string) {
   const resolvedHubVersion = (process.env.CI_HUB_VERSION || fileVars.CI_HUB_VERSION || packageVersion()).trim();
   const overrides: Record<string, string | undefined> = {
     ENV_FILE: envFileName,
+    // Empty, so `env_file` takes ENV_FILE. The compose file reads ENV_FILE_NATIVE first. A value left
+    // in the caller's shell would load another install's env file while `/data/.env` binds this one.
+    // An installed Hub sets it to the native path (envOverridesForContext).
+    ENV_FILE_NATIVE: '',
     // Always set, even when empty: Compose falls back to `COMPOSE_PROFILES` from `--env-file` when
     // the process env leaves it unset, which would revive a `cloudflare` or `private-vpn` profile
     // the merge above dropped (an env file written while the Hub was still registered).
