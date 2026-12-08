@@ -117,4 +117,19 @@ describe('custom app DTOs — reserved labels', () => {
       expect.objectContaining({ message: 'CUSTOM_APP_ERROR_CAP_ADD_NOT_ALLOWED', path: ['config', 'services', 0, 'capAdd', 0] }),
     ]);
   });
+
+  // A Windows profile folder and its AppData hold saved sign-ins, so a save refuses them in every spelling Docker takes.
+  it.each([
+    ['an update', UpdateCustomAppDto, {}, '/mnt/c/Users/alex/AppData/Local'],
+    ['a create', CreateCustomAppDto, { name: 'My App' }, 'C:\\Users\\alex\\AppData\\Local'],
+    ['an update', UpdateCustomAppDto, {}, '/mnt/c/Users/alex'],
+    ['a create', CreateCustomAppDto, { name: 'My App' }, 'C:\\Users\\alex'],
+  ])('answers 400 with the reason on %s that mounts %s', (_label, metatype, extra, hostPath) => {
+    const service = { name: 'web', image: 'nginx:alpine', isMain: true, internalPort: 80, volumes: [{ hostPath, containerPath: '/data' }] };
+    const response = refusal(metatype, { ...extra, config: { schemaVersion: 2, services: [service] } });
+
+    expect(response.message).toEqual([
+      expect.objectContaining({ message: 'CUSTOM_APP_ERROR_HOST_PATH_PRIVATE', path: ['config', 'services', 0, 'volumes', 0, 'hostPath'] }),
+    ]);
+  });
 });

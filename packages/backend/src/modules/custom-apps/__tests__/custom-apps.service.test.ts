@@ -639,4 +639,64 @@ describe('CustomAppService', () => {
       expect(filesystem.writeTextFile).toHaveBeenCalledWith('/data/apps/_user/myapp/docker-compose.json', expect.any(String));
     });
   });
+
+  // Start refuses a mount of the Hub's own folders, which only the Hub knows, so a save asks the same question.
+  describe("a mount of the Hub's own folders", () => {
+    const savedRoot = process.env.ROOT_FOLDER_HOST;
+    const withVolume = (hostPath: string) =>
+      ({ schemaVersion: 2, services: [{ name: 'web', image: 'nginx', isMain: true, volumes: [{ hostPath, containerPath: '/data' }] }] }) as any;
+    const otherAppsData = '/opt/companion-hub/data/app-data/ci-marketplace/ci-memory';
+
+    beforeEach(() => {
+      process.env.ROOT_FOLDER_HOST = '/opt/companion-hub/data';
+    });
+
+    afterEach(() => {
+      if (savedRoot === undefined) delete process.env.ROOT_FOLDER_HOST;
+      else process.env.ROOT_FOLDER_HOST = savedRoot;
+    });
+
+    it("refuses a new app that mounts another app's data with a 400 naming the folder, before writing anything", async () => {
+      appsRepository.getAppByUrn.mockResolvedValue(undefined as any);
+
+      const saving = service.createCustomApp({ name: 'Reader', config: withVolume(otherAppsData) } as any);
+
+      await expect(saving).rejects.toMatchObject({
+        response: { message: 'CUSTOM_APP_ERROR_HOST_PATH_HUB', intlParams: { hostPath: otherAppsData } },
+        status: 400,
+      });
+      expect(filesystem.createDirectories).not.toHaveBeenCalled();
+      expect(filesystem.writeTextFile).not.toHaveBeenCalled();
+      expect(appsRepository.createApp).not.toHaveBeenCalled();
+      expect(portManager.allocatePorts).not.toHaveBeenCalled();
+    });
+
+    it('refuses an edit that mounts the folder holding the Hub and leaves the app as it was', async () => {
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1 } as any);
+
+      await expect(service.updateCustomApp('myapp:_user' as any, withVolume('/opt'))).rejects.toThrow('CUSTOM_APP_ERROR_HOST_PATH_HUB');
+
+      expect(filesystem.writeTextFile).not.toHaveBeenCalled();
+    });
+
+    it('refuses it in an override too', async () => {
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1 } as any);
+      const config = {
+        ...withVolume('/srv/music'),
+        overrides: [{ services: [{ name: 'web', volumes: [{ hostPath: otherAppsData, containerPath: '/x' }] }] }],
+      };
+
+      await expect(service.updateCustomApp('myapp:_user' as any, config)).rejects.toThrow('CUSTOM_APP_ERROR_HOST_PATH_HUB');
+
+      expect(filesystem.writeTextFile).not.toHaveBeenCalled();
+    });
+
+    it("still saves a folder of the person's own", async () => {
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1 } as any);
+
+      await expect(service.updateCustomApp('myapp:_user' as any, withVolume('/srv/music'))).resolves.toBeUndefined();
+
+      expect(filesystem.writeTextFile).toHaveBeenCalled();
+    });
+  });
 });

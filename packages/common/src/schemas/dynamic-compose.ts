@@ -114,8 +114,10 @@ function normalizeCustomAppHostPath(hostPath: string): string {
  */
 const ALLOWED_CUSTOM_APP_HOST_PATHS = new Set(['/etc/localtime', '/etc/timezone']);
 
+type HostPathRefusal = 'CUSTOM_APP_ERROR_HOST_PATH_DENIED' | 'CUSTOM_APP_ERROR_HOST_PATH_PRIVATE' | 'CUSTOM_APP_ERROR_HOST_PATH_HUB';
+
 /**
- * Whether a host bind leaves the app sandbox.
+ * Why a host bind leaves the app sandbox, as the message key that says so, or `null` when it doesn't.
  *
  * Two rules, picked by who wrote the compose (`grants.hostBindAuthor`):
  *
@@ -125,53 +127,164 @@ const ALLOWED_CUSTOM_APP_HOST_PATHS = new Set(['/etc/localtime', '/etc/timezone'
  *   it, and every one of them holds another app's data or the operator's keys. No store listing
  *   needs more (the marketplace binds nothing else outside its grants).
  * - `operator` (the default) — a custom app, or a per-app override, written by someone on this Hub
- *   to point an app at their own files (`/mnt/media`, `~/Music`). The reject-list applies, plus the
- *   Hub's own folders (`grants.protectedHostPaths`), the home folders themselves and any hidden
- *   folder (`.ssh`, `.config`, `.docker`), which is where a home directory keeps its keys.
+ *   to point an app at their own files (`/mnt/media`, `~/Music`). The reject-list applies. So do the
+ *   Hub's own folders (`grants.protectedHostPaths`), the home folders themselves and any hidden folder
+ *   (`.ssh`, `.config`, `.docker`) or Windows `AppData`, which is where a home folder keeps its keys.
  */
-function isDeniedCustomAppHostPath(hostPath: string, grants?: AppSecurityGrants): boolean {
+function customAppHostPathRefusal(hostPath: string, grants?: AppSecurityGrants): HostPathRefusal | null {
   // Unresolvable first: a path we cannot canonicalize is one we cannot clear.
   if (hasUnresolvableHostPathSyntax(hostPath)) {
-    return true;
+    return 'CUSTOM_APP_ERROR_HOST_PATH_DENIED';
   }
 
   const normalized = normalizeCustomAppHostPath(hostPath.replace(APP_DATA_DIR_EXPANSION, APP_DATA_DIR_PLACEHOLDER));
 
   if (ALLOWED_CUSTOM_APP_HOST_PATHS.has(normalized)) {
-    return false;
+    return null;
   }
 
   // The app's own data folder is always its own to bind, hidden subfolders included.
   if (normalized === APP_DATA_DIR_PLACEHOLDER || normalized.startsWith(`${APP_DATA_DIR_PLACEHOLDER}/`)) {
-    return false;
+    return null;
   }
 
   if (grants?.hostBindAuthor === 'listing') {
-    return true;
+    return 'CUSTOM_APP_ERROR_HOST_PATH_DENIED';
   }
 
   // A denied path is denied by its ANCESTORS too. `/var/lib/docker` is on the list, so binding
   // `/var/lib` — or `/var` — hands over the same data under a path the equality and prefix tests
-  // never see. The third clause denies any directory that contains a denied path.
-  const denied = [...DENIED_CUSTOM_APP_HOST_PATHS, ...(grants?.protectedHostPaths ?? []).map(normalizeCustomAppHostPath)];
-  if (denied.some((root) => normalized === root || normalized.startsWith(`${root}/`) || root.startsWith(`${normalized}/`))) {
-    return true;
+  // never see. `sameOrNested` also denies any directory that contains a denied path.
+  if (DENIED_CUSTOM_APP_HOST_PATHS.some((root) => sameOrNested(normalized, root))) {
+    return 'CUSTOM_APP_ERROR_HOST_PATH_DENIED';
   }
 
-  return isPrivateHomeLocation(normalized);
+  if (isPrivateHomeLocation(normalized)) {
+    return 'CUSTOM_APP_ERROR_HOST_PATH_PRIVATE';
+  }
+
+  // The Hub's folders are written in one spelling and Docker takes others (`hostPathKeys`).
+  const protectedKeys = (grants?.protectedHostPaths ?? []).flatMap((root) => hostPathKeys(normalizeCustomAppHostPath(root)));
+  if (hostPathKeys(normalized).some((key) => protectedKeys.some((root) => sameOrNested(key, root)))) {
+    return 'CUSTOM_APP_ERROR_HOST_PATH_HUB';
+  }
+
+  return null;
 }
 
+function isDeniedCustomAppHostPath(hostPath: string, grants?: AppSecurityGrants): boolean {
+  return customAppHostPathRefusal(hostPath, grants) !== null;
+}
+
+/** Whether `path` is `root`, sits inside it, or holds it. */
+const sameOrNested = (path: string, root: string) => path === root || path.startsWith(`${root}/`) || root.startsWith(`${path}/`);
+
 /**
- * A home folder itself (`/home/<user>`, `/Users/<user>`, or their parent) or anything under a hidden
- * folder. Binding `/home/kyle` hands over `~/.ssh/authorized_keys` and `~/.bashrc`, a host login for
- * a user who is usually in the `docker` group; `/home/kyle/Music` is the bind people mean.
+ * A home folder itself (`/home/<user>`, `/Users/<user>`, or their parent), anything under a hidden
+ * folder, or a Windows profile folder or its `AppData` (`isPrivateWindowsLocation`). Binding
+ * `/home/kyle` hands over `~/.ssh/authorized_keys` and `~/.bashrc`, a host login for a user who is
+ * usually in the `docker` group; `/home/kyle/Music` is the bind people mean. `Users` in any letter
+ * case, because a Mac disk ignores case.
  */
 function isPrivateHomeLocation(normalized: string): boolean {
   const segments = normalized.split('/').filter(Boolean);
   if (segments.some((segment) => segment.startsWith('.'))) {
     return true;
   }
-  return (segments[0] === 'home' || segments[0] === 'Users') && segments.length <= 2;
+  const top = segments[0]?.toLowerCase();
+  return ((top === 'home' || top === 'users') && segments.length <= 2) || isPrivateWindowsLocation(normalized);
+}
+
+/** Where a Windows drive's folders start: `/c`, `/mnt/c` (the WSL engine), or `/host_mnt/c` and `/mnt/host/c` inside Docker Desktop. */
+const WINDOWS_DRIVE_MOUNT_PREFIXES = [[], ['mnt'], ['host_mnt'], ['mnt', 'host']];
+
+/**
+ * A path on a Windows drive as the drive letter and the names below it, or `null` for a path on none.
+ *
+ * Docker takes a folder on drive C as `C:\…`, `/mnt/c/…` and `/c/…` (and as `\\?\C:\…`), so each one
+ * comes out the same here. The names are in lower case, with the trailing dots and spaces Windows
+ * drops from a name dropped too, because Windows reads `AppData.` and `APPDATA` as `AppData`.
+ */
+function windowsDrivePath(normalized: string): { drive: string; names: string[] } | null {
+  const segments = normalized.toLowerCase().split('/').filter(Boolean);
+  const names = (from: number) =>
+    segments
+      .slice(from)
+      .map((name) => name.replace(/[. ]+$/, ''))
+      .filter(Boolean);
+
+  const lettered = segments.findIndex((segment) => /^[a-z]:$/.test(segment));
+  if (lettered >= 0) {
+    return { drive: segments[lettered]?.charAt(0) ?? '', names: names(lettered + 1) };
+  }
+  for (const prefix of WINDOWS_DRIVE_MOUNT_PREFIXES) {
+    const drive = segments[prefix.length];
+    if (drive !== undefined && /^[a-z]$/.test(drive) && prefix.every((segment, index) => segments[index] === segment)) {
+      return { drive, names: names(prefix.length + 1) };
+    }
+  }
+  return null;
+}
+
+/** `C:\Users` and the link Windows keeps to it for older programs. */
+const WINDOWS_PROFILES_FOLDERS = new Set(['users', 'documents and settings']);
+
+/**
+ * The folders in a Windows profile that are `AppData` or lead into it: `AppData` itself and the links
+ * Windows keeps in every profile for older programs (`Local Settings` is `AppData\Local`, `Start Menu`
+ * holds the Startup folder and the rest point inside `AppData\Roaming`). Lower case, as compared.
+ */
+const WINDOWS_APPDATA_NAMES = new Set([
+  'appdata',
+  'application data',
+  'local settings',
+  'cookies',
+  'nethood',
+  'printhood',
+  'recent',
+  'sendto',
+  'start menu',
+  'templates',
+]);
+
+/**
+ * A Windows profile folder (`C:\Users\<user>`, anyone's), the folder that holds them, the top of drive
+ * C or a profile's `AppData`, in any spelling `windowsDrivePath` reads. `AppData` is where Windows
+ * keeps what Linux keeps in `~/.config`: browser profiles, saved sign-ins and the desktop app's own.
+ * A folder beside it (`Music`, `Documents`) is the bind people mean.
+ *
+ * A short 8.3 name (`DOCUME~1`, `LOCALS~1`) can stand for any of these, so a path with one is refused.
+ */
+function isPrivateWindowsLocation(normalized: string): boolean {
+  const place = windowsDrivePath(normalized);
+  if (!place) {
+    return false;
+  }
+  const [top, profile, inProfile] = place.names;
+  if (place.names.some((name) => /~\d/.test(name))) {
+    return true;
+  }
+  if (top === undefined) {
+    return place.drive === 'c';
+  }
+  if (!WINDOWS_PROFILES_FOLDERS.has(top)) {
+    return false;
+  }
+  return profile === undefined || inProfile === undefined || WINDOWS_APPDATA_NAMES.has(inProfile);
+}
+
+/**
+ * The forms a host path is compared with the Hub's own folders in: as written, plus `c:/users/…` for a
+ * path on a Windows drive. Lower case, because the disks a Hub on Windows or a Mac mounts from ignore
+ * case.
+ */
+function hostPathKeys(normalized: string): string[] {
+  const keys = [normalized.toLowerCase()];
+  const place = windowsDrivePath(normalized);
+  if (place) {
+    keys.push([`${place.drive}:`, ...place.names].join('/'));
+  }
+  return keys;
 }
 
 /**
@@ -213,8 +326,9 @@ function assertCustomAppServiceSecurity(
     if (volume.hostPath === undefined || grantedPaths.has(normalizeCustomAppHostPath(volume.hostPath))) {
       continue;
     }
-    if (isDeniedCustomAppHostPath(volume.hostPath, grants)) {
-      report({ message: 'CUSTOM_APP_ERROR_HOST_PATH_DENIED', path: ['volumes', index, 'hostPath'] });
+    const refusal = customAppHostPathRefusal(volume.hostPath, grants);
+    if (refusal) {
+      report({ message: refusal, path: ['volumes', index, 'hostPath'] });
     }
   }
 }
@@ -235,7 +349,7 @@ export interface AppSecurityGrants {
   /** Denied host paths this app is explicitly permitted to bind. */
   hostPaths?: string[];
   /**
-   * Who wrote this compose, which decides the host-bind rule (`isDeniedCustomAppHostPath`):
+   * Who wrote this compose, which decides the host-bind rule (`customAppHostPathRefusal`):
    * `listing` (a store manifest) binds only its own data folder; `operator` (a custom app or a
    * per-app override, the default) is held to the reject-list. Not a grant — it travels here because
    * this is the per-app sandbox context every check already receives. Set by the backend's
@@ -621,13 +735,14 @@ export function collectServiceSecurityViolations(service: SecurityCheckedService
     if (volume.hostPath === undefined) {
       continue;
     }
-    // The benign timezone binds are cleared inside `isDeniedCustomAppHostPath`, so both this sink
+    // The benign timezone binds are cleared inside `customAppHostPathRefusal`, so both this sink
     // and the schema layer agree on them; only the per-app grants are consulted here.
     if (grantedPaths.has(normalizeCustomAppHostPath(volume.hostPath))) {
       continue;
     }
-    if (isDeniedCustomAppHostPath(volume.hostPath, grants)) {
-      violations.push({ path: ['volumes', index, 'hostPath'], message: 'CUSTOM_APP_ERROR_HOST_PATH_DENIED', hostPath: volume.hostPath });
+    const refusal = customAppHostPathRefusal(volume.hostPath, grants);
+    if (refusal) {
+      violations.push({ path: ['volumes', index, 'hostPath'], message: refusal, hostPath: volume.hostPath });
     }
   }
 
