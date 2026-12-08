@@ -20,10 +20,10 @@ export class StopAppCommand extends AppLifecycleCommand {
       const config = await appFilesManager.getInstalledAppInfo(appUrn);
 
       // With its folder gone `compose down` has nothing to run from, while containers an older Hub
-      // made can still be running. They go by their labels, as `down` would take them, and a
-      // container Docker keeps fails the stop.
+      // made can still be running. They go by their labels, as `down` would take them. A container
+      // Docker keeps fails the stop.
       if (!config) {
-        const removed = await dockerService.removeAppContainersByLabel(appUrn);
+        const { containers: removed } = await dockerService.removeAppContainersByLabel(appUrn);
         if (removed.length === 0) {
           return { success: true, message: `App ${appUrn} has no files and no containers. Nothing to stop` };
         }

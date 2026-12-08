@@ -529,22 +529,30 @@ export class DockerService {
    * and with `removeVolumes` its compose project's volumes too: what `compose down` (with `-v`) does,
    * for when compose has nothing to run from. Compose runs from the app's folder, so once that folder
    * is gone `down` fails while the containers go on running. Returns the names of the containers
-   * removed, and throws when Docker keeps any container or volume.
+   * removed and of the volumes Docker kept because another container still uses them. Throws when
+   * Docker keeps any container, or a volume for another reason.
    */
-  public async removeAppContainersByLabel(appUrn: AppUrn, options: { removeVolumes?: boolean } = {}): Promise<string[]> {
+  public async removeAppContainersByLabel(
+    appUrn: AppUrn,
+    options: { removeVolumes?: boolean } = {},
+  ): Promise<{ containers: string[]; volumesInUse: string[] }> {
     const projectName = this.getComposeProjectName(appUrn);
     const containers = await listContainersMatchingAnyLabelSets(this.docker, [
       [`com.docker.compose.project=${projectName}`],
       ...appUrnLabelSets(appUrn),
     ]);
     const removed = await removeContainers(this.docker, containers, { removeAnonymousVolumes: options.removeVolumes });
-    if (options.removeVolumes) {
-      const volumes = await removeComposeProjectVolumes(this.docker, projectName);
-      if (volumes.length > 0) {
-        this.logger.info(`Removed the volumes of ${appUrn} by their labels: ${volumes.join(', ')}`);
-      }
+    if (!options.removeVolumes) {
+      return { containers: removed, volumesInUse: [] };
     }
-    return removed;
+    const volumes = await removeComposeProjectVolumes(this.docker, projectName);
+    if (volumes.removed.length > 0) {
+      this.logger.info(`Removed the volumes of ${appUrn} by their labels: ${volumes.removed.join(', ')}`);
+    }
+    if (volumes.inUse.length > 0) {
+      this.logger.warn(`Docker kept the volumes of ${appUrn} that another container still uses: ${volumes.inUse.join(', ')}`);
+    }
+    return { containers: removed, volumesInUse: volumes.inUse };
   }
 
   /**

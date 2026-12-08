@@ -21,7 +21,7 @@ describe('StopAppCommand', () => {
   beforeEach(() => {
     dockerService = {
       composeApp: vi.fn().mockResolvedValue(undefined),
-      removeAppContainersByLabel: vi.fn().mockResolvedValue([]),
+      removeAppContainersByLabel: vi.fn().mockResolvedValue({ containers: [], volumesInUse: [] }),
       removeAppNetworks: vi.fn().mockResolvedValue(undefined),
     };
     appFilesManager = { getInstalledAppInfo: vi.fn().mockResolvedValue({ id: 'ci-openclaw' }) };
@@ -56,7 +56,7 @@ describe('StopAppCommand', () => {
 
   /*
    * An app whose folder an update deleted while its containers, made by an older Hub, went on
-   * running. Compose has nothing to run `down` from, and the stop used to say it worked anyway.
+   * running. Compose has nothing to run `down` from. The stop used to say it worked anyway.
    */
   describe("with the app's folder gone", () => {
     beforeEach(() => {
@@ -64,7 +64,10 @@ describe('StopAppCommand', () => {
     });
 
     it('takes its containers down by their labels and rebuilds the routes', async () => {
-      dockerService.removeAppContainersByLabel.mockResolvedValue(['wordpress_ci-marketplace-wordpress-1', 'wordpress_ci-marketplace-wordpress-db-1']);
+      dockerService.removeAppContainersByLabel.mockResolvedValue({
+        containers: ['wordpress_ci-marketplace-wordpress-1', 'wordpress_ci-marketplace-wordpress-db-1'],
+        volumesInUse: [],
+      });
 
       const result = await command.execute(appUrn, { exposureMode: 'cloudflare' } as never);
 
@@ -88,7 +91,7 @@ describe('StopAppCommand', () => {
     });
 
     it('still stops when a network of the app stays behind', async () => {
-      dockerService.removeAppContainersByLabel.mockResolvedValue(['wordpress-1']);
+      dockerService.removeAppContainersByLabel.mockResolvedValue({ containers: ['wordpress-1'], volumesInUse: [] });
       dockerService.removeAppNetworks.mockRejectedValue(new Error('network in use'));
 
       const result = await command.execute(appUrn, { exposureMode: 'local' } as never);
