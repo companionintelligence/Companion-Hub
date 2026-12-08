@@ -279,6 +279,13 @@ reality:
   (mixed state is logged).
   An app whose containers were all stopped with `docker stop`, such as by the desktop's
   **Stop Hub**, is `stopped`, and so is an installed app with no containers at all.
+- **Taken down, then `stopped`**: an app with the Hub login on whose running containers carry a
+  Traefik router without it. Compose puts the login on every router of such an app, so these
+  containers come from an older Hub and were never rebuilt (their app folder is gone, say). The
+  sync stops and removes them as Stop would, rebuilds the routes and has the app's copies at
+  Cloudflare cleared. **Start** builds the app again with the login. With its folder gone, Start and
+  Restart fail with `app_files_missing` instead. Stop and Uninstall remove the containers by their
+  labels.
 
 Guards prevent false alarms:
 
