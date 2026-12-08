@@ -25,6 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseEnvFile } from './env-file';
 import { BIND_MOUNT_DIRS, DATA_BEARING_BIND_MOUNT_DIRS, RECREATABLE_BIND_MOUNT_DIRS } from './lib/bind-mounts';
+import { HUB_CONTAINER_NAMES } from './lib/compose-discovery';
 import { effectiveDockerHost, pinnedPathStyle } from './lib/docker-engine';
 import { resolveCanonicalDataDir } from './lib/paths';
 
@@ -175,7 +176,10 @@ export function dockerBindMountPath(hostPath: string): string {
   return normalizeWindowsDockerPath(path.win32.resolve(trimmed), style);
 }
 
-/** Log files a prior root-owned Hub container may leave behind. */
+/**
+ * Files a prior root-owned Hub container may leave behind, where a Hub running as another account
+ * can't write them. Only `removeStaleRootOwnedFiles` deletes them, and only while the Hub is down.
+ */
 export const STALE_ROOT_OWNED_FILES = [
   ['state', '.env.resolved'],
   ['logs', 'app.log'],
@@ -880,17 +884,74 @@ function restrictPrivateStateFiles(root: string, ownerUid: number | null): void 
   }
 }
 
-function removeStaleRootOwnedFiles(root: string): void {
-  for (const [subdir, file] of STALE_ROOT_OWNED_FILES) {
-    const stale = path.join(root, subdir, file);
-    if (existsSync(stale)) {
-      try {
-        rmSync(stale, { force: true });
-      } catch {
-        // Docker heal will overwrite permissions; logs may remain append-only.
-      }
+/**
+ * Whether the Hub container is running or restarting, or Docker can't say. Only Docker answering
+ * that no Hub container is up counts as down. Mirrors `hub_may_still_be_up` in the desktop app's
+ * lifecycle.rs.
+ */
+export function hubContainerMayBeRunning(): boolean {
+  for (const name of HUB_CONTAINER_NAMES) {
+    const result = spawnSync('docker', ['inspect', '--format', '{{.State.Status}}', name], { encoding: 'utf8', stdio: 'pipe' });
+    if (!result || result.error) return true;
+    if (result.status === 0) {
+      const state = String(result.stdout ?? '').trim();
+      if (state === 'running' || state === 'restarting') return true;
+      continue;
+    }
+    const stderr = String(result.stderr ?? '').toLowerCase();
+    if (!stderr.includes('no such object') && !stderr.includes('no such container')) return true;
+  }
+  return false;
+}
+
+/**
+ * A file an older root-owned container left that the Hub's account can't write. Never on Windows,
+ * whose NTFS keeps no Linux owners and where the Hub runs as root anyway.
+ */
+function isStaleRootOwnedFile(filePath: string, owner: { uid: number; gid: number }): boolean {
+  if (!isHostRootOwnedPath(filePath)) return false;
+  try {
+    if (!statSync(filePath).isFile()) return false;
+  } catch {
+    return false;
+  }
+  return !hubOwnerCanWrite(filePath, owner);
+}
+
+/**
+ * Deletes the STALE_ROOT_OWNED_FILES that `isStale` picks out, so the Hub creates them again as its
+ * own account. Not while the Hub may be running: it has its logs open and would go on writing to
+ * deleted files, where nobody can read them (Companion-Hub#2722). `hubMayBeUp` is asked only when
+ * a file is stale. Returns the files it removed, relative to `root`.
+ */
+export function removeStaleRootOwnedFiles(
+  root: string,
+  isStale: (filePath: string) => boolean,
+  hubMayBeUp: () => boolean = hubContainerMayBeRunning,
+): string[] {
+  const stale = STALE_ROOT_OWNED_FILES.map((parts) => path.join(root, ...parts)).filter((filePath) => isStale(filePath));
+  if (stale.length === 0) return [];
+  const names = stale.map((filePath) => path.relative(root, filePath));
+  if (hubMayBeUp()) {
+    console.warn(
+      `heal-hub-bind-mounts: left ${names.join(', ')} in place: root owns them and the Hub's account can't write them, but the Hub may be running with them open.`,
+    );
+    return [];
+  }
+
+  const removed: string[] = [];
+  for (const [index, filePath] of stale.entries()) {
+    try {
+      rmSync(filePath, { force: true });
+      removed.push(names[index] ?? filePath);
+    } catch {
+      // Docker heal will overwrite permissions; logs may remain append-only.
     }
   }
+  if (removed.length > 0) {
+    console.warn(`heal-hub-bind-mounts: removed stale root-owned ${removed.join(', ')}`);
+  }
+  return removed;
 }
 
 /**
@@ -979,11 +1040,10 @@ export function ensureHubBindMountsWritable(rootFolderHost: string, options: Ens
     }
   }
 
-  removeStaleRootOwnedFiles(root);
-
   const identity = resolveHubContainerIdentity(options.envFile);
   const runtime = resolveHubRuntimeIdentity(root, options.envFile);
   const repair = bindMountRepairIdentity(root, options.envFile, identity);
+  removeStaleRootOwnedFiles(root, (filePath) => isStaleRootOwnedFile(filePath, repair));
   const repairIdentity: HubContainerIdentity = { ...identity, uid: repair.uid, gid: repair.gid };
   const { repaired, blockedDataDirs } = repairHostRootOwnedBindMounts(root, repairIdentity);
   if (blockedDataDirs.length > 0) {
