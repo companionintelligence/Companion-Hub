@@ -25,6 +25,22 @@ export type QueueConsumer<T extends z.ZodType, R extends z.ZodType> = (
   meta: QueueMessageMeta,
 ) => Promise<void>;
 
+/** rabbitmq-client's RPC timeout when a queue is created without one. */
+const RPC_CLIENT_DEFAULT_TIMEOUT_MS = 30_000;
+
+function formatWait(ms: number): string {
+  return ms >= 60_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 1000)} s`;
+}
+
+/** "'install' for it-tools:ci-marketplace", or "the command" for a payload that names neither. */
+function describeCommand(payload: unknown): string {
+  const { command, appUrn } = (payload ?? {}) as { command?: unknown; appUrn?: unknown };
+  if (typeof command !== 'string') {
+    return 'the command';
+  }
+  return typeof appUrn === 'string' ? `'${command}' for ${appUrn}` : `'${command}'`;
+}
+
 /** A queue's workers as the Hub's own publishes see them: `size` at a time, handed out in the order they were asked for. */
 class WorkerSlots {
   private taken = 0;
@@ -32,13 +48,33 @@ class WorkerSlots {
 
   constructor(private readonly size: number) {}
 
-  /** Resolves once a slot is free, with the function that gives it back. Giving it back twice is harmless. */
-  async take(): Promise<() => void> {
+  /**
+   * Resolves once a slot is free, with the function that gives it back, or with undefined when none came free within
+   * `waitMs`. Giving a slot back twice is harmless.
+   */
+  async take(waitMs: number): Promise<(() => void) | undefined> {
     if (this.taken < this.size) {
       this.taken++;
     } else {
       // The slot passes straight to this caller when it is given back, so `taken` does not change.
-      await new Promise<void>((resolve) => this.waiting.push(resolve));
+      const handedOver = await new Promise<boolean>((resolve) => {
+        const handOver = () => {
+          globalThis.clearTimeout(timer);
+          resolve(true);
+        };
+        const timer = globalThis.setTimeout(() => {
+          const at = this.waiting.indexOf(handOver);
+          if (at !== -1) {
+            this.waiting.splice(at, 1);
+          }
+          resolve(false);
+        }, waitMs);
+        timer.unref?.();
+        this.waiting.push(handOver);
+      });
+      if (!handedOver) {
+        return undefined;
+      }
     }
 
     let given = false;
@@ -70,8 +106,9 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
   private activeConsumer?: Consumer;
   /**
    * A publish takes one of these before its message is signed and sent, and gives it back with the reply. A command
-   * that finds every worker busy waits here, in the Hub. It used to wait in RabbitMQ, signed when it was queued, and
-   * a worker that took it more than ten minutes later refused it as expired (#2731). Cron sends do not take one.
+   * that finds every worker busy waits here, in the Hub, for at most the reply timeout. It used to wait in RabbitMQ,
+   * signed when it was queued, and a worker that took it more than ten minutes later refused it as expired (#2731).
+   * Cron sends do not take one.
    */
   private readonly workerSlots: WorkerSlots;
   /** Slots of commands whose reply timed out while their worker may still be on them, by request id. */
@@ -95,6 +132,8 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
      * it accepts anything the broker delivers, which is why it says so loudly.
      */
     private signingKey?: string,
+    /** How long a send waits for its reply (the RPC client's timeout). A command waits as long for a worker. */
+    private replyTimeoutMs: number = RPC_CLIENT_DEFAULT_TIMEOUT_MS,
   ) {
     this.workerSlots = new WorkerSlots(Math.max(1, this.workers));
     if (!this.signingKey) {
@@ -257,7 +296,21 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
     }
 
     // Signed below, once a worker can take it, so the time it waits for one does not count against its signature.
-    const giveBack = await this.workerSlots.take();
+    //
+    // The wait ends at the reply timeout, as it did for a message waiting in RabbitMQ. Code running in a worker that
+    // published to its own queue and waited for the reply would otherwise wait for good once every worker was on such
+    // a command. Nothing does that today: a command's own work publishes only restarts it does not wait for (the
+    // custom-domain restarts of the exposure sync that follows a command). Publishes that do wait for their reply
+    // (`startAppAndWait`, `restartAppAndWait`, `regenerateAppEnv`, `updateAppConfig`) run from requests, timers and
+    // reply handlers, outside any worker.
+    const waitStartedAt = Date.now();
+    const giveBack = await this.workerSlots.take(this.replyTimeoutMs);
+    if (!giveBack) {
+      const message = `Queue '${this.queueName}' had no free worker for ${formatWait(Date.now() - waitStartedAt)}, so ${describeCommand(eventData.data)} was not sent`;
+      this.logger.error(message);
+      // Not "timed out": an install answered that way stays on Installing for its worker to finish (installApp).
+      return { success: false, message, errorCode: QUEUE_UNAVAILABLE_CODE };
+    }
     let keepSlot = false;
     try {
       // The wait can be long, and RabbitMQ can have gone away meanwhile.

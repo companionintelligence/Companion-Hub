@@ -477,7 +477,20 @@ describe('Queue — commands waiting for a worker (#2731)', () => {
     const publisher = mock<EventPublisher>();
     publisher.publish.mockResolvedValue(undefined);
     publisher.close.mockResolvedValue(undefined);
-    const queue = new Queue(rabbit, rpcClient, publisher, 'app-events-queue', workers, schema, result, logger, () => true, undefined, KEY);
+    const queue = new Queue(
+      rabbit,
+      rpcClient,
+      publisher,
+      'app-events-queue',
+      workers,
+      schema,
+      result,
+      logger,
+      () => true,
+      undefined,
+      KEY,
+      replyTimeoutMs,
+    );
     const callback = vi.fn(
       async (data: { requestId: string; command?: string }, reply: (r: { success: boolean; message: string }) => Promise<void>) => {
         await run(data);
@@ -562,10 +575,11 @@ describe('Queue — commands waiting for a worker (#2731)', () => {
     const { queue, rpcClient, logger } = onBroker(1, ({ requestId }) => wait(requestId === 'big' ? minutes(60) : 5_000));
 
     const big = queue.publish({ requestId: 'big' });
-    const next = queue.publish({ requestId: 'next' });
-    await vi.advanceTimersByTimeAsync(minutes(50));
-
+    await vi.advanceTimersByTimeAsync(minutes(46));
     expect(await big).toEqual({ success: false, message: 'RPC response timed out' });
+
+    const next = queue.publish({ requestId: 'next' });
+    await vi.advanceTimersByTimeAsync(minutes(4));
     expect(rpcClient.send).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(minutes(11));
@@ -578,8 +592,9 @@ describe('Queue — commands waiting for a worker (#2731)', () => {
     const { queue, rpcClient } = onBroker(1, ({ requestId }) => (requestId === 'stuck' ? new Promise<void>(() => undefined) : wait(5_000)));
 
     void queue.publish({ requestId: 'stuck' });
+    await vi.advanceTimersByTimeAsync(minutes(50));
     void queue.publish({ requestId: 'next' });
-    await vi.advanceTimersByTimeAsync(minutes(89));
+    await vi.advanceTimersByTimeAsync(minutes(39));
 
     expect(rpcClient.send).toHaveBeenCalledTimes(1);
 
@@ -592,8 +607,9 @@ describe('Queue — commands waiting for a worker (#2731)', () => {
     const { queue, rpcClient } = onBroker(1, ({ requestId }) => (requestId === 'stuck' ? new Promise<void>(() => undefined) : wait(5_000)));
 
     void queue.publish({ requestId: 'stuck' });
-    void queue.publish({ requestId: 'next' });
     await vi.advanceTimersByTimeAsync(minutes(46));
+    void queue.publish({ requestId: 'next' });
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(rpcClient.send).toHaveBeenCalledTimes(1);
 
     // A new connection redelivers or drops what the old one had; its worker is not the one the old command held.
@@ -602,4 +618,63 @@ describe('Queue — commands waiting for a worker (#2731)', () => {
 
     expect(rpcClient.send).toHaveBeenCalledTimes(2);
   });
+
+  it('answers a command no worker came free for within the reply timeout, and never sends it', async () => {
+    // Its reply times out at 45 minutes, and its worker keeps the slot until it finishes at 50.
+    const { queue, rpcClient, logger } = onBroker(1, ({ requestId }) => wait(requestId === 'long' ? minutes(50) : 5_000));
+    const answers: unknown[] = [];
+
+    void queue.publish({ requestId: 'long' });
+    void queue.publish({ requestId: 'late', command: 'install' }).then((answer) => answers.push(answer));
+    await vi.advanceTimersByTimeAsync(minutes(45) + 1_000);
+
+    const message = "Queue 'app-events-queue' had no free worker for 45 min, so 'install' was not sent";
+    expect(answers).toEqual([{ success: false, message, errorCode: QUEUE_UNAVAILABLE_CODE }]);
+    expect(logger.error).toHaveBeenCalledWith(message);
+    // An install answered with "timed out" stays on Installing for a worker that will never report (installApp).
+    expect(message).not.toMatch(/timed out|RPC_TIMEOUT/i);
+
+    // The slot it waited for goes to the next command, not to the one that gave up.
+    const after = queue.publish({ requestId: 'after' });
+    await vi.advanceTimersByTimeAsync(minutes(10));
+
+    expect(await after).toEqual({ success: true, message: 'after done' });
+    expect(rpcClient.send.mock.calls.map(([, body]) => (body as { requestId: string }).requestId)).toEqual(['long', 'after']);
+  });
+
+  it('ends commands that wait on another command of their own queue, when every worker is on one, at the reply timeout', async () => {
+    // Nothing in the Hub waits on a reply from its own queue inside a worker today. If something did, and every
+    // worker were on such a command, the commands they wait on could never start. In RabbitMQ the reply timeout
+    // ended that wait. Waiting here for a worker must end at the same time, or every app command after them stalls.
+    let queue: ReturnType<typeof onBroker>['queue'] | undefined;
+    const childAnswers: unknown[] = [];
+    const broker = onBroker(3, async ({ requestId }) => {
+      if (requestId.startsWith('child')) return wait(5_000);
+      childAnswers.push(await queue?.publish({ requestId: `child-of-${requestId}` }));
+    });
+    queue = broker.queue;
+    const parentAnswers: unknown[] = [];
+
+    for (const requestId of ['a', 'b', 'c']) {
+      void queue.publish({ requestId }).then((answer) => parentAnswers.push(answer));
+    }
+    await vi.advanceTimersByTimeAsync(minutes(46));
+
+    // As before the Hub held commands, the parents' replies time out and the children's waits end. A child that gives
+    // up lets its parent finish, and that worker can take a child still waiting.
+    expect(parentAnswers).toEqual(Array(3).fill({ success: false, message: 'RPC response timed out' }));
+    expect(childAnswers).toHaveLength(3);
+    expect(childAnswers).toContainEqual({
+      success: false,
+      message: "Queue 'app-events-queue' had no free worker for 45 min, so the command was not sent",
+      errorCode: QUEUE_UNAVAILABLE_CODE,
+    });
+    expect(broker.logger.error).toHaveBeenCalledWith("Queue 'app-events-queue' had no free worker for 45 min, so the command was not sent");
+
+    // The workers are free again.
+    const next = queue.publish({ requestId: 'child-next' });
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(await next).toEqual({ success: true, message: 'child-next done' });
+  }, 10_000);
 });

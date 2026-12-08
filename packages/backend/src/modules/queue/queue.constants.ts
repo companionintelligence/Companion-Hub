@@ -32,7 +32,8 @@ export const HUB_QUEUE_ARGUMENTS: Record<string, number | string> = {
 
 /**
  * `errorCode` on a failed publish that never reached a consumer: the readiness
- * gate refused it, or no channel could be opened to send it. The caller knows
+ * gate refused it, no channel could be opened to send it, or no worker came
+ * free for it within the reply timeout (queue.entity.ts). The caller knows
  * no command ran, so it must not record the outcome of one. On core-4
  * (2026-09-17) a refused restart marked an app `stopped` while both of its
  * containers kept running.

@@ -427,6 +427,13 @@ worker finishes it, or for as long again if it never does, and a reconnect frees
 command's deadline (`AppCommandDeadline.untilReply`) counts from the send too. Cron sends do not
 wait for a slot.
 
+A command waits for a worker for at most the queue's reply timeout, as long as a message could wait
+in RabbitMQ before. It is then answered with `QUEUE_UNAVAILABLE_CODE` and "had no free worker for
+45 min" and is never sent. Code running inside a worker must not publish to its own queue and wait
+for the reply: once every worker does that, the commands they wait on cannot start until that
+timeout ends them. A restart queued without waiting, as the exposure sync after a command does, is
+fine.
+
 An install's progress ticks (`status_change` with `progress`) carry `downloadedBytes` and
 `totalBytes` once Docker has reported layer sizes. `SSEService` keeps the latest tick of each
 install still running and sends it to every new `app` subscriber after the hello, so a page opened
