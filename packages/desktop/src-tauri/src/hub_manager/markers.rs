@@ -333,18 +333,18 @@ pub const HUB_WATCHDOG_COOLDOWN_SECS: u64 = 300;
 /// Seconds the tray waits after one health check before the next. A check whose requests time out
 /// takes longer: in Companion-Hub#2723 the first and the sixth failed check were 132 s apart.
 pub const HUB_WATCHDOG_CHECK_INTERVAL_SECS: u64 = 10;
-/// Failed checks in a row, each reading `Running`, after which the watchdog restarts a Hub it has
-/// been leaving alone: ten minutes at one check every [`HUB_WATCHDOG_CHECK_INTERVAL_SECS`].
+/// How long failed checks that all read `Running` go on before the watchdog restarts a Hub it has
+/// been leaving alone, timed from the first of them. The restart also waits for
+/// [`HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD`] of them.
 ///
 /// A Hub that reads `Running` works inside its container, so what fails is the way to its port
 /// from this computer, such as the WSL localhost relay or Docker Desktop's port forwarder. Under
 /// load that came back by itself after a little over two minutes (Companion-Hub#2723). A restart
 /// would only have cut off the Hub's work. If it stops for good, only a restart, which sets up the
 /// container's ports again, brings the Hub back to this computer. Ten minutes rides out a stall
-/// four times as long as that one. When the checks time out rather than fail at once, each takes
-/// longer and the wait grows with them.
-pub const HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT: u32 =
-    (10 * 60 / HUB_WATCHDOG_CHECK_INTERVAL_SECS) as u32;
+/// four times as long as that one. It is a time rather than a number of checks because a check
+/// whose requests time out takes two or three times as long as one that fails at once.
+pub const HUB_WATCHDOG_RUNNING_UNREACHABLE_SECS: u64 = 10 * 60;
 
 /// Action selected by the tray health watchdog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,8 +359,9 @@ pub enum HubWatchdogAction {
     /// `Running`: Docker's health check inside the container passes. The Hub works, so it is left
     /// running and the watchdog only logs it.
     LeaveRunningHubAlone,
-    /// The API port still hasn't answered after [`HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT`] checks
-    /// that all read `Running`. Restart `ci-hub` only, so its ports are set up again.
+    /// The API port still hasn't answered [`HUB_WATCHDOG_RUNNING_UNREACHABLE_SECS`] after the first
+    /// of the failed checks, all reading `Running`. Restart `ci-hub` only, so its ports are set up
+    /// again.
     RestartUnreachableRunningHub,
 }
 
@@ -373,6 +374,8 @@ pub struct HubWatchdogFailures {
     not_running: u32,
     /// Failed checks in a row that read `Running`. A check that reads anything else starts it over.
     running: u32,
+    /// When the first of the `running` failures was checked.
+    running_since: Option<Instant>,
     /// Whether this stretch of `running` failures has logged that the Hub is left running.
     left_alone_logged: bool,
 }
@@ -383,20 +386,30 @@ impl HubWatchdogFailures {
         *self = Self::default();
     }
 
-    /// A check the API didn't answer, at which the Hub read `hub_status`. Returns the failed checks
-    /// in a row that read the same kind of status, `Running` or not, as
+    /// A check the API didn't answer, made at `now`, at which the Hub read `hub_status`. Returns
+    /// the failed checks in a row that read the same kind of status, `Running` or not, as
     /// [`decide_hub_watchdog_action`] takes them.
-    pub fn record_failure(&mut self, hub_status: &HubStatus) -> u32 {
+    pub fn record_failure(&mut self, hub_status: &HubStatus, now: Instant) -> u32 {
         if matches!(hub_status, HubStatus::Running) {
             self.not_running = 0;
+            self.running_since.get_or_insert(now);
             self.running = self.running.saturating_add(1);
             self.running
         } else {
             self.running = 0;
+            self.running_since = None;
             self.left_alone_logged = false;
             self.not_running = self.not_running.saturating_add(1);
             self.not_running
         }
+    }
+
+    /// Seconds from the first failed check of this stretch that read `Running` to `now`. 0 while
+    /// the last failed check read anything else.
+    pub fn running_unreachable_secs(&self, now: Instant) -> u64 {
+        self.running_since
+            .map(|since| now.saturating_duration_since(since).as_secs())
+            .unwrap_or(0)
     }
 
     /// What the watchdog decided at a failed check. A start or a restart makes every count start
@@ -422,6 +435,8 @@ impl HubWatchdogFailures {
 ///
 /// `consecutive_health_failures` counts the failed checks in a row that read the same kind of
 /// status as `hub_status`, `Running` or not ([`HubWatchdogFailures::record_failure`]).
+/// `running_unreachable_secs` is how long those checks have gone on while they read `Running`
+/// ([`HubWatchdogFailures::running_unreachable_secs`]).
 ///
 /// `hub_status` is what [`get_hub_status`] reported. `Running` or `Starting` means the container
 /// is present and not hard-stopped. Then the watchdog never runs a full `start_hub`, at most a
@@ -432,14 +447,16 @@ impl HubWatchdogFailures {
 /// 127.0.0.1), so only the way to the port from this computer is failing. Under load on Windows
 /// that lasted minutes while the Hub kept serving. The restart cut off its work
 /// (Companion-Hub#2723). So a `Running` Hub is restarted only after
-/// [`HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT`]. A Hub that hangs stops passing that check and reads
+/// [`HUB_WATCHDOG_RUNNING_UNREACHABLE_SECS`]. A Hub that hangs stops passing that check and reads
 /// `Starting`. Then it gets the shorter threshold, counted from the first check that read it.
 ///
 /// `start_in_progress` is [`hub_stack_busy`]: a start runs, or the app is taking the stack down.
 /// While a start runs, `get_hub_status` reports `Starting` without probing the container, so
 /// `hub_status` says nothing about it. The watchdog leaves the start or the stop to finish.
+#[allow(clippy::too_many_arguments)]
 pub fn decide_hub_watchdog_action(
     consecutive_health_failures: u32,
+    running_unreachable_secs: u64,
     cooldown_elapsed_secs: Option<u64>,
     user_stopped: bool,
     start_failed: bool,
@@ -463,7 +480,8 @@ pub fn decide_hub_watchdog_action(
     }
     match hub_status {
         HubStatus::Running
-            if consecutive_health_failures >= HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT =>
+            if consecutive_health_failures >= HUB_WATCHDOG_WEDGE_FAILURE_THRESHOLD
+                && running_unreachable_secs >= HUB_WATCHDOG_RUNNING_UNREACHABLE_SECS =>
         {
             HubWatchdogAction::RestartUnreachableRunningHub
         }
@@ -514,6 +532,7 @@ pub(crate) fn should_trigger_hub_watchdog_for(
     matches!(
         decide_hub_watchdog_action(
             consecutive_health_failures,
+            0,
             cooldown_elapsed_secs,
             user_stopped,
             start_failed,

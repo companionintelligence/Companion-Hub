@@ -183,17 +183,23 @@ fn running_but_unreachable_message(api_port: u16, consecutive_failures: u32) -> 
     format!(
         "Hub API port {api_port} hasn't answered the tray's health check for {consecutive_failures} checks in a row, \
          but the Hub reads Running, so the watchdog leaves it running. It restarts ci-hub if the port still hasn't \
-         answered after {} checks.",
-        crate::hub_manager::HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT
+         answered {} minutes after the first of these checks.",
+        crate::hub_manager::HUB_WATCHDOG_RUNNING_UNREACHABLE_SECS / 60
     )
 }
 
 /// What the watchdog logs when it restarts a Hub it has left running for
-/// [`crate::hub_manager::HUB_WATCHDOG_RUNNING_UNREACHABLE_LIMIT`] checks.
-fn running_but_unreachable_restart_message(api_port: u16, consecutive_failures: u32) -> String {
+/// [`crate::hub_manager::HUB_WATCHDOG_RUNNING_UNREACHABLE_SECS`].
+fn running_but_unreachable_restart_message(
+    api_port: u16,
+    consecutive_failures: u32,
+    unreachable_secs: u64,
+) -> String {
     format!(
-        "Hub API port {api_port} still hasn't answered the tray's health check after {consecutive_failures} checks \
-         in a row with the Hub reading Running. Restarting ci-hub only, so its ports are set up again."
+        "Hub API port {api_port} still hasn't answered the tray's health check {} minutes after the first of \
+         {consecutive_failures} failed checks in a row with the Hub reading Running. Restarting ci-hub only, so its \
+         ports are set up again.",
+        unreachable_secs / 60
     )
 }
 
@@ -625,12 +631,14 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
                 let _ = start_ref.set_enabled(false);
                 let _ = stop_ref.set_enabled(true);
             } else {
+                let checked_at = std::time::Instant::now();
                 let cooldown_secs = last_watchdog_start.map(|t| t.elapsed().as_secs());
                 let compose_ready = compose_path_for_watchdog.is_file();
                 let hub_status = crate::hub_manager::get_hub_status();
                 // Counted apart for Running and for anything else, so a Hub that leaves Running
-                // gets the whole grace before a restart or a start.
-                let consecutive_failures = failures.record_failure(&hub_status);
+                // gets the whole grace before a restart or a start. A Running stretch is timed too.
+                let consecutive_failures = failures.record_failure(&hub_status, checked_at);
+                let running_unreachable_secs = failures.running_unreachable_secs(checked_at);
                 let api_container_up = matches!(
                     hub_status,
                     crate::hub_manager::HubStatus::Running
@@ -638,7 +646,7 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
                 );
                 // The decision reads the container only through `hub_status`. A missing
                 // container reads Stopped, which routes to the start path. One Docker finds
-                // healthy reads Running and is left running until the long limit.
+                // healthy reads Running and is left running for up to ten minutes.
                 // A sticky start failure holds the watchdog until its automatic retry is due. The
                 // retry fires only while the Hub is down, so it never restarts a container that
                 // came up on its own.
@@ -655,6 +663,7 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
                 } else {
                     crate::hub_manager::decide_hub_watchdog_action(
                         consecutive_failures,
+                        running_unreachable_secs,
                         cooldown_secs,
                         stack_dev_mode
                             || crate::hub_manager::is_user_stopped(&data_dir_for_watchdog),
@@ -729,7 +738,11 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
                             action,
                             crate::hub_manager::HubWatchdogAction::RestartUnreachableRunningHub
                         ) {
-                            running_but_unreachable_restart_message(api_port, consecutive_failures)
+                            running_but_unreachable_restart_message(
+                                api_port,
+                                consecutive_failures,
+                                running_unreachable_secs,
+                            )
                         } else {
                             format!(
                                 "Hub API unreachable for {} consecutive checks while container is up — restarting ci-hub only.",
