@@ -5,6 +5,8 @@ import type { Request, Response } from 'express';
 import { ZodError } from 'zod';
 import { buildPortalSsoErrorRedirectUrl, resolveRequestOriginFallback } from '@/modules/auth/portal-sso';
 import { ApiKeyStoreUnavailableError, isDatabaseCredentialError, isTransientDbError } from '@/modules/api-keys/api-key.errors';
+import type { ErrorReportingService } from '@/core/error-reporting/error-reporting.service';
+import { PORTAL_TIMEOUT_CODE } from '@/core/portal/portal.constants';
 import { PortalUnreachableError } from '@/core/portal/portal-unreachable.error';
 import { TranslatableError } from './translatable-error';
 
@@ -17,7 +19,10 @@ function isClientDisconnect(exception: unknown): boolean {
 
 @Catch()
 export class MainExceptionFilter implements ExceptionFilter {
-  constructor(private readonly logger: LoggerService) {}
+  constructor(
+    private readonly logger: LoggerService,
+    private readonly errorReporting?: ErrorReportingService,
+  ) {}
 
   private tryRedirectPortalSsoError(request: Request, response: Response): boolean {
     if (request.method !== 'GET') {
@@ -86,7 +91,16 @@ export class MainExceptionFilter implements ExceptionFilter {
     } else if (databaseUnavailable) {
       this.logger.warn(`Database unavailable while calling: ${request.url}`);
     } else if (exception instanceof PortalUnreachableError) {
-      this.logger.warn(`Portal unreachable while calling: ${request.url} (${exception.message})`);
+      const what = exception.errorCode === PORTAL_TIMEOUT_CODE ? 'Portal timed out' : 'Portal unreachable';
+      this.logger.warn(`${what} while calling: ${request.url} (${exception.message})`);
+      // The Sentry decorator skips an HttpException, which this is. The scrubber files it as a
+      // `portal-unreachable` warning. One of each kind every five minutes still shows which Hubs
+      // can't reach Portal.
+      this.errorReporting?.captureException(
+        exception,
+        { route: request.path, errorCode: exception.errorCode },
+        { debounceKey: `portal-unreachable:${exception.errorCode}` },
+      );
     }
 
     if (this.tryRedirectPortalSsoError(request, response)) {
@@ -113,7 +127,8 @@ export class MainExceptionFilter implements ExceptionFilter {
     let intlParams: Record<string, string | undefined> | undefined;
     if (exception instanceof TranslatableError) {
       const response = exception.getResponse();
-      cause = exception.cause;
+      // A PortalUnreachableError's cause is the axios error, whose config holds Portal's address and the device key.
+      cause = exception instanceof PortalUnreachableError ? undefined : exception.cause;
 
       if (typeof response === 'string') {
         message = response;

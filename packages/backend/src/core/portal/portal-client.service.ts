@@ -8,7 +8,7 @@ import type { TunnelCustomDomain } from '@ci-hub/common/types';
 import type { PORT_EXPOSE_KIND } from '@ci-hub/common/schemas';
 import * as crypto from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
-import { PortalUnreachableError } from './portal-unreachable.error';
+import { isPortalNoAnswer, PortalUnreachableError } from './portal-unreachable.error';
 
 export const DEFAULT_OFFLINE_ENTITLEMENT_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -159,8 +159,9 @@ export class PortalClientService {
         ...(init?.timeoutMs ? { timeout: init.timeoutMs } : {}),
       });
     } catch (error) {
-      // Every status resolves (validateStatus), so an axios error here is a request Portal never answered.
-      if (axios.isAxiosError(error) && !error.response) {
+      // Every status resolves (validateStatus), so an error here failed below HTTP. Only a network
+      // failure or a timeout means Portal can't be reached; a bad certificate or URL stays an error.
+      if (isPortalNoAnswer(error)) {
         throw new PortalUnreachableError(error);
       }
       throw error;

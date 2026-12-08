@@ -54,6 +54,7 @@ import { HubPoolModule } from './modules/hub-pool/hub-pool.module';
 import { TrainingModule } from './modules/training/training.module';
 import { PortalModule } from './core/portal/portal.module';
 import { ErrorReportingModule } from './core/error-reporting/error-reporting.module';
+import { ErrorReportingService } from './core/error-reporting/error-reporting.service';
 import { SentryModule } from '@sentry/nestjs/setup';
 
 const imports: (DynamicModule | typeof I18nModule)[] = [
@@ -140,8 +141,8 @@ if (isMcpEnabled(process.env)) {
     },
     {
       provide: APP_FILTER,
-      useFactory: (logger: LoggerService) => new MainExceptionFilter(logger),
-      inject: [LoggerService],
+      useFactory: (logger: LoggerService, errorReporting: ErrorReportingService) => new MainExceptionFilter(logger, errorReporting),
+      inject: [LoggerService, ErrorReportingService],
     },
   ],
   controllers: [AppController],
