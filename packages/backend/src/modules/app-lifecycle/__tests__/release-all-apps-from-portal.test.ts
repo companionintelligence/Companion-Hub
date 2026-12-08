@@ -83,7 +83,8 @@ describe('ExposureSyncService.releaseAllAppsFromPortal', () => {
 
     await expect(sync.releaseAllAppsFromPortal()).resolves.toBe('released');
 
-    expect(portExpose.releaseUnrestoredRegistryEntries).toHaveBeenCalledWith(PORTAL_APPS);
+    // With the organization read before the sync: a factory reset that stopped waiting wipes the row meanwhile.
+    expect(portExpose.releaseUnrestoredRegistryEntries).toHaveBeenCalledWith(PORTAL_APPS, 'org-1');
     expect(cloudflare.syncState.mock.invocationCallOrder[0]).toBeLessThan(
       portExpose.releaseUnrestoredRegistryEntries.mock.invocationCallOrder[0] ?? 0,
     );

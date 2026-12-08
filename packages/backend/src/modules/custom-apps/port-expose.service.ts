@@ -602,10 +602,13 @@ export class PortExposeService {
    * ⚠ NOT A ROW ANY APP HERE NAMES. The registry removes by slug. A public app that took the same
    * subdomain shares the row: the tunnel sync never clears `pinned`. An entry whose name or slug any app
    * here uses is left alone.
+   *
+   * `organizationId` is for a caller that read the registration before it began, so the request still
+   * goes out once the row is gone. Without it the row is read here.
    */
-  async releaseUnrestoredRegistryEntries(portalApps: ReadonlyArray<PortalDeviceApplication>): Promise<string[]> {
-    const org = await this.deviceRegistrationRepository.getFirstDeviceRegistration();
-    if (!org?.id) {
+  async releaseUnrestoredRegistryEntries(portalApps: ReadonlyArray<PortalDeviceApplication>, organizationId?: string): Promise<string[]> {
+    const orgId = organizationId ?? (await this.deviceRegistrationRepository.getFirstDeviceRegistration())?.id;
+    if (!orgId) {
       return [];
     }
 
@@ -632,7 +635,7 @@ export class PortExposeService {
     }
 
     await this.portalClient.postDeviceApplicationsRegistry({
-      organizationId: org.id,
+      organizationId: orgId,
       apps: leftovers.map((entry) => ({ name: entry.name, slug: entry.slug, port: entry.port, remove: true })),
     });
 

@@ -100,9 +100,20 @@ const FACTORY_RESET_TABLES = [
  *   reinstalls them (`PairingAppRestoreService`).
  * - `removed`: the Portal took the empty app list and released them.
  * - `not_paired`: the Hub had no tunnel registration, so there was nothing to tell.
- * - `failed`: the Portal couldn't be reached in time or refused. They are still listed.
+ * - `failed`: the Portal couldn't be reached or refused. They are still listed.
+ * - `unconfirmed`: the Portal hadn't answered by `PORTAL_RELEASE_TIMEOUT_MS`. The removal goes on, and
+ *   the log says how it ended. It may fail after all: the reset takes the device key meanwhile.
  */
-export type FactoryResetPortalApps = 'kept' | 'removed' | 'not_paired' | 'failed';
+export type FactoryResetPortalApps = 'kept' | 'removed' | 'not_paired' | 'failed' | 'unconfirmed';
+
+const FACTORY_RESET_DONE = 'Factory reset complete. Pair the Hub again, then sign in to create the first operator account.';
+
+/** What the reset answers when the Portal didn't take the apps off as the person asked. */
+const FACTORY_RESET_MESSAGES: Partial<Record<FactoryResetPortalApps, string>> = {
+  failed: "Factory reset complete, but Companion Portal still lists this Hub's apps. Delete the device in the Portal to remove them.",
+  unconfirmed:
+    "Factory reset complete, but Companion Portal hadn't confirmed removing this Hub's apps yet. If they are still listed in a few minutes, delete the device in the Portal to remove them.",
+};
 
 export interface FactoryResetOptions {
   /** Release every app the Portal lists for this device before the device key goes. Off by default. */
@@ -112,10 +123,14 @@ export interface FactoryResetOptions {
 @Injectable()
 export class FactoryResetService {
   /**
-   * How long the reset waits for the Portal to take the empty app list. A Portal that is down or slow
-   * must never hold the reset. The apps then stay listed and the result says so.
+   * How long the reset waits for the whole removal before the registration and the device key go. The
+   * removal is a state sync that may try three times, with 1 s and 2 s between tries, then a read of
+   * the device's apps and a request for the exposed ports. On a Windows Hub it took 17 s, and the 8 s
+   * this used to be reported a removal that went on to succeed as failed. A Portal that is down or never
+   * answers must still not hold the reset for good: past this the result says the removal isn't
+   * confirmed yet.
    */
-  static readonly PORTAL_RELEASE_TIMEOUT_MS = 8_000;
+  static readonly PORTAL_RELEASE_TIMEOUT_MS = 45_000;
 
   constructor(
     @Inject(DATABASE) private readonly db: Database,
@@ -277,14 +292,7 @@ export class FactoryResetService {
 
     this.logger.warn('Factory reset complete — Hub is ready for first-operator setup');
 
-    return {
-      success: true,
-      message:
-        portalApps === 'failed'
-          ? "Factory reset complete, but Companion Portal still lists this Hub's apps. Delete the device in the Portal to remove them."
-          : 'Factory reset complete. Pair the Hub again, then sign in to create the first operator account.',
-      portalApps,
-    };
+    return { success: true, message: FACTORY_RESET_MESSAGES[portalApps] ?? FACTORY_RESET_DONE, portalApps };
   }
 
   /**
@@ -307,28 +315,59 @@ export class FactoryResetService {
   /**
    * Tell the Portal this Hub serves no apps, so it releases every app it lists for the device. Only
    * when the person asked for it: by default the list stays, so pairing again restores the apps.
-   * Never fails the reset. A Portal that is down, slow or refuses leaves the apps listed. The result
-   * says so.
+   * Never fails the reset. A Portal that is down or refuses leaves the apps listed, and the result
+   * says so. One that hasn't answered by `PORTAL_RELEASE_TIMEOUT_MS` isn't waited for any longer: the
+   * result says the removal isn't confirmed yet, and the log says how it ended.
    */
   private async releaseAppsFromPortal(): Promise<FactoryResetPortalApps> {
+    let release: Promise<'released' | 'not_paired'>;
     try {
       const exposureSync = this.moduleRef.get(ExposureSyncService, { strict: false });
       if (!exposureSync) {
         this.logger.warn('Factory reset could not take the apps off Companion Portal: the app sync service is not available');
         return 'failed';
       }
+      release = exposureSync.releaseAllAppsFromPortal();
+    } catch (error) {
+      this.logPortalAppsLeft(error);
+      return 'failed';
+    }
+
+    const deadline = FactoryResetService.PORTAL_RELEASE_TIMEOUT_MS;
+    let answered = false;
+    try {
       const outcome = await withTimeout(
-        exposureSync.releaseAllAppsFromPortal(),
-        FactoryResetService.PORTAL_RELEASE_TIMEOUT_MS,
-        `Companion Portal did not answer within ${FactoryResetService.PORTAL_RELEASE_TIMEOUT_MS / 1000} s`,
+        release.finally(() => {
+          answered = true;
+        }),
+        deadline,
+        `Companion Portal did not answer within ${deadline / 1000} s`,
       );
       return outcome === 'released' ? 'removed' : 'not_paired';
     } catch (error) {
-      this.logger.warn(
-        `Factory reset could not take the apps off Companion Portal, which still lists them: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return 'failed';
+      if (answered) {
+        this.logPortalAppsLeft(error);
+        return 'failed';
+      }
     }
+
+    this.logger.warn(
+      `Factory reset goes on without Companion Portal's answer to removing this Hub's apps, which it did not give within ${deadline / 1000} s. Its answer is logged when it comes.`,
+    );
+    release.then(
+      () => this.logger.info("Companion Portal confirmed removing this Hub's apps after the factory reset went on without its answer"),
+      (error: unknown) =>
+        this.logger.warn(
+          `Companion Portal may still list this Hub's apps: removing them failed after the factory reset went on without the Portal's answer: ${error instanceof Error ? error.message : String(error)}. Delete the device in the Portal to remove them.`,
+        ),
+    );
+    return 'unconfirmed';
+  }
+
+  private logPortalAppsLeft(error: unknown): void {
+    this.logger.warn(
+      `Factory reset could not take the apps off Companion Portal, which still lists them: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 
   public async tearDownApps(): Promise<void> {

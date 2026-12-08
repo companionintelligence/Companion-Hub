@@ -1273,7 +1273,9 @@ export class ExposureSyncService implements OnModuleDestroy {
     const { PortExposeService } = await import('../custom-apps/port-expose.service');
     const portExpose = this.moduleRef.get(PortExposeService, { strict: false });
     if (portExpose) {
-      const released = await portExpose.releaseUnrestoredRegistryEntries(await this.cloudflareClientService.getDeviceApplications());
+      // The organization read above, not the registration row: a factory reset that stopped waiting
+      // for this answer wipes that row, and the removal then sent nothing and still said it released.
+      const released = await portExpose.releaseUnrestoredRegistryEntries(await this.cloudflareClientService.getDeviceApplications(), orgInfo.id);
       if (released.length > 0) {
         this.logger.info(`[Portal] Removed Companion Portal's entries for ${released.length} exposed port(s): ${released.join(', ')}`);
       }

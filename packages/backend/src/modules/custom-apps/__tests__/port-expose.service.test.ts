@@ -769,6 +769,28 @@ describe('PortExposeService', () => {
       expect(released).toEqual([]);
       expect(portalClient.postDeviceApplicationsRegistry).not.toHaveBeenCalled();
     });
+
+    // A factory reset that stopped waiting for its removal wipes the registration row meanwhile. The
+    // removal then sent nothing and said it had released the apps.
+    it('sends for the organization it is given once the registration row is gone', async () => {
+      deviceRegistrationRepository.getFirstDeviceRegistration.mockResolvedValue(null as any);
+      appsRepository.getApps.mockResolvedValue([]);
+
+      const released = await service.releaseUnrestoredRegistryEntries([portalEntry('notes')], 'org-1');
+
+      expect(released).toEqual(['notes']);
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({
+        organizationId: 'org-1',
+        apps: [{ name: 'notes', slug: 'notes', port: 8091, remove: true }],
+      });
+    });
+
+    it('sends nothing without a registration row or an organization', async () => {
+      deviceRegistrationRepository.getFirstDeviceRegistration.mockResolvedValue(null as any);
+
+      await expect(service.releaseUnrestoredRegistryEntries([portalEntry('notes')])).resolves.toEqual([]);
+      expect(portalClient.postDeviceApplicationsRegistry).not.toHaveBeenCalled();
+    });
   });
   /*
    * The Portal's list of Private VPN apps was sent only on an app's stop, and what the Hub had sent lived

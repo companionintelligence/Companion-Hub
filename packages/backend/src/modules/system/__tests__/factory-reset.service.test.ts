@@ -66,9 +66,11 @@ describe('FactoryResetService', () => {
   let registrationService: MockProxy<RegistrationService>;
   let bearerOrgMembership: BearerOrgMembershipCache;
   let moduleRefMock: MockProxy<ModuleRef>;
+  let logger: MockProxy<LoggerService>;
 
   beforeEach(async () => {
     uninstallExecute.mockClear();
+    logger = mock<LoggerService>();
     db = {
       execute: vi.fn().mockResolvedValue(undefined),
       delete: vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) })),
@@ -100,7 +102,7 @@ describe('FactoryResetService', () => {
         { provide: CacheService, useValue: cache },
         // Real instance: the point of the assertion below is that the wipe empties this map.
         SessionUserCache,
-        { provide: LoggerService, useValue: mock<LoggerService>() },
+        { provide: LoggerService, useValue: logger },
         { provide: RegistrationService, useValue: registrationService },
       ],
     }).compile();
@@ -356,7 +358,7 @@ describe('FactoryResetService', () => {
       expect(db.execute).toHaveBeenCalled();
     });
 
-    it('does not wait on a Portal that never answers', async () => {
+    it('does not wait for good on a Portal that never answers', async () => {
       releaseAllAppsFromPortal.mockImplementationOnce(() => new Promise(() => undefined));
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
@@ -365,11 +367,106 @@ describe('FactoryResetService', () => {
         await vi.advanceTimersByTimeAsync(FactoryResetService.PORTAL_RELEASE_TIMEOUT_MS);
         const result = await pending;
 
-        expect(result.portalApps).toBe('failed');
+        expect(result.portalApps).toBe('unconfirmed');
         expect(registrationService.resetRegistration).toHaveBeenCalled();
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    /*
+     * The removal is a state sync that may try three times, with 1 s and 2 s between tries, then a read
+     * of the device's apps and a request for the exposed ports. On a Windows Hub it took 17 s. The reset
+     * gave it 8, said the Portal still listed the apps and told the person to delete the device, and the
+     * removal finished nine seconds later.
+     */
+    it('waits for a removal that takes as long as one with the state sync retrying, before the registration and the key go', async () => {
+      let released = false;
+      releaseAllAppsFromPortal.mockImplementationOnce(
+        () =>
+          new Promise((resolve) =>
+            setTimeout(() => {
+              released = true;
+              resolve('released');
+            }, 17_000),
+          ),
+      );
+      const releasedBefore: Record<string, boolean> = {};
+      db.execute.mockImplementationOnce(async () => {
+        releasedBefore.wipe = released;
+      });
+      registrationService.resetRegistration.mockImplementationOnce(async () => {
+        releasedBefore.deviceKey = released;
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+      try {
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await vi.advanceTimersByTimeAsync(20_000);
+        const result = await pending;
+
+        expect(result.portalApps).toBe('removed');
+        expect(result.message).toBe('Factory reset complete. Pair the Hub again, then sign in to create the first operator account.');
+        expect(releasedBefore).toEqual({ wipe: true, deviceKey: true });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    describe('when the Portal has not answered by the deadline', () => {
+      let settle: { resolve: (outcome: string) => void; reject: (error: Error) => void };
+
+      beforeEach(() => {
+        releaseAllAppsFromPortal.mockImplementationOnce(
+          () =>
+            new Promise((resolve, reject) => {
+              settle = { resolve, reject };
+            }),
+        );
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      async function resetPastTheDeadline() {
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await vi.advanceTimersByTimeAsync(FactoryResetService.PORTAL_RELEASE_TIMEOUT_MS);
+        return pending;
+      }
+
+      // Not `failed`: the removal is still under way and may well finish. "Still listed, delete the
+      // device" sent people to delete a device whose apps were gone a few seconds later.
+      it("says the removal isn't confirmed yet, not that the apps are still listed", async () => {
+        const result = await resetPastTheDeadline();
+
+        expect(result.success).toBe(true);
+        expect(result.portalApps).toBe('unconfirmed');
+        expect(result.message).toMatch(/hadn't confirmed removing this Hub's apps yet/);
+        expect(result.message).not.toMatch(/still lists/);
+        expect(db.execute).toHaveBeenCalled();
+        expect(registrationService.resetRegistration).toHaveBeenCalled();
+      });
+
+      it('logs the removal when the Portal confirms it after the reset went on', async () => {
+        await resetPastTheDeadline();
+        expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('confirmed removing'));
+
+        settle.resolve('released');
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("Companion Portal confirmed removing this Hub's apps"));
+      });
+
+      it('logs that the apps may still be listed when the late removal fails', async () => {
+        await resetPastTheDeadline();
+
+        settle.reject(new Error('Companion Portal answered 401'));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/may still list this Hub's apps.*Companion Portal answered 401/));
+      });
     });
   });
 });
