@@ -1,6 +1,7 @@
 import { asLegacyTranslate } from '@/lib/i18n/legacy-translate';
 import {
   type CloudFallbackPolicy,
+  cancelInferenceModelPull,
   fetchCloudFallbackPolicy,
   fetchConfiguredCloudProviders,
   fetchInferenceOnboardingProfile,
@@ -603,6 +604,33 @@ export const AiSettingsContainer = () => {
     </Button>
   );
 
+  // A failed download keeps its Error chip until the model downloads or the chip is dismissed here.
+  const dismissButton = (modelId: string) => (
+    <Button
+      variant="outline"
+      size="sm"
+      className="hover:border-primary/60 hover:bg-primary/10 hover:text-primary"
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void handleDismissFailedDownload(modelId);
+      }}
+      disabled={saving}
+      data-testid={`dismiss-model-error-${modelId}`}
+    >
+      {t('AI_SETTINGS_DISMISS_ERROR')}
+    </Button>
+  );
+
+  const handleDismissFailedDownload = async (modelId: string) => {
+    try {
+      await cancelInferenceModelPull(modelId);
+      await fetchTrackedModels();
+    } catch (e) {
+      toast.error(t('AI_SETTINGS_DISMISS_ERROR_FAILED', { error: (e as Error).message }));
+    }
+  };
+
   const handleUnloadModel = async (modelId: string) => {
     setUnloadingModelId(modelId);
     try {
@@ -968,6 +996,7 @@ export const AiSettingsContainer = () => {
                               <span />
                             )}
                             {resident && unloadButton(model.id)}
+                            {tracked?.state === 'error' && dismissButton(model.id)}
                           </>
                         ) : undefined
                       }

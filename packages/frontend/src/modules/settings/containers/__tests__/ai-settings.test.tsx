@@ -27,6 +27,7 @@ const {
   unpinInferenceModel,
   unloadInferenceModel,
   loadInferenceModel,
+  cancelInferenceModelPull,
 } = vi.hoisted(() => ({
   fetchInferenceOnboardingProfile: vi.fn(),
   fetchInferencePreferences: vi.fn(),
@@ -48,6 +49,7 @@ const {
   unpinInferenceModel: vi.fn(),
   unloadInferenceModel: vi.fn(),
   loadInferenceModel: vi.fn(),
+  cancelInferenceModelPull: vi.fn(),
 }));
 
 vi.mock('@/lib/inference/inference-api', () => ({
@@ -72,6 +74,7 @@ vi.mock('@/lib/inference/inference-api', () => ({
   unpinInferenceModel,
   unloadInferenceModel,
   loadInferenceModel,
+  cancelInferenceModelPull,
 }));
 
 vi.mock('@/lib/inference/tracked-models', async (importOriginal) => {
@@ -1125,6 +1128,36 @@ describe('AiSettingsContainer', () => {
     await waitFor(() => expect(screen.queryByTestId('unload-model-o1')).not.toBeInTheDocument());
     // Still selected, so the next Save pins — loads — it again.
     expect(screen.getByTestId('recommended-model-checkbox-o1')).toBeChecked();
+  });
+
+  it('clears a failed download from its card with Dismiss, which tells the Hub to forget it', async () => {
+    fetchInferenceOnboardingProfile.mockResolvedValue(profileWithInstalled([], [llm('o1', 'ollama')]));
+    fetchInferencePreferences.mockResolvedValue({ preferredBackend: 'ollama' });
+    fetchInferenceTrackedModels
+      .mockResolvedValueOnce([
+        {
+          catalogId: 'o1',
+          backend: 'ollama',
+          backendModelId: 'o1',
+          state: 'error',
+          errorMessage: 'pull model manifest: 412',
+          pinned: false,
+          memoryUsedMb: 0,
+          requestCount: 0,
+        },
+      ] as never)
+      .mockResolvedValue([] as never);
+    cancelInferenceModelPull.mockResolvedValue({ catalogId: 'o1', outcome: 'cleared' });
+
+    const user = userEvent.setup();
+    renderAiSettings();
+
+    await user.click(await screen.findByTestId('dismiss-model-error-o1'));
+
+    expect(cancelInferenceModelPull).toHaveBeenCalledWith('o1');
+    await waitFor(() => expect(screen.queryByTestId('dismiss-model-error-o1')).not.toBeInTheDocument());
+    // Dismissing is not unticking or ticking: the selection is untouched.
+    expect(screen.getByTestId('recommended-model-checkbox-o1')).not.toBeChecked();
   });
 
   it('offers Unload in the Downloaded Models list for a resident catalog model outside the recommended set', async () => {

@@ -2086,6 +2086,8 @@
   "AI_SETTINGS_UNLOAD": "Unload",
   "AI_SETTINGS_UNLOADED": "{{model}} unloaded. Save to load it again with the current options.",
   "AI_SETTINGS_UNLOAD_FAILED": "Unload failed: {{error}}",
+  "AI_SETTINGS_DISMISS_ERROR": "Dismiss",
+  "AI_SETTINGS_DISMISS_ERROR_FAILED": "Could not dismiss the failed download: {{error}}",
   "AI_SETTINGS_NO_RECOMMENDED_MODELS": "No models recommended for your hardware tier.",
   "AI_SETTINGS_DOWNLOADED_MODELS": "Downloaded Models",
   "AI_SETTINGS_DOWNLOADED_MODELS_SUBTITLE": "Models downloaded on the selected backend. Load one to use it, then save so your apps restart with it.",
