@@ -105,7 +105,15 @@ import {
 
 /** Added to a forward's deadline message when it ran under the last local candidate's longer budget, so the 502 names the setting that decided it. */
 const LAST_LOCAL_DEADLINE_NOTE = ' (last candidate, on this node)';
-import { type NativeChatPlan, nativeChatPlan, nativeChatPlanAt, nativeChatWindow, openAiChatResponse, optionsNumCtx } from './ollama-native-chat';
+import {
+  type NativeChatPlan,
+  nativeChatPlan,
+  nativeChatPlanAt,
+  nativeChatWindow,
+  openAiChatResponse,
+  optionsNumCtx,
+  withOllamaOutputLimit,
+} from './ollama-native-chat';
 import { lemonadeChatPlan, nativeChatResponseFromOpenAi } from './lemonade-native-chat';
 import {
   MAX_JUDGED_BODY_BYTES,
@@ -4506,10 +4514,10 @@ export class PoolProxyService {
     // Ollama's `/v1` drops `options.num_ctx`, so a chat completion that names a window goes to its native
     // `/api/chat`, which honours it. The answer comes back in the OpenAI shape (#2310). See `ollama-native-chat.ts`.
     // One that names none runs at the window its model is already loaded at, when that is safe, so it doesn't reload it.
-    const native =
-      backend === 'ollama' && method === 'POST' && path === '/v1/chat/completions'
-        ? (nativeChatPlan(body) ?? (await this.loadedWindowPlan(backend, body, Buffer.byteLength(payload ?? '', 'utf8'))))
-        : null;
+    const ollamaChat = backend === 'ollama' && method === 'POST' && path === '/v1/chat/completions';
+    const native = ollamaChat
+      ? (nativeChatPlan(body) ?? (await this.loadedWindowPlan(backend, body, Buffer.byteLength(payload ?? '', 'utf8'))))
+      : null;
     if (native) {
       const upstream = await this.fetchWithConnectTimeout(
         `${backendImpl.getBaseUrl()}/api/chat`,
@@ -4535,9 +4543,12 @@ export class PoolProxyService {
       );
       return await nativeChatResponseFromOpenAi(upstream, lemonade);
     }
+    // Ollama's `/v1` ignores `max_completion_tokens`, so a chat completion it answers there carries
+    // the limit as `max_tokens` too. Other engines get the body as it came.
+    const limited = ollamaChat ? withOllamaOutputLimit(body) : body;
     return this.fetchWithConnectTimeout(
       `${backendImpl.getBaseUrl()}${path}`,
-      { method, headers, body: payload },
+      { method, headers, body: limited === body ? payload : JSON.stringify(limited) },
       isStreamingRequest(body, path),
       payload?.length ?? 0,
       clientClosed,

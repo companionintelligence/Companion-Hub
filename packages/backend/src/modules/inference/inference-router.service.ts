@@ -40,6 +40,7 @@ import { isCatalogModelInstalled, isServedModelForCatalog, resolveInstalledCatal
 import { InferenceRouteError, modelNotFound } from './inference-error-reply';
 import { firstByteBudgetMs, forwardBudgetMs, lastLocalBudgetMs } from '@/modules/hub-pool/hub-pool-budget';
 import { HubPoolLoadService, type LocalMediaWork } from '@/modules/hub-pool/hub-pool-load.service';
+import { withOllamaOutputLimit } from '@/modules/hub-pool/ollama-native-chat';
 import { BUDGET_SETTINGS_HINT, postStreamUnderHeaderDeadline } from './upstream-stream';
 
 /** How long {@link InferenceRouterService.loadTrackedModel} waits for evicted memory to show as free: 10 × 1 s. */
@@ -2068,7 +2069,9 @@ export class InferenceRouterService implements OnApplicationBootstrap {
     // `model_fallback` on, from its default model). The other engines keep the id the registry holds;
     // Lemonade's own spelling is applied where the Hub registers a model.
     const requestModel = backendType === 'omlx' ? (backend.engineModelId?.(backendModelId) ?? backendModelId) : backendModelId;
-    const requestBody: Record<string, unknown> = { ...body, model: requestModel };
+    const named: Record<string, unknown> = { ...body, model: requestModel };
+    // Ollama's `/v1` ignores `max_completion_tokens`, as on the pool's forward (`withOllamaOutputLimit`).
+    const requestBody = backendType === 'ollama' && endpointPath === '/v1/chat/completions' ? withOllamaOutputLimit(named) : named;
 
     // Find catalog ID for recording usage
     const allTracked = this.modelRegistry.getTrackedModels();

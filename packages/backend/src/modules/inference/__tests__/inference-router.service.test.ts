@@ -18,7 +18,7 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { PassThrough } from 'node:stream';
 import axios from 'axios';
 import { INFERENCE_BACKEND_TYPES } from '@ci-hub/common/types';
-import type { HardwareProfile, TrackedModel, CuratedModel, CloudProviderConfig } from '@ci-hub/common/types';
+import type { HardwareProfile, TrackedModel, CuratedModel, CloudProviderConfig, InferenceBackendType } from '@ci-hub/common/types';
 import { firstByteBudgetMs, lastLocalBudgetMs } from '@/modules/hub-pool/hub-pool-budget';
 import { InferenceRouteError } from '../inference-error-reply';
 import { HubPoolLoadService, LOCAL_CANDIDATE_KEY } from '@/modules/hub-pool/hub-pool-load.service';
@@ -1333,6 +1333,42 @@ describe('InferenceRouterService', () => {
         expect.anything(),
       );
       expect(lemonadeBackend.engineModelId).not.toHaveBeenCalled();
+    });
+  });
+
+  // The Hub's own /v1 when it has no peers. Ollama ignores `max_completion_tokens`.
+  describe('the output limit of a chat completion', () => {
+    const messages = [{ role: 'user', content: 'hi' }];
+
+    function serving(backend: InferenceBackendType): void {
+      const tracked = { catalogId: 'm', backendModelId: 'm', backend, state: 'loaded' } as TrackedModel;
+      modelRegistry.getTrackedModel.mockReturnValue(tracked);
+      modelRegistry.getTrackedModels.mockReturnValue([tracked]);
+      vi.mocked(axios.post).mockResolvedValueOnce({ data: { choices: [] }, headers: {} });
+    }
+
+    it('gives Ollama max_completion_tokens as max_tokens, over the one sent', async () => {
+      serving('ollama');
+
+      await service.routeChatCompletion({ model: 'm', messages, max_completion_tokens: 16, max_tokens: 4096 });
+
+      expect(axios.post).toHaveBeenCalledWith(
+        'http://ci-hub-ollama:11434/v1/chat/completions',
+        { model: 'm', messages, max_completion_tokens: 16, max_tokens: 16 },
+        expect.anything(),
+      );
+    });
+
+    it('leaves another engine the body as it came', async () => {
+      serving('vllm');
+
+      await service.routeChatCompletion({ model: 'm', messages, max_completion_tokens: 16 });
+
+      expect(axios.post).toHaveBeenCalledWith(
+        'http://ci-hub-vllm:8000/v1/chat/completions',
+        { model: 'm', messages, max_completion_tokens: 16 },
+        expect.anything(),
+      );
     });
   });
 

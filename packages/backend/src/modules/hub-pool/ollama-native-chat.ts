@@ -20,6 +20,9 @@
  *
  * Older Ollama releases (0.22, for one) set temperature and top_p to 1.0 on `/v1` when a request
  * leaves them out. 0.40.15 doesn't, and neither does this module: the model's own defaults apply.
+ *
+ * `/v1` also drops `max_completion_tokens`, so every route to Ollama reads the output limit through
+ * {@link withOllamaOutputLimit}.
  */
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -40,6 +43,19 @@ export function optionsNumCtx(body: unknown): number | null {
   if (!isRecord(body) || !isRecord(body.options)) return null;
   const raw = body.options.num_ctx;
   return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : null;
+}
+
+/**
+ * `body` with its output limit under `max_tokens`, the only name Ollama reads. OpenAI now calls it
+ * `max_completion_tokens`, which Ollama ignores (ollama/ollama#7125): on 0.40.21 a request limited to
+ * 16 tokens ran 6,814. A positive integer there replaces `max_tokens`, so it wins when both are sent,
+ * as on vLLM and llama.cpp. Any other value is left alone. Returns `body` itself when nothing changes.
+ */
+export function withOllamaOutputLimit<T>(body: T): T {
+  if (!isRecord(body)) return body;
+  const limit = body.max_completion_tokens;
+  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit <= 0 || body.max_tokens === limit) return body;
+  return { ...body, max_tokens: limit };
 }
 
 /** Strict standard base64 with padding, as Go's `base64.StdEncoding` reads it. */
@@ -238,8 +254,9 @@ function planFor(body: Record<string, unknown>, numCtx: number | null = optionsN
     ['presence_penalty', 'presence_penalty'],
     ['top_p', 'top_p'],
   ];
+  const limited = withOllamaOutputLimit(body);
   for (const [field, option] of numeric) {
-    const value = body[field];
+    const value = limited[field];
     if (value === undefined || value === null) continue;
     if (typeof value !== 'number') return null;
     // `/v1` reads these two into Go ints and refuses a fraction; `/api/chat` would truncate it.
