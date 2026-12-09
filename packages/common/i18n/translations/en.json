@@ -2277,6 +2277,8 @@
   "CUSTOM_APP_ERROR_PRIVILEGED_NOT_ALLOWED": "A custom app can't run a privileged container. Remove \"privileged\": true.",
   "CUSTOM_APP_ERROR_HOST_PATH_DENIED": "A custom app can't mount Docker's socket or a system folder such as /etc, /proc, /run or /var/lib/docker. Mount a folder in the app's data instead.",
   "CUSTOM_APP_ERROR_HOST_PATH_NESTED": "This folder is inside another folder the app can write to. Code in the app could swap it for a link to anywhere on this computer, so mount it from its own folder beside the other one.",
+  "CUSTOM_APP_ERROR_HOST_PATH_PRIVATE": "A custom app can't mount a home folder, a folder that holds one or the top of a drive. It can't mount a hidden folder such as .ssh, a Windows AppData folder or Documents itself either, since programs keep keys, saved sign-ins and startup scripts there. Mount Music, Pictures, Videos or a folder inside Documents instead.",
+  "CUSTOM_APP_ERROR_HOST_PATH_HUB": "A custom app can't mount the Hub's own folders, where it keeps its settings and every app's data, or a folder that holds them. Mount a folder of your own or one in the app's data instead.",
   "CUSTOM_APP_ERROR_NETWORK_MODE_HOST_NOT_ALLOWED": "A custom app can't use the host's network or another container's network.",
   "CUSTOM_APP_ERROR_NETWORK_MODE_NOT_ALLOWED": "This network mode isn't allowed. Use bridge, none, default or service:<name>.",
   "CUSTOM_APP_ERROR_PID_HOST_NOT_ALLOWED": "A custom app can't share the host's processes or another container's.",

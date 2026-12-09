@@ -21,9 +21,13 @@ import {
   type MappedHostPort,
 } from './custom-app-host-port';
 import { getFrontmatter } from '@/utils/frontmatter/frontmatter';
-import { frontmatterSchema, type AppInfo, type ServiceInput } from '@ci-hub/common/schemas';
+import { securityGrantsFor } from '@/modules/apps/security-grants';
+import { collectServiceSecurityViolations, frontmatterSchema, type AppInfo, type ServiceInput } from '@ci-hub/common/schemas';
 
 const APPS_FOLDER = '_user';
+
+/** The message keys `TranslatableError` takes. A sandbox violation's message is one. */
+type TranslationKey = ConstructorParameters<typeof TranslatableError>[0];
 
 /**
  * The main service's port, which becomes the app's single access port. The form submits a number; digits
@@ -78,6 +82,7 @@ export class CustomAppService {
 
     // Before anything is written, so a refusal leaves no files or row behind.
     this.assertPortsInRange(config);
+    this.assertHostPathsAllowed(appUrn, config);
     await this.assertMappedHostPortsFree(mappings, hubPorts);
 
     try {
@@ -147,6 +152,33 @@ export class CustomAppService {
   }
 
   /**
+   * Refuse a host folder or device Start would refuse, in a service or an override. The schema holds a
+   * save to the same sandbox but can't know this Hub's own folders, which only the Hub knows
+   * (`securityGrantsFor`), so without this a save took a mount that every Start then refused. Read as
+   * loosely as the ports are.
+   */
+  private assertHostPathsAllowed(appUrn: AppUrn, config: CreateCustomAppDto['config']): void {
+    const grants = securityGrantsFor(appUrn);
+    const overrides = Array.isArray(config.overrides) ? config.overrides : [];
+    const services = [
+      ...(Array.isArray(config.services) ? config.services : []),
+      ...overrides.flatMap((override) => (Array.isArray(override?.services) ? override.services : [])),
+    ];
+    for (const service of services) {
+      const volumes = (Array.isArray(service?.volumes) ? service.volumes : [])
+        .map((volume) => volume?.hostPath)
+        .filter((hostPath): hostPath is string => typeof hostPath === 'string')
+        .map((hostPath) => ({ hostPath }));
+      // A device's host half is held to the same folders (`isDeniedDeviceHostPath`).
+      const devices = (Array.isArray(service?.devices) ? service.devices : []).filter((device): device is string => typeof device === 'string');
+      const [refusal] = collectServiceSecurityViolations({ volumes, devices }, grants);
+      if (refusal) {
+        throw new TranslatableError(refusal.message as TranslationKey, { hostPath: refusal.hostPath }, HttpStatus.BAD_REQUEST);
+      }
+    }
+  }
+
+  /**
    * Refuse a Port Mappings host port that is already held: one the Hub's own containers publish, one the
    * port manager gave an app, one an app's row publishes, or one mapped twice. On an edit, the app's own
    * row counts too: its main port is published on the same host. A port nobody holds stays allowed, even
@@ -203,6 +235,7 @@ export class CustomAppService {
     }
 
     this.assertPortsInRange(config);
+    this.assertHostPathsAllowed(appUrn, config);
 
     // An edit can add Port Mappings too, and they are held to the same rule as on creation.
     await this.assertMappedHostPortsFree(mappedHostPorts(config.services), hubHostPorts(this.configService.get('userSettings')));
