@@ -576,7 +576,6 @@
   "SETTINGS_ACTIONS_UPDATE_HOST_UNREACHABLE": "Could not reach the host updater. Run companion-hub update in a terminal on this machine.",
   "SETTINGS_ACTIONS_UPDATE_NO_DOWNLOAD_URL": "No download URL available for this platform.",
   "SETTINGS_ACTIONS_UPDATE_REPO_MODAL_BUTTON": "Zaktualizuj",
-  "SETTINGS_ACTIONS_UPDATE_REPO_MODAL_SUBTITLE": "To zresetuje twoje appstores i pobierze najnowsze zmiany z GitHuba",
   "SETTINGS_ACTIONS_UPDATE_REPO_SUBTITLE": "Użyj tego przycisku, aby zaktualizować swoje appstores",
   "SETTINGS_ACTIONS_UPDATE_REPO_SUCCESS": "Appstores zaktualizowane pomyślnie",
   "SETTINGS_ACTIONS_UPDATE_REPO_TITLE": "Zaktualizuj App Stores",

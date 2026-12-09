@@ -12,6 +12,7 @@ import { Alert, AlertDescription } from '@/components/ui/Alert/Alert';
 import { Button } from '@/components/ui/Button';
 import { Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { REHYDRATE_CATALOG_DOWNLOADING } from '@ci-hub/common/types';
 import { RestoreSummary } from '../components/restore-summary';
 import {
   describeRestoreFailure,
@@ -25,6 +26,31 @@ import {
 const STATUS_POLL_MS = 2_000;
 /** How long the apps check may take before the page offers to go on to setup without it. */
 const CHECKING_SLOW_MS = 20_000;
+/**
+ * What a gateway in front of the Hub answers when the Hub took too long: 502, 504 and Cloudflare's 524
+ * (after 100 s). 0 is a connection that dropped. None of them says how the restore went.
+ */
+const GATEWAY_GAVE_UP = new Set([0, 502, 504, 524]);
+
+/** A restore request that brought back no restore, with its HTTP status (0 when no answer came). */
+class RestoreRequestError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/**
+ * The Hub's own restore after pairing, waiting for its app catalog to download. `lastRun` is when the
+ * last restore on record had finished before the wait began (`state.completedAt`): a later one is the
+ * restore the page waits for. `leaveOnFailure` keeps the rule of the step that began the wait.
+ */
+interface CatalogWait {
+  lastRun: string | null;
+  leaveOnFailure: boolean;
+}
 
 interface RehydrationPlanItem {
   portalApp: { name: string; slug: string };
@@ -44,6 +70,8 @@ interface RehydrationExecuteResult {
   alreadyCompleted?: boolean;
   /** An install was refused for this account, so the restore was not recorded as done. */
   incomplete?: boolean;
+  /** `REHYDRATE_CATALOG_DOWNLOADING` comes with `success: false`. Nothing was restored yet and nothing failed. */
+  code?: string;
   plan: RehydrationPlan;
   queued: string[];
   started: string[];
@@ -63,7 +91,19 @@ function RestoreAppsContent() {
   const [summary, setSummary] = useState<RestoreSummaryData | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkingSlow, setCheckingSlow] = useState(false);
+  /** Set while the page waits for the Hub's own restore, held up by an app catalog download (see below). */
+  const [catalogWait, setCatalogWait] = useState<CatalogWait | null>(null);
+  const waitingForCatalog = catalogWait !== null;
   const startedRef = useRef(false);
+  /**
+   * A restore request is under way. Another caller would post again while the Hub still answers it: a
+   * second click on Retry, or the catalog wait's poll, which starts over whenever its callbacks change.
+   */
+  const restoringRef = useRef(false);
+  /** The person went on to the Hub. A request or a poll still under way then answers to nobody. */
+  const leftRef = useRef(false);
+  /** When the last restore on record had finished, as the status last read it. */
+  const lastRunRef = useRef<string | null>(null);
   const { data: installQueue, isLoading: isQueueLoading } = useInstallQueue();
 
   const readStatus = useCallback(async (): Promise<RestoreStatus> => {
@@ -71,6 +111,7 @@ function RestoreAppsContent() {
     if (!statusResult.ok || !statusResult.data) {
       throw new Error(t('RESTORE_APPS_STATUS_FAILED'));
     }
+    lastRunRef.current = statusResult.data.state?.completedAt ?? null;
     return statusResult.data;
   }, [t]);
 
@@ -81,6 +122,7 @@ function RestoreAppsContent() {
    */
   const leaveForHub = useCallback(
     async (to = '/home', seen?: RestoreSummaryData) => {
+      leftRef.current = true;
       clearStoredDriftChoice();
       let recorded = false;
       try {
@@ -113,39 +155,58 @@ function RestoreAppsContent() {
     return false;
   }, [readStatus]);
 
-  const runRehydrate = useCallback(async () => {
-    const executeResult = await sdkResult(executeRehydrate({ body: { source: 'restore' } } as Parameters<typeof executeRehydrate>[0]));
-    const data = executeResult.data as (RehydrationExecuteResult & { message?: string }) | undefined;
-    if (!data) {
-      throw new Error(t('RESTORE_APPS_EXECUTE_FAILED'));
-    }
-
-    if (!executeResult.ok || !data.success) {
-      throw new Error(data.message ?? t('RESTORE_APPS_EXECUTE_FAILED'));
-    }
-
-    setPlan(data.plan);
-    setResult(data);
-
-    // A refused install keeps the page: moving on would hide which apps were not restored, and why.
-    if (data.incomplete) {
-      return;
-    }
-
-    // The run is done, so the Hub can say what came back and what did not, which is what a person who
-    // signs in after a restore is here to see. Moving on before that hid an app that failed.
-    if (await showSummaryIfReady()) {
-      return;
-    }
-
-    if (data.alreadyCompleted || ((data.queued?.length ?? 0) === 0 && (data.started?.length ?? 0) === 0)) {
-      // A finished restore reports its plan only for show, so an empty one says nothing about the account.
-      if (!data.alreadyCompleted && (data.plan?.portalAppCount ?? 0) === 0) {
-        toast.success(t('RESTORE_APPS_EMPTY_PORTAL'));
+  /**
+   * With `leaveOnFailure`, a catalog wait this request begins goes on to the Hub if it fails, as the
+   * caller does when this request fails.
+   */
+  const runRehydrate = useCallback(
+    async (leaveOnFailure = false) => {
+      const executeResult = await sdkResult(executeRehydrate({ body: { source: 'restore' } } as Parameters<typeof executeRehydrate>[0]));
+      // Left for the Hub while the Hub held this request. Going on would navigate again from wherever they are.
+      if (leftRef.current) {
+        return;
       }
-      await leaveForHub();
-    }
-  }, [leaveForHub, showSummaryIfReady, t]);
+      const data = executeResult.data as (RehydrationExecuteResult & { message?: string }) | undefined;
+      if (!data) {
+        throw new RestoreRequestError(t('RESTORE_APPS_EXECUTE_FAILED'), executeResult.status);
+      }
+
+      // The Hub's own restore goes on once the download ends. The page waits for it (below). Shown as a
+      // failure, it sent people to install the apps by hand while the Hub restored them.
+      if (data.code === REHYDRATE_CATALOG_DOWNLOADING) {
+        setCatalogWait({ lastRun: lastRunRef.current, leaveOnFailure });
+        return;
+      }
+      setCatalogWait(null);
+
+      if (!executeResult.ok || !data.success) {
+        throw new RestoreRequestError(data.message ?? t('RESTORE_APPS_EXECUTE_FAILED'), executeResult.status);
+      }
+
+      setPlan(data.plan);
+      setResult(data);
+
+      // A refused install keeps the page: moving on would hide which apps were not restored, and why.
+      if (data.incomplete) {
+        return;
+      }
+
+      // The run is done, so the Hub can say what came back and what did not, which is what a person who
+      // signs in after a restore is here to see. Moving on before that hid an app that failed.
+      if (await showSummaryIfReady()) {
+        return;
+      }
+
+      if (data.alreadyCompleted || ((data.queued?.length ?? 0) === 0 && (data.started?.length ?? 0) === 0)) {
+        // A finished restore reports its plan only for show, so an empty one says nothing about the account.
+        if (!data.alreadyCompleted && (data.plan?.portalAppCount ?? 0) === 0) {
+          toast.success(t('RESTORE_APPS_EMPTY_PORTAL'));
+        }
+        await leaveForHub();
+      }
+    },
+    [leaveForHub, showSummaryIfReady, t],
+  );
 
   const showFailure = useCallback(
     (failure: unknown) => {
@@ -157,12 +218,21 @@ function RestoreAppsContent() {
   );
 
   const restore = useCallback(async () => {
+    if (restoringRef.current || leftRef.current) {
+      return;
+    }
+    restoringRef.current = true;
     setIsExecuting(true);
     try {
       await runRehydrate();
     } catch (executeError) {
-      showFailure(executeError);
+      setCatalogWait(null);
+      // A toast after they went on to the Hub would report a restore they chose not to wait for.
+      if (!leftRef.current) {
+        showFailure(executeError);
+      }
     } finally {
+      restoringRef.current = false;
       setIsExecuting(false);
     }
   }, [runRehydrate, showFailure]);
@@ -196,9 +266,10 @@ function RestoreAppsContent() {
 
       if (status.completed) {
         // The Hub restores on its own after pairing, often before this page opens. Asking anyway
-        // finishes the restore for this person, who would otherwise be sent on to onboarding.
+        // finishes the restore for this person, who would otherwise be sent on to onboarding. A failure
+        // here goes on to the Hub, after a wait for the app catalog too.
         try {
-          await runRehydrate();
+          await runRehydrate(true);
         } catch {
           await leaveForHub();
         }
@@ -259,6 +330,87 @@ function RestoreAppsContent() {
       }
     };
   }, [checking, navigate, readStatus, restore]);
+
+  /*
+   * ⚠ THE WAIT FOR THE APP CATALOG ONLY READS THE STATUS. The restore that gave up on the download is
+   * the Hub's own (`PairingAppRestoreService`), which this page joined. The Hub runs it again at its next
+   * pass, as itself. A request for the restore from here would start a run before that pass, installing
+   * as the person on this page: an app they may not install is then refused, where the Hub's own run
+   * installs it. So the page waits until a later restore is on record and shows its summary. Without
+   * one (for someone who does not manage the Hub), it asks once, which answers from that run and starts
+   * none.
+   */
+  useEffect(() => {
+    if (!catalogWait) {
+      return;
+    }
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    /** Asks for the restore the Hub finished. True when the wait is over. */
+    const finish = async (): Promise<boolean> => {
+      if (restoringRef.current) {
+        return false;
+      }
+      restoringRef.current = true;
+      try {
+        await runRehydrate(catalogWait.leaveOnFailure);
+        return true;
+      } catch (finishError) {
+        // A gateway that gave up on the Hub, or a dropped connection, says nothing about the restore.
+        if (finishError instanceof RestoreRequestError && GATEWAY_GAVE_UP.has(finishError.status)) {
+          return false;
+        }
+        setCatalogWait(null);
+        if (leftRef.current) {
+          return true;
+        }
+        if (catalogWait.leaveOnFailure) {
+          await leaveForHub();
+        } else {
+          showFailure(finishError);
+        }
+        return true;
+      } finally {
+        restoringRef.current = false;
+      }
+    };
+
+    const poll = async () => {
+      if (leftRef.current) {
+        return;
+      }
+      try {
+        const status = await readStatus();
+        if (cancelled || leftRef.current) {
+          return;
+        }
+        if (status.noticePending && status.summary) {
+          setCatalogWait(null);
+          setSummary(status.summary);
+          return;
+        }
+        const finishedAt = status.state?.completedAt;
+        if (finishedAt && finishedAt !== catalogWait.lastRun && (await finish())) {
+          return;
+        }
+      } catch {
+        // Ask again on the next pass.
+      }
+      if (!cancelled) {
+        timer = setTimeout(() => void poll(), STATUS_POLL_MS);
+      }
+    };
+
+    timer = setTimeout(() => void poll(), STATUS_POLL_MS);
+    return () => {
+      cancelled = true;
+      if (timer) {
+        clearTimeout(timer);
+      }
+    };
+  }, [catalogWait, leaveForHub, readStatus, runRehydrate, showFailure]);
 
   // A summary with apps still installing is read again, so each one shows when it is up or has failed.
   useEffect(() => {
@@ -376,7 +528,18 @@ function RestoreAppsContent() {
           </div>
         ) : null}
 
-        {isExecuting ? (
+        {waitingForCatalog ? (
+          <>
+            <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground" role="status">
+              <Loader2 className="h-5 w-5 animate-spin text-primary" aria-hidden />
+              <span>{t('RESTORE_APPS_WAITING_FOR_CATALOG')}</span>
+            </div>
+            {/* A download on a slow link can take minutes. The Hub restores the apps without this page. */}
+            <Button intent="secondary" onClick={() => void leaveForHub()}>
+              {t('RESTORE_APPS_CONTINUE_IN_BACKGROUND')}
+            </Button>
+          </>
+        ) : isExecuting ? (
           <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin text-primary" aria-hidden />
             <span>{t('RESTORE_APPS_EXECUTING')}</span>

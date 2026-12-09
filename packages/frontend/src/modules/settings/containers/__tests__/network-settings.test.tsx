@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import { startAuth } from '@/api-client/sdk.gen';
 import { openExternal } from '@/lib/helpers/open-external';
@@ -12,6 +12,9 @@ const fixtures = vi.hoisted(() => ({
   tailscaleStatus: { installed: false, connected: false, ip: null, hostname: null, backendState: null } as Record<string, unknown>,
   tailscaleFails: false,
   cloudflareFails: false,
+  servicesFails: false,
+  /** Set to hold the VPN apps status back until the test lets it through, like a slow Hub. */
+  servicesGate: null as Promise<void> | null,
   tunnelEnabled: true,
   hardware: { gpu: { containerHostKind: 'docker-desktop' } } as Record<string, unknown>,
   servicesStatus: {
@@ -82,16 +85,23 @@ vi.mock('@/api-client/@tanstack/react-query.gen', () => ({
   updatePoolSettingsMutation: () => ({ mutationFn: vi.fn() }),
   getHardwareOptions: () => ({ queryKey: ['hardware'], queryFn: async () => fixtures.hardware }),
   getServicesStatusQueryKey: () => ['ts-services'],
-  getServicesStatusOptions: () => ({ queryKey: ['ts-services'], queryFn: async () => fixtures.servicesStatus }),
+  getServicesStatusOptions: () => ({
+    queryKey: ['ts-services'],
+    queryFn: async () => {
+      await fixtures.servicesGate;
+      if (fixtures.servicesFails) throw new Error('services status failed');
+      return fixtures.servicesStatus;
+    },
+  }),
   setUpServicesMutation: () => ({ mutationFn: fixtures.setUpServices }),
   turnOffServicesMutation: () => ({ mutationFn: fixtures.turnOffServices }),
 }));
 
-const renderContainer = () => {
+const renderContainer = (props: Parameters<typeof NetworkSettingsContainer>[0] = {}) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <NetworkSettingsContainer />
+      <NetworkSettingsContainer {...props} />
     </QueryClientProvider>,
   );
 };
@@ -135,6 +145,8 @@ describe('NetworkSettingsContainer', () => {
     fixtures.tailscaleStatus = { installed: false, connected: false, ip: null, hostname: null, backendState: null };
     fixtures.tailscaleFails = false;
     fixtures.cloudflareFails = false;
+    fixtures.servicesFails = false;
+    fixtures.servicesGate = null;
     fixtures.tunnelEnabled = true;
     fixtures.hardware = { gpu: { containerHostKind: 'docker-desktop' } };
     fixtures.servicesStatus = notSetUpServices();
@@ -386,6 +398,23 @@ describe('NetworkSettingsContainer', () => {
       expect(within(card).getByTestId('tailscale-services-turn-off')).toBeTruthy();
     });
 
+    it('shows an error and a retry when its status cannot be loaded, not a placeholder that never ends', async () => {
+      fixtures.servicesFails = true;
+      renderContainer();
+
+      const card = await screen.findByTestId('tailscale-services-card');
+      expect(within(card).getByTestId('tailscale-services-status-error').textContent).toBe('SETTINGS_NETWORK_STATUS_ERROR');
+      expect(within(card).queryByTestId('tailscale-services-form')).toBeNull();
+
+      fixtures.servicesFails = false;
+      fireEvent.click(within(card).getByRole('button', { name: 'COMMON_RETRY' }));
+
+      await waitFor(() =>
+        expect(within(screen.getByTestId('tailscale-services-card')).getByText('SETTINGS_NETWORK_TS_SERVICES_NOT_SET_UP')).toBeTruthy(),
+      );
+      expect(screen.queryByTestId('tailscale-services-status-error')).toBeNull();
+    });
+
     it('says why when it is set up but not working', async () => {
       fixtures.servicesStatus = { ...notSetUpServices(), configured: true, blocker: 'node-not-tagged' };
       renderContainer();
@@ -395,6 +424,126 @@ describe('NetworkSettingsContainer', () => {
         expect(within(card).getByTestId('tailscale-services-blocker').textContent).toBe('SETTINGS_NETWORK_TS_SERVICES_BLOCKER_NODE_NOT_TAGGED'),
       );
       expect(within(card).getByText('SETTINGS_NETWORK_TS_SERVICES_NOT_WORKING')).toBeTruthy();
+    });
+  });
+
+  /*
+   * The Resources page's pool buttons open `?tab=network&section=pool`. Every card on this tab loads
+   * its own status, so the Hub Pool card has to be brought into view again as the cards above it fill
+   * in. jsdom does no layout: these stand in for the browser's scrolling and resize notifications.
+   */
+  describe('opened at the Hub Pool card', () => {
+    let scrolled: Element[];
+    let resized: () => void;
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    const originalResizeObserver = globalThis.ResizeObserver;
+
+    beforeEach(() => {
+      scrolled = [];
+      resized = () => {};
+      Element.prototype.scrollIntoView = function (this: Element) {
+        scrolled.push(this);
+      };
+      // Other parts of the page may make observers of their own. `resized` is the one watching the tab.
+      let watching: unknown = null;
+      globalThis.ResizeObserver = class {
+        readonly callback: ResizeObserverCallback;
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+        }
+        observe(target: Element) {
+          if (target.getAttribute('data-testid') !== 'network-settings') return;
+          watching = this;
+          resized = () => this.callback([], this as unknown as ResizeObserver);
+        }
+        unobserve() {}
+        disconnect() {
+          if (watching !== this) return;
+          watching = null;
+          resized = () => {};
+        }
+      } as unknown as typeof ResizeObserver;
+    });
+
+    // jsdom has neither, so put back exactly what was there: a property set to undefined is not the same as none.
+    afterEach(() => {
+      vi.useRealTimers();
+      if (originalScrollIntoView) Element.prototype.scrollIntoView = originalScrollIntoView;
+      else delete (Element.prototype as Partial<Element>).scrollIntoView;
+      if (originalResizeObserver) globalThis.ResizeObserver = originalResizeObserver;
+      else delete (globalThis as Partial<typeof globalThis>).ResizeObserver;
+    });
+
+    const poolScrolls = () => scrolled.filter((element) => element.contains(screen.queryByTestId('hub-pool-card'))).length;
+
+    it('brings the Hub Pool card into view again once a card above it loads late', async () => {
+      let release = () => {};
+      fixtures.servicesGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      renderContainer({ section: 'pool' });
+
+      await waitFor(() => expect(screen.getByTestId('hub-pool-card')).toBeTruthy());
+      expect(poolScrolls()).toBeGreaterThan(0);
+      const before = poolScrolls();
+
+      // The VPN apps card above it gets its answer and grows, which pushes the Hub Pool card down.
+      release();
+      await screen.findByTestId('tailscale-services-card');
+      resized();
+
+      expect(poolScrolls()).toBe(before + 1);
+    });
+
+    it('leaves the page where the person puts it once they scroll', async () => {
+      renderContainer({ section: 'pool' });
+      await waitFor(() => expect(screen.getByTestId('hub-pool-card')).toBeTruthy());
+      const before = poolScrolls();
+
+      fireEvent.wheel(screen.getByTestId('network-settings'));
+      resized();
+
+      expect(poolScrolls()).toBe(before);
+    });
+
+    // Not every scroll fires an event it can see (a screen reader's browse mode, find in page), so it gives up on its own.
+    it('stops bringing the card back 10 s after arriving', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      renderContainer({ section: 'pool' });
+      await waitFor(() => expect(screen.getByTestId('hub-pool-card')).toBeTruthy());
+
+      vi.advanceTimersByTime(9_000);
+      const before = poolScrolls();
+      resized();
+      expect(poolScrolls()).toBe(before + 1);
+
+      vi.advanceTimersByTime(1_000);
+      resized();
+      expect(poolScrolls()).toBe(before + 1);
+    });
+
+    it('moves keyboard focus to the Hub Pool card without scrolling for it', async () => {
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+      try {
+        renderContainer({ section: 'pool' });
+        const card = await screen.findByTestId('hub-pool-card');
+
+        const region = screen.getByRole('region', { name: 'HUB_POOL_SECTION_TITLE' });
+        expect(document.activeElement).toBe(region);
+        expect(region.contains(card)).toBe(true);
+        expect(focus.mock.calls.filter((_, index) => focus.mock.contexts[index] === region)).toEqual([[{ preventScroll: true }]]);
+      } finally {
+        focus.mockRestore();
+      }
+    });
+
+    it('scrolls nowhere when the link names no section', async () => {
+      renderContainer();
+      await waitFor(() => expect(screen.getByTestId('hub-pool-card')).toBeTruthy());
+      resized();
+
+      expect(scrolled).toEqual([]);
+      expect(document.activeElement).toBe(document.body);
     });
   });
 });

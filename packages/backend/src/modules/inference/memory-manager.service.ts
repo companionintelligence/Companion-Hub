@@ -212,16 +212,9 @@ export class MemoryManagerService {
       else modelUsedVramMb += entry.usedMb;
     }
 
-    let pinnedVramMb = 0;
-    let pinnedRamMb = 0;
-    for (const model of this.modelRegistry.getLoadedModels()) {
-      if (!model.pinned) continue;
-      // What the pin was measured holding, when it was: the registry's figure is the catalog's,
-      // twice what gemma4:e4b holds on a 10 GB card, and it alone used up the budget for pins there.
-      const usedMb = this.sightingOf(model.backend, model.backendModelId)?.footprintMb ?? model.memoryUsedMb;
-      if (pool === 'ram') pinnedRamMb += usedMb;
-      else pinnedVramMb += usedMb;
-    }
+    const pinnedMb = this.pinnedFootprintMb();
+    const pinnedVramMb = pool === 'ram' ? 0 : pinnedMb;
+    const pinnedRamMb = pool === 'ram' ? pinnedMb : 0;
 
     return {
       totalVramMb,
@@ -361,6 +354,21 @@ export class MemoryManagerService {
   private sightingOf(backend: InferenceBackendType, backendModelId: string): FootprintSighting | null {
     const recorded = this.sightings.get(sightingKey(backend, backendModelId));
     return recorded ? { footprintMb: recorded.footprintMb, contextLength: recorded.contextLength, source: recorded.source } : null;
+  }
+
+  /**
+   * What the pinned models in memory hold, less `except` when it is one of them. Each counts what it
+   * was measured holding, when it was: the registry's figure is the catalog's, twice what gemma4:e4b
+   * holds on a 10 GB card, and it alone used up the budget for pins there.
+   */
+  private pinnedFootprintMb(except?: { backend: InferenceBackendType; backendModelId: string }): number {
+    let total = 0;
+    for (const model of this.modelRegistry.getLoadedModels()) {
+      if (!model.pinned) continue;
+      if (except && model.backend === except.backend && sameEngineModelId(model.backend, model.backendModelId, except.backendModelId)) continue;
+      total += this.sightingOf(model.backend, model.backendModelId)?.footprintMb ?? model.memoryUsedMb;
+    }
+    return total;
   }
 
   /** Determine which models to evict to free the required memory */
@@ -530,7 +538,9 @@ export class MemoryManagerService {
   /**
    * Check if pinning a new model would exceed the budget. `model` names the one being pinned: when
    * it has been measured here, that figure stands in for the catalog's `memoryFootprintMb`, which
-   * refused gemma4:e4b (10,813 MB) on the 10 GB card serving it in 5,550.
+   * refused gemma4:e4b (10,813 MB) on the 10 GB card serving it in 5,550. A model already pinned is
+   * counted once: the setup wizard asks again for every pin on a reload. Adding the model to a
+   * total that held it already refused nemotron-3-nano:4b on the 8 GB card pinning it (8,732 MB).
    */
   async canPinModel(
     profile: HardwareProfile,
@@ -554,14 +564,16 @@ export class MemoryManagerService {
     }
     const budget = await this.calculateBudget(profile);
     const pinnedMb = (model ? this.sightingOf(model.backend, model.backendModelId)?.footprintMb : undefined) ?? memoryFootprintMb;
+    // After the budget, which measured what is resident: the same figures it summed, less this model's own.
+    const otherPinsMb = this.pinnedFootprintMb(model);
 
     if (modelPoolFor(profile) === 'ram') {
-      const totalPinnedAfter = budget.pinnedRamMb + pinnedMb;
+      const totalPinnedAfter = otherPinsMb + pinnedMb;
       if (totalPinnedAfter > budget.modelBudgetRamMb) {
         return { canPin: false, reason: `Pinning would use ${totalPinnedAfter} MB but only ${budget.modelBudgetRamMb} MB available for models` };
       }
     } else {
-      const totalPinnedAfter = budget.pinnedVramMb + pinnedMb;
+      const totalPinnedAfter = otherPinsMb + pinnedMb;
       if (totalPinnedAfter > budget.modelBudgetVramMb) {
         return { canPin: false, reason: `Pinning would use ${totalPinnedAfter} MB VRAM but only ${budget.modelBudgetVramMb} MB available` };
       }

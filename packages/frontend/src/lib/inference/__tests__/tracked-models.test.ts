@@ -65,7 +65,21 @@ describe('ensurePullStarted', () => {
     });
     const { ensurePullStarted } = await import('@/lib/inference/tracked-models');
 
-    await expect(ensurePullStarted('qwen3-8-27b-lemonade', false)).resolves.toMatch(/does not list Qwen3\.8-27B-GGUF/);
+    await expect(ensurePullStarted('qwen3-8-27b-lemonade', false)).resolves.toEqual({
+      status: 'error',
+      reason: expect.stringMatching(/does not list Qwen3\.8-27B-GGUF/),
+    });
+  });
+
+  // The setup wizard stops only a download it queued itself, not one a pre-pull or a Settings save queued.
+  it('says whether this request queued the download or found one in progress', async () => {
+    vi.resetModules();
+    const { ensurePullStarted } = await import('@/lib/inference/tracked-models');
+
+    mockStartInferenceModelPull.mockResolvedValue({ status: 'queued' });
+    await expect(ensurePullStarted('phi-4-mini', true)).resolves.toEqual({ status: 'queued', reason: null });
+    mockStartInferenceModelPull.mockResolvedValue({ status: 'in_progress' });
+    await expect(ensurePullStarted('phi-4-mini', true)).resolves.toEqual({ status: 'in_progress', reason: null });
   });
 });
 

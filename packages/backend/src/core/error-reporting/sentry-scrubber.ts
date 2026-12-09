@@ -41,6 +41,7 @@ import type { ErrorEvent, EventHint, NodeOptions } from '@sentry/node';
 /** One streamed span, as the SDK passes it to `beforeSendSpan`. */
 type StreamedSpan = Parameters<NonNullable<NodeOptions['beforeSendSpan']>>[0];
 import { ApiKeyStoreUnavailableError, isDatabaseCredentialError, isTransientDbError } from '@/modules/api-keys/api-key.errors';
+import { isPortalUnreachableError } from '@/core/portal/portal.constants';
 
 const SECRET_PATTERNS = [
   /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
@@ -284,6 +285,12 @@ const INFRASTRUCTURE_NOISE_RULES: ReadonlyArray<{ errorClass: string; pattern: R
  * event (an app failure's `error_class`) keep their own grouping.
  */
 export function classifyInfrastructureNoise(event: ErrorEvent, hint: EventHint | undefined): string | undefined {
+  // A Portal request nothing answered: the device's network or a starved host, under the class an app
+  // operation's Portal failure gets (`error-reporting.service.ts`). First, because its message and its
+  // cause carry the errnos the database checks below read as a database outage.
+  if (isPortalUnreachableError(hint?.originalException)) {
+    return 'portal-unreachable';
+  }
   // Docker DNS blips (`EAI_AGAIN ci-hub-db`) and exhausted auth-store retries are infrastructure noise, not
   // hub bugs. Keep one grouped warning so outages stay visible without a high-priority issue per failing query.
   if (isTransientDbSentryNoise(event, hint)) {

@@ -13,6 +13,7 @@ import type { AppEventFormInput } from '@/modules/queue/entities/app-events';
 import type { AppUrn } from '@ci-hub/common/types';
 import { isPortExposeApp } from '@ci-hub/common/schemas';
 import type Dockerode from 'dockerode';
+import { createAppFilesMissingError } from './app-lifecycle-errors';
 import { AppLifecycleCommand } from './command';
 import { hostPortMoveOf } from './main-host-port';
 
@@ -63,8 +64,10 @@ export class StartAppCommand extends AppLifecycleCommand {
     try {
       const config = await appFilesManager.getInstalledAppInfo(appUrn);
 
+      // With its folder gone there is no compose to start from. Saying the start worked left the app
+      // reading Running on whatever an older Hub had left running. Nothing was touched, so it keeps its status.
       if (!config) {
-        return { success: true, message: 'App config not found. Skipping...' };
+        return { ...(await this.handleAppError(createAppFilesMissingError(appUrn, 'start'), appUrn, 'start')), rolledBack: true };
       }
 
       await this.assertMarketplaceEntitlement(appUrn, 'start');

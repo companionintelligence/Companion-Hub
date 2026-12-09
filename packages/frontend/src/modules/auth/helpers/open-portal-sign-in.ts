@@ -1,7 +1,9 @@
 import { bindSignInToThisApp } from '@/lib/deep-link-app-binding';
-import { signInDesktopWithPortal } from '@/lib/desktop-portal-sign-in';
+import { DesktopSignInError, signInDesktopWithPortal } from '@/lib/desktop-portal-sign-in';
 import { AuthSessionCancelledError, openAuthSession } from '@/lib/helpers/open-auth-browser';
 import { isTauriDesktopApp } from '@/lib/hub-runtime-mode';
+import type { LegacyTranslate } from '@/lib/i18n/legacy-translate';
+import { signInRefusalValues } from '@/lib/portal-auth-errors';
 import { SignInCancelledError } from '@/vendor/ci-common/native/index';
 import { toast } from 'sonner';
 
@@ -14,8 +16,12 @@ import { toast } from 'sonner';
  *
  * The desktop does not open the Hub's start URL. It runs its own PKCE sign-in (desktop-portal-sign-in),
  * so its token never travels through a deep link. `portalSsoHref` stays for browsers and phones.
+ *
+ * A refusal the Hub words itself is toasted in its words, as the browser's `portal_error` redirect is.
+ * Anything else gets `COMMON_AN_ERROR_OCCURRED`.
  */
-export function openPortalSignInOutsideApp(portalSsoHref: string, errorMessage: string) {
+export function openPortalSignInOutsideApp(portalSsoHref: string, t: LegacyTranslate) {
+  const errorMessage = t('COMMON_AN_ERROR_OCCURRED');
   if (isTauriDesktopApp()) {
     signInDesktopWithPortal()
       .then(({ redirectPath }) => {
@@ -27,7 +33,9 @@ export function openPortalSignInOutsideApp(portalSsoHref: string, errorMessage: 
           return;
         }
         console.error('login: the desktop Portal sign-in failed', error);
-        toast.error(errorMessage);
+        toast.error(
+          error instanceof DesktopSignInError && error.messageKey ? t(error.messageKey, signInRefusalValues(error.messageKey)) : errorMessage,
+        );
       });
     return;
   }

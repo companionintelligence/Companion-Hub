@@ -176,6 +176,33 @@ fn describe_hub_status(status: &crate::hub_manager::HubStatus) -> String {
     }
 }
 
+/// What the watchdog logs when it leaves a Hub running whose API port doesn't answer its checks.
+/// The Hub reads Running when Docker's health check passes or when the API answers on 127.0.0.1,
+/// so the message doesn't claim either one.
+fn running_but_unreachable_message(api_port: u16, consecutive_failures: u32) -> String {
+    format!(
+        "Hub API port {api_port} hasn't answered the tray's health check for {consecutive_failures} checks in a row, \
+         but the Hub reads Running, so the watchdog leaves it running. It restarts ci-hub if the port still hasn't \
+         answered {} minutes after the first of these checks.",
+        crate::hub_manager::HUB_WATCHDOG_RUNNING_UNREACHABLE_SECS / 60
+    )
+}
+
+/// What the watchdog logs when it restarts a Hub it has left running for
+/// [`crate::hub_manager::HUB_WATCHDOG_RUNNING_UNREACHABLE_SECS`].
+fn running_but_unreachable_restart_message(
+    api_port: u16,
+    consecutive_failures: u32,
+    unreachable_secs: u64,
+) -> String {
+    format!(
+        "Hub API port {api_port} still hasn't answered the tray's health check {} minutes after the first of \
+         {consecutive_failures} failed checks in a row with the Hub reading Running. Restarting ci-hub only, so its \
+         ports are set up again.",
+        unreachable_secs / 60
+    )
+}
+
 fn stack_dev_mode_enabled() -> bool {
     std::env::var("CI_HUB_STACK_DEV")
         .ok()
@@ -558,7 +585,7 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
     };
     tauri::async_runtime::spawn(async move {
         let mut last_ok: Option<bool> = None;
-        let mut consecutive_failures: u32 = 0;
+        let mut failures = crate::hub_manager::HubWatchdogFailures::default();
         let mut last_watchdog_start: Option<std::time::Instant> = None;
         loop {
             let api_port = crate::port_manager::read_api_port(&env_path_for_health);
@@ -599,22 +626,27 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
             }
 
             if ok {
-                consecutive_failures = 0;
+                failures.record_success();
                 let _ = status_ref.set_text("Status: Connected ✓");
                 let _ = start_ref.set_enabled(false);
                 let _ = stop_ref.set_enabled(true);
             } else {
-                consecutive_failures = consecutive_failures.saturating_add(1);
+                let checked_at = std::time::Instant::now();
                 let cooldown_secs = last_watchdog_start.map(|t| t.elapsed().as_secs());
                 let compose_ready = compose_path_for_watchdog.is_file();
                 let hub_status = crate::hub_manager::get_hub_status();
+                // Counted apart for Running and for anything else, so a Hub that leaves Running
+                // gets the whole grace before a restart or a start. A Running stretch is timed too.
+                let consecutive_failures = failures.record_failure(&hub_status, checked_at);
+                let running_unreachable_secs = failures.running_unreachable_secs(checked_at);
                 let api_container_up = matches!(
                     hub_status,
                     crate::hub_manager::HubStatus::Running
                         | crate::hub_manager::HubStatus::Starting
                 );
                 // The decision reads the container only through `hub_status`. A missing
-                // container reads Stopped, which routes to the start path.
+                // container reads Stopped, which routes to the start path. One Docker finds
+                // healthy reads Running and is left running for up to ten minutes.
                 // A sticky start failure holds the watchdog until its automatic retry is due. The
                 // retry fires only while the Hub is down, so it never restarts a container that
                 // came up on its own.
@@ -631,17 +663,29 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
                 } else {
                     crate::hub_manager::decide_hub_watchdog_action(
                         consecutive_failures,
+                        running_unreachable_secs,
                         cooldown_secs,
                         stack_dev_mode
                             || crate::hub_manager::is_user_stopped(&data_dir_for_watchdog),
                         start_failed && !retry_due,
-                        api_container_up,
+                        &hub_status,
                         crate::hub_manager::is_docker_available(),
                         crate::hub_manager::hub_stack_busy(),
                     )
                 };
+                // A start or a restart makes the counts start over here.
+                let log_action = failures.record_action(action);
                 match action {
                     crate::hub_manager::HubWatchdogAction::None => {}
+                    // Once per stretch of checks that read Running.
+                    crate::hub_manager::HubWatchdogAction::LeaveRunningHubAlone => {
+                        if log_action {
+                            let _ = crate::hub_manager::append_desktop_log(
+                                "tray.watchdog",
+                                &running_but_unreachable_message(api_port, consecutive_failures),
+                            );
+                        }
+                    }
                     crate::hub_manager::HubWatchdogAction::StartHub => {
                         let message = if retry_due {
                             format!(
@@ -658,7 +702,6 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
                         };
                         let _ = crate::hub_manager::append_desktop_log("tray.watchdog", &message);
                         last_watchdog_start = Some(std::time::Instant::now());
-                        consecutive_failures = 0;
                         let compose = compose_path_for_watchdog.clone();
                         let env = env_path_for_health.clone();
                         let data = data_dir_for_watchdog.clone();
@@ -689,16 +732,25 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
                             }
                         });
                     }
-                    crate::hub_manager::HubWatchdogAction::RestartWedgedContainer => {
-                        let _ = crate::hub_manager::append_desktop_log(
-                            "tray.watchdog",
-                            &format!(
+                    crate::hub_manager::HubWatchdogAction::RestartWedgedContainer
+                    | crate::hub_manager::HubWatchdogAction::RestartUnreachableRunningHub => {
+                        let message = if matches!(
+                            action,
+                            crate::hub_manager::HubWatchdogAction::RestartUnreachableRunningHub
+                        ) {
+                            running_but_unreachable_restart_message(
+                                api_port,
+                                consecutive_failures,
+                                running_unreachable_secs,
+                            )
+                        } else {
+                            format!(
                                 "Hub API unreachable for {} consecutive checks while container is up — restarting ci-hub only.",
                                 consecutive_failures
-                            ),
-                        );
+                            )
+                        };
+                        let _ = crate::hub_manager::append_desktop_log("tray.watchdog", &message);
                         last_watchdog_start = Some(std::time::Instant::now());
-                        consecutive_failures = 0;
                         tauri::async_runtime::spawn(async move {
                             match tokio::task::spawn_blocking(
                                 crate::hub_manager::restart_wedged_hub_container,
@@ -734,7 +786,10 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
                 let _ = stop_ref.set_enabled(false);
             }
 
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(
+                crate::hub_manager::HUB_WATCHDOG_CHECK_INTERVAL_SECS,
+            ))
+            .await;
         }
     });
 

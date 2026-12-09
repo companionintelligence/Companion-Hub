@@ -166,6 +166,11 @@ export const isUnverifiedCandidate = (device: DiscoverablePoolPeer) => device.ve
 
 export const peerLabel = (peer: { displayName: string | null; nodeFqdn: string }) => peer.displayName || peer.nodeFqdn;
 
+/** The `section` that opens Settings > Network at the Hub Pool card. */
+export const POOL_SETTINGS_SECTION = 'pool';
+/** Where the pool's settings are edited, for a button on another page. */
+export const POOL_SETTINGS_PATH = `/settings?tab=network&section=${POOL_SETTINGS_SECTION}`;
+
 /**
  * A connected peer the operator hasn't switched off, the same test Resources applies. The router is
  * stricter: it also drops every peer while outbound is off and any peer reporting `acceptingWork: false`.

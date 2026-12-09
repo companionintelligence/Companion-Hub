@@ -21,7 +21,7 @@ vi.mock('../compose-up.js', () => ({
 }));
 vi.mock('../heal-hub-ports.js', () => ({
   healHubPortBindConflict: () => null,
-  healHubPortsBeforeStartup: () => ({ assignments: {}, info: [] }),
+  healHubPortsBeforeStartup: vi.fn(() => ({ assignments: {}, info: [] })),
 }));
 vi.mock('../init-docker-config.js', () => ({ initDockerConfig: vi.fn() }));
 vi.mock('../init-gpu-runtime.js', () => ({ initGpuRuntime: vi.fn() }));
@@ -33,7 +33,7 @@ vi.mock('../sync-rabbitmq-password.js', () => ({ syncRabbitmqPasswordFromEnv: vi
 vi.mock('../lib/cli-repo-context.js', () => ({ isApplianceMode: () => true, requireRepoRoot: vi.fn() }));
 // Unmocked, `cihub up` would write a systemd user unit into the real ~/.config.
 vi.mock('../lib/login-start-unit.js', () => ({ ensureLoginStartUnit: vi.fn(() => 'unchanged'), describeLoginStartOutcome: () => null }));
-vi.mock('../lib/docker-versions.js', () => ({ requireDockerForHubStack: vi.fn() }));
+vi.mock('../lib/docker-versions.js', () => ({ requireDockerForHubStack: vi.fn(), requireHubEngineAnswers: vi.fn() }));
 vi.mock('../lib/cli-ui.js', () => ({ printMessageBox: vi.fn(), colorize: (s: string) => s, dim: (s: string) => s }));
 vi.mock('../lib/cli-proc.js', () => ({
   ensureLocalDevPortsAvailable: vi.fn(),
@@ -54,6 +54,7 @@ vi.mock('../lib/hub-context.js', () => ({
   ensureApplianceInstall: vi.fn(async () => {}),
   envOverridesForContext: () => ({
     ENV_FILE: enginePaths.envFile,
+    ENV_FILE_NATIVE: ctxState.envFile,
     ROOT_FOLDER_HOST: enginePaths.dataDir,
     DOCKER_HOST: 'unix:///pinned/docker.sock',
     ...(ctxState.image ? { CI_HUB_IMAGE: ctxState.image } : {}),
@@ -71,7 +72,8 @@ vi.mock('../lib/hub-context.js', () => ({
 const { startHub } = await import('../lib/cli-lifecycle');
 const { initTraefik } = await import('../init-traefik.js');
 const { runScript } = await import('../lib/cli-proc.js');
-const { requireDockerForHubStack } = await import('../lib/docker-versions.js');
+const { requireDockerForHubStack, requireHubEngineAnswers } = await import('../lib/docker-versions.js');
+const { healHubPortsBeforeStartup } = await import('../heal-hub-ports.js');
 const { runDockerComposeUpOnce } = await import('../compose-up.js');
 const { initHubDataDirs } = await import('../init-hub-data-dirs.js');
 
@@ -121,9 +123,14 @@ describe('cihub up on an appliance', () => {
       const call = vi.mocked(runScript).mock.calls.find(([name]) => name === label);
       expect(call?.[2], label).toMatchObject({ ENV_FILE: ctxState.envFile, ROOT_FOLDER_HOST: '/data/companion-hub' });
     }
-    // Compose passes both to the daemon as bind-mount sources, so it gets the engine's form.
+    // Compose passes both to the daemon as bind-mount sources, so it gets the engine's form. It reads
+    // the env file itself as well, so that one also comes as the native path.
     const composeOptions = vi.mocked(runDockerComposeUpOnce).mock.calls[0]?.[1];
-    expect(composeOptions?.envOverrides).toMatchObject({ ENV_FILE: enginePaths.envFile, ROOT_FOLDER_HOST: enginePaths.dataDir });
+    expect(composeOptions?.envOverrides).toMatchObject({
+      ENV_FILE: enginePaths.envFile,
+      ENV_FILE_NATIVE: ctxState.envFile,
+      ROOT_FOLDER_HOST: enginePaths.dataDir,
+    });
   });
 
   it("tells init-hub-data-dirs the env file is the desktop app's, so it keeps the app's keys", async () => {
@@ -162,6 +169,32 @@ describe('cihub up on an appliance', () => {
     });
 
     await expect(startHub('detached', 'prod')).rejects.toThrow('process.exit');
+    expect(calls.scripts).toEqual([]);
+    expect(calls.runs).toEqual([]);
+    expect(calls.compose).toEqual([]);
+  });
+
+  // Port preparation removes the running Hub's containers. On Windows it reached the engine through
+  // the shell's context while compose, given DOCKER_HOST without the TLS settings, could not: the
+  // Hub was taken down and left down.
+  it('checks that the pinned engine answers, with the env compose gets, before port preparation', async () => {
+    await startHub('detached', 'prod');
+
+    expect(requireHubEngineAnswers).toHaveBeenCalledWith(expect.objectContaining({ DOCKER_HOST: 'unix:///pinned/docker.sock' }));
+    const [checkedAt = Number.POSITIVE_INFINITY] = vi.mocked(requireHubEngineAnswers).mock.invocationCallOrder;
+    const [preparedAt = 0] = vi.mocked(healHubPortsBeforeStartup).mock.invocationCallOrder;
+    const [firstScriptAt = 0] = vi.mocked(runScript).mock.invocationCallOrder;
+    expect(checkedAt).toBeLessThan(firstScriptAt);
+    expect(checkedAt).toBeLessThan(preparedAt);
+  });
+
+  it('removes and starts nothing when the pinned engine does not answer', async () => {
+    vi.mocked(requireHubEngineAnswers).mockImplementationOnce(() => {
+      throw new Error('process.exit');
+    });
+
+    await expect(startHub('detached', 'prod')).rejects.toThrow('process.exit');
+    expect(healHubPortsBeforeStartup).not.toHaveBeenCalled();
     expect(calls.scripts).toEqual([]);
     expect(calls.runs).toEqual([]);
     expect(calls.compose).toEqual([]);

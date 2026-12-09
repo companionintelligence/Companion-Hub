@@ -242,6 +242,12 @@ export interface CuratedModel {
     supportedPlatforms?: HostPlatform[];
     npuRequired: boolean;
     minTier: HardwareTier;
+    /**
+     * The oldest engine release that can download this build, where the engine's registry says so:
+     * Ollama's answers an older client with HTTP 412 ("requires a newer version of Ollama"), from the
+     * `requires` field of the build's config blob. Absent when the build names none.
+     */
+    minEngineVersion?: string;
   };
   runtime: {
     contextWindow: number;

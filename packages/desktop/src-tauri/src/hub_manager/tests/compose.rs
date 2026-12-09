@@ -272,3 +272,51 @@ fn a_launch_keeps_the_ports_the_last_start_chose() {
         "ROOT_FOLDER_HOST=/mnt/c/hub\nCI_HUB_VERSION=0.3.4\nAPI_PORT=5003\nHTTP_PORT=8880\n"
     );
 }
+
+/// The engine resolves the `/data/.env` bind and the compose client reads `env_file:`, so each gets
+/// the path in the form it can open. Given only the engine's form, compose on Windows skipped the
+/// env file and the Hub started without its settings in its environment.
+#[test]
+fn compose_gets_the_env_file_in_the_engines_form_and_the_native_one() {
+    let env_path = if cfg!(windows) {
+        PathBuf::from(r"C:\Users\hub\AppData\Roaming\companion-hub\.env")
+    } else {
+        PathBuf::from("/home/hub/.local/share/companion-hub/.env")
+    };
+
+    let [(bind_key, bind_path), (native_key, native_path)] = compose_env_file_vars(&env_path);
+
+    assert_eq!(bind_key, "ENV_FILE");
+    assert_eq!(bind_path, docker_bind_mount_path(&env_path));
+    assert_eq!(native_key, "ENV_FILE_NATIVE");
+    assert_eq!(native_path, env_path.to_string_lossy());
+    if cfg!(windows) {
+        // A test build renders the Docker Desktop form; the WSL engine's `/mnt/c` form is covered by
+        // the windows_paths tests.
+        assert_eq!(bind_path, "/c/Users/hub/AppData/Roaming/companion-hub/.env");
+        assert_eq!(
+            native_path,
+            r"C:\Users\hub\AppData\Roaming\companion-hub\.env"
+        );
+    } else {
+        assert_eq!(bind_path, native_path);
+    }
+}
+
+/// The bundled compose has to read each variable where it is meant for. An `env_file:` that takes
+/// only `ENV_FILE` is the old trap. A bind that takes `ENV_FILE_NATIVE` hands an engine inside WSL
+/// a `C:\` source it refuses.
+#[test]
+fn bundled_compose_reads_the_native_env_file_and_binds_the_engines_one() {
+    let compose = HUB_COMPOSE_SEED.replace("\r\n", "\n");
+
+    assert!(
+        compose.contains("    env_file:\n      - path: ${ENV_FILE_NATIVE:-${ENV_FILE:-.env}}\n"),
+        "env_file must prefer ENV_FILE_NATIVE"
+    );
+    assert!(
+        compose.contains("        source: ${ENV_FILE:-.env}\n        target: /data/.env\n"),
+        "the /data/.env bind must take the engine's ENV_FILE"
+    );
+    assert!(!compose.contains("source: ${ENV_FILE_NATIVE"));
+}

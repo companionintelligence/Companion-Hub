@@ -42,14 +42,14 @@ export class AppCommandDeadline {
 
   /**
    * The deadline of a command the worker took from the queue: {@link QUEUE_REPLY_MARGIN_MS} before
-   * the publisher stops waiting for the reply. That wait began when the command was queued, so time
-   * spent waiting for a free worker counts. `replyTimeoutMs` is the queue's own timeout, which the
-   * RPC client read once at boot (a later change in Settings does not reach it).
+   * the publisher stops waiting for the reply. That wait began when the command was sent, which is
+   * after any time the Hub held it for a free worker. `replyTimeoutMs` is the queue's own timeout,
+   * which the RPC client read once at boot (a later change in Settings does not reach it).
    */
-  static untilReply(enqueuedAt: number, replyTimeoutMs: number): AppCommandDeadline {
+  static untilReply(sentAt: number, replyTimeoutMs: number): AppCommandDeadline {
     const budget = AppCommandDeadline.capped(replyTimeoutMs - QUEUE_REPLY_MARGIN_MS);
 
-    return new AppCommandDeadline(enqueuedAt + budget, budget);
+    return new AppCommandDeadline(sentAt + budget, budget);
   }
 
   /** `CI_HUB_PRIVILEGED_HELPER_BUDGET_SECONDS` can only lower a budget; no budget is under {@link MIN_BUDGET_MS}. */

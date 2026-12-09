@@ -83,10 +83,35 @@ describe('ExposureSyncService.releaseAllAppsFromPortal', () => {
 
     await expect(sync.releaseAllAppsFromPortal()).resolves.toBe('released');
 
-    expect(portExpose.releaseUnrestoredRegistryEntries).toHaveBeenCalledWith(PORTAL_APPS);
+    // With the organization read before the sync: a factory reset that stopped waiting wipes the row meanwhile.
+    expect(portExpose.releaseUnrestoredRegistryEntries).toHaveBeenCalledWith(PORTAL_APPS, 'org-1');
     expect(cloudflare.syncState.mock.invocationCallOrder[0]).toBeLessThan(
       portExpose.releaseUnrestoredRegistryEntries.mock.invocationCallOrder[0] ?? 0,
     );
+  });
+
+  // A factory reset sends this while it tears the apps down. The removal leaves the rows of any app in
+  // the table, so sent before the teardown ended it left those of the apps not torn down yet.
+  it('removes those entries only once the apps are gone, without holding up the state sync', async () => {
+    const portExpose = { releaseUnrestoredRegistryEntries: vi.fn(async () => ['printer']) };
+    const { sync, cloudflare } = buildSync({ portExpose });
+    let appsGone: () => void = () => undefined;
+
+    const release = sync.releaseAllAppsFromPortal({
+      appsGone: new Promise<void>((resolve) => {
+        appsGone = resolve;
+      }),
+    });
+    await vi.waitFor(() => expect(cloudflare.getDeviceApplications).toHaveBeenCalled());
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(cloudflare.syncState).toHaveBeenCalledTimes(1);
+    expect(portExpose.releaseUnrestoredRegistryEntries).not.toHaveBeenCalled();
+
+    appsGone();
+
+    await expect(release).resolves.toBe('released');
+    expect(portExpose.releaseUnrestoredRegistryEntries).toHaveBeenCalledWith(PORTAL_APPS, 'org-1');
   });
 
   it('throws when those entries could not be removed, since the Portal still lists them', async () => {

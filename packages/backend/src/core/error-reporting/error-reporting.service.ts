@@ -13,7 +13,7 @@ import {
   ROCM_KFD_MISSING_CODE,
 } from '@/modules/app-lifecycle/commands/app-lifecycle-errors';
 import { PORTAL_HTTP_ERROR_CODE, PORTAL_TIMEOUT_CODE, PORTAL_UNREACHABLE_CODE } from '@/core/portal/portal.constants';
-import { QUEUE_UNAVAILABLE_CODE } from '@/modules/queue/queue.constants';
+import { QUEUE_NO_FREE_WORKER_PHRASE, QUEUE_UNAVAILABLE_CODE } from '@/modules/queue/queue.constants';
 import { DOCKER_HOST_PORT_CONFLICT_PATTERN, extractConflictingHostPort } from '@/modules/network/docker-port-errors';
 import { snapshotHostHealth } from './host-health';
 import { scrubString } from './sentry-scrubber';
@@ -165,7 +165,17 @@ const ERROR_CODE_CLASSIFICATIONS: Readonly<Record<string, AppFailureClassificati
   [QUEUE_UNAVAILABLE_CODE]: { category: 'user_environment', errorClass: 'queue-unavailable' },
 };
 
+/**
+ * The queue's workers were all busy for the whole reply timeout, so the Hub never sent the command (queue.entity.ts).
+ * It carries QUEUE_UNAVAILABLE_CODE, which tells callers no command ran, but RabbitMQ was up: long downloads or a
+ * stuck command held the workers. Its own class keeps it apart from RabbitMQ being down.
+ */
+const QUEUE_NO_FREE_WORKER: AppFailureClassification = { category: 'user_environment', errorClass: 'queue-no-free-worker' };
+
 export function classifyAppFailure(message: string, errorCode?: string): AppFailureClassification {
+  if (errorCode === QUEUE_UNAVAILABLE_CODE && message.includes(QUEUE_NO_FREE_WORKER_PHRASE)) {
+    return QUEUE_NO_FREE_WORKER;
+  }
   const knownClassification = errorCode ? ERROR_CODE_CLASSIFICATIONS[errorCode] : undefined;
   if (knownClassification) {
     return knownClassification;
@@ -243,8 +253,8 @@ export class ErrorReportingService {
     });
   }
 
-  captureException(error: unknown, context?: Record<string, unknown>): void {
-    if (!this.isEnabled()) {
+  captureException(error: unknown, context?: Record<string, unknown>, options?: { debounceKey?: string; debounceMs?: number }): void {
+    if (!this.isEnabled() || this.isDebounced(options)) {
       return;
     }
 
@@ -261,18 +271,8 @@ export class ErrorReportingService {
     context?: Record<string, unknown>,
     options?: { debounceKey?: string; debounceMs?: number },
   ): void {
-    if (!this.isEnabled()) {
+    if (!this.isEnabled() || this.isDebounced(options)) {
       return;
-    }
-
-    if (options?.debounceKey) {
-      const now = Date.now();
-      const lastSent = this.debounce.get(options.debounceKey);
-      const debounceMs = options.debounceMs ?? this.messageDebounceMs;
-      if (lastSent !== undefined && now - lastSent < debounceMs) {
-        return;
-      }
-      this.debounce.set(options.debounceKey, now);
     }
 
     Sentry.withScope((scope) => {
@@ -392,6 +392,20 @@ export class ErrorReportingService {
       const detail = titleDetail ? `: ${titleDetail}` : '';
       Sentry.captureMessage(appFailureTitle(context.phase, String(context.appUrn), detail), level);
     });
+  }
+
+  /** Whether an event under `debounceKey` went out within `debounceMs` (5 minutes by default). Records this one when not. */
+  private isDebounced(options?: { debounceKey?: string; debounceMs?: number }): boolean {
+    if (!options?.debounceKey) {
+      return false;
+    }
+    const now = Date.now();
+    const lastSent = this.debounce.get(options.debounceKey);
+    if (lastSent !== undefined && now - lastSent < (options.debounceMs ?? this.messageDebounceMs)) {
+      return true;
+    }
+    this.debounce.set(options.debounceKey, now);
+    return false;
   }
 
   private applyContext(scope: Sentry.Scope, context?: Record<string, unknown>): void {

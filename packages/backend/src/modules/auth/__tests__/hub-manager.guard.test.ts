@@ -88,6 +88,7 @@ const HUB_WIDE_ROUTES: Array<[string, { prototype: object }, string[]]> = [
       'updateRocmInstallState',
       'startPullModel',
       'pullModel',
+      'cancelPullModel',
       'loadModel',
       'unloadModel',
       'pinModel',

@@ -203,7 +203,7 @@ Frontend                    Backend API                    RabbitMQ             
 | `RepoEventsQueue` | 3 workers | `eventsTimeout` (default 5 min) | clone, clone_all, update, update_all |
 | `SystemEventsQueue` | 1 worker | `eventsTimeout` (default 5 min) | sync_app_statuses |
 
-**Install pipeline:** Multiple install jobs may be queued in RabbitMQ, but `AppLifecycleService.invokeCommand` holds `INSTALL_PIPELINE_MUTEX_KEY` for the duration of each `install` worker run so Docker pulls do not run in parallel.
+**Install pipeline:** Multiple install jobs may be queued (the Hub sends a queue at most as many commands as it has workers and holds the rest until one is free, see `Queue.publish`), but `AppLifecycleService.invokeCommand` holds `INSTALL_PIPELINE_MUTEX_KEY` for the duration of each `install` worker run so Docker pulls do not run in parallel.
 
 **Install queue API (UI):** `GET /api/apps/install-queue` returns `{ active, queued }`. `active` is the app holding the Docker install pipeline mutex; `queued` is every other app in `installing` status (FIFO by app id). When the pipeline is idle but installs are accepted, all pending apps appear in `queued` and `active` is null. SSE event `install_queue` pushes the same snapshot. The frontend polls while work is pending and updates React Query from SSE.
 

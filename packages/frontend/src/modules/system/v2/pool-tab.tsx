@@ -3,6 +3,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { StepAreaChart } from '@/components/ui/dense/dense';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/Table';
 import { cn } from '@/lib/utils';
+import { POOL_SETTINGS_PATH } from '@/modules/settings/helpers/hub-pool-shared';
 import { PoolReachGraph, PoolReachLegend } from '@/modules/system/panels/pool-reach';
 import {
   computeCountChartScale,
@@ -25,7 +26,7 @@ import { PoolActivityCard } from './pool-activity';
 /*
  * The pool, for the people who run one: the reach drawing (this Hub in the middle, a spoke per paired
  * Hub) with its key, one list of Hubs with each one's in-flight trend, the routing decisions of the
- * last half hour, and one list of models. Pool settings live in Settings > AI, so the old page's
+ * last half hour, and one list of models. Pool settings live in Settings > Network, so the old page's
  * read-only configuration drawer becomes a link there, shown only to someone who may change them.
  * Everyone else sees the same facts and no buttons.
  */
@@ -101,6 +102,8 @@ export function PoolTab({
 
   if (peers.length === 0) {
     const off = pool?.enabled === false;
+    // Pooling turned off in the Hub's .env locks the switch on the Hub Pool card, so the button can't promise to turn it on.
+    const action = off && pool?.disabledBy === 'env' ? 'RESOURCES_POOL_SETTINGS' : off ? 'RESOURCES_POOL_TURN_ON' : 'RESOURCES_POOL_ADD_HUB';
     return (
       <div className="space-y-4">
         <Card data-testid="resources-pool-empty">
@@ -114,7 +117,7 @@ export function PoolTab({
             </div>
             {manageHub ? (
               <Button asChild variant="outline">
-                <Link to="/settings?tab=ai">{off ? t('RESOURCES_POOL_TURN_ON') : t('RESOURCES_POOL_ADD_HUB')}</Link>
+                <Link to={POOL_SETTINGS_PATH}>{t(action)}</Link>
               </Button>
             ) : null}
           </CardContent>
@@ -142,7 +145,7 @@ export function PoolTab({
           </div>
           {manageHub ? (
             <Button asChild variant="outline" size="sm">
-              <Link to="/settings?tab=ai">{t('RESOURCES_POOL_SETTINGS')}</Link>
+              <Link to={POOL_SETTINGS_PATH}>{t('RESOURCES_POOL_SETTINGS')}</Link>
             </Button>
           ) : null}
         </CardHeader>

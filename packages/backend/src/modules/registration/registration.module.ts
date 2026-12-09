@@ -14,6 +14,7 @@ import { DockerModule } from '../docker/docker.module';
 import { QueueModule } from '../queue/queue.module';
 import { TailscaleModule } from '../tailscale/tailscale.module';
 import { SetupCodeService } from './setup-code.service';
+import { REGISTRATION_STATUS_READER } from './registration-state';
 
 @Module({
   imports: [
@@ -29,7 +30,15 @@ import { SetupCodeService } from './setup-code.service';
     TailscaleModule,
   ],
   controllers: [RegistrationController],
-  providers: [RegistrationService, RegistrationGuard, DeviceRegistrationRepository, PortalPushKeyService, SetupCodeService],
-  exports: [RegistrationService, RegistrationGuard, DeviceRegistrationRepository, PortalPushKeyService, SetupCodeService],
+  providers: [
+    RegistrationService,
+    // Resolved lazily by `AuthService`, which `registration.service.ts` imports. See REGISTRATION_STATUS_READER.
+    { provide: REGISTRATION_STATUS_READER, useExisting: RegistrationService },
+    RegistrationGuard,
+    DeviceRegistrationRepository,
+    PortalPushKeyService,
+    SetupCodeService,
+  ],
+  exports: [RegistrationService, REGISTRATION_STATUS_READER, RegistrationGuard, DeviceRegistrationRepository, PortalPushKeyService, SetupCodeService],
 })
 export class RegistrationModule {}

@@ -6,24 +6,28 @@ import type { AppUrn } from '@ci-hub/common/types';
 
 /**
  * What an uninstall or a cancelled install left behind, for its log line and message: "app folder and app data".
- * A cancelled install whose Compose teardown failed may also leave containers or volumes behind.
+ * A cancelled install whose Compose teardown failed may also leave containers or volumes behind. An uninstall
+ * leaves a volume another container still uses (`volumesLeft`).
  */
 export function describeLeftovers({
   folderRemoved,
   dataRemoved,
   userConfigRemoved = true,
   teardownFailed = false,
+  volumesLeft = false,
 }: {
   folderRemoved: boolean;
   dataRemoved: boolean;
   userConfigRemoved?: boolean;
   teardownFailed?: boolean;
+  volumesLeft?: boolean;
 }): string {
   const parts = [
     folderRemoved ? null : 'app folder',
     dataRemoved ? null : 'app data',
     userConfigRemoved ? null : 'user config',
     teardownFailed ? 'containers or volumes' : null,
+    volumesLeft ? 'Docker volumes' : null,
   ].filter((part): part is string => part !== null);
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts.join('');
 }

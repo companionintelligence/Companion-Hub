@@ -539,6 +539,43 @@ describe('AppRehydrationService.executeRehydrate', () => {
       expect(appStores.waitForCatalogDownloads).not.toHaveBeenCalled();
       expect(recovery.writeRehydrationState).not.toHaveBeenCalled();
     });
+
+    /*
+     * The restore page joins the Hub's run, then waits for the Hub's next pass rather than asking for a
+     * run of its own, which would install as the person on the page. Its one request after that pass
+     * answers from the Hub's run.
+     */
+    it("leaves the restore after a download that outlasted the wait to the Hub's next pass, which installs as the Hub", async () => {
+      const SYSTEM: LifecycleActor = { kind: 'system', reason: 'restore-after-pairing' };
+      let downloaded: (done: boolean) => void = () => undefined;
+      appStores.isDownloadingCatalog.mockReturnValue(true);
+      appStores.waitForCatalogDownloads.mockReturnValueOnce(
+        new Promise((resolve) => {
+          downloaded = resolve;
+        }),
+      );
+      lifecycle.installApp.mockResolvedValue({ requestId: 'r' } as never);
+
+      const byHub = service.executeRehydrate({ actor: SYSTEM });
+      await vi.waitFor(() => expect(appStores.waitForCatalogDownloads).toHaveBeenCalled());
+      const byPage = service.executeRehydrate({ source: 'restore', operatorUserId: 7, actor: OPERATOR });
+      const hubGaveUp = expect(byHub).rejects.toThrow(CatalogStillDownloadingError);
+      const pageGaveUp = expect(byPage).rejects.toThrow(CatalogStillDownloadingError);
+      downloaded(false);
+      await hubGaveUp;
+      await pageGaveUp;
+
+      // The download ends. The Hub's next pass restores.
+      appStores.isDownloadingCatalog.mockReturnValue(false);
+      marketplace.getAvailableAppUrns.mockResolvedValue([appUrn] as never);
+      await service.executeRehydrate({ actor: SYSTEM });
+      const askedByPage = await service.executeRehydrate({ source: 'restore', operatorUserId: 7, actor: OPERATOR });
+
+      expect(askedByPage.alreadyCompleted).toBe(true);
+      expect(lifecycle.installApp).toHaveBeenCalledTimes(1);
+      expect(lifecycle.installApp).toHaveBeenCalledWith(expect.objectContaining({ appUrn, actor: SYSTEM }));
+      expect(users.updateUser).toHaveBeenCalledWith(7, { hasCompletedOnboarding: true });
+    });
   });
 });
 
