@@ -6,8 +6,13 @@
  * operators at the wrong layer. These helpers let the auth path tell the two apart.
  */
 
-/** Node network errnos that mean "the database could not be reached", not "the query is wrong". */
-const TRANSIENT_ERRNO_CODES = new Set([
+import { isPortalUnreachableError } from '@/core/portal/portal.constants';
+
+/**
+ * Node network errnos that mean "the database could not be reached", not "the query is wrong". The
+ * Portal client reads the same list as "Portal could not be reached" (`isPortalNoAnswer`).
+ */
+export const TRANSIENT_ERRNO_CODES: ReadonlySet<string> = new Set([
   'EAI_AGAIN', // DNS lookup timed out (the exact failure in #933)
   'ENOTFOUND', // DNS name not resolvable right now
   'ECONNREFUSED', // DB not accepting connections (yet)
@@ -43,6 +48,11 @@ export function isTransientDbError(err: unknown): boolean {
   let current: unknown = err;
   // Bounded walk: cause chains are short, and a cycle must not hang the auth path.
   for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    // Portal, not the database, got no answer. Its message and its cause carry the same errnos
+    // (`connect ECONNREFUSED`), which would otherwise file a Portal outage as a database one.
+    if (isPortalUnreachableError(current)) {
+      return false;
+    }
     const code = (current as Error & { code?: unknown }).code;
     if (typeof code === 'string' && (TRANSIENT_ERRNO_CODES.has(code) || isTransientSqlState(code))) {
       return true;

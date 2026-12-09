@@ -575,7 +575,6 @@
   "SETTINGS_ACTIONS_UPDATE_HOST_UNREACHABLE": "Could not reach the host updater. Run companion-hub update in a terminal on this machine.",
   "SETTINGS_ACTIONS_UPDATE_NO_DOWNLOAD_URL": "No download URL available for this platform.",
   "SETTINGS_ACTIONS_UPDATE_REPO_MODAL_BUTTON": "Güncelle",
-  "SETTINGS_ACTIONS_UPDATE_REPO_MODAL_SUBTITLE": "Bu, uygulama mağazalarınızı sıfırlayacak ve GitHub'dan en son değişiklikleri çekecektir",
   "SETTINGS_ACTIONS_UPDATE_REPO_SUBTITLE": "Uygulama mağazalarınızı güncellemek için bu düğmeyi kullanın",
   "SETTINGS_ACTIONS_UPDATE_REPO_SUCCESS": "Uygulama mağazaları başarıyla güncellendi",
   "SETTINGS_ACTIONS_UPDATE_REPO_TITLE": "Uygulama Mağazalarını Güncelle",

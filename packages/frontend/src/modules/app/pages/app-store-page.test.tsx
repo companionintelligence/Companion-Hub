@@ -94,6 +94,10 @@ vi.mock('@/api-client/sdk.gen', () => ({
   pullAppStores: vi.fn(),
 }));
 
+vi.mock('sonner', () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+
 vi.mock('@/lib/hooks/use-infinite-scroll', () => ({
   useInfiniteScroll: () => ({ lastElementRef: vi.fn() }),
 }));
@@ -141,6 +145,7 @@ vi.mock('@/stores/app-store', () => ({
 import { pullAppStores } from '@/api-client/sdk.gen';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
+import { toast } from 'sonner';
 import AppStorePage from './app-store-page';
 
 const mockUseQuery = vi.mocked(useQuery);
@@ -306,6 +311,7 @@ describe('AppStorePage — multi-store UX', () => {
   // The generated client resolves with `{ error }` on a non-2xx unless the call passes throwOnError,
   // and the mutation would then succeed: a failed pull showed "updated" and never the error toast.
   it('pulls the app stores with throwOnError so a failed pull reaches onError', async () => {
+    vi.mocked(pullAppStores).mockResolvedValue({ data: { success: true } } as Awaited<ReturnType<typeof pullAppStores>>);
     setupQueries();
     render(
       <MemoryRouter>
@@ -317,6 +323,25 @@ describe('AppStorePage — multi-store UX', () => {
     await options.mutationFn();
 
     expect(vi.mocked(pullAppStores)).toHaveBeenCalledWith({ throwOnError: true });
+  });
+
+  // A store that couldn't be pulled (Portal down, say) is a 201 `{ success: false }`, not an error status.
+  it.each([
+    ['the generic failure', { success: false }, 'APP_STORES_UPDATE_ERROR'],
+    ['why, when the Hub names it', { success: false, message: 'APP_STORES_UPDATE_PORTAL_UNREACHABLE' }, 'APP_STORES_UPDATE_PORTAL_UNREACHABLE'],
+  ])('reports a pull the Hub says failed as a failure, with %s', async (_label, answer, shown) => {
+    setupQueries();
+    render(
+      <MemoryRouter>
+        <AppStorePage />
+      </MemoryRouter>,
+    );
+
+    const options = vi.mocked(useMutation).mock.calls[0]?.[0] as { onSuccess: (data: unknown) => Promise<void> };
+    await options.onSuccess(answer);
+
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith(shown);
+    expect(vi.mocked(toast.success)).not.toHaveBeenCalled();
   });
 
   // Only an organization owner or admin may create a custom app, so a member is not offered the button.
