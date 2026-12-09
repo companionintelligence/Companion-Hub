@@ -832,6 +832,13 @@ describe('repairHostRootOwnedBindMounts policy', () => {
 describe('dockerBindMountPath', () => {
   const originalPlatform = process.platform;
   const originalStyle = process.env.CI_HUB_DOCKER_PATH_STYLE;
+  const originalDataDir = process.env.CI_HUB_DATA_DIR;
+
+  // The engine a Hub on this machine pinned outranks CI_HUB_DOCKER_PATH_STYLE, so point the data
+  // dir at a folder with no pin in it.
+  beforeEach(() => {
+    process.env.CI_HUB_DATA_DIR = join(process.cwd(), '.tmp-heal-hub-no-pinned-engine');
+  });
 
   afterEach(() => {
     Object.defineProperty(process, 'platform', { value: originalPlatform });
@@ -839,6 +846,11 @@ describe('dockerBindMountPath', () => {
       delete process.env.CI_HUB_DOCKER_PATH_STYLE;
     } else {
       process.env.CI_HUB_DOCKER_PATH_STYLE = originalStyle;
+    }
+    if (originalDataDir === undefined) {
+      delete process.env.CI_HUB_DATA_DIR;
+    } else {
+      process.env.CI_HUB_DATA_DIR = originalDataDir;
     }
   });
 
