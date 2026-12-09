@@ -186,6 +186,22 @@ describe('StartAppCommand — pull policy', () => {
     expect(upCmd).not.toContain('--pull');
   });
 
+  // An app whose folder an update deleted. The start used to say it worked and the Hub's boot set the app
+  // Running on whatever containers an older Hub had left. It fails now and leaves the app as it was.
+  it.each([
+    ['a start from the page', {}],
+    ['the Hub boot', { onlyRecreateChanged: true, skipPull: true }],
+  ])("refuses %s when the app's folder is gone and touches no container", async (_name, form) => {
+    appFilesManager.getInstalledAppInfo.mockResolvedValue(null);
+
+    const result = await command.execute(appUrn, form);
+
+    expect(result).toMatchObject({ success: false, errorCode: 'app_files_missing', rolledBack: true });
+    expect(dockerService.composeApp).not.toHaveBeenCalled();
+    expect(dockerode.listContainers).not.toHaveBeenCalled();
+    expect(traefikConfigService.regenerateTraefikConfig).not.toHaveBeenCalled();
+  });
+
   it('MUST keep --force-recreate for an ordinary start, whose callers were written against it', async () => {
     await command.execute(appUrn, {});
     const upCmd = composeArgs.find((a) => a.includes('up'));

@@ -38,7 +38,8 @@ import { APPLE_CONTAINER_ENGINE_NOTICE, isSocktainerVersion } from './container-
 import { DOCKERODE } from './constants';
 import { DockerReadFacade, type ManagedAppContainerVerification } from './docker-read.facade';
 import { APP_CAME_UP_TIMING, AppCameUpWatch, type AppCameUpTiming } from './managed-app-containers';
-import { listContainersMatchingAnyLabelSets, managedAppLabelSets } from './hub-container-query';
+import { appUrnLabelSets, listContainersMatchingAnyLabelSets, managedAppLabelSets } from './hub-container-query';
+import { removeComposeProjectVolumes, removeContainers } from './app-container-removal';
 import { appComposeEnvironment } from './app-compose-environment';
 import {
   applyLayerEvent,
@@ -521,6 +522,37 @@ export class DockerService {
     }
 
     return { stopped, killed };
+  }
+
+  /**
+   * Takes an app's containers down by their labels, its compose project's and the Hub's app label,
+   * and with `removeVolumes` its compose project's volumes too: what `compose down` (with `-v`) does,
+   * for when compose has nothing to run from. Compose runs from the app's folder, so once that folder
+   * is gone `down` fails while the containers go on running. Returns the names of the containers
+   * removed and of the volumes Docker kept because another container still uses them. Throws when
+   * Docker keeps any container, or a volume for another reason.
+   */
+  public async removeAppContainersByLabel(
+    appUrn: AppUrn,
+    options: { removeVolumes?: boolean } = {},
+  ): Promise<{ containers: string[]; volumesInUse: string[] }> {
+    const projectName = this.getComposeProjectName(appUrn);
+    const containers = await listContainersMatchingAnyLabelSets(this.docker, [
+      [`com.docker.compose.project=${projectName}`],
+      ...appUrnLabelSets(appUrn),
+    ]);
+    const removed = await removeContainers(this.docker, containers, { removeAnonymousVolumes: options.removeVolumes });
+    if (!options.removeVolumes) {
+      return { containers: removed, volumesInUse: [] };
+    }
+    const volumes = await removeComposeProjectVolumes(this.docker, projectName);
+    if (volumes.removed.length > 0) {
+      this.logger.info(`Removed the volumes of ${appUrn} by their labels: ${volumes.removed.join(', ')}`);
+    }
+    if (volumes.inUse.length > 0) {
+      this.logger.warn(`Docker kept the volumes of ${appUrn} that another container still uses: ${volumes.inUse.join(', ')}`);
+    }
+    return { containers: removed, volumesInUse: volumes.inUse };
   }
 
   /**
