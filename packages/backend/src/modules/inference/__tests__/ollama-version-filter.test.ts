@@ -93,6 +93,13 @@ describe('Ollama catalog rows against an Ollama too old to download them', () =>
     expect(offeredIds(registry).has('gemma4-e2b')).toBe(false);
   });
 
+  it('filters nothing for a build from source, which reports 0.0.0', async () => {
+    const { registry, ollama } = await registryAgainstOllama('0.0.0');
+
+    expect(ollama.offersModel('gemma4:e2b')).toBeNull();
+    expect(offeredIds(registry).has('gemma4-e2b')).toBe(true);
+  });
+
   it('filters nothing until the version has been read', () => {
     const ollama = new OllamaBackend(mock<LoggerService>());
     const registry = new ModelRegistryService(mock<LoggerService>(), undefined, ollama);
@@ -136,14 +143,24 @@ describe('Ollama catalog rows against an Ollama too old to download them', () =>
     expect(axios.post).not.toHaveBeenCalled();
   });
 
-  it('compares release numbers, a pre-release below its release', () => {
+  // Ollama's own check (`checkPullRequires` in its server/images.go) since ollama/ollama#18790, in Ollama 0.40.0.
+  it('compares release numbers as Ollama does, a pre-release counted as its release', () => {
     expect(ollamaVersionAtLeast('0.30.9', '0.30.9')).toBe(true);
     expect(ollamaVersionAtLeast('0.30.10', '0.30.9')).toBe(true);
     expect(ollamaVersionAtLeast('0.31.0', '0.30.9')).toBe(true);
     expect(ollamaVersionAtLeast('v0.40.21', '0.40.21')).toBe(true);
     expect(ollamaVersionAtLeast('0.30.8', '0.30.9')).toBe(false);
     expect(ollamaVersionAtLeast('0.4.0', '0.30.9')).toBe(false);
-    expect(ollamaVersionAtLeast('0.30.9-rc1', '0.30.9')).toBe(false);
+    expect(ollamaVersionAtLeast('0.30.9-rc1', '0.30.9')).toBe(true);
+    expect(ollamaVersionAtLeast('0.40.0-rc0-1-g75b9527', '0.40.0')).toBe(true);
     expect(ollamaVersionAtLeast('0.30.10-rc0', '0.30.9')).toBe(true);
+    expect(ollamaVersionAtLeast('0.30.8-rc5', '0.30.9')).toBe(false);
+    expect(ollamaVersionAtLeast('0.40.0-rc0', '0.40.1')).toBe(false);
+  });
+
+  // A fork built without the upstream tags reports a commit hash. Nothing is hidden on a guess.
+  it('counts a version without release numbers as new enough', () => {
+    expect(ollamaVersionAtLeast('8c9fb8e', '0.30.9')).toBe(true);
+    expect(ollamaVersionAtLeast('c0a37d6', '0.30.9')).toBe(true);
   });
 });

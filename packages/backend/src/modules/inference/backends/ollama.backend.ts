@@ -38,21 +38,29 @@ function heldForever(expiresAt: string | null | undefined): boolean {
 const VERSION_TTL_MS = 60_000;
 
 /**
- * Whether Ollama `version` is `minimum` or newer, comparing release numbers. A pre-release sorts below
- * its release (`0.30.9-rc1` is older than `0.30.9`). A leading `v` is ignored.
+ * What an Ollama built from source without a release version reports (`version.Version`'s default).
+ * Ollama skips its own `requires` check for it (`checkPullRequires` in `server/images.go`). Its registry
+ * lets it pull too (ollama/ollama#6293). So it filters nothing.
+ */
+const OLLAMA_UNRELEASED_VERSION = '0.0.0';
+
+/** MAJOR.MINOR.PATCH of an Ollama version (`0.40.21`, `v0.40.0-rc0`, `0.40.0-rc0-1-g75b9527`), or null when it has none. */
+function releaseNumbers(version: string): [number, number, number] | null {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+]|$)/.exec(version.trim());
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+/**
+ * Whether Ollama `version` may download a build that `requires` `minimum`, by Ollama's own check
+ * (`checkPullRequires` in its `server/images.go`): release numbers are compared and a pre-release counts
+ * as its release, so `0.30.9-rc1` downloads what `0.30.9` does (Ollama 0.40.0 and newer, ollama/ollama#18790).
+ * A version without release numbers counts as new enough: the Hub does not hide rows on a guess.
  */
 export function ollamaVersionAtLeast(version: string, minimum: string): boolean {
-  const split = (v: string) => {
-    const [core = '', pre] = v.trim().replace(/^v/i, '').split('-', 2);
-    return { nums: core.split('.').map((n) => Number.parseInt(n, 10) || 0), pre };
-  };
-  const have = split(version);
-  const need = split(minimum);
-  for (let i = 0; i < Math.max(have.nums.length, need.nums.length); i++) {
-    const d = (have.nums[i] ?? 0) - (need.nums[i] ?? 0);
-    if (d !== 0) return d > 0;
-  }
-  return !have.pre || Boolean(need.pre);
+  const have = releaseNumbers(version);
+  const need = releaseNumbers(minimum);
+  if (!have || !need) return true;
+  return (have[0] - need[0] || have[1] - need[1] || have[2] - need[2]) >= 0;
 }
 
 /** Each catalog Ollama tag's `requirements.minEngineVersion`, keyed by {@link canonicalModelId}. */
@@ -209,11 +217,12 @@ export class OllamaBackend implements InferenceBackend {
    * Whether this Ollama can supply `modelId`: it has it on disk, or it is new enough to download it.
    * Ollama's registry refuses a build whose config `requires` a newer Ollama with HTTP 412, so a tag
    * the catalog gives a `minEngineVersion` above this Ollama's version is not offered. Null until the
-   * version has been read, so callers keep their old behaviour instead of hiding rows.
+   * version has been read. Null as well for a build that reports {@link OLLAMA_UNRELEASED_VERSION}, so
+   * callers keep their old behaviour instead of hiding rows.
    */
   offersModel(modelId: string): boolean | null {
     const version = this.serverVersion();
-    if (!version) return null;
+    if (!version || version === OLLAMA_UNRELEASED_VERSION) return null;
     if (this.onDisk?.url === this.resolvedUrl && this.onDisk.ids.some((id) => sameModelId(id, modelId))) return true;
     const minimum = minimumOllamaFor(modelId);
     return !minimum || ollamaVersionAtLeast(version, minimum);
