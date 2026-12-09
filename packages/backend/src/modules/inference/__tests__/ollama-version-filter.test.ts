@@ -93,6 +93,15 @@ describe('Ollama catalog rows against an Ollama too old to download them', () =>
     expect(offeredIds(registry).has('gemma4-e2b')).toBe(false);
   });
 
+  // The Hub counts a quantized pull as the catalog row installed (`isCatalogModelInstalled`).
+  it('keeps offering a model the old Ollama has under a quantized tag the Hub counts as installed', async () => {
+    const { registry, ollama } = await registryAgainstOllama('0.29.0', ['gemma3:4b-it-qat']);
+
+    expect(ollama.offersModel('gemma3:4b')).toBe(true);
+    expect(offeredIds(registry).has('gemma3-4b')).toBe(true);
+    expect(offeredIds(registry).has('gemma3-12b')).toBe(false);
+  });
+
   it('filters nothing for a build from source, which reports 0.0.0', async () => {
     const { registry, ollama } = await registryAgainstOllama('0.0.0');
 

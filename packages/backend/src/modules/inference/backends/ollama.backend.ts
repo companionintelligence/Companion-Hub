@@ -12,6 +12,7 @@ import { QUARANTINE_STRIKES, ServingQuarantine } from './serving-quarantine';
 import { type ContextCost, estimateContextCost, parseModelGeometry } from '../model-geometry.util';
 import { canonicalModelId, sameModelId } from '@/common/helpers/hub-pool';
 import { CURATED_MODELS } from '../catalog/curated-models';
+import { isOllamaTagForCatalogModel } from '../model-availability.util';
 
 /**
  * Ollama's own default `keep_alive`, the one a model loaded with none gets while `OLLAMA_KEEP_ALIVE`
@@ -65,6 +66,19 @@ export function ollamaVersionAtLeast(version: string, minimum: string): boolean 
 
 /** Each catalog Ollama tag's `requirements.minEngineVersion`, keyed by {@link canonicalModelId}. */
 let minimumByTag: Map<string, string> | null = null;
+
+/** Every catalog `backendModelId`, for the longest-match rule of {@link isOllamaTagForCatalogModel}. */
+let catalogModelIds: string[] | null = null;
+
+/**
+ * Whether Ollama's tag `listed` holds catalog `modelId`, under the rule the Hub's installed checks use
+ * (`isCatalogModelInstalled`): a quantized pull such as `gemma3:4b-it-qat` counts as the catalog's
+ * `gemma3:4b` unless another catalog row spells that tag out.
+ */
+function listedTagHolds(listed: string, modelId: string): boolean {
+  catalogModelIds ??= CURATED_MODELS.map((model) => model.backendModelId);
+  return sameModelId(listed, modelId) || isOllamaTagForCatalogModel(listed, modelId, catalogModelIds);
+}
 
 /** The oldest Ollama that can download `modelId`, from the catalog; undefined for a tag it names none for. */
 export function minimumOllamaFor(modelId: string): string | undefined {
@@ -223,7 +237,7 @@ export class OllamaBackend implements InferenceBackend {
   offersModel(modelId: string): boolean | null {
     const version = this.serverVersion();
     if (!version || version === OLLAMA_UNRELEASED_VERSION) return null;
-    if (this.onDisk?.url === this.resolvedUrl && this.onDisk.ids.some((id) => sameModelId(id, modelId))) return true;
+    if (this.onDisk?.url === this.resolvedUrl && this.onDisk.ids.some((id) => listedTagHolds(id, modelId))) return true;
     const minimum = minimumOllamaFor(modelId);
     return !minimum || ollamaVersionAtLeast(version, minimum);
   }
