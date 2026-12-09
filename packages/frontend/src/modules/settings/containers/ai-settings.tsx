@@ -25,7 +25,7 @@ import {
 import { backendDisplayName } from '@/lib/inference/backend-names';
 import { MASKED_KEY, isMaskedKey } from '@/lib/inference/masked-key';
 import { POLLING } from '@/lib/polling-budget';
-import { ensurePullsStarted, waitForModelPulls } from '@/lib/inference/tracked-models';
+import { describePullStartError, ensurePullsStarted, waitForModelPulls } from '@/lib/inference/tracked-models';
 import { Button } from '@/components/ui/Button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/Dialog';
 import { Skeleton } from '@/components/ui/Skeleton/Skeleton';
@@ -622,12 +622,13 @@ export const AiSettingsContainer = () => {
     </Button>
   );
 
+  // Only the failed download is forgotten: a retry of it waiting in the Hub's queue still runs.
   const handleDismissFailedDownload = async (modelId: string) => {
     try {
-      await cancelInferenceModelPull(modelId);
+      await cancelInferenceModelPull(modelId, { onlyFailed: true });
       await fetchTrackedModels();
     } catch (e) {
-      toast.error(t('AI_SETTINGS_DISMISS_ERROR_FAILED', { error: (e as Error).message }));
+      toast.error(t('AI_SETTINGS_DISMISS_ERROR_FAILED', { error: describePullStartError(e) }));
     }
   };
 
@@ -996,7 +997,8 @@ export const AiSettingsContainer = () => {
                               <span />
                             )}
                             {resident && unloadButton(model.id)}
-                            {tracked?.state === 'error' && dismissButton(model.id)}
+                            {/* Not for a model on disk: its error is a failed load or pin. Forgetting it drops what the Hub tracks for the model. */}
+                            {tracked?.state === 'error' && !installedCatalogIds.includes(model.id) && dismissButton(model.id)}
                           </>
                         ) : undefined
                       }

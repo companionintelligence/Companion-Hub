@@ -17,6 +17,10 @@ const { fetchTrackedModels, ensurePullStarted } = vi.hoisted(() => ({
   ensurePullStarted: vi.fn(),
 }));
 
+const { toastInfo } = vi.hoisted(() => ({ toastInfo: vi.fn() }));
+
+vi.mock('sonner', () => ({ toast: { info: toastInfo } }));
+
 vi.mock('@/lib/inference/inference-api', () => ({
   fetchOllamaInstallStatus,
   fetchVllmInstallStatus,
@@ -41,7 +45,7 @@ describe('useModelPullOrchestrator', () => {
     fetchVllmInstallStatus.mockResolvedValue({ ready: false, running: false });
     fetchOmlxInstallStatus.mockResolvedValue({ ready: true, running: true });
     fetchLemonadeInstallStatus.mockResolvedValue({ ready: true, running: true });
-    ensurePullStarted.mockResolvedValue(undefined);
+    ensurePullStarted.mockResolvedValue({ status: 'queued', reason: null });
     cancelInferenceModelPull.mockResolvedValue({ catalogId: 'gemma3-270m', outcome: 'stopped' });
     fetchTrackedModels.mockResolvedValue([{ catalogId: 'phi-4-mini', state: 'pulling', pullProgress: 42 }] as never);
   });
@@ -62,6 +66,84 @@ describe('useModelPullOrchestrator', () => {
 
       await waitFor(() => expect(cancelInferenceModelPull).toHaveBeenCalledWith('gemma3-270m'));
       expect(cancelInferenceModelPull).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks for the stop only once the Hub has answered the start, which would otherwise queue it after the stop', async () => {
+      let started: (value: unknown) => void = () => undefined;
+      ensurePullStarted.mockImplementation((modelId: string) =>
+        modelId === 'gemma3-270m'
+          ? new Promise((resolve) => {
+              started = resolve;
+            })
+          : Promise.resolve({ status: 'queued', reason: null }),
+      );
+      const { rerender } = renderHook((p) => useModelPullOrchestrator(p), { initialProps: props(['phi-4-mini', 'gemma3-270m']) });
+      await waitFor(() => expect(ensurePullStarted).toHaveBeenCalledWith('gemma3-270m', true));
+
+      rerender(props(['phi-4-mini']));
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(cancelInferenceModelPull).not.toHaveBeenCalled();
+
+      await act(async () => {
+        started({ status: 'queued', reason: null });
+      });
+      await waitFor(() => expect(cancelInferenceModelPull).toHaveBeenCalledWith('gemma3-270m'));
+    });
+
+    it('leaves a download alone that someone else queued, which the Hub answered as already in progress', async () => {
+      let started: (value: unknown) => void = () => undefined;
+      ensurePullStarted.mockImplementation((modelId: string) =>
+        modelId === 'gemma3-270m'
+          ? new Promise((resolve) => {
+              started = resolve;
+            })
+          : Promise.resolve({ status: 'queued', reason: null }),
+      );
+      const { rerender } = renderHook((p) => useModelPullOrchestrator(p), { initialProps: props(['phi-4-mini', 'gemma3-270m']) });
+      await waitFor(() => expect(ensurePullStarted).toHaveBeenCalledWith('gemma3-270m', true));
+
+      // Unticked before the Hub answers that a bootstrap pre-pull or a Settings save had queued it.
+      rerender(props(['phi-4-mini']));
+      await act(async () => {
+        started({ status: 'in_progress', reason: null });
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      expect(cancelInferenceModelPull).not.toHaveBeenCalled();
+    });
+
+    it('asks again on the next change when the stop did not reach the Hub but not once it has', async () => {
+      cancelInferenceModelPull.mockRejectedValueOnce(new Error('Failed to fetch'));
+      const { rerender } = renderHook((p) => useModelPullOrchestrator(p), { initialProps: props(['phi-4-mini', 'gemma3-270m', 'qwen3-0-6b']) });
+      await waitFor(() => expect(ensurePullStarted).toHaveBeenCalledWith('qwen3-0-6b', true));
+
+      rerender(props(['phi-4-mini', 'qwen3-0-6b']));
+      await waitFor(() => expect(cancelInferenceModelPull).toHaveBeenCalledTimes(1));
+
+      rerender(props(['phi-4-mini']));
+      await waitFor(() => expect(cancelInferenceModelPull).toHaveBeenCalledTimes(3));
+      expect(cancelInferenceModelPull.mock.calls.map(([id]) => id).sort()).toEqual(['gemma3-270m', 'gemma3-270m', 'qwen3-0-6b']);
+
+      rerender(props([]));
+      await waitFor(() => expect(cancelInferenceModelPull).toHaveBeenCalledWith('phi-4-mini'));
+      expect(cancelInferenceModelPull).toHaveBeenCalledTimes(4);
+    });
+
+    it("shows the Hub's message when it cannot stop a download its engine has begun", async () => {
+      const message = 'Lemonade cannot stop a download it has started, so gemma3-270m downloads to the end.';
+      cancelInferenceModelPull.mockResolvedValue({ catalogId: 'gemma3-270m', outcome: 'refused', message });
+      const { rerender } = renderHook((p) => useModelPullOrchestrator(p), { initialProps: props(['phi-4-mini', 'gemma3-270m']) });
+      await waitFor(() => expect(ensurePullStarted).toHaveBeenCalledWith('gemma3-270m', true));
+
+      rerender(props(['phi-4-mini']));
+
+      await waitFor(() => expect(toastInfo).toHaveBeenCalledWith(message, expect.anything()));
+      // Asking again would only be refused again.
+      rerender(props([]));
+      await waitFor(() => expect(cancelInferenceModelPull).toHaveBeenCalledWith('phi-4-mini'));
+      expect(cancelInferenceModelPull.mock.calls.filter(([id]) => id === 'gemma3-270m')).toHaveLength(1);
     });
 
     it('leaves a model it never downloaded alone, such as one already installed', async () => {

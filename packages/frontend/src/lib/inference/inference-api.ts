@@ -95,10 +95,11 @@ export async function startInferenceModelPull(modelId: string, bestEffort = true
 
 /**
  * Ask the Hub to stop wanting `modelId`: drop it from the download queue, stop its download, or forget
- * a download of it that failed. A model already downloaded is left alone.
+ * a download of it that failed. A model already downloaded is left alone. With `onlyFailed` it only
+ * forgets the failed download and leaves a retry of it alone.
  */
-export async function cancelInferenceModelPull(modelId: string): Promise<CancelModelPullResponseDto> {
-  return unwrap(cancelPullModel({ body: { modelId } }));
+export async function cancelInferenceModelPull(modelId: string, options?: { onlyFailed?: boolean }): Promise<CancelModelPullResponseDto> {
+  return unwrap(cancelPullModel({ body: { modelId, ...(options?.onlyFailed ? { onlyFailed: true } : {}) } }));
 }
 
 export async function fetchRocmInstallStatus<T = unknown>(): Promise<T | null> {

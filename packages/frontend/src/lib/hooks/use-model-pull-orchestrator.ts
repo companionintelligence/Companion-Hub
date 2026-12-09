@@ -1,3 +1,4 @@
+import type { CancelModelPullResponseDto } from '@/api-client/types.gen';
 import {
   cancelInferenceModelPull,
   fetchLemonadeInstallStatus,
@@ -16,6 +17,7 @@ import {
 } from '@/lib/inference/tracked-models';
 import type { InferenceBackendType } from '@ci-hub/common/types';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 
 export interface ModelPullOrchestratorResult {
   progressById: Record<string, number>;
@@ -43,6 +45,21 @@ interface UseModelPullOrchestratorOptions {
   backendUrl?: string;
   /** Only these selected ids are pulled (Ollama-backed models when chat uses vLLM). */
   pullableModelIds?: string[];
+}
+
+/**
+ * Send `request` for `modelId` once that model's last request to the Hub has been answered. A stop that
+ * overtook a start found nothing to stop, so the start queued the model anyway. A start that overtook a
+ * stop was ended by it.
+ */
+function afterLastRequest<T>(requests: Map<string, Promise<unknown>>, modelId: string, request: () => Promise<T>): Promise<T> {
+  const next = (requests.get(modelId) ?? Promise.resolve()).then(request);
+  const settled = next.catch(() => undefined);
+  requests.set(modelId, settled);
+  void settled.then(() => {
+    if (requests.get(modelId) === settled) requests.delete(modelId);
+  });
+  return next;
 }
 
 function deriveStats(
@@ -79,10 +96,14 @@ export function useModelPullOrchestrator({
   const [backendReady, setBackendReady] = useState(false);
   // Downloads the Hub refused to start. They are never tracked, so each poll would otherwise drop them.
   const refusedByIdRef = useRef<Record<string, string>>({});
-  // Downloads this hook asked the Hub for. One that is unticked is stopped (see below).
-  const startedIdsRef = useRef(new Set<string>());
-  // The stop asked for each unticked model, so ticking it again starts a download only after it.
-  const stoppingByIdRef = useRef(new Map<string, Promise<unknown>>());
+  // Models this hook asked the Hub to download and has not asked to stop since.
+  const askedIdsRef = useRef(new Set<string>());
+  // Of those, the ones whose download this hook queued (the Hub answered `queued`). Only these are
+  // stopped when unticked: an `in_progress` answer means a bootstrap pre-pull or a Settings save queued
+  // it. That download is not the wizard's to stop.
+  const queuedIdsRef = useRef(new Set<string>());
+  // Each model's last start or stop on its way to the Hub. The next one for that model waits for it.
+  const lastRequestByIdRef = useRef(new Map<string, Promise<unknown>>());
 
   const installedSet = useMemo(() => new Set(installedCatalogIds), [installedCatalogIds]);
   const pullTargets = pullableModelIds ?? selectedModelIds;
@@ -134,9 +155,15 @@ export function useModelPullOrchestrator({
     if (!orchestratorEnabled) return;
 
     for (const modelId of modelsNeedingDownload) {
-      startedIdsRef.current.add(modelId);
-      void (stoppingByIdRef.current.get(modelId) ?? Promise.resolve())
-        .then(() => ensurePullStarted(modelId, bestEffort))
+      askedIdsRef.current.add(modelId);
+      // The answer is recorded before the next request for this model goes out, so a stop that waits
+      // for this start knows whether the download is this hook's.
+      const start = async () => {
+        const { status, reason } = await ensurePullStarted(modelId, bestEffort);
+        if (status === 'queued') queuedIdsRef.current.add(modelId);
+        return reason;
+      };
+      void afterLastRequest(lastRequestByIdRef.current, modelId, start)
         .catch((err: unknown) => describePullStartError(err))
         .then((reason) => {
           const { [modelId]: _previous, ...others } = refusedByIdRef.current;
@@ -152,16 +179,26 @@ export function useModelPullOrchestrator({
   useEffect(() => {
     if (!enabled) return;
     const wanted = new Set(pullTargets);
-    for (const modelId of [...startedIdsRef.current]) {
+    for (const modelId of [...askedIdsRef.current]) {
       if (wanted.has(modelId)) continue;
-      startedIdsRef.current.delete(modelId);
+      askedIdsRef.current.delete(modelId);
       const { [modelId]: _refused, ...others } = refusedByIdRef.current;
       refusedByIdRef.current = others;
-      const stopping = cancelInferenceModelPull(modelId).catch(() => undefined);
-      stoppingByIdRef.current.set(modelId, stopping);
-      void stopping.then(() => {
-        if (stoppingByIdRef.current.get(modelId) === stopping) stoppingByIdRef.current.delete(modelId);
-      });
+      const stop = async () => {
+        if (!queuedIdsRef.current.has(modelId)) return;
+        let reply: CancelModelPullResponseDto;
+        try {
+          reply = await cancelInferenceModelPull(modelId);
+        } catch {
+          // Not stopped: the next change to the ticked models asks again.
+          askedIdsRef.current.add(modelId);
+          return;
+        }
+        queuedIdsRef.current.delete(modelId);
+        // Lemonade and oMLX finish a download they have begun. The Hub says so in `message`.
+        if (reply.outcome === 'refused' && reply.message) toast.info(reply.message, { duration: 8000 });
+      };
+      void afterLastRequest(lastRequestByIdRef.current, modelId, stop);
     }
   }, [enabled, pullTargets]);
 

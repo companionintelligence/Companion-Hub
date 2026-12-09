@@ -1,5 +1,5 @@
 import i18next from 'i18next';
-import { fetchInferenceTrackedModels, startInferenceModelPull } from '@/lib/inference/inference-api';
+import { fetchInferenceTrackedModels, type PullStartReply, startInferenceModelPull } from '@/lib/inference/inference-api';
 import { isI18nKey } from '@/lib/format-api-error';
 import { sdkErrorMessage } from '@/lib/sdk-unwrap';
 import { TranslatableError } from '@/types/error.types';
@@ -74,19 +74,26 @@ export function preferenceModelId(chosen: string | undefined, availableIds: Read
   return null;
 }
 
+/** What the Hub answered a start: its `status` (null when it sent no body) and why it refused, if it did. */
+export interface PullStartAnswer {
+  status: PullStartReply['status'] | null;
+  reason: string | null;
+}
+
 /**
- * Ask the Hub to start a download. Returns the Hub's reason when it refused (`error`, or `skipped`
- * for a best-effort pull), otherwise null.
+ * Ask the Hub to start a download. `reason` is the Hub's reason when it refused (`error`, or
+ * `skipped` for a best-effort pull), otherwise null. `status` says whether this request queued the
+ * download or found one already `in_progress`, which someone else asked for.
  *
  * A refused pull is never tracked, so tracked-model polling cannot report it: a caller that ignores
- * this return waits out its whole timeout on a download that never began.
+ * the reason waits out its whole timeout on a download that never began.
  */
-export async function ensurePullStarted(modelId: string, bestEffort = true): Promise<string | null> {
+export async function ensurePullStarted(modelId: string, bestEffort = true): Promise<PullStartAnswer> {
   const reply = await startInferenceModelPull(modelId, bestEffort);
   if (reply?.status === 'error' || reply?.status === 'skipped') {
-    return reply.reason ?? `The Hub did not start a download for ${modelId}.`;
+    return { status: reply.status, reason: reply.reason ?? `The Hub did not start a download for ${modelId}.` };
   }
-  return null;
+  return { status: reply?.status ?? null, reason: null };
 }
 
 /**
@@ -112,7 +119,7 @@ export async function ensurePullsStarted(
 ): Promise<Record<string, string>> {
   for (const modelId of modelIds) {
     try {
-      const reason = await ensurePullStarted(modelId, bestEffort);
+      const { reason } = await ensurePullStarted(modelId, bestEffort);
       if (reason) refusedById[modelId] = reason;
     } catch (err) {
       refusedById[modelId] = describePullStartError(err);
