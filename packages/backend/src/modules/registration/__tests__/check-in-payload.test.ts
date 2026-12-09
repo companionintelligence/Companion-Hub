@@ -306,6 +306,13 @@ describe('buildCheckInPayload ai_pool', () => {
     });
   });
 
+  it('sends the reply speed in the words Portal reads, and leaves out one that rounded to nothing', () => {
+    const speed = { model: 'qwen4:35b-a3b', tokensPerSec: 64.2 };
+
+    expect(withPool({ peers: [], speed }).ai_pool).toStrictEqual({ peers: [], speed: { model: 'qwen4:35b-a3b', tokens_per_sec: 64.2 } });
+    expect(withPool({ peers: [], speed: { ...speed, tokensPerSec: 0 } }).ai_pool).toStrictEqual({ peers: [] });
+  });
+
   it('copies the id and state alone, so nothing else a reader holds about a peer reaches the wire', () => {
     const entry = { deviceId: 'peer-a', status: 'connected' as const, nodeFqdn: 'peer-a.example-tailnet.ts.net' };
 

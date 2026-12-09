@@ -182,8 +182,9 @@ services:
       - ${ROOT_FOLDER_HOST:-.internal}/.docker:/data/.docker
       - /proc/meminfo:/host/proc/meminfo:ro
       - ${COMPOSE_FILE_HOST:-./docker-compose.prod.yml}:/data/docker-compose.yml
+      # The zone comes from /etc/localtime alone. Do not add /etc/timezone: a host can lose it in an
+      # OS upgrade (Ubuntu 26.04), Docker then makes a folder there and ci-hub cannot start.
       - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
       - /etc/machine-id:/etc/machine-id:ro
       # Hub Pool needs this node's Tailscale identity: `nodeFqdn` is how a peer
       # addresses us, and TailscaleService.resolveStrategy() can only get it by

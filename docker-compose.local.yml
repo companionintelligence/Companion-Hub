@@ -109,8 +109,9 @@ services:
       - ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock:ro
       - ${ROOT_FOLDER_HOST:-.internal}/.docker:/data/.docker
       - /proc/meminfo:/host/proc/meminfo:ro
+      # The zone comes from /etc/localtime alone. Do not add /etc/timezone: a host can lose it in an
+      # OS upgrade (Ubuntu 26.04), Docker then makes a folder there and ci-hub cannot start.
       - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
       - /etc/machine-id:/etc/machine-id:ro
     networks:
       ci_hub_network:
