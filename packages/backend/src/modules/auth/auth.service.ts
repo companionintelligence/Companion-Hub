@@ -23,7 +23,8 @@ import { ApiKeyService } from '@/modules/api-keys/api-key.service';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
 import { FederatedIdentityRepository } from '@/modules/user/federated-identity.repository';
 import { normalizeUsername, UserRepository } from '@/modules/user/user.repository';
-import { HttpStatus, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { HttpStatus, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import psl from 'psl';
 import validator from 'validator';
 import type { LoginBody, RegisterBody } from './dto/auth.dto';
@@ -34,7 +35,7 @@ import { TotpAuthenticator } from './utils/totp-authenticator';
 import { BearerOrgMembershipCache } from './bearer-org-membership.cache';
 import type { User } from '@/core/database/drizzle/types';
 import { linksForCurrentPortal } from '@/modules/user/portal-links';
-import { parseDegradedReasons } from '@/modules/registration/registration-state';
+import { REGISTRATION_STATUS_READER, type RegistrationStatusReader } from '@/modules/registration/registration-state';
 
 /** How long a password-verified sign-in waits for its 2FA code before it must start over. */
 const TOTP_SESSION_EXPIRATION_SECONDS = 5 * 60;
@@ -78,11 +79,6 @@ export type PairedOrgMembershipDetail = {
    */
   portalRejected?: true;
 };
-
-/** Whether a registration row holds the `portal_rejected` state `RegistrationService.setPhase` writes to it. */
-function holdsPortalRejection(registration: { provisioningPhase?: string | null; degradedReasons?: string | null }): boolean {
-  return registration.provisioningPhase === 'degraded' && parseDegradedReasons(registration.degradedReasons).includes('portal_rejected');
-}
 
 /**
  * The refusal for a sign-in whose membership could not be checked. Both deny. A Hub whose device key Portal
@@ -143,7 +139,31 @@ export class AuthService {
     private deviceRegistration: DeviceRegistrationRepository,
     private bearerOrgMembership: BearerOrgMembershipCache,
     private apiKeys: ApiKeyService,
+    // Last and optional, as in `RegistrationService`. Only `holdsPortalRejection` uses it.
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
+
+  /**
+   * Whether this Hub reads `portal_rejected` now, from `RegistrationService`'s in-memory status. That is
+   * what `GET /api/registration/phase` reports and the `/login` notice shows, so a sign-in refused here
+   * says what the page already says.
+   *
+   * Not the registration row. `setPhase` records `portal_rejected` on the first row, since it names no
+   * organization then. The WhoIs lookup reads the configured organization's row before the first one, so
+   * on a Hub holding two rows the row in hand may not be the one that says so.
+   *
+   * No status to read counts as not rejected: the sign-in then says "try again", as it did before.
+   */
+  private holdsPortalRejection(): boolean {
+    let reader: RegistrationStatusReader | undefined;
+    try {
+      reader = this.moduleRef?.get<RegistrationStatusReader>(REGISTRATION_STATUS_READER, { strict: false });
+    } catch {
+      return false;
+    }
+    const status = reader?.getRegistrationStatus();
+    return status?.phase === 'degraded' && status.degradedReasons.includes('portal_rejected');
+  }
 
   public getCookieDomain(domain?: string) {
     if (!domain || !validator.isFQDN(domain)) {
@@ -435,9 +455,8 @@ export class AuthService {
       return { membership: 'not-member', role: null, unpaired: true };
     }
 
-    // An answer that is not one, on a Hub whose device key Portal has gone on refusing. The registration
-    // row is where `RegistrationService` keeps that state. It is already in hand here.
-    const unknown: PairedOrgMembershipDetail = holdsPortalRejection(registration)
+    // An answer that is not one, on a Hub whose device key Portal has gone on refusing.
+    const unknown: PairedOrgMembershipDetail = this.holdsPortalRejection()
       ? { membership: 'unknown', role: null, portalRejected: true }
       : { membership: 'unknown', role: null };
 
