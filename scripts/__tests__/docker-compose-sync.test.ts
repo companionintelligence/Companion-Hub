@@ -46,6 +46,18 @@ describe('docker-compose.prod.yml sync', () => {
     expect(desktop).toContain('container_name: ci-hub');
   });
 
+  // Ubuntu 26.04 can remove /etc/timezone. Docker then creates a folder in its place, and a ci-hub
+  // container built around the file exits 127 ("not a directory"). Nothing in the Hub reads it.
+  it.each(['docker-compose.prod.yml', 'docker-compose.local.yml', 'packages/desktop/src-tauri/resources/docker-compose.prod.yml'])(
+    '%s takes the host zone from /etc/localtime and never binds /etc/timezone',
+    (file) => {
+      const content = readCompose(path.join(repoRoot, file));
+
+      expect(content).toContain('- /etc/localtime:/etc/localtime:ro');
+      expect(content).not.toMatch(/^\s*(-|source:)\s*\/etc\/timezone/m);
+    },
+  );
+
   it('keeps legacy DNS aliases while routing Hub traffic on the canonical network and port', () => {
     const content = readCompose(rootCompose);
 
