@@ -26,6 +26,11 @@ export interface HubPoolReport {
    * inbound pooling off) or could not read its own list in time; `[]` when its engines hold none.
    */
   models?: string[];
+  /**
+   * How fast this Hub last wrote a reply, and with which model, in the engine's tokens per second.
+   * Absent until it has served one since it started.
+   */
+  speed?: { model: string; tokensPerSec: number };
 }
 
 export interface HubPoolReportReader {
