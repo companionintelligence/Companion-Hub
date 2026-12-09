@@ -41,6 +41,7 @@ describe('AuthService', () => {
   let bearerOrgMembership: MockProxy<BearerOrgMembershipCache>;
   let encryptionService: MockProxy<EncryptionService>;
   let apiKeys: MockProxy<ApiKeyService>;
+  let logger: MockProxy<LoggerService>;
   /** `RegistrationService`'s in-memory status, which `GET /api/registration/phase` reports. */
   const registrationStatus = { getRegistrationStatus: vi.fn<() => RegistrationStatus>() };
 
@@ -83,6 +84,7 @@ describe('AuthService', () => {
     bearerOrgMembership = moduleRef.get(BearerOrgMembershipCache);
     encryptionService = moduleRef.get(EncryptionService);
     apiKeys = moduleRef.get(ApiKeyService);
+    logger = moduleRef.get(LoggerService);
     userRepository.getOperators.mockResolvedValue([]);
     federatedIdentityRepository.findByIssuerSubject.mockResolvedValue(undefined as never);
     federatedIdentityRepository.findByUserId.mockResolvedValue([] as never);
@@ -374,6 +376,94 @@ describe('AuthService', () => {
         status: 429,
       });
       expect(sessionManager.createSession).not.toHaveBeenCalled();
+    });
+
+    describe('naming the visitor to CI Portal, which limits sign-ins per visitor only when it knows who sent them', () => {
+      const loginBody: LoginBody = { username: 'test@example.com', password: 'Password1!' };
+      const portalRequest = () => {
+        const [url, payload, init] = vi.mocked(axios.post).mock.calls[0] ?? [];
+        return { url, payload, headers: (init as { headers?: Record<string, string> } | undefined)?.headers ?? {} };
+      };
+      const paired = () =>
+        configurationService.get.mockImplementation(((key: string) => (key === 'ciHubApiKey' ? 'hub-device-key' : undefined)) as never);
+
+      beforeEach(() => {
+        configurationService.getConfig.mockReturnValue({ ciCloudUrl: 'https://hub.example.com' } as never);
+        vi.mocked(axios.post).mockResolvedValue({ status: 200, data: {} });
+        userRepository.getUserByUsername.mockResolvedValue({ id: 1, password: 'hashedPassword', totpEnabled: false } as never);
+        sessionManager.createSession.mockResolvedValue('session-id' as never);
+      });
+
+      it("sends the visitor's address with this Hub's device key", async () => {
+        paired();
+
+        await authService.login(loginBody, { visitorAddress: '198.51.100.20' });
+
+        expect(portalRequest().url).toMatch(/\/api\/auth\/sign-in\/email$/);
+        expect(portalRequest().payload).toEqual({ email: 'test@example.com', password: 'Password1!' });
+        expect(portalRequest().headers).toMatchObject({ 'x-device-key': 'hub-device-key', 'x-hub-visitor-ip': '198.51.100.20' });
+        // CI Portal's sign-in limit reads only x-device-key, so the key goes nowhere else on this route.
+        expect(portalRequest().headers).not.toHaveProperty('Authorization');
+      });
+
+      it('sends neither from a Hub that is not paired, since CI Portal believes the address only with a device key', async () => {
+        await authService.login(loginBody, { visitorAddress: '198.51.100.20' });
+
+        expect(portalRequest().headers).not.toHaveProperty('x-device-key');
+        expect(portalRequest().headers).not.toHaveProperty('x-hub-visitor-ip');
+      });
+
+      it('sends neither when it has no address to name', async () => {
+        paired();
+
+        await authService.login(loginBody);
+
+        expect(portalRequest().headers).not.toHaveProperty('x-device-key');
+        expect(portalRequest().headers).not.toHaveProperty('x-hub-visitor-ip');
+      });
+
+      it("logs CI Portal's refusal once for the wait it asks for, without the person's email or address", async () => {
+        vi.useFakeTimers({ toFake: ['performance'] });
+        try {
+          paired();
+          vi.mocked(axios.post).mockResolvedValue({ status: 429, data: {}, headers: { 'retry-after': '12' } });
+          const refused = () => expect(authService.login(loginBody, { visitorAddress: '198.51.100.20' })).rejects.toMatchObject({ status: 429 });
+
+          await refused();
+          await refused();
+          expect(logger.warn).toHaveBeenCalledTimes(1);
+
+          vi.advanceTimersByTime(12_001);
+          await refused();
+          expect(logger.warn).toHaveBeenCalledTimes(2);
+
+          const logged = JSON.stringify(logger.warn.mock.calls);
+          expect(logged).toContain('12');
+          expect(logged).not.toContain('test@example.com');
+          expect(logged).not.toContain('198.51.100.20');
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('does not let a refused sign-up hide the sign-in refusals that follow', async () => {
+        vi.mocked(axios.post).mockResolvedValue({ status: 429, data: {}, headers: { 'retry-after': '3600' } });
+        userRepository.getUserByUsername.mockResolvedValueOnce(undefined as never);
+
+        await expect(authService.register({ username: 'new@example.com', password: 'Password1!' } as never)).rejects.toMatchObject({ status: 429 });
+        await expect(authService.login(loginBody)).rejects.toMatchObject({ status: 429 });
+
+        expect(logger.warn).toHaveBeenCalledTimes(2);
+        expect(logger.warn).toHaveBeenLastCalledWith(expect.stringContaining('/api/auth/sign-in/email'), expect.anything());
+      });
+
+      it('says the wait is its own when CI Portal names none', async () => {
+        vi.mocked(axios.post).mockResolvedValue({ status: 429, data: {}, headers: {} });
+
+        await expect(authService.login(loginBody)).rejects.toMatchObject({ status: 429 });
+
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('names no wait'), expect.objectContaining({ retryAfterSeconds: null }));
+      });
     });
 
     it('should return totpSessionId if totp is enabled', async () => {

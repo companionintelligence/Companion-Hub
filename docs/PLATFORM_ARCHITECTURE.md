@@ -352,11 +352,16 @@ The Hub's own rule is the exception: Portal always rebuilds it as
 `host.docker.internal:{hubListenPort}`, whatever the Hub's entry says. `cloudflared` reaches that
 through the host's published port (its `extra_hosts` entry is load-bearing), so the Hub sees those
 requests from a Docker bridge gateway, not from Traefik, and does not resolve their forwarded
-client address. Express's `req.ip` stays the gateway on that route. The sign-in rate limit alone
-reads the visitor from `CF-Connecting-IP` there, because `localhost:5002` and an app container
+client address. Express's `req.ip` stays the gateway on that route. Only the sign-in rate limits
+read the visitor from `CF-Connecting-IP` there, because `localhost:5002` and an app container
 dialing the host arrive from the same gateway; a forged header can only spend a capped shared
-budget (`AuthRateLimiter.admitRequest`). An earlier shape targeted `host.docker.internal:{port}`
-for every app too.
+budget (`AuthRateLimiter.admitRequest`, tested in `auth-rate-limiter.test.ts`). A password sign-in
+the Hub passes on to Portal names the same visitor in `x-hub-visitor-ip`, next to the device key in
+`x-device-key`, so Portal's own sign-in limit counts each visitor apart and not the whole Hub as one
+caller (`AuthService.visitorHeaders`, tested in `auth.service.test.ts`). A header naming a private
+or loopback address is not Cloudflare's, so that sign-in names the gateway instead
+(`clientAddress`, tested in `auth-rate-limiter.test.ts`). An earlier shape targeted
+`host.docker.internal:{port}` for every app too.
 
 ### Three exposure modes
 

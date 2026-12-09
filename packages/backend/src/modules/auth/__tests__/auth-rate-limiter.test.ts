@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AuthRateLimiter, authClientKey } from '../auth-rate-limiter';
+import { AuthRateLimiter, authClientKey, clientAddress } from '../auth-rate-limiter';
 
 vi.mock('@/common/helpers/this-host-address', async (importOriginal) =>
   (await import('@/tests/utils/appliance-host-address')).onAppliance(await importOriginal()),
@@ -379,5 +379,41 @@ describe('authClientKey', () => {
   it('falls back to the socket address, then to a constant', () => {
     expect(authClientKey({ socket: { remoteAddress: '198.51.100.2' } })).toBe('198.51.100.2');
     expect(authClientKey({})).toBe('unknown');
+  });
+});
+
+describe('clientAddress', () => {
+  it('names a visitor through the tunnel by the address Cloudflare saw', () => {
+    expect(clientAddress(tunnelled('198.51.100.20'))).toBe('198.51.100.20');
+    expect(clientAddress(tunnelled('2001:db8:aaaa:bbbb::1%eth0'))).toBe('2001:db8:aaaa:bbbb::1');
+  });
+
+  it('names any other caller by its own address, whatever header it wrote', () => {
+    expect(clientAddress(tunnelled('198.51.100.20', '192.168.1.50'))).toBe('192.168.1.50');
+    expect(clientAddress({ ip: GATEWAY, socket: { remoteAddress: GATEWAY }, headers: {} })).toBe(GATEWAY);
+  });
+
+  it('falls back to the peer for a header that is not one address', () => {
+    expect(clientAddress(tunnelled('203.0.113.7, 198.51.100.1'))).toBe(GATEWAY);
+  });
+
+  it.each([
+    ['a LAN device', '192.168.1.50'],
+    ['loopback', '127.0.0.1'],
+    ['a tailnet device', '100.100.1.2'],
+    ['an IPv6 ULA host', 'fd00::5'],
+    ['the unspecified address', '0.0.0.0'],
+  ])('names the peer, not %s, when the header names a private address Cloudflare never sends', (_who, address) => {
+    expect(clientAddress(tunnelled(address))).toBe(GATEWAY);
+  });
+
+  it('writes an IPv4-mapped address as the IPv4 address it wraps', () => {
+    expect(clientAddress({ ip: '::ffff:203.0.113.7' })).toBe('203.0.113.7');
+    expect(clientAddress({ socket: { remoteAddress: '::ffff:198.51.100.2' } })).toBe('198.51.100.2');
+  });
+
+  it('names nobody when the request carries no address', () => {
+    expect(clientAddress({})).toBeUndefined();
+    expect(clientAddress({ ip: 'unknown' })).toBeUndefined();
   });
 });

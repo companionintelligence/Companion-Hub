@@ -43,6 +43,9 @@ const TOTP_SESSION_EXPIRATION_SECONDS = 5 * 60;
 /** Wrong 2FA codes one pending sign-in may submit before it is discarded. */
 const MAX_TOTP_ATTEMPTS = 5;
 
+/** The longest CI Portal's 429s on one path go unlogged, whatever wait it asks for. Its longest sign-up wait is an hour. */
+const MAX_PORTAL_RATE_LIMIT_QUIET_SECONDS = 60 * 60;
+
 const TOTP_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -119,10 +122,23 @@ function isPortalTransportFailure(error: unknown): boolean {
   return typeof status === 'number' && status >= 500;
 }
 
+/** What the Hub knows about the person behind a sign-in, besides what they typed. */
+export interface SignInContext {
+  /** Their address, as the Hub's own sign-in limit tells callers apart (see `clientAddress`). */
+  visitorAddress?: string;
+}
+
 @Injectable()
 export class AuthService {
   private static readonly PASSWORD_RESET_RATE_LIMIT_WINDOW_SECS = 60 * 60;
   private static readonly PASSWORD_RESET_RATE_LIMIT_MAX_REQUESTS = 3;
+
+  /**
+   * When CI Portal's next 429 on each path is worth a log line: one per wait it asks for, not one per
+   * refused request. Per path, so an hour-long sign-up wait does not hide the sign-in refusals.
+   * On `performance.now()`, so a clock stepped back cannot stretch the quiet.
+   */
+  private readonly portalRateLimitNoticeAfter = new Map<string, number>();
 
   constructor(
     private userRepository: UserRepository,
@@ -210,20 +226,51 @@ export class AuthService {
     return buildPortalAxiosConfig(this.getPublicPortalBaseUrl(), readPortalInternalUrlOverride());
   }
 
-  private throwIfPortalRateLimited(response: AxiosResponse) {
+  private throwIfPortalRateLimited(response: AxiosResponse, path: string) {
     if (response.status !== 429) {
       return;
     }
 
-    const retryAfter = parseRetryAfterSeconds(response.headers);
-    throw new TranslatableError('AUTH_ERROR_RATE_LIMITED', { retryAfter: String(retryAfter ?? 60) }, HttpStatus.TOO_MANY_REQUESTS);
+    const askedFor = parseRetryAfterSeconds(response.headers);
+    const retryAfter = askedFor ?? 60;
+    const now = performance.now();
+
+    // The Hub's own sign-in limit answers with the same error, so without this line nothing tells the two apart.
+    if (now >= (this.portalRateLimitNoticeAfter.get(path) ?? Number.NEGATIVE_INFINITY)) {
+      // Bounded both ways. A Retry-After of 0 would log every refusal. A huge one would silence the rest of the run.
+      const quietSeconds = Math.min(Math.max(retryAfter, 1), MAX_PORTAL_RATE_LIMIT_QUIET_SECONDS);
+      this.portalRateLimitNoticeAfter.set(path, now + quietSeconds * 1000);
+      const wait = askedFor === undefined ? `names no wait, so the person is told ${retryAfter}s` : `asks for a ${retryAfter}s wait`;
+      this.logger.warn(`CI Portal refused ${path} with 429 and ${wait}. Further refusals of ${path} in the next ${quietSeconds}s are not logged.`, {
+        path,
+        retryAfterSeconds: askedFor ?? null,
+      });
+    }
+
+    throw new TranslatableError('AUTH_ERROR_RATE_LIMITED', { retryAfter: String(retryAfter) }, HttpStatus.TOO_MANY_REQUESTS);
+  }
+
+  /**
+   * The headers that say who a sign-in is for: this Hub's device key and the visitor's address. CI
+   * Portal limits a sign-in that carries both per visitor of this device. Anything else it limits by
+   * the address it came from, which for a Hub is everyone who signs in through it, so one stranger's
+   * failures would lock out the owner too. Portal believes the address only next to a device key it
+   * knows, so without a key neither is sent.
+   *
+   * Only `x-device-key`, which is all Portal's sign-in limit reads. The `Authorization` copy that the
+   * other device calls carry has no use on this route.
+   */
+  private visitorHeaders({ visitorAddress }: SignInContext): Record<string, string> {
+    const deviceKey = this.config.get('ciHubApiKey');
+
+    return deviceKey && visitorAddress ? { 'x-device-key': deviceKey, 'x-hub-visitor-ip': visitorAddress } : {};
   }
 
   /**
    * POST one of Portal's email auth routes. A Portal that never answered, or answered 5xx, is
    * `PortalUnreachableError`: that is not credentials the person got wrong. A 429 is a wait.
    */
-  private async postPortalEmailAuth<TBody>(path: string, payload: Record<string, string>) {
+  private async postPortalEmailAuth<TBody>(path: string, payload: Record<string, string>, headers: Record<string, string> = {}) {
     const base = this.getPortalBaseUrl();
     const publicBase = this.getPublicPortalBaseUrl();
     const portalConfig = this.portalAxiosConfig();
@@ -233,6 +280,7 @@ export class AuthService {
         ...withPortalAxiosHeaders(portalConfig, {
           'Content-Type': 'application/json',
           Origin: publicBase,
+          ...headers,
         }),
         validateStatus: () => true,
         timeout: 15_000,
@@ -246,7 +294,7 @@ export class AuthService {
 
     const body = ((await Promise.resolve(response.data).catch(() => ({}))) ?? {}) as TBody;
 
-    this.throwIfPortalRateLimited(response);
+    this.throwIfPortalRateLimited(response, path);
 
     if (response.status >= 500) {
       throw new PortalUnreachableError();
@@ -255,11 +303,11 @@ export class AuthService {
     return { status: response.status, body };
   }
 
-  private async signInWithPortal(email: string, password: string) {
+  private async signInWithPortal(email: string, password: string, context: SignInContext) {
     const { status, body } = await this.postPortalEmailAuth<{
       code?: string;
       user?: { id?: string; email?: string; emailVerified?: boolean };
-    }>('/api/auth/sign-in/email', { email, password });
+    }>('/api/auth/sign-in/email', { email, password }, this.visitorHeaders(context));
 
     if (status < 200 || status >= 300) {
       if (body.code === 'EMAIL_NOT_VERIFIED') {
@@ -840,15 +888,16 @@ export class AuthService {
    *
    * @param username - The username of the user to login.
    * @param password - The password of the user to login.
+   * @param context - Who is signing in, for CI Portal's sign-in limit.
    * @returns The session ID.
    */
-  public login = async (input: LoginBody) => {
+  public login = async (input: LoginBody, context: SignInContext = {}) => {
     const { username, password } = input;
     const email = normalizeUsername(username);
 
     let portalIdentity: Awaited<ReturnType<AuthService['signInWithPortal']>>;
     try {
-      portalIdentity = await this.signInWithPortal(email, password);
+      portalIdentity = await this.signInWithPortal(email, password, context);
     } catch (error) {
       if (error instanceof PortalUnreachableError) {
         // A Hub with no admin yet has no cached password to fall back on. `/login` is its first-run
