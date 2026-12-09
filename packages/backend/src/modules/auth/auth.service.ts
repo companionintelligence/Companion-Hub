@@ -41,6 +41,9 @@ const TOTP_SESSION_EXPIRATION_SECONDS = 5 * 60;
 /** Wrong 2FA codes one pending sign-in may submit before it is discarded. */
 const MAX_TOTP_ATTEMPTS = 5;
 
+/** The longest CI Portal's 429s on one path go unlogged, whatever wait it asks for. Its longest sign-up wait is an hour. */
+const MAX_PORTAL_RATE_LIMIT_QUIET_SECONDS = 60 * 60;
+
 const TOTP_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -111,8 +114,12 @@ export class AuthService {
   private static readonly PASSWORD_RESET_RATE_LIMIT_WINDOW_SECS = 60 * 60;
   private static readonly PASSWORD_RESET_RATE_LIMIT_MAX_REQUESTS = 3;
 
-  /** When CI Portal's next 429 is worth a log line: one per wait it asks for, not one per refused sign-in. */
-  private portalRateLimitNoticeAfter = 0;
+  /**
+   * When CI Portal's next 429 on each path is worth a log line: one per wait it asks for, not one per
+   * refused request. Per path, so an hour-long sign-up wait does not hide the sign-in refusals.
+   * On `performance.now()`, so a clock stepped back cannot stretch the quiet.
+   */
+  private readonly portalRateLimitNoticeAfter = new Map<string, number>();
 
   constructor(
     private userRepository: UserRepository,
@@ -181,15 +188,19 @@ export class AuthService {
       return;
     }
 
-    const retryAfter = parseRetryAfterSeconds(response.headers) ?? 60;
-    const now = Date.now();
+    const askedFor = parseRetryAfterSeconds(response.headers);
+    const retryAfter = askedFor ?? 60;
+    const now = performance.now();
 
     // The Hub's own sign-in limit answers with the same error, so without this line nothing tells the two apart.
-    if (now >= this.portalRateLimitNoticeAfter) {
-      this.portalRateLimitNoticeAfter = now + retryAfter * 1000;
-      this.logger.warn(`CI Portal refused ${path} with 429 and asks for a ${retryAfter}s wait. Further refusals during that wait are not logged.`, {
+    if (now >= (this.portalRateLimitNoticeAfter.get(path) ?? Number.NEGATIVE_INFINITY)) {
+      // Bounded both ways. A Retry-After of 0 would log every refusal. A huge one would silence the rest of the run.
+      const quietSeconds = Math.min(Math.max(retryAfter, 1), MAX_PORTAL_RATE_LIMIT_QUIET_SECONDS);
+      this.portalRateLimitNoticeAfter.set(path, now + quietSeconds * 1000);
+      const wait = askedFor === undefined ? `names no wait, so the person is told ${retryAfter}s` : `asks for a ${retryAfter}s wait`;
+      this.logger.warn(`CI Portal refused ${path} with 429 and ${wait}. Further refusals of ${path} in the next ${quietSeconds}s are not logged.`, {
         path,
-        retryAfterSeconds: retryAfter,
+        retryAfterSeconds: askedFor ?? null,
       });
     }
 

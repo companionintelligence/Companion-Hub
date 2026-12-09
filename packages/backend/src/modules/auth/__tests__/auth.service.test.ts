@@ -417,7 +417,7 @@ describe('AuthService', () => {
       });
 
       it("logs CI Portal's refusal once for the wait it asks for, without the person's email or address", async () => {
-        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.useFakeTimers({ toFake: ['performance'] });
         try {
           paired();
           vi.mocked(axios.post).mockResolvedValue({ status: 429, data: {}, headers: { 'retry-after': '12' } });
@@ -427,7 +427,7 @@ describe('AuthService', () => {
           await refused();
           expect(logger.warn).toHaveBeenCalledTimes(1);
 
-          vi.setSystemTime(Date.now() + 12_001);
+          vi.advanceTimersByTime(12_001);
           await refused();
           expect(logger.warn).toHaveBeenCalledTimes(2);
 
@@ -438,6 +438,25 @@ describe('AuthService', () => {
         } finally {
           vi.useRealTimers();
         }
+      });
+
+      it('does not let a refused sign-up hide the sign-in refusals that follow', async () => {
+        vi.mocked(axios.post).mockResolvedValue({ status: 429, data: {}, headers: { 'retry-after': '3600' } });
+        userRepository.getUserByUsername.mockResolvedValueOnce(undefined as never);
+
+        await expect(authService.register({ username: 'new@example.com', password: 'Password1!' } as never)).rejects.toMatchObject({ status: 429 });
+        await expect(authService.login(loginBody)).rejects.toMatchObject({ status: 429 });
+
+        expect(logger.warn).toHaveBeenCalledTimes(2);
+        expect(logger.warn).toHaveBeenLastCalledWith(expect.stringContaining('/api/auth/sign-in/email'), expect.anything());
+      });
+
+      it('says the wait is its own when CI Portal names none', async () => {
+        vi.mocked(axios.post).mockResolvedValue({ status: 429, data: {}, headers: {} });
+
+        await expect(authService.login(loginBody)).rejects.toMatchObject({ status: 429 });
+
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('names no wait'), expect.objectContaining({ retryAfterSeconds: null }));
       });
     });
 
