@@ -16,7 +16,7 @@ import {
   takePersistedDesktopPortalToken,
   type DesktopPortalAuthPayload,
 } from '@/lib/deep-link-auth';
-import { portalErrorTranslationKey } from '@/lib/portal-auth-errors';
+import { portalErrorTranslationKey, signInRefusalValues } from '@/lib/portal-auth-errors';
 import { rememberPortalAccountEmail, resolvePortalSessionHint } from '@/lib/portal-session-hint';
 import { useUserContext } from '@/context/user-context';
 import { useCallback, useEffect, useRef } from 'react';
@@ -58,7 +58,8 @@ export function useDesktopPortalAuth() {
         return;
       }
       processedDesktopPortalErrors.current.add(payload.error);
-      toast.error(t(portalErrorTranslationKey(payload.error)));
+      const messageKey = portalErrorTranslationKey(payload.error);
+      toast.error(t(messageKey, signInRefusalValues(messageKey)));
       return;
     }
 

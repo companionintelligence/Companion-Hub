@@ -3,6 +3,7 @@ import { DesktopSignInError, signInDesktopWithPortal } from '@/lib/desktop-porta
 import { AuthSessionCancelledError, openAuthSession } from '@/lib/helpers/open-auth-browser';
 import { isTauriDesktopApp } from '@/lib/hub-runtime-mode';
 import type { LegacyTranslate } from '@/lib/i18n/legacy-translate';
+import { signInRefusalValues } from '@/lib/portal-auth-errors';
 import { SignInCancelledError } from '@/vendor/ci-common/native/index';
 import { toast } from 'sonner';
 
@@ -32,7 +33,9 @@ export function openPortalSignInOutsideApp(portalSsoHref: string, t: LegacyTrans
           return;
         }
         console.error('login: the desktop Portal sign-in failed', error);
-        toast.error(error instanceof DesktopSignInError && error.messageKey ? t(error.messageKey) : errorMessage);
+        toast.error(
+          error instanceof DesktopSignInError && error.messageKey ? t(error.messageKey, signInRefusalValues(error.messageKey)) : errorMessage,
+        );
       });
     return;
   }

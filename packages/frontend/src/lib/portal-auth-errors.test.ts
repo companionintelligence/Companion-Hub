@@ -1,5 +1,9 @@
+import i18next from 'i18next';
 import { describe, expect, it } from 'vitest';
-import { hubWordedSignInRefusal, portalErrorTranslationKey } from './portal-auth-errors';
+import en from '@ci-hub/common/i18n/translations/en.json';
+import enUS from '@ci-hub/common/i18n/translations/en-US.json';
+import { PORTAL_RE_PAIR_COMMAND } from './registration-status';
+import { hubWordedSignInRefusal, portalErrorTranslationKey, signInRefusalValues } from './portal-auth-errors';
 
 describe('portalErrorTranslationKey', () => {
   it('maps known portal error codes to translation keys', () => {
@@ -38,5 +42,34 @@ describe('hubWordedSignInRefusal', () => {
     expect(hubWordedSignInRefusal('INTERNAL_SERVER_ERROR')).toBeNull();
     expect(hubWordedSignInRefusal(undefined)).toBeNull();
     expect(hubWordedSignInRefusal({ message: 'AUTH_ERROR_PORTAL_REJECTED_HUB' })).toBeNull();
+  });
+});
+
+describe('signInRefusalValues', () => {
+  it('hands the re-pair command to the refusal that names it, with any values the caller has', () => {
+    expect(signInRefusalValues('AUTH_ERROR_PORTAL_REJECTED_HUB')).toEqual({ command: PORTAL_RE_PAIR_COMMAND });
+    expect(signInRefusalValues('AUTH_ERROR_PORTAL_REJECTED_HUB', { extra: 'x' })).toEqual({ command: PORTAL_RE_PAIR_COMMAND, extra: 'x' });
+  });
+
+  it('leaves every other message with the values it came with', () => {
+    expect(signInRefusalValues('AUTH_ERROR_ORG_CHECK_UNAVAILABLE')).toEqual({});
+    expect(signInRefusalValues('MOBILE_CONNECT_HUB_SIGNIN_ERROR', { status: 502 })).toEqual({ status: 502 });
+  });
+
+  // The command is what a person types, so it lives in code and no translation holds a copy that could drift.
+  it.each([
+    ['en.json', en],
+    ['en-US.json', enUS],
+  ])('keeps the command out of %s', (_file, translations) => {
+    const message = (translations as Record<string, string>).AUTH_ERROR_PORTAL_REJECTED_HUB;
+    expect(message).toContain('{{command}}');
+    expect(message).not.toContain('cihub');
+  });
+
+  it('renders the command into the sentence', () => {
+    const sentence = i18next.t('AUTH_ERROR_PORTAL_REJECTED_HUB', signInRefusalValues('AUTH_ERROR_PORTAL_REJECTED_HUB'));
+
+    expect(sentence).toContain(`again with \`${PORTAL_RE_PAIR_COMMAND}\`.`);
+    expect(sentence).not.toContain('{{');
   });
 });

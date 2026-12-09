@@ -674,7 +674,7 @@
   "AUTH_ERROR_USER_NOT_FOUND": "User not found",
   "AUTH_ERROR_NOT_ORG_MEMBER": "This CI Account is not a member of this Hub's organization.",
   "AUTH_ERROR_ORG_CHECK_UNAVAILABLE": "Could not reach CI Portal to confirm your organization membership. Please try again in a moment.",
-  "AUTH_ERROR_PORTAL_REJECTED_HUB": "CI Portal no longer accepts this Hub's pairing, so it can't confirm your organization membership. Trying again won't help. An owner or admin can pair the Hub again with `cihub register --code <code>`.",
+  "AUTH_ERROR_PORTAL_REJECTED_HUB": "CI Portal no longer accepts this Hub's pairing, so it can't confirm your organization membership. Trying again won't help. An owner or admin can pair the Hub again with `{{command}}`.",
   "AUTH_ERROR_HUB_NOT_CLAIMED": "This Hub is registered but has no operator yet. Claim it with `cihub claim --email <you@example.com>` on the Hub itself, or sign in once through CI Portal.",
   "AUTH_ERROR_HUB_ALREADY_CLAIMED": "This Hub already has an operator. Additional people sign in through CI Portal.",
   "AUTH_ERROR_HUB_NOT_REGISTERED": "This Hub is not registered with CI Portal yet. Run `cihub register` before claiming it.",

@@ -42,8 +42,9 @@ export function isPortalCheckInFailing(status: RegistrationStatus): boolean {
 }
 
 /**
- * What an owner runs to pair a Hub again, on the computer that runs it. Kept outside the translated messages
- * so no translation can change what a person types.
+ * What an owner or admin runs to pair a Hub again, on the computer that runs it. Kept outside the translated
+ * messages so no translation can change what a person types: the banner and the `/login` note show it on its
+ * own line. `AUTH_ERROR_PORTAL_REJECTED_HUB` takes it as `{{command}}` (`signInRefusalValues`).
  */
 export const PORTAL_RE_PAIR_COMMAND = 'cihub register --code <code>';
 

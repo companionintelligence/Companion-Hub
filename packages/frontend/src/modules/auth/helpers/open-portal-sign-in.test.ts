@@ -34,8 +34,8 @@ describe('openPortalSignInOutsideApp on the desktop', () => {
     openPortalSignInOutsideApp('https://hub.example.test/api/auth/portal/start', t);
     await settled();
 
-    expect(toastError).toHaveBeenCalledTimes(1);
-    expect(toastError.mock.calls[0]?.[0]).toMatch(/^AUTH_ERROR_PORTAL_REJECTED_HUB\b/);
+    // With the command handed in: it stays out of the translations, so no translation can change it.
+    expect(toastError).toHaveBeenCalledWith('AUTH_ERROR_PORTAL_REJECTED_HUB {"command":"cihub register --code <code>"}');
   });
 
   it('says something went wrong for a failure the Hub did not word', async () => {

@@ -1,7 +1,7 @@
 import { userContext } from '@/api-client';
 import { loginMutation, verifyTotpMutation } from '@/api-client/@tanstack/react-query.gen';
 import { markHubSessionIssuedAt, setTauriSessionId } from '@/lib/api-fetch';
-import { portalErrorTranslationKey } from '@/lib/portal-auth-errors';
+import { portalErrorTranslationKey, signInRefusalValues } from '@/lib/portal-auth-errors';
 import { SIGNED_OUT_PARAM, signedOutTranslationKey } from '@/lib/signed-out-reasons';
 import { clearHubConnection } from '@/lib/mobile-connection';
 import { shouldTimeBoxMobileLoads } from '@/lib/use-mobile-load-timeout';
@@ -84,7 +84,8 @@ export default () => {
 
   useEffect(() => {
     if (!portalError) return;
-    toast.error(t(portalErrorTranslationKey(portalError)));
+    const messageKey = portalErrorTranslationKey(portalError);
+    toast.error(t(messageKey, signInRefusalValues(messageKey)));
     // Remove the error param from the URL so it doesn't persist on refresh.
     setSearchParams(
       (prev) => {
@@ -138,7 +139,7 @@ export default () => {
       }
     },
     onError: (e: TranslatableError) => {
-      toast.error(t(e.message, e.intlParams ?? {}));
+      toast.error(t(e.message, signInRefusalValues(e.message, e.intlParams)));
     },
   });
 
@@ -189,7 +190,7 @@ export default () => {
     <>
       {hubSignInFailure ? (
         <p role="alert" data-testid="login-hub-signin-failure" className="mb-4 text-center text-sm text-destructive">
-          {t(hubSignInFailure.messageKey, hubSignInFailure.values ?? {})}
+          {t(hubSignInFailure.messageKey, signInRefusalValues(hubSignInFailure.messageKey, hubSignInFailure.values))}
         </p>
       ) : null}
       <PortalRejectedSignInNotice />
