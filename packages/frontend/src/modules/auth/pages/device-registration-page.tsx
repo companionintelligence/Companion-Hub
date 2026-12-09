@@ -276,9 +276,10 @@ export default function DeviceRegistrationPage() {
   /**
    * The Hub is asking for its setup code and has not accepted one, for the status poll, which runs
    * outside render. Reconnect this Hub waits while it is true. Every choice in it needs the code and
-   * the dialog covers the field that takes it.
+   * the dialog covers the field that takes it. True until the Hub has answered for the code held now:
+   * a device-id check that failed, or whose answer was for another code, has accepted nothing.
    */
-  const setupCodeRequiredRef = useRef(false);
+  const setupCodeRequiredRef = useRef(true);
   const setSetupCodeRequired = useCallback((required: boolean) => {
     setupCodeRequiredRef.current = required;
     setSetupCodeRequiredState(required);
@@ -293,62 +294,68 @@ export default function DeviceRegistrationPage() {
   const isTauri = '__TAURI_INTERNALS__' in window;
   const canOfferDeepLinkCode = isTauri && !isLoading && (!registrationStatus || requiresDeviceRegistration(registrationStatus));
 
-  const loadDeviceInfo = useCallback(async () => {
-    // The code this check carries. Another can be stored while it is out: the desktop app's, or one
-    // typed in. A check that carried an older code, or none, says nothing about that one. Taking
-    // its refusal as one dropped the desktop app's good code.
-    const sentCode = getRegistrationSetupCode();
-    try {
-      const deviceResult = await fetchDeviceRegistrationInfoResult(sentCode);
-      if (!deviceResult.ok) {
-        addHubBreadcrumb('Device registration page could not load device info', { status: deviceResult.status });
-        setDeviceInfoError(t('DEVICE_REGISTRATION_DEVICE_INFO_FAILED'));
-        return;
-      }
-
-      const deviceData = (deviceResult.data ?? {}) as {
-        device_id?: string;
-        ci_cloud_url?: string;
-        registration_url?: string | null;
-        setup_code_required?: boolean;
-      };
-      setDeviceId(deviceData.device_id ?? null);
-      setHubSentryDeviceId(deviceData.device_id);
-      const base = deviceData.ci_cloud_url?.trim();
-      if (base) {
-        setPortalBaseUrl(base.replace(/\/+$/, ''));
-      }
-      setDeviceInfoError(null);
-      if (getRegistrationSetupCode() !== sentCode) {
-        // A check that carries the code stored now is out already, or goes with the next poll.
-        return;
-      }
-
-      const required = deviceData.setup_code_required === true;
-      setSetupCodeRequired(required);
-      if (required) {
-        setSetupCodeAsked(true);
-        // Nothing in Reconnect this Hub can be done without the code. The dialog would cover its field.
-        setDriftDialogOpen(false);
-        if (sentCode) {
-          // The Hub turned the code down. Stop sending it: this page asks again every few seconds,
-          // and each ask with a wrong code counts towards the Hub's lockout.
-          setRegistrationSetupCode(null);
-          setupCodeRejectedRef.current = true;
-          setSetupCodeError(t('DEVICE_REGISTRATION_SETUP_CODE_WRONG'));
+  /**
+   * `sentCode` is the code this check carries: the one stored when the status check that asks for it
+   * started. Another can be stored while it is out: the desktop app's, or one typed in. A check that
+   * carried an older code, or none, says nothing about that one. Taking its refusal as one dropped the
+   * desktop app's good code. And a check that started before a code was typed sends none, so a
+   * wrong code goes to the Hub once, from the check the field starts, not twice.
+   */
+  const loadDeviceInfo = useCallback(
+    async (sentCode: string | null) => {
+      try {
+        const deviceResult = await fetchDeviceRegistrationInfoResult(sentCode);
+        if (!deviceResult.ok) {
+          addHubBreadcrumb('Device registration page could not load device info', { status: deviceResult.status });
+          setDeviceInfoError(t('DEVICE_REGISTRATION_DEVICE_INFO_FAILED'));
+          return;
         }
-      } else {
-        setSetupCodeError(null);
+
+        const deviceData = (deviceResult.data ?? {}) as {
+          device_id?: string;
+          ci_cloud_url?: string;
+          registration_url?: string | null;
+          setup_code_required?: boolean;
+        };
+        setDeviceId(deviceData.device_id ?? null);
+        setHubSentryDeviceId(deviceData.device_id);
+        const base = deviceData.ci_cloud_url?.trim();
+        if (base) {
+          setPortalBaseUrl(base.replace(/\/+$/, ''));
+        }
+        setDeviceInfoError(null);
+        if (getRegistrationSetupCode() !== sentCode) {
+          // A check that carries the code stored now is out already, or goes with the next poll.
+          return;
+        }
+
+        const required = deviceData.setup_code_required === true;
+        setSetupCodeRequired(required);
+        if (required) {
+          setSetupCodeAsked(true);
+          // Nothing in Reconnect this Hub can be done without the code. The dialog would cover its field.
+          setDriftDialogOpen(false);
+          if (sentCode) {
+            // The Hub turned the code down. Stop sending it: this page asks again every few seconds,
+            // and each ask with a wrong code counts towards the Hub's lockout.
+            setRegistrationSetupCode(null);
+            setupCodeRejectedRef.current = true;
+            setSetupCodeError(t('DEVICE_REGISTRATION_SETUP_CODE_WRONG'));
+          }
+        } else {
+          setSetupCodeError(null);
+        }
+        // The device ID and callback URL send Companion Portal into authentication
+        // and the Add Device flow.
+        setRegistrationUrl(deviceData.registration_url?.trim() || null);
+      } catch (error) {
+        console.error(error);
+        addHubBreadcrumb('Device registration page could not load device info', { error: error instanceof Error ? error.message : String(error) });
+        setDeviceInfoError(t('DEVICE_REGISTRATION_DEVICE_INFO_FAILED'));
       }
-      // The device ID and callback URL send Companion Portal into authentication
-      // and the Add Device flow.
-      setRegistrationUrl(deviceData.registration_url?.trim() || null);
-    } catch (error) {
-      console.error(error);
-      addHubBreadcrumb('Device registration page could not load device info', { error: error instanceof Error ? error.message : String(error) });
-      setDeviceInfoError(t('DEVICE_REGISTRATION_DEVICE_INFO_FAILED'));
-    }
-  }, [setSetupCodeRequired, t]);
+    },
+    [setSetupCodeRequired, t],
+  );
 
   const loadStateDrift = useCallback(async () => {
     try {
@@ -367,6 +374,8 @@ export default function DeviceRegistrationPage() {
   const refreshRegistrationStatus = useCallback(async () => {
     const statusCheck = { startedAt: Date.now() };
     statusChecksInFlightRef.current.add(statusCheck);
+    // Read now, not once the status answers: see loadDeviceInfo.
+    const setupCode = getRegistrationSetupCode();
     try {
       const statusResult = await fetchRegistrationStatusResult();
       if (!statusResult.ok) {
@@ -394,7 +403,7 @@ export default function DeviceRegistrationPage() {
         }
 
         if (status.phase === 'unregistered') {
-          await loadDeviceInfo();
+          await loadDeviceInfo(setupCode);
           const isPairingUnderway = () => pairingInProgressRef.current || pendingPairTargetRef.current !== null;
           if (isPairingUnderway()) {
             setDriftDialogOpen(false);
@@ -423,7 +432,7 @@ export default function DeviceRegistrationPage() {
         // Add Device URL as the unregistered path does. Without this data, the
         // form cannot resolve its device ID and uses a generic Portal link.
         if (requiresPortalRePairing(status)) {
-          await loadDeviceInfo();
+          await loadDeviceInfo(null);
         }
         return status;
       }
@@ -528,19 +537,30 @@ export default function DeviceRegistrationPage() {
   );
 
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
       if (isTauri) {
         // The desktop app reads this Hub's setup code from its data directory. The first check
         // carries it. Asked in parallel, that check went out without it and its refusal came back after
         // the code arrived, which dropped the code. Asked every time, not only with none stored: a code
         // left from an earlier pairing in this window is one the Hub has retired.
-        const code = await Promise.race([adoptSetupCodeFromDesktop(), sleep(DESKTOP_SETUP_CODE_WAIT_MS).then(() => null)]);
-        if (code) {
-          setSetupCodeInput(code);
-        }
+        // A code that arrives after the wait is still stored, so the field shows it whenever it comes.
+        const adopted = adoptSetupCodeFromDesktop().then((code) => {
+          if (code && !cancelled) {
+            setSetupCodeInput(code);
+          }
+          return code;
+        });
+        await Promise.race([adopted, sleep(DESKTOP_SETUP_CODE_WAIT_MS)]);
       }
-      await refreshRegistrationStatus();
+      // Not for a page that has gone, or for a run this effect has started again since.
+      if (!cancelled) {
+        await refreshRegistrationStatus();
+      }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [isTauri, refreshRegistrationStatus]);
 
   useEffect(() => {
@@ -627,6 +647,35 @@ export default function DeviceRegistrationPage() {
     }
   }, [deviceId, isLoading, registrationStatus]);
 
+  /**
+   * The Hub refused a call for want of its setup code: a wrong code, the lockout, or a code the page
+   * never had. From Reconnect this Hub, the dialog closes on the setup code field, which it covered. It
+   * opens again once the Hub accepts a code, so the pairing error it was opened over goes too.
+   * `sentCode` is the code the refused call carried.
+   */
+  const askForSetupCode = useCallback(
+    (sentCode: string | null) => {
+      setDriftDialogOpen(false);
+      setSetupCodeRequired(true);
+      setPairingError(null);
+      if (getRegistrationSetupCode() !== sentCode) {
+        // A code stored while the call was out has not been tried. Ask the Hub about that one rather
+        // than call it wrong.
+        void refreshRegistrationStatus();
+        return;
+      }
+      setSetupCodeAsked(true);
+      if (sentCode) {
+        // Stop sending it. This page asks again every few seconds. Each wrong code counts towards the
+        // Hub's lockout.
+        setupCodeRejectedRef.current = true;
+        setRegistrationSetupCode(null);
+      }
+      setSetupCodeError(t(setupCodeRejectedRef.current ? 'DEVICE_REGISTRATION_SETUP_CODE_WRONG' : 'DEVICE_REGISTRATION_SETUP_CODE_NEEDED'));
+    },
+    [refreshRegistrationStatus, setPairingError, setSetupCodeRequired, t],
+  );
+
   const doPair = useCallback(
     async (code: string, confirmMove = false) => {
       pairingInProgressRef.current = true;
@@ -638,6 +687,8 @@ export default function DeviceRegistrationPage() {
       completionStartedRef.current = false;
 
       try {
+        // pairWithCode puts the stored code in its header as it is called, so this is what it carries.
+        const sentCode = getRegistrationSetupCode();
         const { ok, data } = await pairWithCode(code, { confirmMove });
 
         if (ok && data.success) {
@@ -650,15 +701,7 @@ export default function DeviceRegistrationPage() {
           await refreshRegistrationStatus();
         } else if (data.code === SETUP_CODE_REQUIRED) {
           setMoveConfirmation(null);
-          setSetupCodeRequired(true);
-          setSetupCodeAsked(true);
-          setSetupCodeError(
-            t(
-              getRegistrationSetupCode() || setupCodeRejectedRef.current
-                ? 'DEVICE_REGISTRATION_SETUP_CODE_WRONG'
-                : 'DEVICE_REGISTRATION_SETUP_CODE_NEEDED',
-            ),
-          );
+          askForSetupCode(sentCode);
         } else if (data.code === DEVICE_MOVE_CONFIRMATION_REQUIRED && !confirmMove) {
           // Nothing changed on the Portal, and the code is still good: ask before taking this Hub
           // from the organization that holds it.
@@ -685,7 +728,7 @@ export default function DeviceRegistrationPage() {
         setIsPairing(false);
       }
     },
-    [refreshRegistrationStatus, setPairingError, setSetupCodeRequired, t],
+    [askForSetupCode, refreshRegistrationStatus, setPairingError, t],
   );
 
   useEffect(() => {
@@ -748,24 +791,6 @@ export default function DeviceRegistrationPage() {
       cancelled = true;
     };
   }, [canOfferDeepLinkCode, pendingDeepLinkCode]);
-
-  /**
-   * The Hub refused a choice in Reconnect this Hub for want of its setup code: a wrong code, the lockout,
-   * or a code the page never had. The dialog closes on the setup code field, which it covered. It
-   * opens again once the Hub accepts a code. `sentCode` is the code the refused call carried.
-   */
-  const askForSetupCode = (sentCode: string | null) => {
-    setDriftDialogOpen(false);
-    setSetupCodeRequired(true);
-    setSetupCodeAsked(true);
-    if (sentCode) {
-      setupCodeRejectedRef.current = true;
-      if (getRegistrationSetupCode() === sentCode) {
-        setRegistrationSetupCode(null);
-      }
-    }
-    setSetupCodeError(t(setupCodeRejectedRef.current ? 'DEVICE_REGISTRATION_SETUP_CODE_WRONG' : 'DEVICE_REGISTRATION_SETUP_CODE_NEEDED'));
-  };
 
   const handleSetupNewDevice = async () => {
     setIsPreparingFresh(true);

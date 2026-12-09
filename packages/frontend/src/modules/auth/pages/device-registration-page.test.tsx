@@ -787,6 +787,59 @@ describe('DeviceRegistrationPage', () => {
         expect(toast.error).not.toHaveBeenCalled();
       });
 
+      it('keeps the dialog closed while the device lookup fails, since nothing says the Hub took a code', async () => {
+        setRegistrationSetupCode('ABCD-EFGH');
+        fetchDeviceRegistrationInfoResult.mockResolvedValue({ ok: false, status: 503, data: undefined });
+
+        render(<DeviceRegistrationPage />);
+
+        expect(await screen.findByText('Failed to get device information')).toBeInTheDocument();
+        await waitFor(() => expect(fetchRegistrationStateDrift).toHaveBeenCalled());
+        await flushAsyncWork();
+        expect(screen.queryByRole('heading', { name: 'Reconnect this Hub' })).not.toBeInTheDocument();
+      });
+
+      it('forgets a code a pairing was refused for, so the checks every few seconds do not send it again', async () => {
+        setRegistrationSetupCode('ABCD-EFGH');
+        hubWithSetupCode('ABCD-EFGH');
+        fetchRegistrationStateDrift.mockResolvedValue({ detected: false, signals: [] });
+        pairWithCode.mockResolvedValue({ ok: true, status: 200, data: { success: false, code: 'SETUP_CODE_REQUIRED', message: 'no' } });
+
+        render(<DeviceRegistrationPage />);
+        fireEvent.change(await screen.findByLabelText('Enter pairing code:'), { target: { value: 'ABC123' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/not right/i));
+        expect(getRegistrationSetupCode()).toBeNull();
+      });
+
+      it('opens the dialog again after a refused pairing once the Hub takes the code again', async () => {
+        setRegistrationSetupCode('ABCD-EFGH');
+        hubWithSetupCode('ABCD-EFGH');
+        pairWithCode.mockResolvedValue({ ok: true, status: 200, data: { success: false, code: 'DEVICE_PROOF_REQUIRED', message: 'proof' } });
+        // The attempt reached the Portal, so the drift checks after it find the device there.
+        fetchRegistrationStateDrift.mockImplementation(async () =>
+          pairWithCode.mock.calls.length > 0 ? { ...PORTAL_ACCEPTS_KEY_DRIFT } : { detected: false, signals: [] },
+        );
+
+        render(<DeviceRegistrationPage />);
+        fireEvent.change(await screen.findByLabelText('Enter pairing code:'), { target: { value: 'ABC123' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        expect(await screen.findByRole('heading', { name: 'Reconnect this Hub' })).toBeInTheDocument();
+
+        // Wrong codes from elsewhere lock every code out before the person picks.
+        hubWithSetupCode(null);
+        fireEvent.click(screen.getByTestId('drift-restore'));
+        await waitFor(() => expect(screen.queryByRole('heading', { name: 'Reconnect this Hub' })).not.toBeInTheDocument());
+
+        hubWithSetupCode('ABCD-EFGH');
+        const field = screen.getByLabelText(/setup code/i);
+        fireEvent.change(field, { target: { value: '' } });
+        fireEvent.change(field, { target: { value: 'ABCD-EFGH' } });
+
+        expect(await screen.findByRole('heading', { name: 'Reconnect this Hub' })).toBeInTheDocument();
+      });
+
       describe('in the desktop app', () => {
         const win = window as unknown as Record<string, unknown>;
         let readSetupCode: () => void = () => {};
