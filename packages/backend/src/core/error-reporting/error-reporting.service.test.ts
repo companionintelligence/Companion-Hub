@@ -511,6 +511,32 @@ describe('ErrorReportingService', () => {
     expect(scope.setTag).toHaveBeenCalledWith('failure_category', 'user_environment');
     expect(scope.setTag).toHaveBeenCalledWith('error_class', 'queue-unavailable');
   });
+
+  // The Hub holds a command until one of the queue's workers is free and gives up at the reply timeout (#2731). The
+  // answer carries the same code, so callers know nothing ran, but RabbitMQ was up the whole time.
+  it('files a command no worker came free for apart from RabbitMQ being down, still as a warning', () => {
+    const configuration = {
+      get: vi.fn(() => ({})),
+    } as any;
+    const service = new ErrorReportingService(configuration);
+
+    service.reportAppFailure({
+      appUrn: 'it-tools:ci-marketplace',
+      phase: 'install',
+      message: "Queue 'app-events-queue' had no free worker for 45 min, so 'install' for it-tools:ci-marketplace was not sent",
+      errorCode: 'queue_unavailable',
+    });
+
+    expect(Sentry.captureMessage).toHaveBeenCalledWith(expect.stringContaining('had no free worker'), 'warning');
+    const scope = lastScope();
+    expect(scope.setFingerprint).toHaveBeenCalledWith(['app-failure', 'install', 'queue-no-free-worker']);
+    expect(scope.setTag).toHaveBeenCalledWith('failure_category', 'user_environment');
+    expect(scope.setTag).toHaveBeenCalledWith('error_class', 'queue-no-free-worker');
+  });
+
+  it('reads "no free worker" only on a refusal that carries the queue code', () => {
+    expect(classifyAppFailure("Queue 'app-events-queue' had no free worker for 45 min, so 'start' was not sent").errorClass).toBe('unclassified');
+  });
 });
 
 describe('ErrorReportingService consent gating', () => {

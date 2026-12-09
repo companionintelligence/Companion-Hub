@@ -4,7 +4,7 @@ import * as cron from 'node-cron';
 import type { ScheduledTask } from 'node-cron';
 import { AMQPConnectionError, AMQPError, type Connection, type Consumer, type RPCClient } from 'rabbitmq-client';
 import { z } from 'zod';
-import { HUB_QUEUE_ARGUMENTS, QUEUE_UNAVAILABLE_CODE } from './queue.constants';
+import { HUB_QUEUE_ARGUMENTS, QUEUE_NO_FREE_WORKER_PHRASE, QUEUE_UNAVAILABLE_CODE } from './queue.constants';
 import { QueueNonceCache, signQueueMessage, verifyQueueMessage } from './message-signing';
 import type { EventPublisher } from './event.publisher';
 import type { QueueConnectionState } from './queue.factory';
@@ -327,7 +327,7 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
     }
     const giveBack = await this.workerSlots.take(this.replyTimeoutMs);
     if (!giveBack) {
-      const message = `Queue '${this.queueName}' had no free worker for ${formatWait(Date.now() - waitStartedAt)}, so ${describeCommand(eventData.data)} was not sent`;
+      const message = `Queue '${this.queueName}' ${QUEUE_NO_FREE_WORKER_PHRASE} for ${formatWait(Date.now() - waitStartedAt)}, so ${describeCommand(eventData.data)} was not sent`;
       this.logger.error(message);
       // Not "timed out": an install answered that way stays on Installing for its worker to finish (installApp).
       return { success: false, message, errorCode: QUEUE_UNAVAILABLE_CODE };

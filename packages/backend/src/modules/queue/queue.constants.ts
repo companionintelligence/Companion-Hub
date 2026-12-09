@@ -39,3 +39,10 @@ export const HUB_QUEUE_ARGUMENTS: Record<string, number | string> = {
  * containers kept running.
  */
 export const QUEUE_UNAVAILABLE_CODE = 'queue_unavailable';
+
+/**
+ * What the message of a publish refused for want of a free worker says. It travels with
+ * {@link QUEUE_UNAVAILABLE_CODE}, so callers treat it as a command that never ran. Error
+ * reporting reads it to file the refusal apart from RabbitMQ being down.
+ */
+export const QUEUE_NO_FREE_WORKER_PHRASE = 'had no free worker';
