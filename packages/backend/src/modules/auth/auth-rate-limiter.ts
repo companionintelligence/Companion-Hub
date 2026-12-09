@@ -1,6 +1,6 @@
 import { isIP, isIPv6 } from 'node:net';
 import { TranslatableError } from '@/common/error/translatable-error';
-import { normalizeIpLiteral } from '@/common/helpers/ip-address';
+import { isPrivateOrLocalIp, normalizeIpLiteral } from '@/common/helpers/ip-address';
 import { isThisHostAddress } from '@/common/helpers/this-host-address';
 import { HttpStatus, Injectable } from '@nestjs/common';
 
@@ -276,9 +276,18 @@ function tunnelVisitor(request: AuthClientRequest): string | undefined {
  * visitor's attempts apart from everyone else's on this Hub. It is only as trustworthy as the
  * limiter's key, since a caller on the machine can choose it. Portal caps what one Hub may send for
  * that reason. So this decides whose budget a sign-in spends there, never who someone is.
+ *
+ * ⚠ A PRIVATE OR LOOPBACK ADDRESS IN THE HEADER NAMES THE PEER INSTEAD. Portal keeps one budget per
+ * address a Hub names, so unlike the limiter it cannot hold a tunnel visitor apart from a LAN device
+ * with the same address. Cloudflare names a visitor by the public address it connected from, so such
+ * a header was written on this machine. Believed, it would let an app container spend a LAN device's
+ * sign-ins at Portal. Were Cloudflare ever to send one, that visitor would share the peer's budget
+ * there, as every visitor through a Hub did before.
  */
 export function clientAddress(request: AuthClientRequest): string | undefined {
-  const address = tunnelVisitor(request) ?? normalizeIpLiteral(request.ip ?? request.socket?.remoteAddress);
+  const visitor = tunnelVisitor(request);
+  const named = visitor && !isPrivateOrLocalIp(visitor, { includeUnspecified: true }) ? visitor : undefined;
+  const address = named ?? normalizeIpLiteral(request.ip ?? request.socket?.remoteAddress);
 
   return address && isIP(address) ? address : undefined;
 }

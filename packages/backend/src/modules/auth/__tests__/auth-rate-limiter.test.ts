@@ -397,6 +397,16 @@ describe('clientAddress', () => {
     expect(clientAddress(tunnelled('203.0.113.7, 198.51.100.1'))).toBe(GATEWAY);
   });
 
+  it.each([
+    ['a LAN device', '192.168.1.50'],
+    ['loopback', '127.0.0.1'],
+    ['a tailnet device', '100.100.1.2'],
+    ['an IPv6 ULA host', 'fd00::5'],
+    ['the unspecified address', '0.0.0.0'],
+  ])('names the peer, not %s, when the header names a private address Cloudflare never sends', (_who, address) => {
+    expect(clientAddress(tunnelled(address))).toBe(GATEWAY);
+  });
+
   it('writes an IPv4-mapped address as the IPv4 address it wraps', () => {
     expect(clientAddress({ ip: '::ffff:203.0.113.7' })).toBe('203.0.113.7');
     expect(clientAddress({ socket: { remoteAddress: '::ffff:198.51.100.2' } })).toBe('198.51.100.2');
