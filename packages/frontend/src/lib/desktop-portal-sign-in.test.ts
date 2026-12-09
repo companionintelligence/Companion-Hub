@@ -202,7 +202,37 @@ describe('signInDesktopWithPortal', () => {
 
     const failure = signInDesktopWithPortal();
     await expect(failure).rejects.toBeInstanceOf(DesktopSignInError);
-    await expect(failure).rejects.toMatchObject({ status: 401 });
+    // Not a refusal the Hub words itself: the app says something went wrong.
+    await expect(failure).rejects.toMatchObject({ status: 401, messageKey: null });
+  });
+
+  // The desktop app is how most Windows Hubs are signed in to. Dropping this body made the button say only
+  // that something went wrong, for a refusal no retry clears.
+  it.each(['AUTH_ERROR_PORTAL_REJECTED_HUB', 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE', 'AUTH_ERROR_NOT_ORG_MEMBER'])(
+    'carries the refusal the Hub words itself (%s), so the app can say it',
+    async (message) => {
+      apiFetch.mockImplementation(async (path: string) =>
+        path === '/api/auth/portal/desktop-config'
+          ? jsonResponse({ portalUrl: PORTAL })
+          : jsonResponse({ statusCode: 503, message, path: '/api/auth/portal/desktop-session' }, 503),
+      );
+
+      await expect(signInDesktopWithPortal()).rejects.toMatchObject({ name: 'DesktopSignInError', status: 503, messageKey: message });
+    },
+  );
+
+  it("carries no wording from a body that is not one of the Hub's refusals, or not JSON at all", async () => {
+    apiFetch.mockImplementation(async (path: string) =>
+      path === '/api/auth/portal/desktop-config'
+        ? jsonResponse({ portalUrl: PORTAL })
+        : jsonResponse({ message: 'Portal sign-in could not be used on this Hub' }, 401),
+    );
+    await expect(signInDesktopWithPortal()).rejects.toMatchObject({ status: 401, messageKey: null });
+
+    apiFetch.mockImplementation(async (path: string) =>
+      path === '/api/auth/portal/desktop-config' ? jsonResponse({ portalUrl: PORTAL }) : new Response('Bad gateway', { status: 502 }),
+    );
+    await expect(signInDesktopWithPortal()).rejects.toMatchObject({ status: 502, messageKey: null });
   });
 });
 

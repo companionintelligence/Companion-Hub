@@ -200,6 +200,11 @@ describe('establishHubSessionFromPortal', () => {
       { messageKey: 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE' },
     ],
     [
+      'Portal no longer accepts the Hub pairing',
+      () => httpFetch.mockResolvedValue(json({ message: 'AUTH_ERROR_PORTAL_REJECTED_HUB' }, { status: 503 })),
+      { messageKey: 'AUTH_ERROR_PORTAL_REJECTED_HUB' },
+    ],
+    [
       'the Hub has no phone sign-in',
       () => httpFetch.mockResolvedValue(json({}, { status: 404 })),
       { messageKey: 'MOBILE_CONNECT_HUB_SIGNIN_UNSUPPORTED' },

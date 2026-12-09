@@ -444,7 +444,7 @@ describe('AiAppInferenceRefreshService', () => {
             current: { routedThroughPool: false, chatModel: 'gemma3:270m', error: null },
           });
 
-        let ended: ((catalogId: string, outcome: 'landed' | 'failed') => void) | undefined;
+        let ended: ((catalogId: string, outcome: 'landed' | 'failed' | 'stopped') => void) | undefined;
         beforeEach(() => {
           service.onModuleInit();
           ended = modelPuller.onPullEnded.mock.calls[0]?.[0];
@@ -533,6 +533,16 @@ describe('AiAppInferenceRefreshService', () => {
           await service.flush();
           configuration.getInferencePreferences.mockReturnValue({ preferredModel: 'qwen3-1-7b' } as never);
           expect(kept.keptFor('ci-memory')).toBeNull();
+        });
+
+        it('neither keeps a model nor restarts anything when someone stopped the download of the chosen one', async () => {
+          modelPuller.isPullPending.mockReturnValue(false);
+          ended?.('gemma4-12b', 'stopped');
+          await service.flush();
+
+          expect(kept.keptFor('ci-memory')).toBeNull();
+          expect(restarted).toEqual([]);
+          expect(lifecycle.restartAiApps).not.toHaveBeenCalled();
         });
 
         it('keeps nothing for a model nobody chose, or while the chosen one downloads again', async () => {

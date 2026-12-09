@@ -42,7 +42,35 @@ export class UninstallAppCommand extends AppLifecycleCommand {
       const config = await appFilesManager.getInstalledAppInfo(appUrn);
       const isPortExpose = config && isPortExposeApp(config);
 
-      // Release allocated ports
+      let composeDownFailed = false;
+      try {
+        if (!isPortExpose) {
+          // `local` removes only the images compose built for this app; the pulled ones are removed by ID below.
+          const downCommand = this.deleteAllData ? 'down --remove-orphans -v --rmi local' : 'down --remove-orphans --rmi local';
+          await dockerService.composeApp(appUrn, downCommand);
+          logger.info(`Successfully cleaned up all Docker resources for ${appUrn}`);
+        }
+      } catch (err) {
+        composeDownFailed = true;
+        logger.warn('Error taking down app', appUrn, err);
+      }
+
+      // Compose runs from the app's folder. With that gone `down` fails while the containers go on
+      // running and, with Delete all data, the volumes stay for the next install to pick up. They go by
+      // their labels instead. A container Docker keeps fails the uninstall, so the app isn't dropped from
+      // the Hub while it still runs. A volume another container still uses stays, as with `down -v`: no
+      // retry would free it, so the uninstall goes on and reports it with what else it left.
+      let volumesInUse: string[] = [];
+      if (composeDownFailed) {
+        const removed = await dockerService.removeAppContainersByLabel(appUrn, { removeVolumes: this.deleteAllData });
+        if (removed.containers.length > 0) {
+          logger.info(`Removed the containers of ${appUrn} by their labels: ${removed.containers.join(', ')}`);
+        }
+        volumesInUse = removed.volumesInUse;
+      }
+
+      // Only once its containers are gone. An uninstall that fails above leaves the app installed and
+      // maybe running. It keeps its ports then, so no other app is given them.
       try {
         const portManager = this.moduleRef.get(PortManagerService, { strict: false });
         if (portManager) {
@@ -53,17 +81,6 @@ export class UninstallAppCommand extends AppLifecycleCommand {
         }
       } catch (err) {
         logger.warn(`Failed to release ports for ${appUrn}: ${err}`);
-      }
-
-      try {
-        if (!isPortExpose) {
-          // `local` removes only the images compose built for this app; the pulled ones are removed by ID below.
-          const downCommand = this.deleteAllData ? 'down --remove-orphans -v --rmi local' : 'down --remove-orphans --rmi local';
-          await dockerService.composeApp(appUrn, downCommand);
-          logger.info(`Successfully cleaned up all Docker resources for ${appUrn}`);
-        }
-      } catch (err) {
-        logger.warn('Error taking down app', appUrn, err);
       }
 
       if (!isPortExpose) {
@@ -179,23 +196,30 @@ export class UninstallAppCommand extends AppLifecycleCommand {
       // record will be dropped — but if a wipe is still only partial (even root
       // couldn't remove it), report success WITHOUT claiming a clean removal and carry
       // the host path so the user can be shown a manual cleanup command (#907).
-      if (!folderRemoved || !dataRemoved || !userConfigRemoved) {
-        const leftover = describeLeftovers({ folderRemoved, dataRemoved, userConfigRemoved });
+      const volumesLeft = volumesInUse.length > 0;
+      if (!folderRemoved || !dataRemoved || !userConfigRemoved || volumesLeft) {
+        const leftover = describeLeftovers({ folderRemoved, dataRemoved, userConfigRemoved, volumesLeft });
         const remnantPaths = [dataRemnantHostPath, userConfigRemnantHostPath].filter((hostPath): hostPath is string => Boolean(hostPath));
+        const filesLeft = !folderRemoved || !dataRemoved || !userConfigRemoved;
 
         logger.warn(
-          `App ${appUrn} uninstalled, but its ${leftover} could not be fully removed; a disk remnant may remain${remnantPaths.length > 0 ? ` at ${remnantPaths.join(' and ')}` : ''} (see the filesystem error above, often a container-created root-owned path).`,
+          `App ${appUrn} uninstalled, but its ${leftover} could not be fully removed.` +
+            (filesLeft
+              ? ` A disk remnant may remain${remnantPaths.length > 0 ? ` at ${remnantPaths.join(' and ')}` : ''} (see the filesystem error above, often a container-created root-owned path).`
+              : '') +
+            (volumesLeft ? ` Docker kept ${volumesInUse.join(', ')}, which another container still uses.` : ''),
         );
 
-        // One path per line: the page puts each one in its `rm` command.
+        // One path per line: the page puts each one in its `rm` command. A volume is not a path, so it has none.
         const warningDetail = remnantPaths.join('\n');
         return {
           success: true,
           message: `App ${appUrn} uninstalled, but its ${leftover} could not be fully removed and may leave a remnant on disk.`,
           warningCode: 'APP_UNINSTALL_PARTIAL_REMNANT',
           ...(warningDetail ? { warningDetail } : {}),
-          // The backups stay with data that is still on disk. A user config left on its own doesn't keep them.
-          appDataLeft: !folderRemoved || !dataRemoved,
+          // The backups stay with data that is still on disk, a volume Docker kept included. A user config left on its
+          // own doesn't keep them.
+          appDataLeft: !folderRemoved || !dataRemoved || volumesLeft,
         };
       }
 

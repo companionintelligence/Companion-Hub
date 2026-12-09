@@ -24,7 +24,7 @@ describe('queue message signing', () => {
     expect(() => deriveQueueSigningKey('')).toThrow();
   });
 
-  it('round-trips: a signed message verifies and yields the bare payload', () => {
+  it('round-trips: a signed message verifies and yields the bare payload and when it was signed', () => {
     const payload = { appUrn: 'ci-memory:ci-marketplace', command: 'restart', requestId: 'r1', form: { a: 1 } };
     const wire = signQueueMessage(KEY, QUEUE, payload, T0);
 
@@ -32,7 +32,7 @@ describe('queue message signing', () => {
     expect(wire[QUEUE_MESSAGE_ENVELOPE_KEY]).toMatchObject({ v: 1, ts: T0 });
 
     const result = verifyQueueMessage(KEY, QUEUE, wire, fresh());
-    expect(result).toEqual({ ok: true, payload });
+    expect(result).toEqual({ ok: true, payload, sentAt: T0 });
   });
 
   it('does not depend on property order', () => {

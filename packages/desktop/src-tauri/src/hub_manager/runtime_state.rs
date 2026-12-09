@@ -46,7 +46,8 @@ fn ensure_sibling_tunnel_dir(data_dir: &Path) -> Result<(), String> {
 }
 
 /// Files prior root-owned Hub containers commonly leave on bind mounts (block EACCES on rewrite).
-const HUB_STALE_ROOT_OWNED_FILES: &[(&str, &str)] = &[
+/// Removed only by [`remove_stale_root_owned_files`], on the way to a start.
+pub(crate) const HUB_STALE_ROOT_OWNED_FILES: &[(&str, &str)] = &[
     ("state", ".env.resolved"),
     ("logs", "app.log"),
     ("logs", "error.log"),
@@ -378,42 +379,7 @@ pub(crate) fn resolve_hub_container_identity() -> (u32, u32, u32) {
 /// Host paths bind-mounted into `/data/*` in the Hub container. Create as the current host user
 /// so the Hub container (same UID/GID via compose) can read/write without world-writable dirs.
 fn ensure_host_bind_mounts_writable(data_dir: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
-
-    for subdir in HUB_BIND_MOUNT_DIRS {
-        let path = data_dir.join(subdir);
-        std::fs::create_dir_all(&path)
-            .map_err(|error| format!("Failed to create {}: {}", path.display(), error))?;
-        #[cfg(unix)]
-        if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o775))
-        {
-            eprintln!("warning: could not chmod 775 {}: {}", path.display(), error);
-        }
-    }
-
-    // Compose mounts ${ROOT_FOLDER_HOST}/../tunnel — create beside the data dir, not under it.
-    ensure_sibling_tunnel_dir(data_dir)?;
-
-    for (subdir, file) in HUB_STALE_ROOT_OWNED_FILES {
-        let stale = data_dir.join(subdir).join(file);
-        if stale.exists() && std::fs::remove_file(&stale).is_err() {
-            eprintln!(
-                "warning: could not remove stale {} (often root-owned). \
-                 Docker permission repair will run if needed.",
-                stale.display()
-            );
-        }
-    }
-
-    remove_host_root_owned_state_files(data_dir);
-
-    let settings_path = data_dir.join("state").join("settings.json");
-    if !settings_path.exists() {
-        seed_settings_json(&settings_path)?;
-    }
-
-    restrict_private_state_files(data_dir);
+    prepare_host_bind_mounts(data_dir)?;
 
     let docker_access = check_docker_access();
     if should_defer_docker_bind_mount_probe(&docker_access.state) {
@@ -443,6 +409,7 @@ fn ensure_host_bind_mounts_writable(data_dir: &Path) -> Result<(), String> {
     {
         let (container_uid, container_gid, _) = resolve_hub_container_identity();
         let state_dir = data_dir.join("state");
+        let settings_path = state_dir.join("settings.json");
 
         if !verify_container_can_write_file(&settings_path, container_uid, container_gid) {
             let _ = append_desktop_log_for(
@@ -487,6 +454,42 @@ fn ensure_host_bind_mounts_writable(data_dir: &Path) -> Result<(), String> {
         }
     }
 
+    Ok(())
+}
+
+/// The part of [`ensure_host_bind_mounts_writable`] that needs no Docker: the bind-mounted folders,
+/// the tunnel folder beside them and `state/settings.json`.
+///
+/// Every launch runs it, often with the Hub running, so it deletes no log file. A running Hub
+/// goes on writing to a log deleted under it. Nothing it logs reaches the logs folder again
+/// until it restarts (Companion-Hub#2722). The logs an old root-owned container left are
+/// [`remove_stale_root_owned_files`]'s, on the way to a start.
+pub(crate) fn prepare_host_bind_mounts(data_dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    for subdir in HUB_BIND_MOUNT_DIRS {
+        let path = data_dir.join(subdir);
+        std::fs::create_dir_all(&path)
+            .map_err(|error| format!("Failed to create {}: {}", path.display(), error))?;
+        #[cfg(unix)]
+        if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o775))
+        {
+            eprintln!("warning: could not chmod 775 {}: {}", path.display(), error);
+        }
+    }
+
+    // Compose mounts ${ROOT_FOLDER_HOST}/../tunnel — create beside the data dir, not under it.
+    ensure_sibling_tunnel_dir(data_dir)?;
+
+    remove_host_root_owned_state_files(data_dir);
+
+    let settings_path = data_dir.join("state").join("settings.json");
+    if !settings_path.exists() {
+        seed_settings_json(&settings_path)?;
+    }
+
+    restrict_private_state_files(data_dir);
     Ok(())
 }
 
@@ -535,6 +538,67 @@ fn remove_host_root_owned_state_files(data_dir: &Path) {
             );
         }
     }
+}
+
+/// Deletes the [`HUB_STALE_ROOT_OWNED_FILES`] an older root-owned Hub container left where this
+/// user (and so the Hub running as this user) can't write them. The Hub creates them again.
+///
+/// Only on the way to a start and only while the Hub is down or about to be replaced: a running Hub
+/// has its logs open and would go on writing to deleted files. `hub_may_be_up` is asked only when
+/// there is a file to delete. On Windows there never is, since NTFS keeps no Linux owners and the
+/// Hub runs as root there anyway ([`resolve_hub_container_identity`]).
+pub(crate) fn remove_stale_root_owned_files(data_dir: &Path, hub_may_be_up: impl FnOnce() -> bool) {
+    remove_stale_files(data_dir, is_host_root_owned_unwritable, hub_may_be_up);
+}
+
+/// [`remove_stale_root_owned_files`] with the test for a stale file passed in, since a test can't
+/// make a file root's. Returns the files it removed.
+pub(crate) fn remove_stale_files(
+    data_dir: &Path,
+    is_stale: impl Fn(&Path) -> bool,
+    hub_may_be_up: impl FnOnce() -> bool,
+) -> Vec<PathBuf> {
+    let stale: Vec<PathBuf> = HUB_STALE_ROOT_OWNED_FILES
+        .iter()
+        .map(|(subdir, file)| data_dir.join(subdir).join(file))
+        .filter(|path| is_stale(path))
+        .collect();
+    if stale.is_empty() {
+        return Vec::new();
+    }
+    if hub_may_be_up() {
+        let names: Vec<String> = stale
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        let _ = append_desktop_log_for(
+            data_dir,
+            "hub.start",
+            &format!(
+                "Left {} in place: root owns them and this user can't write them, but the Hub may be running with them open.",
+                names.join(", ")
+            ),
+        );
+        return Vec::new();
+    }
+
+    let mut removed = Vec::new();
+    for path in stale {
+        let message = match std::fs::remove_file(&path) {
+            Ok(()) => {
+                let message = format!("Removed stale root-owned {}.", path.display());
+                removed.push(path);
+                message
+            }
+            Err(error) => format!(
+                "Couldn't remove stale root-owned {}: {}. The Hub can't write it until root's copy is removed or chowned to this user.",
+                path.display(),
+                error
+            ),
+        };
+        let _ = append_desktop_log_for(data_dir, "hub.start", &message);
+    }
+    removed
 }
 
 #[cfg(not(target_os = "windows"))]

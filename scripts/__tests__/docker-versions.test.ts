@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  */
 const spawned = vi.hoisted(() => ({
   calls: [] as { args: string[]; env: NodeJS.ProcessEnv | undefined }[],
-  replies: {} as Record<string, { status: number | null; stdout: string }>,
+  replies: {} as Record<string, { status: number | null; stdout: string; stderr?: string; error?: Error }>,
 }));
 vi.mock('node:child_process', () => ({
   spawnSync: vi.fn((_cmd: string, args: string[], options: { env?: NodeJS.ProcessEnv }) => {
@@ -21,8 +21,15 @@ vi.mock('../lib/cli-ui.js', () => ({
   printMessageBox: (title: string, lines: string[], tone: string) => boxes.push({ title, lines, tone }),
 }));
 
-const { compareDockerVersions, dockerComposeTooOldLines, dockerEngineTooOldLines, parseDockerVersion, readDockerVersions, requireDockerForHubStack } =
-  await import('../lib/docker-versions');
+const {
+  compareDockerVersions,
+  dockerComposeTooOldLines,
+  dockerEngineTooOldLines,
+  parseDockerVersion,
+  readDockerVersions,
+  requireDockerForHubStack,
+  requireHubEngineAnswers,
+} = await import('../lib/docker-versions');
 
 // The desktop app's messages for the same Docker, word for word (hub_manager/docker_versions.rs).
 const COMPOSE_2_32_REFUSED = [
@@ -168,5 +175,68 @@ describe('requireDockerForHubStack', () => {
       '→ Docker Compose 5.1.4, Docker Engine unknown',
       'Could not read the Docker Engine version; starting without checking it.',
     ]);
+  });
+});
+
+describe('requireHubEngineAnswers', () => {
+  let exit: ReturnType<typeof vi.spyOn>;
+  const PINNED = { DOCKER_HOST: 'tcp://127.0.0.1:2376', DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: '/home/u/.docker/companionhub-wsl' };
+
+  beforeEach(() => {
+    boxes.length = 0;
+    spawned.calls.length = 0;
+    for (const key of Object.keys(spawned.replies)) delete spawned.replies[key];
+    exit = vi.spyOn(process, 'exit').mockImplementation((): never => {
+      throw new Error('process.exit');
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('asks the engine compose will use (with its TLS settings) and goes on quietly when it answers', () => {
+    spawned.replies['version --format {{.Server.Version}}'] = { status: 0, stdout: '29.6.0\n' };
+
+    requireHubEngineAnswers(PINNED);
+
+    expect(exit).not.toHaveBeenCalled();
+    expect(boxes).toEqual([]);
+    expect(spawned.calls).toHaveLength(1);
+    expect(spawned.calls[0]?.env).toMatchObject(PINNED);
+  });
+
+  // What the WSL engine said to `cihub up` when it got DOCKER_HOST without the certificate.
+  it("stops with exit 1 and docker's own words when the engine does not answer", () => {
+    spawned.replies['version --format {{.Server.Version}}'] = {
+      status: 1,
+      stdout: '',
+      stderr: 'Error response from daemon: Client sent an HTTP request to an HTTPS server.\n',
+    };
+
+    expect(() => requireHubEngineAnswers({ DOCKER_HOST: 'tcp://127.0.0.1:2376' })).toThrow('process.exit');
+
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(boxes).toEqual([
+      {
+        title: 'Docker engine not reachable',
+        lines: [
+          'The Docker engine this Hub runs on (tcp://127.0.0.1:2376) did not answer.',
+          'Docker said: Error response from daemon: Client sent an HTTP request to an HTTPS server.',
+          'Nothing was stopped or removed. Start that engine, or the desktop app, then run this again.',
+        ],
+        tone: 'red',
+      },
+    ]);
+  });
+
+  it('says docker is missing, not that the engine is down, when there is no docker to ask', () => {
+    spawned.replies['version --format {{.Server.Version}}'] = {
+      status: null,
+      stdout: '',
+      error: Object.assign(new Error('spawnSync docker ENOENT'), { code: 'ENOENT' }),
+    };
+
+    expect(() => requireHubEngineAnswers({ DOCKER_HOST: 'tcp://127.0.0.1:2376' })).toThrow('process.exit');
+
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(boxes.map((box) => box.title)).toEqual(['Docker not found']);
   });
 });

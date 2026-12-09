@@ -1149,7 +1149,6 @@
   "SETTINGS_ACTIONS_UPDATE_HOST_UNAVAILABLE": "Host update listener unavailable. Run: companion-hub update",
   "SETTINGS_ACTIONS_UPDATE_HOST_UNREACHABLE": "Could not reach the host updater. Run companion-hub update in a terminal on this machine.",
   "SETTINGS_ACTIONS_UPDATE_NO_DOWNLOAD_URL": "No download URL available for this platform.",
-  "SETTINGS_ACTIONS_UPDATE_REPO_MODAL_SUBTITLE": "Esto restablecerá tus tiendas de aplicaciones y extraerá los cambios más recientes de GitHub",
   "SETTINGS_ACTIONS_UPDATE_REPO_SUBTITLE": "Usa este botón para actualizar tus tiendas de aplicaciones",
   "SETTINGS_ACTIONS_UPDATE_REPO_SUCCESS": "Tiendas de aplicaciones actualizadas exitosamente",
   "SETTINGS_ACTIONS_UPDATE_REPO_TITLE": "Actualizar tiendas de aplicaciones",

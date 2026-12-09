@@ -101,6 +101,28 @@ describe('AI pool tab', () => {
     expect(screen.getByText(/When the person who manages this Hub/)).toBeTruthy();
   });
 
+  // The pool's settings are the Hub Pool card on Settings > Network. Settings > AI has none of them.
+  it('sends every button that changes the pool to the Hub Pool card on Settings > Network', () => {
+    const poolSettings = '/settings?tab=network&section=pool';
+    const { unmount } = renderTab();
+    expect(screen.getByRole('link', { name: 'Pool settings' }).getAttribute('href')).toBe(poolSettings);
+    unmount();
+
+    const empty = renderTab({ cards: [card('local', 'local', true)] });
+    expect(screen.getByRole('link', { name: 'Add a Hub' }).getAttribute('href')).toBe(poolSettings);
+    empty.unmount();
+
+    renderTab({ cards: [card('local', 'local', true)], pool: { enabled: false } });
+    expect(screen.getByRole('link', { name: 'Turn on pooling' }).getAttribute('href')).toBe(poolSettings);
+  });
+
+  it("doesn't offer to turn pooling on when the Hub's .env turned it off", () => {
+    renderTab({ cards: [card('local', 'local', true)], pool: { enabled: false, disabledBy: 'env' } });
+
+    expect(screen.queryByRole('link', { name: 'Turn on pooling' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Pool settings' }).getAttribute('href')).toBe('/settings?tab=network&section=pool');
+  });
+
   it('says when this Hub sends work to no other Hub', () => {
     const { unmount } = renderTab({ pool: { enabled: false } });
     expect(screen.getByText(/Pooling is off/)).toBeTruthy();

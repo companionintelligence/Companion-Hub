@@ -230,6 +230,19 @@ describe('RestartAppCommand — pull policy', () => {
     expect(composeArgs).not.toContain('down --remove-orphans');
   });
 
+  // An app whose folder an update deleted while its containers went on running. Nothing can bring it
+  // back up, so it isn't taken down: the restart says it failed and the app keeps its status.
+  it("refuses when the app's folder is gone and touches no container", async () => {
+    appFilesManager.getInstalledAppInfo.mockResolvedValue(null);
+
+    const result = await command.execute(appUrn, {});
+
+    expect(result).toMatchObject({ success: false, errorCode: 'app_files_missing', rolledBack: true });
+    expect(result.message).toContain('files on the Hub are missing');
+    expect(dockerService.composeApp).not.toHaveBeenCalled();
+    expect(traefikConfigService.regenerateTraefikConfig).not.toHaveBeenCalled();
+  });
+
   it('does not report a failed compose up as rolled back, since the app was taken down first', async () => {
     dockerService.composeApp.mockImplementation(async (_urn: string, args: string) => {
       composeArgs.push(args);

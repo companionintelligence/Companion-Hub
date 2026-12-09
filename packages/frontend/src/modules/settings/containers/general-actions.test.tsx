@@ -1464,6 +1464,32 @@ describe('GeneralActionsContainer', () => {
       expect(screen.queryByTestId('factory-reset-confirm-btn')).not.toBeInTheDocument();
     });
 
+    // The Portal hadn't answered when the reset went on, and may still remove them. "Still listed"
+    // sent people to delete a device whose apps were gone seconds later.
+    it("stays open to say the Portal hadn't confirmed yet, not that they are still listed, when it hadn't answered", async () => {
+      mockFactoryReset.mockResolvedValue({ data: { success: true, portalApps: 'unconfirmed' } } as Awaited<ReturnType<typeof factoryReset>>);
+      await openAndConfirmName();
+
+      await userEvent.click(screen.getByLabelText("Also remove this Hub's apps from Companion Portal"));
+      await userEvent.click(screen.getByTestId('factory-reset-confirm-btn'));
+
+      const notice = await screen.findByTestId('factory-reset-portal-apps-left');
+      expect(notice).toHaveTextContent("Companion Portal hadn't confirmed removing its apps yet. Check the Portal in a few minutes.");
+      expect(notice).not.toHaveTextContent('so they are still listed there');
+      expect(screen.getByTestId('factory-reset-continue-btn')).toHaveTextContent('Continue to pairing');
+    });
+
+    it('goes on to pairing with the success message when the Portal confirmed removing them', async () => {
+      mockFactoryReset.mockResolvedValue({ data: { success: true, portalApps: 'removed' } } as Awaited<ReturnType<typeof factoryReset>>);
+      await openAndConfirmName();
+
+      await userEvent.click(screen.getByLabelText("Also remove this Hub's apps from Companion Portal"));
+      await userEvent.click(screen.getByTestId('factory-reset-confirm-btn'));
+
+      await waitFor(() => expect(mockToastSuccess).toHaveBeenCalledWith('Factory reset complete. Opening the pairing screen…'));
+      expect(screen.queryByTestId('factory-reset-portal-apps-left')).not.toBeInTheDocument();
+    });
+
     // The X, Escape and a click outside still close the dialog while the reset runs.
     it('opens again to say so when the dialog was closed while the reset ran', async () => {
       let answer: (value: Awaited<ReturnType<typeof factoryReset>>) => void = () => undefined;

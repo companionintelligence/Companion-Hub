@@ -24,7 +24,7 @@ import { parseEnvFile, restrictEnvFileMode } from '../env-file.js';
 import { isApplianceMode, requireRepoRoot } from './cli-repo-context.js';
 import { BASE_COMMAND, type HubEnv, type StartMode } from './cli-types.js';
 import { printMessageBox } from './cli-ui.js';
-import { requireDockerForHubStack } from './docker-versions.js';
+import { requireDockerForHubStack, requireHubEngineAnswers } from './docker-versions.js';
 import {
   buildComposeBaseArgs,
   ensureApplianceInstall,
@@ -203,7 +203,9 @@ async function startApplianceHub(ctx: HubContext, detachedMode: 'attached' | 'de
   // envOverrides carries the two paths in the form the engine mounts, which is not a folder this
   // process can write to on Windows. The init scripts write files there, so they get the native ones.
   const initEnv = { ...envOverrides, ENV_FILE: ctx.envFile, ROOT_FOLDER_HOST: dataDir };
-  // On the engine the Hub is pinned to, which envOverrides names, before anything is set up.
+  // On the engine the Hub is pinned to, which envOverrides names, before anything is set up. Port
+  // preparation below removes the running Hub's containers, so stop here if compose cannot reach it.
+  requireHubEngineAnswers(envOverrides);
   requireDockerForHubStack(envOverrides);
 
   // Both env files hold JWT_SECRET and the database and broker passwords. Desktop apps up to 0.3.6

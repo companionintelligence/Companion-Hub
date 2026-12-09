@@ -419,6 +419,44 @@ there. Operator-facing walkthrough: [`docs/editor-inference.md`](../editor-infer
 
 RabbitMQ consumers handle long-running install/update operations. Frontend polls + SSE for progress.
 
+Each work queue sends at most as many commands as it has workers (`Queue.publish`). A command that
+finds them all busy waits in the Hub and is signed when it is sent, so one queued behind a long
+download is not refused as expired: the window of its signature (`DEFAULT_QUEUE_MESSAGE_MAX_SKEW_MS`
+in `message-signing.ts`) starts at the send. The log says when a command has to wait ("waits in the
+Hub for one") and when it is sent after waiting. A command that outlives the wait for its reply
+keeps its worker's slot until the worker finishes it, or for as long again if it never does. One
+whose worker finished before the reply timed out (the reply was late or lost) gives its slot back at
+once. A reconnect frees those slots. The command's deadline (`AppCommandDeadline.untilReply`) counts
+from the send too, as does the time its operation holds the app (`operationLiveSince`). Cron sends
+do not wait for a slot. A command still waiting for a worker lives only in the Hub's memory, so a
+Hub restart drops it.
+
+The RPC clients are created with `maxAttempts: 3`. With that, rabbitmq-client sends a command whose
+reply timed out again with the same signature. A free worker refuses that copy as expired and the
+publisher takes the refusal as the answer, so the slot of a command that outlives its reply usually
+comes back then.
+
+A command waits for a worker for at most the queue's reply timeout, as long as a message could wait
+in RabbitMQ before. It is then answered with `QUEUE_UNAVAILABLE_CODE` and a message saying the queue
+had no free worker. It is never sent. Callers treat it as they treat RabbitMQ being down: a start,
+stop, restart, update, uninstall, backup or restore leaves a running or stopped app as it was. Error
+reporting files it as `queue-no-free-worker` rather than `queue-unavailable`. Code running inside a
+worker must not publish to its own queue and wait for the reply: once every worker does that, the
+commands they wait on cannot start until that timeout ends them. A restart queued without waiting,
+as the exposure sync after a command does, is fine.
+
+Tests:
+
+- `queue.entity.test.ts`, the "commands waiting for a worker (#2731)" block
+- `app-operation-registry.test.ts`, "counts an operation from when the queue sent it"
+- `app-lifecycle.service.test.ts`, "counts the deadline from when the queue sent the command",
+  "records when the queue sent the command before the command waits for its locks" and "an update
+  the queue never sent leaves a running app running" (uninstall too)
+- `backups.service.test.ts`, "keeps a running app running in the UI when the queue never sent the
+  backup" (restore too)
+- `error-reporting.service.test.ts`, "files a command no worker came free for apart from RabbitMQ
+  being down"
+
 An install's progress ticks (`status_change` with `progress`) carry `downloadedBytes` and
 `totalBytes` once Docker has reported layer sizes. `SSEService` keeps the latest tick of each
 install still running and sends it to every new `app` subscriber after the hello, so a page opened
@@ -463,6 +501,15 @@ What cancelling an install (`AppLifecycleService.cancelOperation`) does depends 
   that leaves earlier data says so in its message. A failed `compose down`, or the anonymous-volume
   removal before it, counts as something staying: the cancel carries the same code and does not say it
   cleaned up. It carries a host path only when the data stays too. Leftover networks are not checked.
+  Killing `compose up` does not stop a container create the engine already has under way. That
+  container can land after `down` listed the project, holding its volume. So after `down`,
+  `DockerService.removeAppLeftovers` lists the project's containers in every state (and its volumes, when
+  the app had none before) by the `com.docker.compose.project` label and removes them. It waits 2 seconds
+  and looks again, at least once and up to 3 times, until a look finds nothing. What the third look finds
+  gets one more removal and a look straight after it. The sweep gives up after 30 seconds (sooner when
+  the command has less time left) and removes nothing after that. Anything the last look lists, a Docker
+  that cannot be asked or a sweep that runs out of time counts as something staying
+  (`docker.service.app-leftovers.test.ts`, `install-app-command.test.ts`).
 
 ## One lifecycle operation per app
 
@@ -734,7 +781,11 @@ pairing soon after the reset can meet it half done. Read half done, the catalog 
 download had not reached, the restore skipped them as unlisted and the next sync released them. So the
 restore waits up to a minute for a download under way to end (`ReposHelpers.waitForCatalogDownloads`)
 before it reads the catalog. One still running then holds the apps check, which asks again 5 s later
-without backing off. `PairingAppRestoreService.forget()` also drops the cooldown of its own
+without backing off. The restore page's request joined that run and gets the same answer, as
+`{ success: false, code: 'CATALOG_DOWNLOADING' }` from `POST /api/app-lifecycle/rehydrate` rather than
+an error. The page then only reads the restore status until a later restore is on record, so the Hub's
+next pass restores the apps as the Hub, not as the person signed in (`restore-apps-page.test.tsx`).
+`PairingAppRestoreService.forget()` also drops the cooldown of its own
 catalog download, which would otherwise keep a pairing within ten minutes of the last one from
 downloading the catalog the reset emptied.
 
@@ -745,6 +796,8 @@ Setup offers Ollama, oMLX, vLLM, or Lemonade, and only the ones the detected mac
 oMLX is Apple Silicon only. Install it with `brew tap jundot/omlx https://github.com/jundot/omlx`, then `brew install jundot/omlx/omlx`, then `omlx start`. The Hub uses it for chat. The catalog has no oMLX embedder, so embeddings come from Ollama, and the desktop app installs both. vLLM is NVIDIA only. Its serve command is `vllm serve <model> --host 0.0.0.0 --port 8000`. Lemonade is AMD or NPU, operator-managed, and hidden on Mac. An engine embeds for itself when the catalog gives it an embedder (Ollama, Lemonade); one that has none (vLLM, oMLX) borrows a healthy Ollama. vLLM and oMLX both default to port 8000, and `owned_by` on `/v1/models` is what tells them apart. Ollama answering is only Ollama.
 
 Lemonade's model registry depends on its version, so the Hub reads it: each health probe (at most once a minute) fetches `GET /v1/models?show_all=true`, and a catalog Lemonade row that listing does not name is not offered, recommended, or pre-pulled, and a pull of it is refused with that reason. A Lemonade that ignores `show_all` filters nothing. Lemonade 10.x lists a model the Hub registered (the v1.5 embedder) only as `user.<id>`; the Hub counts that spelling as installed and hands it out. See [`MODEL_REGISTRY.md`](../MODEL_REGISTRY.md#4-lemonade-rows).
+
+Ollama's registry refuses a build to an Ollama older than the version in the build's `requires` field (HTTP 412), so a catalog Ollama row carries that version as `requirements.minEngineVersion`. The Hub reads `GET /api/version` with each health probe (at most once a minute). A row that needs a newer Ollama is not offered, recommended or pre-pulled. A pull of it is refused with a reason that names both versions, after the Hub reads the version again so an Ollama updated within the minute is not refused on the old reading. A model Ollama already has stays offered, under any tag the Hub counts as that row installed (a quantized `gemma3:4b-it-qat` for `gemma3:4b`). Versions compare by release number as Ollama's own check does (`checkPullRequires` in its `server/images.go`). A pre-release counts as its release, so `0.30.9-rc1` gets what `0.30.9` gets. Nothing is filtered for an Ollama whose version the Hub has not read, for a source build that reports `0.0.0` (Ollama skips its check for it) or for a version without release numbers. Tests: `ollama-version-filter.test.ts`, `model-puller.service.test.ts`.
 
 oMLX does not list the catalog's `mlx-community/<name>`. Measured on oMLX 0.7.3.dev1 with one 4-bit model laid out each way, `GET /v1/models` names a model after its directory (`<name>`, whether the model sits directly in the model directory or under an `mlx-community/` folder), as `mlx-community--<name>` when it comes from the Hugging Face cache, or by the `model_alias` the operator set in place of either. The Hub counts a catalog row as installed under either of the first two names, ignoring case as oMLX does when it resolves a request. Where a name carries an organization (`mlx-community--<name>`) it must be the catalog's: another publisher's cache entry of the same name is another model. The Hub hands apps, and sends in requests, the name oMLX lists: the cache answers `mlx-community/<name>` with a 404 (or, with oMLX's `model_fallback` on, serves its default model), while both directory layouts accept it. The matching is `servedOmlxId` and `omlxModelsMatch` in `common/helpers/omlx-model-id.ts`. The installed checks, the load path, a tracked model looked up by the name an app sends, the chat and utility handouts, `auto` model resolution, the router's request model and `OmlxBackend.isModelLoaded` go through it. oMLX lists the models it has discovered, loaded or not, less any the operator hid, so "listed" is as much as a probe can say. A model behind an alias is listed only as the alias and is not matched to its row. Not covered: a request for an untracked row by the catalog's spelling at the Hub's own `/v1` routes, the vision handout, and the pool, where each node advertises the name its oMLX lists, so a request or a handout that carries the catalog's spelling finds no node.
 
@@ -906,8 +959,10 @@ keys `LLM_API_BASE`, `LLM_API_KEY`, `LLM_DEFAULT_CHAT_MODEL`, `LLM_DEFAULT_EMBED
   serves it, until another chat model is saved or the chosen one lands. The record is kept in
   `state/inference-kept-chat-models.json`, so a Hub restart or update does not hand out the
   fallback again. A factory reset removes it. Only the apps the failure releases skip the
-  automatic restart cooldown. Tests: `ai-app-inference-refresh.service.test.ts` ("when the chosen
-  chat model does not download"), `kept-chat-models.service.test.ts`.
+  automatic restart cooldown. A download someone stopped (`onPullEnded` reports `stopped`, for a
+  model the setup wizard unticked) neither moves the apps nor records a kept model. Tests:
+  `ai-app-inference-refresh.service.test.ts` ("when the chosen chat model does not download"),
+  `kept-chat-models.service.test.ts`.
 
 ## Model loads
 
@@ -963,7 +1018,10 @@ to. The load's origin decides whose window it is, as below, and what may be unlo
   throughout: load the model the way `loadTrackedModel` does when it is not resident, then check the
   pinned-model budget with what it was measured occupying. A pin refused on a measurement is final
   and loads nothing. A pin refused on the catalog figure alone loads first and asks again; a model
-  that then could not be measured on the card stays loaded but unpinned. Pins are persisted and
+  that then could not be measured on the card stays loaded but unpinned. A model that is already
+  pinned is left out of the other pins it is checked against, so pinning it again (the setup wizard
+  asks for every pin after a reload) fits whenever it fitted the first time (`memory-manager.service.test.ts`,
+  `inference-load-window.test.ts`). Pins are persisted and
   survive a Hub restart; see [Model loading and eviction](#model-loading-and-eviction).
 - **Slots.** The KV cache is charged once per Ollama slot. The slot count is the engine's own
   statement, else `inferenceOllamaSlots`, else 1. It is 1 for the families Ollama 0.34 runs on a

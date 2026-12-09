@@ -2413,6 +2413,29 @@ describe('RegistrationService', () => {
       expect(service.getRegistrationStatus()).toEqual({ phase: 'degraded', degradedReasons: ['portal_rejected'], registered: true });
     });
 
+    it('still reads portal_rejected after a restart, restored from the row before any check-in and kept by the ones Portal refuses', async () => {
+      // Sign-in reads this status to say Portal refuses the Hub, as the `/login` note does. A restart forgets
+      // when the refusals began, so the next ten minutes of refused check-ins confirm nothing new. They must
+      // not take the reason away meanwhile.
+      deviceRegistrationRepository.getFirstDeviceRegistration.mockResolvedValue({
+        id: 'org-1',
+        provisioningPhase: 'degraded',
+        degradedReasons: '["portal_rejected"]',
+      } as any);
+      vi.spyOn(service as any, 'hasTunnelToken').mockReturnValue(true);
+      expect(service.getRegistrationStatus().phase).toBe('starting');
+
+      await (service as any).syncPhaseFromDb();
+      expect(service.getRegistrationStatus()).toEqual({ phase: 'degraded', degradedReasons: ['portal_rejected'], registered: true });
+
+      mockedAxios.post.mockResolvedValue({ status: 401, data: { error: 'Invalid Device Key', code: 'UNAUTHORIZED' } } as any);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await (service as any).validateRegistrationWithCloud();
+      }
+
+      expect(service.getRegistrationStatus()).toEqual({ phase: 'degraded', degradedReasons: ['portal_rejected'], registered: true });
+    });
+
     it('clears local registration immediately on 400 DEVICE_NOT_ACTIVE (device removed from Portal)', async () => {
       // The one coded answer that is a removal, and the one the Settings removal watch waits for. It
       // is not held back by the confirmation window below: Portal names the device, not just the key.

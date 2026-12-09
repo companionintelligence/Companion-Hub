@@ -343,7 +343,8 @@ waited for), or an answer lacked what a check needs (a layer with no size, a rec
 is not JSON). Run the check again; if the row stays `UNREAD`, the message says what was missing. Both make the command
 exit 1. `WARN` is drift: a size, a quant label, a window,
 or an Ollama version above the pin, which an older Ollama answers with HTTP 412. A warning exits 0 unless you pass
-`--strict`. Treat every finding as a decision, and write it down in the dated note: correct the row, change the pin,
+`--strict`. Every Ollama row whose `requires` is set goes in `OLLAMA_MIN_VERSION` in `curated-models.ts` with that
+version, whether or not it is above the pin: the Hub hides the row on an older Ollama instead of letting the pull fail. Treat every finding as a decision, and write it down in the dated note: correct the row, change the pin,
 or, for a build that is not `q4_K_M` on purpose, add it to `FILE_TYPE_EXCEPTIONS` with the reason.
 
 `--format md` prints the table as GitHub Markdown for a pull request description, and `--format json` prints it for a

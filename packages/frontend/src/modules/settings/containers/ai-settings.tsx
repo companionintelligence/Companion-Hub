@@ -1,6 +1,7 @@
 import { asLegacyTranslate } from '@/lib/i18n/legacy-translate';
 import {
   type CloudFallbackPolicy,
+  cancelInferenceModelPull,
   fetchCloudFallbackPolicy,
   fetchConfiguredCloudProviders,
   fetchInferenceOnboardingProfile,
@@ -24,7 +25,7 @@ import {
 import { backendDisplayName } from '@/lib/inference/backend-names';
 import { MASKED_KEY, isMaskedKey } from '@/lib/inference/masked-key';
 import { POLLING } from '@/lib/polling-budget';
-import { ensurePullsStarted, waitForModelPulls } from '@/lib/inference/tracked-models';
+import { describePullStartError, ensurePullsStarted, waitForModelPulls } from '@/lib/inference/tracked-models';
 import { Button } from '@/components/ui/Button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/Dialog';
 import { Skeleton } from '@/components/ui/Skeleton/Skeleton';
@@ -603,6 +604,34 @@ export const AiSettingsContainer = () => {
     </Button>
   );
 
+  // A failed download keeps its Error chip until the model downloads or the chip is dismissed here.
+  const dismissButton = (modelId: string) => (
+    <Button
+      variant="outline"
+      size="sm"
+      className="hover:border-primary/60 hover:bg-primary/10 hover:text-primary"
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void handleDismissFailedDownload(modelId);
+      }}
+      disabled={saving}
+      data-testid={`dismiss-model-error-${modelId}`}
+    >
+      {t('AI_SETTINGS_DISMISS_ERROR')}
+    </Button>
+  );
+
+  // Only the failed download is forgotten: a retry of it waiting in the Hub's queue still runs.
+  const handleDismissFailedDownload = async (modelId: string) => {
+    try {
+      await cancelInferenceModelPull(modelId, { onlyFailed: true });
+      await fetchTrackedModels();
+    } catch (e) {
+      toast.error(t('AI_SETTINGS_DISMISS_ERROR_FAILED', { error: describePullStartError(e) }));
+    }
+  };
+
   const handleUnloadModel = async (modelId: string) => {
     setUnloadingModelId(modelId);
     try {
@@ -940,12 +969,19 @@ export const AiSettingsContainer = () => {
                         text: t('AI_SETTINGS_DOWNLOADED_BADGE'),
                         cls: 'border-success/30 bg-success/10 text-success',
                       };
+                    if (tracked.state === 'error')
+                      return {
+                        text: t('AI_SETTINGS_ERROR_BADGE'),
+                        cls: 'border-destructive/30 bg-destructive/10 text-destructive',
+                      };
                     return {
                       text: tracked.state.charAt(0).toUpperCase() + tracked.state.slice(1),
                       cls: 'border-border bg-foreground/5 text-muted-foreground',
                     };
                   })();
                   const resident = tracked?.state === 'loaded' || tracked?.state === 'pinned';
+                  // The Hub keeps the engine's reason with a failed download or load; the save toast shows it once.
+                  const failure = tracked?.state === 'error' ? tracked.errorMessage : undefined;
                   return (
                     <ModelCard
                       key={model.id}
@@ -962,12 +998,26 @@ export const AiSettingsContainer = () => {
                       footer={
                         statusBadge || resident ? (
                           <>
-                            {statusBadge ? (
+                            {statusBadge && failure ? (
+                              <span className="flex min-w-0 flex-col items-start gap-1" title={failure}>
+                                <span className={`text-[10px] px-1.5 py-0.5 rounded-md border font-medium ${statusBadge.cls}`}>
+                                  {statusBadge.text}
+                                </span>
+                                <span
+                                  className="line-clamp-3 break-words text-[10px] leading-snug text-destructive"
+                                  data-testid={`model-error-${model.id}`}
+                                >
+                                  {failure}
+                                </span>
+                              </span>
+                            ) : statusBadge ? (
                               <span className={`text-[10px] px-1.5 py-0.5 rounded-md border font-medium ${statusBadge.cls}`}>{statusBadge.text}</span>
                             ) : (
                               <span />
                             )}
                             {resident && unloadButton(model.id)}
+                            {/* Not for a model on disk: its error is a failed load or pin. Forgetting it drops what the Hub tracks for the model. */}
+                            {tracked?.state === 'error' && !installedCatalogIds.includes(model.id) && dismissButton(model.id)}
                           </>
                         ) : undefined
                       }

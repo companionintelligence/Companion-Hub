@@ -566,6 +566,7 @@ describe('the inference route table', () => {
       'InferenceController.getTrackedModels': 'GET models/tracked → AuthGuard',
       'InferenceController.startPullModel': 'POST models/pull/start → AuthGuard, HubManagerGuard, DemoModeGuard',
       'InferenceController.pullModel': 'POST models/pull → AuthGuard, HubManagerGuard, DemoModeGuard',
+      'InferenceController.cancelPullModel': 'POST models/pull/cancel → AuthGuard, HubManagerGuard, DemoModeGuard',
       'InferenceController.loadModel': 'POST models/load → AuthGuard, HubManagerGuard',
       'InferenceController.unloadModel': 'POST models/unload → AuthGuard, HubManagerGuard',
       'InferenceController.pinModel': 'POST models/pin → AuthGuard, HubManagerGuard',

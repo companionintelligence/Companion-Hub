@@ -47,8 +47,8 @@ vi.mock('react-router', async () => {
 
 // The setup-code helpers are the real ones: they only hold the code and read the address bar.
 vi.mock('@/lib/registration-api', async (importOriginal) => ({
-  ...(({ adoptSetupCodeFromDesktop, adoptSetupCodeFromUrl, getRegistrationSetupCode, setRegistrationSetupCode, SETUP_CODE_REQUIRED }) => ({
-    adoptSetupCodeFromDesktop,
+  ...(({ readSetupCodeFromDesktop, adoptSetupCodeFromUrl, getRegistrationSetupCode, setRegistrationSetupCode, SETUP_CODE_REQUIRED }) => ({
+    readSetupCodeFromDesktop,
     adoptSetupCodeFromUrl,
     getRegistrationSetupCode,
     setRegistrationSetupCode,
@@ -73,10 +73,16 @@ vi.mock('sonner', () => ({
   toast: toast,
 }));
 
-/** The desktop shell's side of a `cihub://pair` link, as in main.rs: one parked code, plus listeners. */
+/**
+ * The desktop shell's side of a `cihub://pair` link, as in main.rs: one parked code, plus listeners. And
+ * `hub_setup_code`, the setup code it reads from the Hub's data directory, answered once `setupCodeRead`
+ * settles (an IPC round trip).
+ */
 const shell = vi.hoisted(() => ({
   parkedPairingCode: null as string | null,
   pairListeners: [] as Array<(event: { payload: string }) => void>,
+  hubSetupCode: null as string | null,
+  setupCodeRead: null as Promise<void> | null,
 }));
 
 vi.mock('@tauri-apps/api/event', () => ({
@@ -92,6 +98,10 @@ vi.mock('@tauri-apps/api/event', () => ({
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (command: string) => {
+    if (command === 'hub_setup_code') {
+      await shell.setupCodeRead;
+      return shell.hubSetupCode;
+    }
     if (command !== 'consume_pending_pairing_code') {
       return null;
     }
@@ -151,6 +161,49 @@ const PORTAL_ACCEPTS_KEY_DRIFT = {
   hasStaleTunnelToken: false,
   signals: [{ reason: 'local_unregistered_portal_active' }],
 };
+
+const RESTORE_BANNER = "In your CI Account, open this computer's device menu, choose Regenerate pairing code, and enter the code below.";
+
+/**
+ * The Hub's setup code gate (#2501): device-id withholds the Portal link from a request without `code`,
+ * and prepare-fresh and mark-restore-intent refuse it. `null` refuses every code, as the lockout does.
+ * A request carries the code the page passes it, or else the one stored as it goes out, as
+ * `setupCodeHeaders` reads it. With `holdRefusals`, device-id answers a request without the code only
+ * once `answerHeldRefusals` is called.
+ */
+function hubWithSetupCode(code: string | null, { holdRefusals = false } = {}) {
+  const carried = (passed: string | null | undefined) => (passed === undefined ? getRegistrationSetupCode() : passed);
+  const held: Array<() => void> = [];
+  fetchDeviceRegistrationInfoResult.mockImplementation(async (passed?: string | null) => {
+    const accepted = code !== null && carried(passed) === code;
+    if (!accepted && holdRefusals) {
+      await new Promise<void>((resolve) => held.push(resolve));
+    }
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        device_id: 'device-123',
+        ci_cloud_url: 'https://portal.example',
+        registration_url: accepted ? 'https://portal.example/device/register' : null,
+        setup_code_required: !accepted,
+      },
+    };
+  });
+  const answer = (passed: string | null | undefined) =>
+    code !== null && carried(passed) === code
+      ? { ok: true, data: { success: true } }
+      : { ok: true, data: { success: false, code: 'SETUP_CODE_REQUIRED', message: "Enter this Hub's setup code to pair it." } };
+  markRegistrationRestoreIntentDetailed.mockImplementation(async (passed?: string | null) => answer(passed));
+  prepareFreshRegistrationDetailed.mockImplementation(async (passed?: string | null) => answer(passed));
+  return {
+    answerHeldRefusals: () => {
+      for (const resolve of held.splice(0)) {
+        resolve();
+      }
+    },
+  };
+}
 
 describe('DeviceRegistrationPage', () => {
   beforeEach(() => {
@@ -637,6 +690,261 @@ describe('DeviceRegistrationPage', () => {
       await flushAsyncWork();
 
       expect(screen.queryByLabelText(/setup code/i)).not.toBeInTheDocument();
+    });
+
+    it('forgets the code once the Hub is paired, since the Hub retires it then and writes a new one on a reset', async () => {
+      setRegistrationSetupCode('ABCD-EFGH');
+      fetchRegistrationStatusResult.mockResolvedValue(statusOk('publicly_ready', true));
+
+      render(<DeviceRegistrationPage />);
+
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/login', { replace: true }));
+      expect(getRegistrationSetupCode()).toBeNull();
+    });
+
+    describe('with Reconnect this Hub to answer', () => {
+      beforeEach(() => {
+        fetchRegistrationStateDrift.mockResolvedValue({ ...PORTAL_ACCEPTS_KEY_DRIFT });
+      });
+
+      it('asks for the code before Reconnect this Hub, whose every choice needs it, then opens it once the Hub accepts one', async () => {
+        hubWithSetupCode('ABCD-EFGH');
+
+        render(<DeviceRegistrationPage />);
+
+        const field = await screen.findByLabelText(/setup code/i);
+        await flushAsyncWork();
+        expect(screen.queryByRole('heading', { name: 'Reconnect this Hub' })).not.toBeInTheDocument();
+
+        fireEvent.change(field, { target: { value: 'abcd-efgh' } });
+
+        expect(await screen.findByRole('heading', { name: 'Reconnect this Hub' })).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('drift-restore'));
+        expect(await screen.findByText(RESTORE_BANNER)).toBeInTheDocument();
+        expect(toast.error).not.toHaveBeenCalled();
+      });
+
+      it('keeps a code entered while a check without it was out and does not read the answer to that check as a refusal of it', async () => {
+        vi.useFakeTimers();
+        const hub = hubWithSetupCode('ABCD-EFGH', { holdRefusals: true });
+
+        render(<DeviceRegistrationPage />);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+          hub.answerHeldRefusals();
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        const field = screen.getByLabelText(/setup code/i);
+
+        // The next poll sends a check without a code. The person enters the code while that check is out.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5_000);
+        });
+        fireEvent.change(field, { target: { value: 'ABCD-EFGH' } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(screen.getByRole('heading', { name: 'Reconnect this Hub' })).toBeInTheDocument();
+
+        await act(async () => {
+          hub.answerHeldRefusals();
+          await vi.advanceTimersByTimeAsync(0);
+        });
+
+        expect(getRegistrationSetupCode()).toBe('ABCD-EFGH');
+        expect(screen.queryByText(/not right/i)).not.toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Reconnect this Hub' })).toBeInTheDocument();
+      });
+
+      it.each([
+        ['drift-restore', 'restore'],
+        ['drift-setup-new', 'fresh'],
+      ])('closes the dialog on the code field when %s is refused for want of the code, then reopens it', async (button, choice) => {
+        setRegistrationSetupCode('ABCD-EFGH');
+        hubWithSetupCode('ABCD-EFGH');
+
+        render(<DeviceRegistrationPage />);
+        expect(await screen.findByRole('heading', { name: 'Reconnect this Hub' })).toBeInTheDocument();
+
+        // Ten wrong codes from anywhere lock every code out, this one too.
+        hubWithSetupCode(null);
+        fireEvent.click(screen.getByTestId(button));
+
+        await waitFor(() => expect(screen.queryByRole('heading', { name: 'Reconnect this Hub' })).not.toBeInTheDocument());
+        const field = screen.getByLabelText(/setup code/i);
+        expect(field).toHaveAttribute('aria-invalid', 'true');
+        expect(screen.getByRole('alert')).toHaveTextContent(/not right/i);
+        expect(toast.error).not.toHaveBeenCalled();
+        expect(sessionStorage.getItem('ci-hub-registration-drift-choice')).toBeNull();
+
+        // The lockout is over. The person enters the code again.
+        hubWithSetupCode('ABCD-EFGH');
+        fireEvent.change(field, { target: { value: '' } });
+        fireEvent.change(field, { target: { value: 'ABCD-EFGH' } });
+
+        fireEvent.click(await screen.findByTestId(button));
+        await waitFor(() => expect(sessionStorage.getItem('ci-hub-registration-drift-choice')).toBe(choice));
+        expect(toast.error).not.toHaveBeenCalled();
+      });
+
+      it('keeps the dialog closed while the device lookup fails, since nothing says the Hub took a code', async () => {
+        setRegistrationSetupCode('ABCD-EFGH');
+        fetchDeviceRegistrationInfoResult.mockResolvedValue({ ok: false, status: 503, data: undefined });
+
+        render(<DeviceRegistrationPage />);
+
+        expect(await screen.findByText('Failed to get device information')).toBeInTheDocument();
+        await waitFor(() => expect(fetchRegistrationStateDrift).toHaveBeenCalled());
+        await flushAsyncWork();
+        expect(screen.queryByRole('heading', { name: 'Reconnect this Hub' })).not.toBeInTheDocument();
+      });
+
+      it('forgets a code a pairing was refused for, so the checks every few seconds do not send it again', async () => {
+        setRegistrationSetupCode('ABCD-EFGH');
+        hubWithSetupCode('ABCD-EFGH');
+        fetchRegistrationStateDrift.mockResolvedValue({ detected: false, signals: [] });
+        pairWithCode.mockResolvedValue({ ok: true, status: 200, data: { success: false, code: 'SETUP_CODE_REQUIRED', message: 'no' } });
+
+        render(<DeviceRegistrationPage />);
+        fireEvent.change(await screen.findByLabelText('Enter pairing code:'), { target: { value: 'ABC123' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/not right/i));
+        expect(getRegistrationSetupCode()).toBeNull();
+      });
+
+      it('opens the dialog again after a refused pairing once the Hub takes the code again', async () => {
+        setRegistrationSetupCode('ABCD-EFGH');
+        hubWithSetupCode('ABCD-EFGH');
+        pairWithCode.mockResolvedValue({ ok: true, status: 200, data: { success: false, code: 'DEVICE_PROOF_REQUIRED', message: 'proof' } });
+        // The attempt reached the Portal, so the drift checks after it find the device there.
+        fetchRegistrationStateDrift.mockImplementation(async () =>
+          pairWithCode.mock.calls.length > 0 ? { ...PORTAL_ACCEPTS_KEY_DRIFT } : { detected: false, signals: [] },
+        );
+
+        render(<DeviceRegistrationPage />);
+        fireEvent.change(await screen.findByLabelText('Enter pairing code:'), { target: { value: 'ABC123' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+        expect(await screen.findByRole('heading', { name: 'Reconnect this Hub' })).toBeInTheDocument();
+
+        // Wrong codes from elsewhere lock every code out before the person picks.
+        hubWithSetupCode(null);
+        fireEvent.click(screen.getByTestId('drift-restore'));
+        await waitFor(() => expect(screen.queryByRole('heading', { name: 'Reconnect this Hub' })).not.toBeInTheDocument());
+
+        hubWithSetupCode('ABCD-EFGH');
+        const field = screen.getByLabelText(/setup code/i);
+        fireEvent.change(field, { target: { value: '' } });
+        fireEvent.change(field, { target: { value: 'ABCD-EFGH' } });
+
+        expect(await screen.findByRole('heading', { name: 'Reconnect this Hub' })).toBeInTheDocument();
+      });
+
+      describe('in the desktop app', () => {
+        const win = window as unknown as Record<string, unknown>;
+        let readSetupCode: () => void = () => {};
+
+        beforeEach(() => {
+          win.__TAURI_INTERNALS__ = {};
+          shell.hubSetupCode = 'ABCD-EFGH';
+          shell.setupCodeRead = new Promise<void>((resolve) => {
+            readSetupCode = resolve;
+          });
+        });
+
+        afterEach(() => {
+          delete win.__TAURI_INTERNALS__;
+          shell.hubSetupCode = null;
+          shell.setupCodeRead = null;
+        });
+
+        it('restores with the code the app read, though a check sent before it arrived answers after', async () => {
+          const hub = hubWithSetupCode('ABCD-EFGH', { holdRefusals: true });
+
+          render(<DeviceRegistrationPage />);
+          await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          });
+          // The app reads the code while a check without it is still out. That check answers last.
+          await act(async () => {
+            readSetupCode();
+          });
+          await waitFor(() => expect(getRegistrationSetupCode()).toBe('ABCD-EFGH'));
+          await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            hub.answerHeldRefusals();
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          });
+
+          expect(getRegistrationSetupCode()).toBe('ABCD-EFGH');
+          fireEvent.click(await screen.findByTestId('drift-restore'));
+          expect(await screen.findByText(RESTORE_BANNER)).toBeInTheDocument();
+          expect(toast.error).not.toHaveBeenCalled();
+          // The app supplies the code, so nobody is asked for it.
+          expect(screen.queryByLabelText(/setup code/i)).not.toBeInTheDocument();
+        });
+
+        it('sends the code the app reads now, not one an earlier pairing left in this window', async () => {
+          // Paired from this window before. The Hub retired that code and wrote a new one when it was reset.
+          setRegistrationSetupCode('OLDC-0DE1');
+          hubWithSetupCode('ABCD-EFGH');
+          readSetupCode();
+
+          render(<DeviceRegistrationPage />);
+
+          fireEvent.click(await screen.findByTestId('drift-restore'));
+          expect(await screen.findByText(RESTORE_BANNER)).toBeInTheDocument();
+          expect(getRegistrationSetupCode()).toBe('ABCD-EFGH');
+          expect(screen.queryByText(/not right/i)).not.toBeInTheDocument();
+          expect(toast.error).not.toHaveBeenCalled();
+        });
+
+        it('reads the code again when the window opened before the Hub wrote it, so nobody is asked for it', async () => {
+          // The Hub's first start. The app reads before the Hub has written its code, which comes while
+          // the first check is out.
+          shell.hubSetupCode = null;
+          readSetupCode();
+          hubWithSetupCode('ABCD-EFGH');
+          fetchRegistrationStatusResult.mockImplementation(async () => {
+            shell.hubSetupCode = 'ABCD-EFGH';
+            return statusOk('unregistered');
+          });
+
+          render(<DeviceRegistrationPage />);
+
+          fireEvent.click(await screen.findByTestId('drift-restore'));
+          expect(await screen.findByText(RESTORE_BANNER)).toBeInTheDocument();
+          expect(getRegistrationSetupCode()).toBe('ABCD-EFGH');
+          expect(toast.error).not.toHaveBeenCalled();
+          expect(screen.queryByLabelText(/setup code/i)).not.toBeInTheDocument();
+        });
+
+        it('sends a code the Hub turned down once, though it reads the app again on every check', async () => {
+          // Only the poll's clock: the app's answer comes through a module import, which takes real time.
+          vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+          // The app reads a data directory that is not this Hub's. Each wrong code counts towards the lockout.
+          shell.hubSetupCode = 'WRNG-C0DE';
+          readSetupCode();
+          hubWithSetupCode('ABCD-EFGH');
+
+          render(<DeviceRegistrationPage />);
+          await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/not right/i));
+          for (let poll = 0; poll < 4; poll++) {
+            await act(async () => {
+              await vi.advanceTimersByTimeAsync(5_000);
+            });
+            await act(async () => {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            });
+          }
+
+          const checks = fetchDeviceRegistrationInfoResult.mock.calls.map(([code]) => code);
+          expect(checks.length).toBeGreaterThan(3);
+          expect(checks.filter((code) => code === 'WRNG-C0DE')).toHaveLength(1);
+          expect(getRegistrationSetupCode()).toBeNull();
+          expect(screen.getByRole('alert')).toHaveTextContent(/not right/i);
+        });
+      });
     });
   });
 

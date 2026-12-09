@@ -20,6 +20,19 @@ export const NESTED_BIND_MOUNTS_UPDATE_CODE = 'nested_bind_mounts_update';
 /** A service did not come up after `compose up`, which the Hub read from Docker (`AppLifecycleCommand.appCameUpError`). */
 export const APP_SERVICE_FAILED_CODE = 'app_service_failed';
 
+/** The app's folder, with its manifest and compose file, is gone or unreadable, so compose has nothing to start it from. */
+export const APP_FILES_MISSING_CODE = 'app_files_missing';
+
+export function createAppFilesMissingError(appUrn: string, action: 'start' | 'restart'): AppLifecycleError {
+  return new AppLifecycleError(
+    `App ${appUrn} can't ${action}: its files on the Hub are missing or can't be read. Uninstall the app, then install it again.`,
+    {
+      code: APP_FILES_MISSING_CODE,
+      detail: `The Hub found no config.json it could read and accept in the folder of ${appUrn}, so it has no compose file to ${action} the app from. A config.json that fails the manifest check is named in the Hub log with the reason. Its containers, if any, were left as they are.`,
+    },
+  );
+}
+
 export const NETWORK_OVERLAP_USER_MESSAGE = 'App network range conflict — Hub is reassigning a new internal network. Retry install or start.';
 
 export function createNetworkOverlapError(conflictingCidrs: string[] = []): AppLifecycleError {

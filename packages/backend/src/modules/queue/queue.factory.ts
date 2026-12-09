@@ -522,6 +522,7 @@ export class QueueFactory implements OnApplicationShutdown {
       () => this.isReady(),
       () => this.getConnectionState(),
       this.queueSigningKey(),
+      timeout,
     );
     this.createdQueues.push({ queue, queueName, timeout });
     return queue;
