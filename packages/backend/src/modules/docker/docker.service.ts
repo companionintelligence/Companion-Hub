@@ -145,6 +145,16 @@ const APP_NETWORK_MEMBER_CONSEQUENCE: Record<AppNetworkMember['role'], string> =
   vpn: 'The app is not reachable at its Private VPN address until this succeeds.',
 };
 
+/** How long {@link DockerService.removeAppLeftovers} gives the engine to finish a container create before it looks again. */
+const APP_LEFTOVER_SETTLE_MS = 2_000;
+/** How many times it waits and looks again before its last removal. */
+const APP_LEFTOVER_LOOKS = 3;
+/**
+ * The most it may take, its waits included. The dockerode client has no timeout of its own. A cancel must still answer
+ * when the engine stops answering. The waits come to 6 seconds; the rest is room for a slow engine.
+ */
+const APP_LEFTOVER_TIMEOUT_MS = 30_000;
+
 // What Docker uses for a health check that leaves these unset.
 const DOCKER_DEFAULT_HEALTH_INTERVAL_MS = 30_000;
 const DOCKER_DEFAULT_HEALTH_TIMEOUT_MS = 30_000;
@@ -660,6 +670,102 @@ export class DockerService {
 
         this.logger.warn(`Failed to remove network ${networkName} for ${appUrn}: ${error}`);
       }
+    }
+  }
+
+  /**
+   * Removes the containers of an app's Compose project that are still on the engine after `compose down`. With
+   * `volumes` it removes the project's volumes too.
+   *
+   * Killing `compose up` stops the client, not the engine. A container create it had already sent finishes after
+   * `down` has listed the project. `down` misses that container. The volume it mounts stays with it.
+   *
+   * Containers go in every state, with their anonymous volumes. The project's volumes go only with `volumes`: the
+   * caller passes it when the app had none before.
+   *
+   * Every sweep waits {@link APP_LEFTOVER_SETTLE_MS} at least once, even when the first look finds nothing, since a
+   * create still under way shows up only later. Each pass removes what the last look found, waits and looks again.
+   * The sweep ends at the first empty look after a wait. After {@link APP_LEFTOVER_LOOKS} passes it removes what the
+   * last look found and looks once more without waiting.
+   *
+   * The whole sweep stops after {@link APP_LEFTOVER_TIMEOUT_MS}, or sooner when `deadline` has less left. It then
+   * removes nothing more: the app may be installing again by the time a hung engine answers.
+   *
+   * @returns The names of what the final look still lists. Throws when Docker cannot be asked or the time runs out.
+   */
+  public async removeAppLeftovers(
+    appUrn: AppUrn,
+    { volumes, deadline }: { volumes: boolean; deadline?: AppCommandDeadline },
+  ): Promise<{ containers: string[]; volumes: string[] }> {
+    if (deadline?.expired) {
+      throw new Error(`no time left: its command has used up its ${deadline.describe()}`);
+    }
+
+    // One signal ends the Docker call or the wait under way. Docker drops the request. Every await below races the
+    // signal too, so a call that ignores it cannot hold the sweep.
+    const limitMs = deadline ? Math.min(APP_LEFTOVER_TIMEOUT_MS, deadline.remainingMs()) : APP_LEFTOVER_TIMEOUT_MS;
+    const outOfTime = new Error(`Docker did not finish within ${Math.ceil(limitMs / 1000)} seconds`);
+    const stop = new AbortController();
+    const abortSignal = stop.signal;
+    const timedOut = new Promise<never>((_, reject) => abortSignal.addEventListener('abort', () => reject(outOfTime), { once: true }));
+    timedOut.catch(() => undefined);
+    const inTime = <T>(work: Promise<T>): Promise<T> => Promise.race([work, timedOut]);
+    const timer = globalThis.setTimeout(() => stop.abort(outOfTime), limitMs);
+    timer.unref?.();
+
+    const filters = { label: [`com.docker.compose.project=${this.getComposeProjectName(appUrn)}`] };
+    const nameOf = (container: Dockerode.ContainerInfo) => container.Names?.[0]?.replace(/^\//, '') || container.Id.slice(0, 12);
+    const look = async () => ({
+      containers: await inTime(this.docker.listContainers({ all: true, filters, abortSignal })),
+      volumes: volumes ? ((await inTime(this.docker.listVolumes({ filters, abortSignal }))).Volumes ?? []) : [],
+    });
+    const remove = async (found: Awaited<ReturnType<typeof look>>) => {
+      // Containers first: a volume a container still mounts cannot be removed.
+      for (const container of found.containers) {
+        const name = nameOf(container);
+        try {
+          await inTime(this.docker.getContainer(container.Id).remove({ force: true, v: true, abortSignal }));
+          this.logger.info(`Removed container ${name} (${container.State}) of ${appUrn}, left after compose down`);
+        } catch (error) {
+          if (abortSignal.aborted) throw outOfTime;
+          if (!this.isResourceMissingError(error)) {
+            this.logger.warn(`Could not remove container ${name} of ${appUrn}: ${error}`);
+          }
+        }
+      }
+      for (const volume of found.volumes) {
+        try {
+          await inTime(this.docker.getVolume(volume.Name).remove({ abortSignal }));
+          this.logger.info(`Removed volume ${volume.Name} of ${appUrn}, left after compose down`);
+        } catch (error) {
+          if (abortSignal.aborted) throw outOfTime;
+          if (!this.isResourceMissingError(error)) {
+            this.logger.warn(`Could not remove volume ${volume.Name} of ${appUrn}: ${error}`);
+          }
+        }
+      }
+    };
+
+    try {
+      let left = await look();
+      for (let pass = 0; pass < APP_LEFTOVER_LOOKS; pass++) {
+        await remove(left);
+        await inTime(new Promise((resolve) => globalThis.setTimeout(resolve, APP_LEFTOVER_SETTLE_MS)));
+        left = await look();
+        if (left.containers.length === 0 && left.volumes.length === 0) {
+          return { containers: [], volumes: [] };
+        }
+      }
+
+      // Nothing has tried to remove what the last look found yet.
+      await remove(left);
+      left = await look();
+      return {
+        containers: left.containers.map(nameOf),
+        volumes: left.volumes.map((volume) => volume.Name),
+      };
+    } finally {
+      globalThis.clearTimeout(timer);
     }
   }
 
