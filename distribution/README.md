@@ -222,6 +222,13 @@ It must work under Windows PowerShell 5.1, which the installers use: keep double
 of any `--format` template it passes to docker, because 5.1 drops them, and name a label
 with a Go raw string in backticks instead.
 
+Where the desktop app set up the Docker engine in WSL, `docker.exe` is in
+`%ProgramW6432%\Docker\Docker\resources\bin` and not on PATH. The script and the Scoop
+uninstaller look there when PATH has no `docker`. That engine answers only while its WSL distro
+runs. When docker gets no answer, the script logs a `WARN` naming the docker context and saying
+the Hub's and the apps' containers may remain, then carries on. To remove them later, start the
+distro (`wsl -l -v` lists it) and run `uninstall-cleanup.ps1` from this repository.
+
 **The Cloudflare tunnel token is removed too** (on Windows only with `-DeleteAppData`). The desktop keeps it in a folder named
 `tunnel` *beside* its data folder (`~/.local/share/tunnel`, `%APPDATA%\tunnel`,
 `~/Library/Application Support/tunnel`; compose mounts `${ROOT_FOLDER_HOST}/../tunnel`), so

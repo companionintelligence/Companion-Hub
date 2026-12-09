@@ -223,7 +223,9 @@ const NOT_THE_HUBS = ['b55000000001', 'devdb', 'sha256:devpostgres', 'myproject_
  * The fake docker. It handles the queries the cleanup scripts make, renders the Go templates they use, and fails on
  * any other template the way docker does. Every call is appended to FAKE_DOCKER_LOG as a JSON array of its arguments.
  * Removals change the state file the way the engine would: a network with a container still attached, or a volume a
- * container still mounts, can't be removed, and `rm -v` takes only the anonymous volumes not mounted by name.
+ * container still mounts, can't be removed, and `rm -v` takes only the anonymous volumes not mounted by name. With
+ * FAKE_DOCKER_ENGINE_DOWN set it answers as docker does when its engine is stopped. `context show` prints
+ * FAKE_DOCKER_CONTEXT.
  */
 const FAKE_DOCKER_JS = String.raw`'use strict';
 const fs = require('node:fs');
@@ -305,7 +307,16 @@ function list(items, opts, quietField) {
 
 const [command, ...rest] = args;
 const sub = rest[0];
-if (command === 'ps') {
+const clientOnly = command === 'context' && sub === 'show';
+// A stopped engine, such as the one in WSL with its distro stopped: every call that needs it fails.
+if (process.env.FAKE_DOCKER_ENGINE_DOWN && !clientOnly) {
+  fail('error during connect: Get "https://127.0.0.1:2376/v1.51/version": dial tcp 127.0.0.1:2376: connectex: No connection could be made because the target machine actively refused it.');
+}
+if (clientOnly) {
+  process.stdout.write((process.env.FAKE_DOCKER_CONTEXT || 'default') + '\n');
+} else if (command === 'version') {
+  process.stdout.write('Client:\n Version: 29.9.0\n\nServer:\n Engine:\n  Version: 29.9.0\n');
+} else if (command === 'ps') {
   list(state.containers, parse(rest), 'id');
 } else if (command === 'inspect') {
   const opts = parse(rest);
@@ -347,6 +358,8 @@ interface Sandbox {
   env: NodeJS.ProcessEnv;
   log: string;
   state: string;
+  /** What ProgramW6432 and ProgramFiles point at: an empty folder unless a test puts the fake docker in it. */
+  programFiles: string;
 }
 
 const sandboxes: string[] = [];
@@ -374,30 +387,66 @@ function makeSandbox(extraEnv: Record<string, string> = {}): Sandbox {
   const log = path.join(root, 'docker.log');
   fs.writeFileSync(log, '');
 
+  // With no docker on PATH the cleanup looks in Program Files, where the desktop app puts docker.exe. Pointed at an
+  // empty folder here, so it can't reach a real docker.exe on this machine.
+  const programFiles = path.join(root, 'Program Files');
+  fs.mkdirSync(programFiles);
+
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (!['PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT'].includes(key.toUpperCase())) env[key] = value;
+    if (!['PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'PROGRAMW6432', 'PROGRAMFILES', 'PROGRAMFILES(X86)'].includes(key.toUpperCase())) env[key] = value;
   }
   env.PATH = (process.platform === 'win32' ? [bin, systemDir] : [bin]).join(path.delimiter);
   env.DOCKER_HOST = 'tcp://127.0.0.1:9';
+  env.ProgramW6432 = programFiles;
+  env.ProgramFiles = programFiles;
+  // A 32-bit shell on Windows takes ProgramFiles from this one.
+  env['ProgramFiles(x86)'] = programFiles;
+  env.SANDBOX_ROOT = root;
   env.FAKE_DOCKER_PATH = fakeDocker;
   env.FAKE_DOCKER_STATE = state;
   env.FAKE_DOCKER_LOG = log;
-  return { root, env: { ...env, ...extraEnv }, log, state };
+  return { root, env: { ...env, ...extraEnv }, log, state, programFiles };
+}
+
+/** Where the desktop app installs docker.exe for the Docker engine in WSL, as Docker Desktop does. */
+const desktopDockerBin = (sandbox: Sandbox) => path.join(sandbox.programFiles, 'Docker', 'Docker', 'resources', 'bin');
+
+/** Takes the fake docker off PATH and puts it in `dir`, or nowhere when `dir` is null. */
+function moveFakeDocker(sandbox: Sandbox, dir: string | null) {
+  const fake = sandbox.env.FAKE_DOCKER_PATH as string;
+  if (dir === null) {
+    fs.rmSync(fake);
+    return;
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  const moved = path.join(dir, path.basename(fake));
+  fs.renameSync(fake, moved);
+  sandbox.env.FAKE_DOCKER_PATH = moved;
 }
 
 /**
- * A PowerShell script that refuses to run unless `docker` is the fake, optionally defines the cleanup script's
- * functions (and nothing else from it), then runs `body`.
+ * A PowerShell script that refuses to run unless every docker the cleanup could find is the fake (on PATH, or in the
+ * sandbox's Program Files when PATH has none), optionally defines the cleanup script's functions (and nothing else
+ * from it), then runs `body`.
  */
 function harness(body: string, { importFunctions }: { importFunctions: boolean }): string {
   return [
     'param([string]$CleanupScript, [switch]$DryRun, [switch]$DeleteAppData)',
     "$ErrorActionPreference = 'Continue'",
+    // An empty SANDBOX_ROOT would let any folder pass the StartsWith check below.
+    "if (-not $env:SANDBOX_ROOT) { throw 'SANDBOX_ROOT is not set; refusing to run the cleanup' }",
     // pwsh 7.3+ on Windows passes arguments to a .cmd file with the old rules, even in its default mode, and to
     // docker.exe with the standard ones. The fake is a .cmd file, so ask for what the real docker gets.
     "$PSNativeCommandArgumentPassing = 'Standard'",
-    "if ((Get-Command docker).Source -ne $env:FAKE_DOCKER_PATH) { throw 'docker is not the fake; refusing to run the cleanup' }",
+    "foreach ($name in 'ProgramW6432', 'ProgramFiles') {",
+    '  $dir = [Environment]::GetEnvironmentVariable($name)',
+    '  if (-not $dir -or -not $dir.StartsWith($env:SANDBOX_ROOT, [StringComparison]::OrdinalIgnoreCase)) {',
+    '    throw "$name is outside the sandbox; refusing to run the cleanup"',
+    '  }',
+    '}',
+    '$harnessDocker = Get-Command docker -ErrorAction SilentlyContinue',
+    "if ($harnessDocker -and $harnessDocker.Source -ne $env:FAKE_DOCKER_PATH) { throw 'docker is not the fake; refusing to run the cleanup' }",
     ...(importFunctions
       ? [
           '$ast = [System.Management.Automation.Language.Parser]::ParseFile($CleanupScript, [ref]$null, [ref]$null)',
@@ -593,6 +642,118 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup that keeps the data unde
     expect(dryRunOutput).toContain('[cleanup][DRYRUN] Would run: docker rm -f a99000000002');
     expect(dryRunOutput).not.toContain('docker volume rm');
   });
+});
+
+// The desktop app's Docker engine in WSL comes with a docker.exe in Docker Desktop's folder, which nothing puts on
+// PATH. The cleanup found no docker, skipped the Docker part and left the Hub and every app running.
+describeEachShell('uninstall-cleanup.ps1 Docker cleanup with docker only in the desktop app folder under %s', (_name, shell) => {
+  let bin: string;
+  let output: string;
+  let removed: string[];
+  let left: FakeEngine;
+  let noDockerOutput: string;
+  let noDockerCalls: string[][];
+  let onPathOutput: string;
+  let onPathRemoved: string[];
+
+  beforeAll(() => {
+    const sandbox = makeSandbox();
+    bin = desktopDockerBin(sandbox);
+    moveFakeDocker(sandbox, bin);
+    output = runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
+    removed = removals(sandbox);
+    left = engineAfter(sandbox);
+
+    const empty = makeSandbox();
+    moveFakeDocker(empty, null);
+    // A Docker Desktop that lost docker.exe leaves its extensionless `docker` shell script, which Windows can't run.
+    if (process.platform === 'win32') {
+      fs.mkdirSync(desktopDockerBin(empty), { recursive: true });
+      fs.writeFileSync(path.join(desktopDockerBin(empty), 'docker'), '#!/bin/sh\nexec docker.exe "$@"\n');
+    }
+    noDockerOutput = runPowerShell(shell, empty, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
+    noDockerCalls = dockerCalls(empty);
+
+    const onPath = makeSandbox();
+    const onPathBin = desktopDockerBin(onPath);
+    fs.mkdirSync(onPathBin, { recursive: true });
+    fs.copyFileSync(onPath.env.FAKE_DOCKER_PATH as string, path.join(onPathBin, path.basename(onPath.env.FAKE_DOCKER_PATH as string)));
+    onPathOutput = runPowerShell(shell, onPath, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
+    onPathRemoved = removals(onPath);
+  }, 3 * PS_TIMEOUT);
+
+  it("uses the desktop app's docker and says so in the log", () => {
+    expect(output).toContain(`[cleanup][INFO] docker is not on PATH; using the one in ${bin}`);
+    expect(output).not.toContain('is not answering');
+  });
+
+  it('keeps using the docker on PATH when there is one', () => {
+    expect(onPathOutput).not.toContain('docker is not on PATH');
+    expect(onPathRemoved).toContain('rm -f ci-hub');
+  });
+
+  it("removes the Hub's and the apps' containers with it", () => {
+    for (const container of ['a99000000001', 'a99000000002', 'ci-hub', 'ci-hub-db', 'ci-hub-queue', 'traefik', 'cloudflared']) {
+      expect(removed).toContain(`rm -f ${container}`);
+    }
+    expect(names(left.containers)).toEqual(['devdb']);
+  });
+
+  it('skips the Docker part when there is no docker it can run in either place', () => {
+    expect(noDockerOutput).toContain('[cleanup][INFO] Docker is not available; skipping Docker cleanup');
+    expect(noDockerOutput).not.toContain('docker is not on PATH');
+    expect(noDockerCalls).toEqual([]);
+  });
+});
+
+// The Docker engine in WSL answers only while its distro runs. Stopped, every docker call failed behind 2>$null and
+// the log read like a run that found nothing to remove.
+describeEachShell('uninstall-cleanup.ps1 Docker cleanup with the engine not answering under %s', (_name, shell) => {
+  it(
+    'warns, naming the engine, that the Hub may remain and carries on as before',
+    () => {
+      const sandbox = makeSandbox({ FAKE_DOCKER_ENGINE_DOWN: '1', FAKE_DOCKER_CONTEXT: 'wsl-engine' });
+      moveFakeDocker(sandbox, desktopDockerBin(sandbox));
+      const output = runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
+      expect(output).toContain(
+        "[cleanup][WARN] The Docker engine (context wsl-engine) is not answering; the Hub's and the apps' containers may remain",
+      );
+      expect(output).not.toContain('Docker is not available');
+      const calls = dockerCalls(sandbox);
+      expect(calls[0]).toEqual(['version']);
+      // The rest of the run is unchanged: it still asks for the apps and removes the networks older installs used.
+      expect(calls).toContainEqual(['ps', '-a', '--filter', 'label=ci-hub.managed=true', '--format', '{{.Label `com.docker.compose.project`}}']);
+      expect(removals(sandbox)).toContain('network rm ci_hub_network');
+      expect(engineAfter(sandbox)).toEqual(FIXTURE);
+    },
+    PS_TIMEOUT,
+  );
+});
+
+// The NSIS hook starts the 32-bit Windows PowerShell, where Windows sets ProgramFiles to Program Files (x86). Only
+// ProgramW6432 names the folder the desktop app puts docker.exe in. A 64-bit shell gets ProgramFiles set to
+// ProgramW6432 whatever its parent passes, so only the 32-bit one can tell the two apart.
+const wow64PowerShell = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'SysWOW64', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+describe.skipIf(process.platform !== 'win32' || !fs.existsSync(wow64PowerShell))('uninstall-cleanup.ps1 under 32-bit Windows PowerShell', () => {
+  it(
+    'uses the docker in the 64-bit Program Files over one in Program Files (x86)',
+    () => {
+      const sandbox = makeSandbox();
+      const bin = desktopDockerBin(sandbox);
+      moveFakeDocker(sandbox, bin);
+      const x86 = path.join(sandbox.root, 'Program Files (x86)');
+      const x86Bin = path.join(x86, 'Docker', 'Docker', 'resources', 'bin');
+      fs.mkdirSync(x86Bin, { recursive: true });
+      const fake = sandbox.env.FAKE_DOCKER_PATH as string;
+      fs.copyFileSync(fake, path.join(x86Bin, path.basename(fake)));
+      sandbox.env['ProgramFiles(x86)'] = x86;
+
+      const output = runPowerShell(wow64PowerShell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
+      expect(output).toContain(`[cleanup][INFO] docker is not on PATH; using the one in ${bin}`);
+      expect(removals(sandbox)).toContain('rm -f ci-hub');
+    },
+    PS_TIMEOUT,
+  );
 });
 
 describeEachShell('uninstall-cleanup.ps1 user PATH entry under %s', (_name, shell) => {
@@ -820,10 +981,12 @@ describeEachShell('uninstall-cleanup.ps1 update listener firewall rule under %s'
 
 describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
   // The publish copy carries the same script; the generator test below checks that.
+  const scoopUninstaller = () => (JSON.parse(read(SCOOP_MANIFEST)) as { uninstaller: { script: string[] } }).uninstaller.script.join('\n');
+
   it(
     "removes every marketplace app's containers and networks and keeps all volumes and images",
     () => {
-      const script = (JSON.parse(read(SCOOP_MANIFEST)) as { uninstaller: { script: string[] } }).uninstaller.script.join('\n');
+      const script = scoopUninstaller();
       const sandbox = makeSandbox();
       runPowerShell(shell, sandbox, harness(script, { importFunctions: false }));
       const removed = removals(sandbox);
@@ -834,6 +997,30 @@ describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
       expect(removed.filter((call) => call.startsWith('volume rm') || call.startsWith('image rm'))).toEqual([]);
       expect(names(engineAfter(sandbox).volumes)).toEqual(names(FIXTURE.volumes));
       expect(removed.filter((call) => NOT_THE_HUBS.some((name) => call.includes(name)))).toEqual([]);
+    },
+    PS_TIMEOUT,
+  );
+
+  // The desktop app's docker.exe for the engine in WSL, which nothing puts on PATH. Scoop runs only on Windows. Its
+  // lookup takes only a docker with an extension, which the fake has only there.
+  it.skipIf(process.platform !== 'win32')(
+    "uses the desktop app's docker when none is on PATH and leaves the shell's PATH as it was",
+    () => {
+      const sandbox = makeSandbox();
+      moveFakeDocker(sandbox, desktopDockerBin(sandbox));
+      const file = path.join(sandbox.root, 'scoop-uninstaller.ps1');
+      fs.writeFileSync(file, scoopUninstaller());
+      // Scoop runs the script in the user's own shell with Invoke-Command, as here.
+      const body = [
+        '$before = $env:PATH',
+        `Invoke-Command ([scriptblock]::Create([IO.File]::ReadAllText('${file}')))`,
+        '"path-unchanged=$($env:PATH -eq $before)"',
+        '"docker-after=$([bool](Get-Command docker -ErrorAction SilentlyContinue))"',
+      ].join('\n');
+      const result = runPowerShell(shell, sandbox, harness(body, { importFunctions: false }));
+      expect(removals(sandbox)).toEqual(expect.arrayContaining(['rm -f a99000000002', 'rm -f ci-hub']));
+      expect(result.stdout).toContain('path-unchanged=True');
+      expect(result.stdout).toContain('docker-after=False');
     },
     PS_TIMEOUT,
   );

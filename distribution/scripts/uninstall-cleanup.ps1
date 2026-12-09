@@ -225,6 +225,41 @@ else {
 }
 
 # BEGIN docker cleanup
+# For the Docker engine in WSL, the desktop app installs docker.exe in the folder Docker Desktop uses
+# (engine_alt.rs) and puts that folder on PATH only for its own docker calls (docker_engine.rs). Docker
+# Desktop's installer adds it to PATH; the engine setup doesn't. Without this the cleanup found no
+# docker there and left the Hub and every app running. Looks where the app looks, 64-bit Program Files
+# first.
+function Add-DesktopDockerToPath {
+    if (Get-Command docker -ErrorAction SilentlyContinue) { return }
+    foreach ($root in @($env:ProgramW6432, $env:ProgramFiles)) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        $bin = [IO.Path]::Combine($root, 'Docker', 'Docker', 'resources', 'bin')
+        # Get-Command also returns Docker Desktop's extensionless `docker` shell script for WSL, which
+        # Windows can't run. A Docker Desktop that lost docker.exe leaves only that script behind.
+        $docker = @(Get-Command ([IO.Path]::Combine($bin, 'docker')) -CommandType Application -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -or [IO.Path]::DirectorySeparatorChar -eq '/' })
+        if ($docker.Count -gt 0) {
+            $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH
+            Write-CleanupLog 'INFO' "docker is not on PATH; using the one in $bin"
+            return
+        }
+    }
+}
+
+Add-DesktopDockerToPath
+
+# The engine the desktop app sets up in WSL answers only while its WSL distro runs. Stopped, every
+# docker call below fails behind 2>$null and the log reads like a run that found nothing to remove.
+# The cleanup doesn't start the engine. It says so and goes on.
+function Test-DockerEngine {
+    docker version 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { return }
+    $context = @(docker context show 2>$null) | Select-Object -First 1
+    $engine = if ($context) { "The Docker engine (context $context)" } else { 'The Docker engine' }
+    Write-CleanupLog 'WARN' "$engine is not answering; the Hub's and the apps' containers may remain"
+}
+
 function Get-ContainerNamesByFilter {
     param([string]$Filter)
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
@@ -349,6 +384,7 @@ function Remove-MarketplaceApps {
 }
 
 if (Get-Command docker -ErrorAction SilentlyContinue) {
+    Test-DockerEngine
     Remove-MarketplaceApps
 
     $hubImages = @(Get-ProjectImageIds 'ci-os-hub') + @(Get-ProjectImageIds 'ci-hub') |
