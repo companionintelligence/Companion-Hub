@@ -3067,7 +3067,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
             errorDetail,
             settingsPath,
             failureOutcome: {
-              status: 'stopped',
+              // One the queue never sent left the app as it was. Any other failure may have stopped it.
+              status: errorCode === QUEUE_UNAVAILABLE_CODE ? this.statusAfterFailedCommand(errorCode, app.status, 'stopped') : 'stopped',
               event: 'uninstall_error',
               notifyEvent: 'uninstall_error',
               failurePhase: 'uninstall',
@@ -3678,9 +3679,10 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
           }
         } else {
           this.logger.error(`Failed to update app ${appUrn}: ${message}`);
-          // A failed update that put the previous version back left it running if it was running.
-          // Anything else is only known to be stopped.
-          const restoredStatus = rolledBack ? appStatusBeforeUpdate : wasRunning ? 'stopped' : appStatusBeforeUpdate;
+          // A failed update that put the previous version back left it running if it was running, and one the queue
+          // never sent (no free worker, RabbitMQ down) did not touch it. Anything else is only known to be stopped.
+          const untouched = rolledBack === true || errorCode === QUEUE_UNAVAILABLE_CODE;
+          const restoredStatus = untouched ? appStatusBeforeUpdate : wasRunning ? 'stopped' : appStatusBeforeUpdate;
           await this.settleCommandOutcome({
             appId: app.id,
             appUrn,

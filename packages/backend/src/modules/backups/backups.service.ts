@@ -11,9 +11,18 @@ import { AppOperationRegistry } from '../app-lifecycle/app-operation-registry';
 import { AppFilesManager } from '../apps/app-files-manager';
 import { AppsRepository } from '../apps/apps.repository';
 import { AppEventsQueue } from '../queue/entities/app-events';
+import { QUEUE_UNAVAILABLE_CODE } from '../queue/queue.constants';
 import { BackupManager } from './backup.manager';
 import { createAppUrn } from '@/common/helpers/app-helpers';
 import { AgentNotifyService } from '../agent-notify/agent-notify.service';
+
+/**
+ * Whether the queue never sent the command (no worker came free for it, or RabbitMQ was down), so it changed nothing
+ * (`QUEUE_UNAVAILABLE_CODE`).
+ */
+function neverSent(result: { success: boolean; errorCode?: string }): boolean {
+  return !result.success && result.errorCode === QUEUE_UNAVAILABLE_CODE;
+}
 
 /**
  * Each call on one app's backups names its actor and asks the lifecycle's own gate
@@ -86,8 +95,9 @@ export class BackupsService {
       } else {
         this.logger.error(`Failed to backup app ${appUrn}: ${message}`);
         if (this.operationRegistry.claimCompletion(appUrn, requestId)) {
-          // A backup refused before the stop left the app as it was. Any other failure stopped it.
-          const status = rolledBack ? appStatusBeforeUpdate : 'stopped';
+          // A backup refused before the stop, or one the queue never sent, left the app as it was. Any other failure
+          // stopped it.
+          const status = rolledBack || neverSent(result) ? appStatusBeforeUpdate : 'stopped';
           await this.appsRepository.updateAppById(app.id, { status });
           // Without this the page keeps showing "backing up" and the person is never told it failed
           // (the client already has a toast for this event, but nothing sent it).
@@ -138,7 +148,8 @@ export class BackupsService {
     this.operationRegistry.register(appUrn, { requestId, command: 'restore', tier: 'non_cancellable' });
 
     const restore = { appUrn, command: 'restore' as const, requestId, filename, form: app.config };
-    this.publishRegistered(appUrn, requestId, restore).then(async ({ success, message }) => {
+    this.publishRegistered(appUrn, requestId, restore).then(async (result) => {
+      const { success, message } = result;
       if (success) {
         if (!this.operationRegistry.claimCompletion(appUrn, requestId)) {
           return;
@@ -160,8 +171,10 @@ export class BackupsService {
       } else {
         this.logger.error(`Failed to restore app ${appUrn}: ${message}`);
         if (this.operationRegistry.claimCompletion(appUrn, requestId)) {
-          await this.appsRepository.updateAppById(app.id, { status: 'stopped' });
-          this.sseService.emit('app', { event: 'restore_error', appUrn, appStatus: 'stopped' });
+          // A restore the queue never sent left the app and its data as they were. Any other failure stopped it.
+          const status = neverSent(result) ? appStatusBeforeUpdate : 'stopped';
+          await this.appsRepository.updateAppById(app.id, { status });
+          this.sseService.emit('app', { event: 'restore_error', appUrn, appStatus: status });
           this.agentNotifyService?.notify('restore_error', { appUrn }, 'high');
         }
       }

@@ -10337,6 +10337,49 @@ describe('AppLifecycleService', () => {
     // A backup resumes its app with a start once it has settled its own outcome, while the row still
     // says `backing_up`, and the public-route repair restarts apps whose row still says `starting`.
     // Nothing but this command would ever move the row off that spinner again.
+    // No worker came free for them within the reply timeout (#2731), or RabbitMQ was down: neither reached a worker.
+    it.each([
+      {
+        command: 'update',
+        event: 'update_error',
+        run: () => service.updateApp({ actor: TEST_ACTOR, appUrn, performBackup: false }),
+      },
+      {
+        command: 'uninstall',
+        event: 'uninstall_error',
+        run: () => service.uninstallApp({ actor: TEST_ACTOR, appUrn, deleteAllData: false }),
+      },
+    ])('an $command the queue never sent leaves a running app running', async ({ command, event, run: send }) => {
+      givenApp('running');
+      appEventsQueue.publish.mockResolvedValue({
+        success: false,
+        message: `Queue 'app-events-queue' had no free worker for 45 min, so '${command}' for ${appUrn} was not sent`,
+        errorCode: QUEUE_UNAVAILABLE_CODE,
+      } as any);
+
+      await send();
+      await flushMicrotasks();
+
+      expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(7, { status: 'running' });
+      expect(sseService.emit).toHaveBeenLastCalledWith(
+        'app',
+        expect.objectContaining({ event, appStatus: 'running', errorCode: QUEUE_UNAVAILABLE_CODE }),
+      );
+    });
+
+    it.each([
+      { command: 'update', run: () => service.updateApp({ actor: TEST_ACTOR, appUrn, performBackup: false }) },
+      { command: 'uninstall', run: () => service.uninstallApp({ actor: TEST_ACTOR, appUrn, deleteAllData: false }) },
+    ])('an $command that ran and failed still leaves a running app stopped', async ({ run: send }) => {
+      givenApp('running');
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'compose down failed' } as any);
+
+      await send();
+      await flushMicrotasks();
+
+      expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(7, { status: 'stopped' });
+    });
+
     it.each([
       { command: 'start', statusBefore: 'backing_up' },
       { command: 'restart', statusBefore: 'starting' },
