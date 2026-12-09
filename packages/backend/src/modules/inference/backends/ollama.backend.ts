@@ -204,12 +204,12 @@ export class OllamaBackend implements InferenceBackend {
 
   /**
    * Read `/api/version` again when the last reading is older than {@link VERSION_TTL_MS} or was taken at
-   * another address. Never throws: a read that fails keeps the last reading. The tags read beside it
-   * say whether Ollama answers at all.
+   * another address, or whatever its age when `force` is set. Never throws: a read that fails keeps the
+   * last reading. The tags read beside it say whether Ollama answers at all.
    */
-  private refreshVersion(url: string): Promise<void> {
+  private refreshVersion(url: string, force = false): Promise<void> {
     const last = this.engineVersion;
-    if (last && last.url === url && Date.now() - last.readAt < VERSION_TTL_MS) return Promise.resolve();
+    if (!force && last && last.url === url && Date.now() - last.readAt < VERSION_TTL_MS) return Promise.resolve();
     if (this.versionRead?.url === url) return this.versionRead.promise;
     const promise = axios
       .get(`${url}/api/version`, { timeout: 5000 })
@@ -225,6 +225,19 @@ export class OllamaBackend implements InferenceBackend {
   /** The version Ollama reported at the address the Hub uses now, or null before one has been read there. */
   serverVersion(): string | null {
     return this.engineVersion?.url === this.resolvedUrl ? this.engineVersion.version : null;
+  }
+
+  /**
+   * Read `/api/version` now, past the minute a reading stands. A refusal that names the version calls
+   * this first. The refusal asks the operator to update Ollama, so the retry that follows must not be
+   * refused again on the reading from before the update. Never throws.
+   */
+  async refreshServerVersion(): Promise<void> {
+    const before = this.engineVersion;
+    const url = await this.resolveUrl();
+    // A URL resolved just now was probed through `/api/version`, which noted the version.
+    if (this.engineVersion !== before && this.engineVersion?.url === url) return;
+    await this.refreshVersion(url, true);
   }
 
   /**
@@ -439,11 +452,13 @@ export class OllamaBackend implements InferenceBackend {
 
   async pullModel(modelId: string, onProgress?: (progress: PullProgress) => void): Promise<void> {
     this.logger.info(`[Ollama] Pulling model: ${modelId}`);
-    const version = this.serverVersion();
     const minimum = minimumOllamaFor(modelId);
-    if (version && minimum && this.offersModel(modelId) === false) {
+    if (minimum && this.offersModel(modelId) === false) {
       // Refused here rather than sent: the registry's 412 reaches the Hub only after the request.
-      throw new Error(ollamaTooOldReason(version, modelId, minimum));
+      // Read again first, so an Ollama updated within the last minute is not refused on the old reading.
+      await this.refreshServerVersion();
+      const version = this.serverVersion();
+      if (version && this.offersModel(modelId) === false) throw new Error(ollamaTooOldReason(version, modelId, minimum));
     }
 
     try {

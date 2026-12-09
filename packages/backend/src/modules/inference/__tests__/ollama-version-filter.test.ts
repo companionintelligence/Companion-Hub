@@ -109,6 +109,18 @@ describe('Ollama catalog rows against an Ollama too old to download them', () =>
     expect(offeredIds(registry).has('gemma4-e2b')).toBe(true);
   });
 
+  it('reads the version again before refusing a pull, so an Ollama updated within the minute downloads', async () => {
+    const { ollama } = await registryAgainstOllama('0.30.8');
+    (axios.get as any).mockImplementation(async (url: string) =>
+      url.endsWith('/api/version') ? { data: { version: '0.30.9' } } : { data: { models: [] } },
+    );
+    (axios.post as any) = vi.fn().mockRejectedValue(new Error('sent to Ollama'));
+
+    await expect(ollama.pullModel('gemma4:e2b')).rejects.toThrow('sent to Ollama');
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(ollama.serverVersion()).toBe('0.30.9');
+  });
+
   it('filters nothing until the version has been read', () => {
     const ollama = new OllamaBackend(mock<LoggerService>());
     const registry = new ModelRegistryService(mock<LoggerService>(), undefined, ollama);
@@ -150,6 +162,8 @@ describe('Ollama catalog rows against an Ollama too old to download them', () =>
       'Ollama 0.30.8 is too old to download gemma4:e2b, which needs Ollama 0.30.9 or newer. Update Ollama, or choose another model.',
     );
     expect(axios.post).not.toHaveBeenCalled();
+    // The health probe's read, then one of its own before refusing.
+    expect(((axios.get as any).mock.calls as [string][]).filter(([url]) => url.endsWith('/api/version'))).toHaveLength(2);
   });
 
   // Ollama's own check (`checkPullRequires` in its server/images.go) since ollama/ollama#18790, in Ollama 0.40.0.

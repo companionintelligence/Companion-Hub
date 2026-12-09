@@ -163,6 +163,12 @@ export interface InferenceBackend {
   serverVersion?(): string | null;
 
   /**
+   * Read the engine's version now, however recent the last reading. Optional: Ollama keeps a reading for
+   * a minute. A refusal that tells the operator to update must not be repeated on the old one.
+   */
+  refreshServerVersion?(): Promise<void>;
+
+  /**
    * The name the engine's server knows a catalog `backendModelId` by, when that can differ from the
    * catalog's spelling (Lemonade 10.x files Hub-registered models as `user.<id>`). Optional; without
    * it the catalog id is the engine's id.
