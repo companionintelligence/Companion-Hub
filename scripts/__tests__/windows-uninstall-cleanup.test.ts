@@ -383,12 +383,14 @@ function makeSandbox(extraEnv: Record<string, string> = {}): Sandbox {
 
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (!['PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'PROGRAMW6432', 'PROGRAMFILES'].includes(key.toUpperCase())) env[key] = value;
+    if (!['PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'PROGRAMW6432', 'PROGRAMFILES', 'PROGRAMFILES(X86)'].includes(key.toUpperCase())) env[key] = value;
   }
   env.PATH = (process.platform === 'win32' ? [bin, systemDir] : [bin]).join(path.delimiter);
   env.DOCKER_HOST = 'tcp://127.0.0.1:9';
   env.ProgramW6432 = programFiles;
   env.ProgramFiles = programFiles;
+  // A 32-bit shell on Windows takes ProgramFiles from this one.
+  env['ProgramFiles(x86)'] = programFiles;
   env.SANDBOX_ROOT = root;
   env.FAKE_DOCKER_PATH = fakeDocker;
   env.FAKE_DOCKER_STATE = state;
@@ -421,6 +423,8 @@ function harness(body: string, { importFunctions }: { importFunctions: boolean }
   return [
     'param([string]$CleanupScript, [switch]$DryRun, [switch]$DeleteAppData)',
     "$ErrorActionPreference = 'Continue'",
+    // An empty SANDBOX_ROOT would let any folder pass the StartsWith check below.
+    "if (-not $env:SANDBOX_ROOT) { throw 'SANDBOX_ROOT is not set; refusing to run the cleanup' }",
     // pwsh 7.3+ on Windows passes arguments to a .cmd file with the old rules, even in its default mode, and to
     // docker.exe with the standard ones. The fake is a .cmd file, so ask for what the real docker gets.
     "$PSNativeCommandArgumentPassing = 'Standard'",
@@ -638,6 +642,8 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with docker only in the 
   let left: FakeEngine;
   let noDockerOutput: string;
   let noDockerCalls: string[][];
+  let onPathOutput: string;
+  let onPathRemoved: string[];
 
   beforeAll(() => {
     const sandbox = makeSandbox();
@@ -649,12 +655,29 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with docker only in the 
 
     const empty = makeSandbox();
     moveFakeDocker(empty, null);
+    // A Docker Desktop that lost docker.exe leaves its extensionless `docker` shell script, which Windows can't run.
+    if (process.platform === 'win32') {
+      fs.mkdirSync(desktopDockerBin(empty), { recursive: true });
+      fs.writeFileSync(path.join(desktopDockerBin(empty), 'docker'), '#!/bin/sh\nexec docker.exe "$@"\n');
+    }
     noDockerOutput = runPowerShell(shell, empty, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
     noDockerCalls = dockerCalls(empty);
-  }, 2 * PS_TIMEOUT);
+
+    const onPath = makeSandbox();
+    const onPathBin = desktopDockerBin(onPath);
+    fs.mkdirSync(onPathBin, { recursive: true });
+    fs.copyFileSync(onPath.env.FAKE_DOCKER_PATH as string, path.join(onPathBin, path.basename(onPath.env.FAKE_DOCKER_PATH as string)));
+    onPathOutput = runPowerShell(shell, onPath, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
+    onPathRemoved = removals(onPath);
+  }, 3 * PS_TIMEOUT);
 
   it("uses the desktop app's docker and says so in the log", () => {
     expect(output).toContain(`[cleanup][INFO] docker is not on PATH; using the one in ${bin}`);
+  });
+
+  it('keeps using the docker on PATH when there is one', () => {
+    expect(onPathOutput).not.toContain('docker is not on PATH');
+    expect(onPathRemoved).toContain('rm -f ci-hub');
   });
 
   it("removes the Hub's and the apps' containers with it", () => {
@@ -664,11 +687,37 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with docker only in the 
     expect(names(left.containers)).toEqual(['devdb']);
   });
 
-  it('skips the Docker part when there is no docker in either place', () => {
+  it('skips the Docker part when there is no docker it can run in either place', () => {
     expect(noDockerOutput).toContain('[cleanup][INFO] Docker is not available; skipping Docker cleanup');
     expect(noDockerOutput).not.toContain('docker is not on PATH');
     expect(noDockerCalls).toEqual([]);
   });
+});
+
+// The NSIS hook starts the 32-bit Windows PowerShell, where Windows sets ProgramFiles to Program Files (x86). Only
+// ProgramW6432 names the folder the desktop app puts docker.exe in. A 64-bit shell gets ProgramFiles set to
+// ProgramW6432 whatever its parent passes, so only the 32-bit one can tell the two apart.
+const wow64PowerShell = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'SysWOW64', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+describe.skipIf(process.platform !== 'win32' || !fs.existsSync(wow64PowerShell))('uninstall-cleanup.ps1 under 32-bit Windows PowerShell', () => {
+  it(
+    'uses the docker in the 64-bit Program Files over one in Program Files (x86)',
+    () => {
+      const sandbox = makeSandbox();
+      const bin = desktopDockerBin(sandbox);
+      moveFakeDocker(sandbox, bin);
+      const x86 = path.join(sandbox.root, 'Program Files (x86)');
+      const x86Bin = path.join(x86, 'Docker', 'Docker', 'resources', 'bin');
+      fs.mkdirSync(x86Bin, { recursive: true });
+      const fake = sandbox.env.FAKE_DOCKER_PATH as string;
+      fs.copyFileSync(fake, path.join(x86Bin, path.basename(fake)));
+      sandbox.env['ProgramFiles(x86)'] = x86;
+
+      const output = runPowerShell(wow64PowerShell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
+      expect(output).toContain(`[cleanup][INFO] docker is not on PATH; using the one in ${bin}`);
+      expect(removals(sandbox)).toContain('rm -f ci-hub');
+    },
+    PS_TIMEOUT,
+  );
 });
 
 describeEachShell('uninstall-cleanup.ps1 user PATH entry under %s', (_name, shell) => {

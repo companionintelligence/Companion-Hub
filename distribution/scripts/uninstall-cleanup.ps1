@@ -235,7 +235,11 @@ function Add-DesktopDockerToPath {
     foreach ($root in @($env:ProgramW6432, $env:ProgramFiles)) {
         if ([string]::IsNullOrWhiteSpace($root)) { continue }
         $bin = [IO.Path]::Combine($root, 'Docker', 'Docker', 'resources', 'bin')
-        if (Get-Command ([IO.Path]::Combine($bin, 'docker')) -CommandType Application -ErrorAction SilentlyContinue) {
+        # Get-Command also returns Docker Desktop's extensionless `docker` shell script for WSL, which
+        # Windows can't run. A Docker Desktop that lost docker.exe leaves only that script behind.
+        $docker = @(Get-Command ([IO.Path]::Combine($bin, 'docker')) -CommandType Application -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -or [IO.Path]::DirectorySeparatorChar -eq '/' })
+        if ($docker.Count -gt 0) {
             $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH
             Write-CleanupLog 'INFO' "docker is not on PATH; using the one in $bin"
             return
