@@ -1447,8 +1447,8 @@ export class AuthController {
           });
           return redirectError(hubOrigin, 'org_check_unavailable');
         }
-        // Not a retry either: Portal has gone on refusing this Hub's device key, and only pairing it
-        // again lets anyone new in.
+        // Not a retry either: Portal has gone on refusing this Hub's device key. Only pairing it again
+        // lets anyone new in.
         if (code === 'AUTH_ERROR_PORTAL_REJECTED_HUB') {
           this.logger.warn("Portal login refused: CI Portal no longer accepts this Hub's device key, so membership cannot be checked", {
             portalEmailHash: hashEmailForLog(email),

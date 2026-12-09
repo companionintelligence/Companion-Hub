@@ -436,7 +436,7 @@ export class AuthService {
     }
 
     // An answer that is not one, on a Hub whose device key Portal has gone on refusing. The registration
-    // row is where `RegistrationService` keeps that state, and it is already in hand here.
+    // row is where `RegistrationService` keeps that state. It is already in hand here.
     const unknown: PairedOrgMembershipDetail = holdsPortalRejection(registration)
       ? { membership: 'unknown', role: null, portalRejected: true }
       : { membership: 'unknown', role: null };

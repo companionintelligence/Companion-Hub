@@ -24,7 +24,7 @@ describe('PortalRejectedSignInNotice', () => {
   });
 
   // The banner that says this lives behind the sign-in. The people it stops never got past this page.
-  it('tells the sign-in page that Portal refuses this Hub, and how an owner pairs it again', () => {
+  it('tells the sign-in page that Portal refuses this Hub and how an owner or admin pairs it again', () => {
     withStatus('degraded', ['portal_rejected']);
 
     render(<PortalRejectedSignInNotice />);

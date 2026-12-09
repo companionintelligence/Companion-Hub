@@ -10,7 +10,7 @@ export const SIGN_IN_PAGE_STATUS_POLL_MS = 30_000;
 /**
  * The sign-in page's notice for a Hub whose device key Portal keeps refusing (`portal_rejected`).
  *
- * The Hub-wide banner says the same, but only behind the sign-in, and the people this state stops are
+ * The Hub-wide banner says the same, but only behind the sign-in. The people this state stops are
  * the ones still on this page: nobody new can sign in, because the Hub cannot ask Portal who is in its
  * organization. The status it reads needs no sign-in, so the note and the way out are here too. Whoever
  * reads it may not be an owner, so it names who has to act as well as what they run.

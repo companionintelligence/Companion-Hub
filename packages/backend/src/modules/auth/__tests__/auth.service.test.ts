@@ -888,8 +888,8 @@ describe('AuthService', () => {
         userRepository.getOperators.mockResolvedValue([{ id: 1, username: 'chamberlain@example.com' }] as never);
       });
 
-      it('says the pairing was refused, not that Portal could not be reached, and still admits nobody new', async () => {
-        // Portal answers WhoIs with the same 401 it gives the check-ins. Trying again never helps, and
+      it('says the pairing was refused (not that Portal could not be reached) and still admits nobody new', async () => {
+        // Portal answers WhoIs with the same 401 it gives the check-ins. Trying again never helps.
         // "could not reach CI Portal" sent people to retry against a Portal that was up all along.
         deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(rejectedRegistration as never);
         portal.whoisApps.mockResolvedValue({ status: 401, body: null });
