@@ -63,7 +63,8 @@ export function dockerEnvForHost(env: NodeJS.ProcessEnv, dockerHost: string, hom
  *
  * Setting DOCKER_HOST alone, as `cihub up` and `reset` did, sent plain HTTP to the WSL engine,
  * which takes only TLS. Every compose call failed with "Client sent an HTTP request to an
- * HTTPS server". The TLS settings of a host the caller named in DOCKER_HOST stay: they are its own.
+ * HTTPS server". The TLS settings of a host the caller named in CI_HUB_DOCKER_HOST or DOCKER_HOST
+ * stay: they are its own.
  */
 export function dockerHostOverrides(
   dockerHost: string,
@@ -72,7 +73,10 @@ export function dockerHostOverrides(
 ): Record<string, string | undefined> {
   const env = dockerEnvForHost(base, dockerHost, home);
   const callersOwnHost =
-    !isWslEngineTlsHost(dockerHost) && typeof base.DOCKER_HOST === 'string' && normalizedHost(base.DOCKER_HOST) === normalizedHost(dockerHost);
+    !isWslEngineTlsHost(dockerHost) &&
+    [base.CI_HUB_DOCKER_HOST, base.DOCKER_HOST].some(
+      (named) => typeof named === 'string' && named.trim().length > 0 && normalizedHost(named) === normalizedHost(dockerHost),
+    );
   const tls = callersOwnHost ? base : env;
   return {
     DOCKER_HOST: env.DOCKER_HOST,

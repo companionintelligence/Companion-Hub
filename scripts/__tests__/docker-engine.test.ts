@@ -193,6 +193,17 @@ describe('dockerHostOverrides', () => {
     });
   });
 
+  // CI_HUB_DOCKER_HOST is how the docs say to point the Hub at one engine; the shell's TLS settings
+  // for it used to reach compose and must still.
+  it('keeps the TLS settings the shell gave for the host it named in CI_HUB_DOCKER_HOST', () => {
+    const shell = { CI_HUB_DOCKER_HOST: 'tcp://203.0.113.5:2376', DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: '/certs/remote' };
+    expect(dockerHostOverrides('tcp://203.0.113.5:2376', shell, '/home/u')).toMatchObject({
+      DOCKER_HOST: 'tcp://203.0.113.5:2376',
+      DOCKER_TLS_VERIFY: '1',
+      DOCKER_CERT_PATH: '/certs/remote',
+    });
+  });
+
   it("uses the Hub's certificate for the WSL engine even when the shell names it with other settings", () => {
     const shell = { DOCKER_HOST: WSL_ENGINE_TLS_HOST, DOCKER_CERT_PATH: '/somewhere/else' };
     expect(dockerHostOverrides(WSL_ENGINE_TLS_HOST, shell, '/home/u')).toMatchObject({ DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: certDir });
