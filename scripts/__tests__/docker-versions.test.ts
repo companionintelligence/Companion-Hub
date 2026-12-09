@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  */
 const spawned = vi.hoisted(() => ({
   calls: [] as { args: string[]; env: NodeJS.ProcessEnv | undefined }[],
-  replies: {} as Record<string, { status: number | null; stdout: string; stderr?: string }>,
+  replies: {} as Record<string, { status: number | null; stdout: string; stderr?: string; error?: Error }>,
 }));
 vi.mock('node:child_process', () => ({
   spawnSync: vi.fn((_cmd: string, args: string[], options: { env?: NodeJS.ProcessEnv }) => {
@@ -225,5 +225,18 @@ describe('requireHubEngineAnswers', () => {
         tone: 'red',
       },
     ]);
+  });
+
+  it('says docker is missing, not that the engine is down, when there is no docker to ask', () => {
+    spawned.replies['version --format {{.Server.Version}}'] = {
+      status: null,
+      stdout: '',
+      error: Object.assign(new Error('spawnSync docker ENOENT'), { code: 'ENOENT' }),
+    };
+
+    expect(() => requireHubEngineAnswers({ DOCKER_HOST: 'tcp://127.0.0.1:2376' })).toThrow('process.exit');
+
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(boxes.map((box) => box.title)).toEqual(['Docker not found']);
   });
 });

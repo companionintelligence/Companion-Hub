@@ -95,6 +95,18 @@ export function requireHubEngineAnswers(env: Record<string, string | undefined>)
     timeout: 20_000,
   });
   if (result.status === 0 && (result.stdout ?? '').trim()) return;
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+    // No docker to ask: the engine may be fine, so do not send the operator to start it.
+    printMessageBox(
+      'Docker not found',
+      [
+        'This computer has no `docker` command on PATH.',
+        'Nothing was stopped or removed. Install Docker, or open the desktop app once, then run this again.',
+      ],
+      'red',
+    );
+    process.exit(1);
+  }
   const said = [result.error ? String(result.error) : '', ...(result.stderr ?? '').split(/\r?\n/)].map((line) => line.trim()).filter(Boolean);
   printMessageBox(
     'Docker engine not reachable',
