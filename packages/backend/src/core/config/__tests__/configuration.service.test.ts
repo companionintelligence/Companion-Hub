@@ -1021,7 +1021,7 @@ describe('ConfigurationService.forgetPersistedUserSettings', () => {
       expect(process.env).toMatchObject({ TZ: 'America/New_York', CI_HUB_APP_DATA_PATH: '/host' });
     });
 
-    // Apps bind their ports on the config's address, and the dashboard links to the one in the settings.
+    // Apps bind their ports on the config's address. The dashboard links to the one in the settings.
     it('move the address apps bind on with the one the settings show', () => {
       const svc = bootWithSaved({ INTERNAL_IP: '192.168.1.20' }, { INTERNAL_IP: '127.0.0.1' });
       expect(svc.get('internalIp')).toBe('192.168.1.20');
