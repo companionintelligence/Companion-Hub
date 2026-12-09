@@ -18,6 +18,8 @@ const state = vi.hoisted(() => ({
   dataDir: '',
   configOk: true,
   upOk: true,
+  /** The `up` that starts the Hub again on the old file after a failed recreate. */
+  restartOk: true,
   calls: [] as { runner: string; args: string[]; env?: Record<string, string | undefined>; cwd?: string }[],
   boxes: [] as { title: string; lines: string[]; tone: string }[],
 }));
@@ -39,7 +41,8 @@ vi.mock('../lib/cli-proc.js', () => ({
   }),
   runBestEffort: vi.fn((_cmd: string, args: string[], env?: Record<string, string | undefined>, cwd?: string) => {
     state.calls.push({ runner: 'bestEffort', args, env, cwd });
-    return state.upOk;
+    if (args.includes('config')) return state.configOk;
+    return args.includes('--force-recreate') ? state.upOk : state.restartOk;
   }),
   // The runner that exits the process when docker fails.
   run: vi.fn((_cmd: string, args: string[], env?: Record<string, string | undefined>, cwd?: string) => {
@@ -98,6 +101,7 @@ describe('cihub compose refresh', () => {
     state.dataDir = mkdtempSync(path.join(tmpdir(), 'cihub-compose-refresh-'));
     state.configOk = true;
     state.upOk = true;
+    state.restartOk = true;
     state.calls = [];
     state.boxes = [];
     vi.clearAllMocks();
@@ -117,11 +121,11 @@ describe('cihub compose refresh', () => {
     await runComposeRefreshCommand(['--execute']);
 
     expect(state.calls.map(({ runner, args }) => `${runner}: ${args.slice(-6).join(' ')}`)).toEqual([
-      expect.stringMatching(/^capture: .* config --quiet$/),
+      expect.stringMatching(/^bestEffort: .* config --quiet$/),
       'bestEffort: up -d --no-deps --force-recreate --no-build ci-hub',
     ]);
     for (const call of state.calls) expect(call.env).toEqual(ENGINE_OVERRIDES);
-    expect(state.calls[1]?.cwd).toBe(state.dataDir);
+    for (const call of state.calls) expect(call.cwd).toBe(state.dataDir);
     expect(readFileSync(composePath(), 'utf8')).toBe(BUNDLED_HUB_COMPOSE);
     expect(process.exitCode).toBeUndefined();
   });
@@ -137,6 +141,46 @@ describe('cihub compose refresh', () => {
     expect(boxText()).toContain('docker compose could not recreate the Hub with the new file; the old one is back in place');
     // The backup stays, as it does after a refresh that worked.
     expect(backups()).toHaveLength(1);
+  });
+
+  // --force-recreate removes the running Hub before it creates the new one, so a failure there left
+  // the Hub down. It starts again on the old file, the Hub only.
+  it('starts the Hub again on the old file after a failed recreate', async () => {
+    install({ desktop: false });
+    state.upOk = false;
+
+    await runComposeRefreshCommand(['--execute']);
+
+    expect(state.calls.map(({ args }) => args.slice(args.indexOf('up')).join(' ')).slice(-2)).toEqual([
+      'up -d --no-deps --force-recreate --no-build ci-hub',
+      'up -d --no-deps --no-build ci-hub',
+    ]);
+    expect(state.calls.at(-1)?.env).toEqual(ENGINE_OVERRIDES);
+    expect(boxText()).toContain('the Hub is running on the old file');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('says how to start the stack when the Hub does not come back on the old file either', async () => {
+    install({ desktop: false });
+    state.upOk = false;
+    state.restartOk = false;
+
+    await runComposeRefreshCommand(['--execute']);
+
+    expect(readFileSync(composePath(), 'utf8')).toBe(OLD_COMPOSE);
+    expect(boxText()).toMatch(/did not start on the old file either\. \S+ restart starts the whole stack on it\./);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('puts the old file back and never recreates when compose cannot resolve the new one', async () => {
+    install({ desktop: false });
+    state.configOk = false;
+
+    await runComposeRefreshCommand(['--execute']);
+
+    expect(readFileSync(composePath(), 'utf8')).toBe(OLD_COMPOSE);
+    expect(state.calls.map(({ args }) => args.at(-1))).toEqual(['--quiet']);
+    expect(process.exitCode).toBe(1);
   });
 
   it('chooses the engine before it touches the file, so a failure there changes nothing', async () => {

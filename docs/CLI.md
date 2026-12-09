@@ -393,7 +393,8 @@ This replaces it with the compose built into this `cihub` — so the `cihub` mus
 the fix; run `cihub self-update` first. It never writes the env file, which is why it is not
 "run the seed again": the seed also generates new JWT, database and RabbitMQ secrets. `--execute` keeps
 the old file as `docker-compose.prod.yml.bak-<stamp>`, has Docker Compose resolve the new one against the
-node's own env file and puts the old one back if that fails or if the recreate does. Compose runs on the
+node's own env file and puts the old one back if that fails or if the recreate does. After a failed
+recreate it starts `ci-hub` again on the old file and says whether it came back. Compose runs on the
 engine the Hub is pinned to, with the paths that engine mounts, as `cihub up` does. The recreate touches
 only `ci-hub`: the queue, database, Traefik and installed apps keep running. Appliance installs only.
 

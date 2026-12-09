@@ -23,7 +23,7 @@
 import { copyFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { isDesktopAppEnvFile } from '../init-hub-data-dirs.js';
 import { BUNDLED_HUB_COMPOSE } from './bundled-hub-assets.generated.js';
-import { runBestEffort, runCapture } from './cli-proc.js';
+import { runBestEffort } from './cli-proc.js';
 import { BASE_COMMAND } from './cli-types.js';
 import { cliFail, cliOk, cliWarn, colorize, printMessageBox } from './cli-ui.js';
 import { isApplianceMode } from './cli-repo-context.js';
@@ -166,8 +166,8 @@ export async function runComposeRefreshCommand(rawArgs: string[]): Promise<void>
   // Compose resolving the new file against THIS node's env file catches a variable the new compose
   // requires and the old env never had, before the running Hub is touched.
   const base = ['compose', '--env-file', ctx.envFilePath, '--project-name', 'ci-hub', '-f', ctx.composePath];
-  const check = runCapture('docker', [...base, 'config', '--quiet'], envOverrides);
-  if (!check.ok) {
+  // Streamed, so the operator sees which variable or key compose stopped on.
+  if (!runBestEffort('docker', [...base, 'config', '--quiet'], envOverrides, ctx.dataDir)) {
     copyFileSync(backup, ctx.composePath);
     lines.push(cliFail("docker compose could not resolve the new file against this node's env file; the old one is back in place"));
     printMessageBox(title, lines, 'red');
@@ -186,11 +186,16 @@ export async function runComposeRefreshCommand(rawArgs: string[]): Promise<void>
   // back then, rather than leave one the Hub cannot start on.
   if (!runBestEffort('docker', [...base, 'up', '-d', '--no-deps', '--force-recreate', '--no-build', 'ci-hub'], envOverrides, ctx.dataDir)) {
     copyFileSync(backup, ctx.composePath);
+    // --force-recreate may already have removed the running Hub. Start it again on the old file, the
+    // Hub only, as the refresh promised; a Hub still running on that file is left as it is.
+    const restarted = runBestEffort('docker', [...base, 'up', '-d', '--no-deps', '--no-build', 'ci-hub'], envOverrides, ctx.dataDir);
     printMessageBox(
       title,
       [
         cliFail('docker compose could not recreate the Hub with the new file; the old one is back in place'),
-        `If the Hub is not running now, ${BASE_COMMAND} restart starts it on the old file.`,
+        restarted
+          ? cliOk('the Hub is running on the old file')
+          : `The Hub did not start on the old file either. ${BASE_COMMAND} restart starts the whole stack on it.`,
       ],
       'red',
     );
