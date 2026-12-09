@@ -499,3 +499,20 @@ describe('HubPoolThroughputService', () => {
     expect(service.estimatesFor('node-599', NOW)).toHaveLength(1);
   });
 });
+
+describe('latestDecode', () => {
+  const on = (model: string, nodeKey = 'local') => ({ nodeKey, backend: 'ollama' as const, model });
+
+  it('is the rate of the model this node timed last, kept after placement has forgotten it', () => {
+    const throughput = new HubPoolThroughputService();
+    expect(throughput.latestDecode('local')).toBeNull();
+
+    throughput.recordDecode(on('qwen3:8b'), { tokens: 200, ms: 2000 }, 1_000);
+    throughput.recordDecode(on('llama3.2:3b'), { tokens: 128, ms: 2000 }, 2_000);
+    throughput.recordDecode(on('gemma3:4b', 'peer-row-1'), { tokens: 900, ms: 1000 }, 3_000);
+
+    const muchLater = 2_000 + THROUGHPUT_FORGET_AFTER_MS * 10;
+    expect(throughput.estimatesFor('local', muchLater)).toEqual([]);
+    expect(throughput.latestDecode('local')).toEqual({ model: 'llama3.2:3b', tokensPerSec: 64 });
+  });
+});
