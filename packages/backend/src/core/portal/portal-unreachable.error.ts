@@ -1,5 +1,5 @@
 import { HttpStatus } from '@nestjs/common';
-import axios, { AxiosError } from 'axios';
+import axios, { type AxiosError } from 'axios';
 import { TranslatableError } from '@/common/error/translatable-error';
 import { describeNetworkError } from '@/common/helpers/network-error';
 import { TRANSIENT_ERRNO_CODES } from '@/modules/api-keys/api-key.errors';
@@ -7,9 +7,10 @@ import { PORTAL_UNREACHABLE_ERROR, type PortalNoAnswerCode, portalErrorCodeFor }
 
 /**
  * axios's own codes for a request nothing answered: its timeout (`ECONNABORTED`, or `ETIMEDOUT` with
- * `transitional.clarifyTimeoutError`) and a network failure it could not name (`ERR_NETWORK`).
+ * `transitional.clarifyTimeoutError`) and a network failure it could not name (`ERR_NETWORK`). Written out
+ * rather than read from `AxiosError` when the module loads, so a test that mocks axios can still import it.
  */
-const NO_ANSWER_AXIOS_CODES: ReadonlySet<string> = new Set([AxiosError.ECONNABORTED, AxiosError.ETIMEDOUT, AxiosError.ERR_NETWORK]);
+const NO_ANSWER_AXIOS_CODES: ReadonlySet<string> = new Set(['ECONNABORTED', 'ETIMEDOUT', 'ERR_NETWORK']);
 
 /**
  * Whether a Portal request failed because nothing answered it: the name did not resolve, the
