@@ -3805,6 +3805,37 @@
         ]
       }
     },
+    "/api/inference/models/pull/cancel": {
+      "post": {
+        "operationId": "cancelPullModel",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelModelPullBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelModelPullResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Inference"
+        ]
+      }
+    },
     "/api/inference/models/load": {
       "post": {
         "operationId": "loadModel",
@@ -14842,6 +14873,48 @@
         },
         "required": [
           "phase"
+        ],
+        "additionalProperties": false
+      },
+      "CancelModelPullBody": {
+        "type": "object",
+        "properties": {
+          "modelId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "onlyFailed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "modelId"
+        ],
+        "additionalProperties": false
+      },
+      "CancelModelPullResponseDto": {
+        "type": "object",
+        "properties": {
+          "catalogId": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "dropped",
+              "stopped",
+              "cleared",
+              "refused",
+              "not_found"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "catalogId",
+          "outcome"
         ],
         "additionalProperties": false
       },

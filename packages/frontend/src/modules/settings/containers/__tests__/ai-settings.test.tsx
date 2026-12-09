@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { resetMobileClientCacheForTests } from '@/lib/mobile-connection';
+import { TranslatableError } from '@/types/error.types';
 import { AiSettingsContainer } from '../ai-settings';
 import { toast } from 'sonner';
 
@@ -27,6 +28,7 @@ const {
   unpinInferenceModel,
   unloadInferenceModel,
   loadInferenceModel,
+  cancelInferenceModelPull,
 } = vi.hoisted(() => ({
   fetchInferenceOnboardingProfile: vi.fn(),
   fetchInferencePreferences: vi.fn(),
@@ -48,6 +50,7 @@ const {
   unpinInferenceModel: vi.fn(),
   unloadInferenceModel: vi.fn(),
   loadInferenceModel: vi.fn(),
+  cancelInferenceModelPull: vi.fn(),
 }));
 
 vi.mock('@/lib/inference/inference-api', () => ({
@@ -72,6 +75,7 @@ vi.mock('@/lib/inference/inference-api', () => ({
   unpinInferenceModel,
   unloadInferenceModel,
   loadInferenceModel,
+  cancelInferenceModelPull,
 }));
 
 vi.mock('@/lib/inference/tracked-models', async (importOriginal) => {
@@ -1150,6 +1154,84 @@ describe('AiSettingsContainer', () => {
     await waitFor(() => expect(screen.queryByTestId('unload-model-o1')).not.toBeInTheDocument());
     // Still selected, so the next Save pins — loads — it again.
     expect(screen.getByTestId('recommended-model-checkbox-o1')).toBeChecked();
+  });
+
+  it('clears a failed download from its card with Dismiss, which tells the Hub to forget only the failed download', async () => {
+    fetchInferenceOnboardingProfile.mockResolvedValue(profileWithInstalled([], [llm('o1', 'ollama')]));
+    fetchInferencePreferences.mockResolvedValue({ preferredBackend: 'ollama' });
+    fetchInferenceTrackedModels
+      .mockResolvedValueOnce([
+        {
+          catalogId: 'o1',
+          backend: 'ollama',
+          backendModelId: 'o1',
+          state: 'error',
+          errorMessage: 'pull model manifest: 412',
+          pinned: false,
+          memoryUsedMb: 0,
+          requestCount: 0,
+        },
+      ] as never)
+      .mockResolvedValue([] as never);
+    cancelInferenceModelPull.mockResolvedValue({ catalogId: 'o1', outcome: 'cleared' });
+
+    const user = userEvent.setup();
+    renderAiSettings();
+
+    await user.click(await screen.findByTestId('dismiss-model-error-o1'));
+
+    // Not a plain cancel, which would drop a retry of the model waiting in the queue.
+    expect(cancelInferenceModelPull).toHaveBeenCalledWith('o1', { onlyFailed: true });
+    await waitFor(() => expect(screen.queryByTestId('dismiss-model-error-o1')).not.toBeInTheDocument());
+    // Dismissing is not unticking or ticking: the selection is untouched.
+    expect(screen.getByTestId('recommended-model-checkbox-o1')).not.toBeChecked();
+  });
+
+  it('says in words why Dismiss failed, not the i18n key the Hub error carries', async () => {
+    fetchInferenceOnboardingProfile.mockResolvedValue(profileWithInstalled([], [llm('o1', 'ollama')]));
+    fetchInferencePreferences.mockResolvedValue({ preferredBackend: 'ollama' });
+    fetchInferenceTrackedModels.mockResolvedValue([
+      {
+        catalogId: 'o1',
+        backend: 'ollama',
+        backendModelId: 'o1',
+        state: 'error',
+        errorMessage: 'pull model manifest: 412',
+        pinned: false,
+        memoryUsedMb: 0,
+        requestCount: 0,
+      },
+    ] as never);
+    cancelInferenceModelPull.mockRejectedValue(new TranslatableError('INTERNAL_SERVER_ERROR'));
+
+    const user = userEvent.setup();
+    renderAiSettings();
+    await user.click(await screen.findByTestId('dismiss-model-error-o1'));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not dismiss the failed download: Internal server error'));
+    expect(screen.getByTestId('dismiss-model-error-o1')).toBeInTheDocument();
+  });
+
+  it('offers no Dismiss for a downloaded model whose load failed: forgetting it would drop what the Hub tracks for it', async () => {
+    fetchInferenceOnboardingProfile.mockResolvedValue(profileWithInstalled(['o1'], [llm('o1', 'ollama')]));
+    fetchInferencePreferences.mockResolvedValue({ preferredBackend: 'ollama' });
+    fetchInferenceTrackedModels.mockResolvedValue([
+      {
+        catalogId: 'o1',
+        backend: 'ollama',
+        backendModelId: 'o1',
+        state: 'error',
+        errorMessage: 'model requires more system memory',
+        pinned: false,
+        memoryUsedMb: 0,
+        requestCount: 0,
+      },
+    ] as never);
+
+    renderAiSettings();
+
+    await waitFor(() => expect(screen.getByTestId('model-card-Model o1')).toHaveTextContent('Error'));
+    expect(screen.queryByTestId('dismiss-model-error-o1')).not.toBeInTheDocument();
   });
 
   it('offers Unload in the Downloaded Models list for a resident catalog model outside the recommended set', async () => {

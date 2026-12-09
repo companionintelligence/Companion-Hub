@@ -1618,6 +1618,17 @@ export type UpdateRocmInstallStateBody = {
     message?: string;
 };
 
+export type CancelModelPullBody = {
+    modelId: string;
+    onlyFailed?: boolean;
+};
+
+export type CancelModelPullResponseDto = {
+    catalogId: string;
+    outcome: 'dropped' | 'stopped' | 'cleared' | 'refused' | 'not_found';
+    message?: string;
+};
+
 export type LoadModelBody = {
     modelId: string;
     backend?: 'ollama' | 'vllm' | 'lemonade' | 'omlx' | 'localai';
@@ -4892,6 +4903,19 @@ export type PullModelData = {
 export type PullModelResponses = {
     201: unknown;
 };
+
+export type CancelPullModelData = {
+    body: CancelModelPullBody;
+    path?: never;
+    query?: never;
+    url: '/api/inference/models/pull/cancel';
+};
+
+export type CancelPullModelResponses = {
+    default: CancelModelPullResponseDto;
+};
+
+export type CancelPullModelResponse = CancelPullModelResponses[keyof CancelPullModelResponses];
 
 export type LoadModelData = {
     body: LoadModelBody;

@@ -403,9 +403,12 @@ export class AiAppInferenceRefreshService implements OnModuleInit, OnModuleDestr
    * When the chosen chat model's download fails instead, the apps it held keep the chat model they
    * have (KeptChatModelsService) and take the rest of that save, such as a new embedding model.
    * Without this the next sweep, automatic or not, handed them the fallback the hold kept them off.
+   *
+   * A download someone stopped (the setup wizard unticked the model) is neither: nothing landed and
+   * nothing failed that the apps should give up on.
    */
   private chosenModelEnded(catalogId: string, outcome: PullOutcome): void {
-    if (this.stopped) return;
+    if (this.stopped || outcome === 'stopped') return;
     const preferences = this.configuration.getInferencePreferences();
     if (outcome === 'failed') {
       if (catalogId === preferences.preferredModel) {

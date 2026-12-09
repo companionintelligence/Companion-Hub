@@ -1,6 +1,7 @@
 import { asLegacyTranslate } from '@/lib/i18n/legacy-translate';
 import {
   type CloudFallbackPolicy,
+  cancelInferenceModelPull,
   fetchCloudFallbackPolicy,
   fetchConfiguredCloudProviders,
   fetchInferenceOnboardingProfile,
@@ -24,7 +25,7 @@ import {
 import { backendDisplayName } from '@/lib/inference/backend-names';
 import { MASKED_KEY, isMaskedKey } from '@/lib/inference/masked-key';
 import { POLLING } from '@/lib/polling-budget';
-import { ensurePullsStarted, waitForModelPulls } from '@/lib/inference/tracked-models';
+import { describePullStartError, ensurePullsStarted, waitForModelPulls } from '@/lib/inference/tracked-models';
 import { Button } from '@/components/ui/Button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/Dialog';
 import { Skeleton } from '@/components/ui/Skeleton/Skeleton';
@@ -603,6 +604,34 @@ export const AiSettingsContainer = () => {
     </Button>
   );
 
+  // A failed download keeps its Error chip until the model downloads or the chip is dismissed here.
+  const dismissButton = (modelId: string) => (
+    <Button
+      variant="outline"
+      size="sm"
+      className="hover:border-primary/60 hover:bg-primary/10 hover:text-primary"
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void handleDismissFailedDownload(modelId);
+      }}
+      disabled={saving}
+      data-testid={`dismiss-model-error-${modelId}`}
+    >
+      {t('AI_SETTINGS_DISMISS_ERROR')}
+    </Button>
+  );
+
+  // Only the failed download is forgotten: a retry of it waiting in the Hub's queue still runs.
+  const handleDismissFailedDownload = async (modelId: string) => {
+    try {
+      await cancelInferenceModelPull(modelId, { onlyFailed: true });
+      await fetchTrackedModels();
+    } catch (e) {
+      toast.error(t('AI_SETTINGS_DISMISS_ERROR_FAILED', { error: describePullStartError(e) }));
+    }
+  };
+
   const handleUnloadModel = async (modelId: string) => {
     setUnloadingModelId(modelId);
     try {
@@ -987,6 +1016,8 @@ export const AiSettingsContainer = () => {
                               <span />
                             )}
                             {resident && unloadButton(model.id)}
+                            {/* Not for a model on disk: its error is a failed load or pin. Forgetting it drops what the Hub tracks for the model. */}
+                            {tracked?.state === 'error' && !installedCatalogIds.includes(model.id) && dismissButton(model.id)}
                           </>
                         ) : undefined
                       }

@@ -921,8 +921,10 @@ keys `LLM_API_BASE`, `LLM_API_KEY`, `LLM_DEFAULT_CHAT_MODEL`, `LLM_DEFAULT_EMBED
   serves it, until another chat model is saved or the chosen one lands. The record is kept in
   `state/inference-kept-chat-models.json`, so a Hub restart or update does not hand out the
   fallback again. A factory reset removes it. Only the apps the failure releases skip the
-  automatic restart cooldown. Tests: `ai-app-inference-refresh.service.test.ts` ("when the chosen
-  chat model does not download"), `kept-chat-models.service.test.ts`.
+  automatic restart cooldown. A download someone stopped (`onPullEnded` reports `stopped`, for a
+  model the setup wizard unticked) neither moves the apps nor records a kept model. Tests:
+  `ai-app-inference-refresh.service.test.ts` ("when the chosen chat model does not download"),
+  `kept-chat-models.service.test.ts`.
 
 ## Model loads
 

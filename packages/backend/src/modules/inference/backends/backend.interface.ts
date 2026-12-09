@@ -59,8 +59,11 @@ export interface InferenceBackend {
   /** List models currently available in the backend */
   listModels(): Promise<BackendModelInfo[]>;
 
-  /** Pull/download a model */
-  pullModel(modelId: string, onProgress?: (progress: PullProgress) => void): Promise<void>;
+  /**
+   * Pull/download a model. An engine that can stop a download ends it when `signal` aborts and
+   * rejects; see `ENGINES_THAT_STOP_A_DOWNLOAD` in model-puller.service.ts. Others ignore it.
+   */
+  pullModel(modelId: string, onProgress?: (progress: PullProgress) => void, signal?: AbortSignal): Promise<void>;
 
   /** Load a model into memory. Embedding models must be loaded via the
    * embeddings endpoint, so pass `{ embedding: true }` for them. `contextLength` is the window to
