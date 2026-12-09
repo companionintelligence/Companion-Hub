@@ -355,7 +355,12 @@ export class FactoryResetService {
       `Factory reset goes on without Companion Portal's answer to removing this Hub's apps, which it did not give within ${deadline / 1000} s. Its answer is logged when it comes.`,
     );
     release.then(
-      () => this.logger.info("Companion Portal confirmed removing this Hub's apps after the factory reset went on without its answer"),
+      (outcome) =>
+        this.logger.info(
+          outcome === 'released'
+            ? "Companion Portal confirmed removing this Hub's apps after the factory reset went on without its answer"
+            : "Removing this Hub's apps from Companion Portal sent nothing after the factory reset went on: the Hub had no tunnel registration",
+        ),
       (error: unknown) =>
         this.logger.warn(
           `Companion Portal may still list this Hub's apps: removing them failed after the factory reset went on without the Portal's answer: ${error instanceof Error ? error.message : String(error)}. Delete the device in the Portal to remove them.`,

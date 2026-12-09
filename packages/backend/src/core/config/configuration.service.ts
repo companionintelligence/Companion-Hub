@@ -631,6 +631,8 @@ export class ConfigurationService {
     if (general) {
       this.config.userSettings = { ...general, domain: this.config.domain, ...reset };
       this.config.localDomain = general.localDomain;
+      // Apps bind their ports here (`generateEnvFile`, `writeMainHostPort`), and the dashboard links to `userSettings.internalIp`.
+      this.config.internalIp = general.internalIp;
     } else {
       const kept = Object.entries(this.config.userSettings).filter(([key]) => !PAIRING_KEYS_IN_USER_SETTINGS.includes(key));
       this.config.userSettings = { ...(Object.fromEntries(kept) as typeof this.config.userSettings), ...reset };

@@ -743,20 +743,21 @@ export function environmentWithoutSettingsFile(): ReadonlyMap<string, string> {
 
 /**
  * The host folder apps keep their data in, from the saved App data path or `CI_HUB_APP_DATA_PATH`, and
- * `ROOT_FOLDER_HOST` without either. Throws for a path that is not a host path.
+ * `ROOT_FOLDER_HOST` without either. Throws for a path that is not a host path. Without `logger` it
+ * logs nothing, for a path this boot does not use.
  */
-function resolveHostAppDataPath(configured: string, rootFolderHost: string, logger: LoggerService): string {
+function resolveHostAppDataPath(configured: string, rootFolderHost: string, logger?: LoggerService): string {
   let appDataPath = configured;
   const appDataSegment = '/app-data';
 
   while (appDataPath?.endsWith(appDataSegment)) {
-    logger.warn('Your app data path setting should not end with /app-data. Please remove the /app-data suffix.');
+    logger?.warn('Your app data path setting should not end with /app-data. Please remove the /app-data suffix.');
     appDataPath = appDataPath.slice(0, -appDataSegment.length);
   }
 
   if (appDataPath && !isAbsoluteHostPath(appDataPath)) {
     appDataPath = path.resolve(rootFolderHost, appDataPath);
-    logger.debug(`Resolved relative CI_HUB_APP_DATA_PATH against ROOT_FOLDER_HOST to: ${appDataPath}`);
+    logger?.debug(`Resolved relative CI_HUB_APP_DATA_PATH against ROOT_FOLDER_HOST to: ${appDataPath}`);
   }
 
   const finalAppDataPath = appDataPath || rootFolderHost;
@@ -867,7 +868,8 @@ export const generateSystemEnvFile = async (): Promise<Map<string, string>> => {
   try {
     withoutSettings.set(
       'CI_HUB_APP_DATA_PATH',
-      settingsData.appDataPath ? resolveHostAppDataPath(envAppDataPath, rootFolderHost, logger) : finalAppDataPath,
+      // The saved path wins this boot, so the environment's is not reported on.
+      settingsData.appDataPath ? resolveHostAppDataPath(envAppDataPath, rootFolderHost) : finalAppDataPath,
     );
   } catch {
     // Boot goes on with the saved path, and so does a reset.

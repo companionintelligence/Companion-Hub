@@ -461,6 +461,16 @@ describe('FactoryResetService', () => {
         expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("Companion Portal confirmed removing this Hub's apps"));
       });
 
+      it('does not log a removal when the late answer is that the Hub had no tunnel registration', async () => {
+        await resetPastTheDeadline();
+
+        settle.resolve('not_paired');
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('confirmed removing'));
+        expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('no tunnel registration'));
+      });
+
       it('logs that the apps may still be listed when the late removal fails', async () => {
         await resetPastTheDeadline();
 
