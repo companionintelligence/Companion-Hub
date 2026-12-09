@@ -1,6 +1,7 @@
+import { getPhaseOptions } from '@/api-client/@tanstack/react-query.gen';
 import { Alert, AlertDescription, AlertHeading, AlertIcon } from '@/components/ui/Alert/Alert';
-import { useRegistrationStatus } from '@/lib/hooks/use-registration-status';
-import { isPortalRejected, PORTAL_RE_PAIR_COMMAND } from '@/lib/registration-status';
+import { isPortalRejected, PORTAL_RE_PAIR_COMMAND, type RegistrationStatus } from '@/lib/registration-status';
+import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -14,10 +15,19 @@ export const SIGN_IN_PAGE_STATUS_POLL_MS = 30_000;
  * the ones still on this page: nobody new can sign in, because the Hub cannot ask Portal who is in its
  * organization. The status it reads needs no sign-in, so the note and the way out are here too. Whoever
  * reads it may not be an owner, so it names who has to act as well as what they run.
+ *
+ * It reads `GET /api/registration/phase`, not `status`. A `status` read past its 30-second throttle sends
+ * Portal a check-in, so an open `/login` checked in about 120 times an hour. `phase` reads the Hub's memory
+ * and sends nothing. Sign-in reads the same phase to word its refusal, so the note and the refusal agree.
+ * A pairing sets that phase as it finishes, so the note goes at the next poll after a re-pair.
  */
 export function PortalRejectedSignInNotice() {
   const { t } = useTranslation();
-  const { data: status } = useRegistrationStatus({ pollMs: SIGN_IN_PAGE_STATUS_POLL_MS });
+  const { data: status } = useQuery({
+    ...getPhaseOptions(),
+    select: (data) => data as RegistrationStatus,
+    refetchInterval: SIGN_IN_PAGE_STATUS_POLL_MS,
+  });
 
   if (!status || !isPortalRejected(status)) {
     return null;
