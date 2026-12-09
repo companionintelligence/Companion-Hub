@@ -678,7 +678,7 @@ describe('ModelPullerService.startPull', () => {
       await settle();
 
       expect(asked).toEqual(['phi4-mini', 'qwen3:0.6b']);
-      expect(ended).toEqual(['gemma3-270m failed', 'phi-4-mini landed', 'qwen3-0-6b landed']);
+      expect(ended).toEqual(['gemma3-270m stopped', 'phi-4-mini landed', 'qwen3-0-6b landed']);
     });
 
     it('stops the Ollama download that is running and forgets the model instead of recording an error', async () => {
@@ -700,9 +700,68 @@ describe('ModelPullerService.startPull', () => {
       expect(service.isPullPending('phi-4-mini')).toBe(false);
       expect(modelRegistry.removeTrackedModel).toHaveBeenCalledWith('phi-4-mini');
       expect(modelRegistry.updateModelState).not.toHaveBeenCalledWith('phi-4-mini', 'error', expect.anything());
-      expect(ended).toEqual(['phi-4-mini failed']);
+      expect(ended).toEqual(['phi-4-mini stopped']);
       // The next one in the queue starts at once.
       expect(ollamaBackend.pullModel).toHaveBeenLastCalledWith('gemma3:270m', expect.any(Function), expect.any(AbortSignal));
+    });
+
+    it('downloads a model asked for again while the pull it stopped is still checking the model', async () => {
+      const healthy = { running: true, healthy: true, modelsLoaded: [] };
+      let answerCheck: () => void = () => undefined;
+      ollamaBackend.healthCheck
+        .mockResolvedValueOnce(healthy)
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              answerCheck = () => resolve(healthy);
+            }),
+        )
+        .mockResolvedValue(healthy);
+      const ended: string[] = [];
+      service.onPullEnded((catalogId, outcome) => ended.push(`${catalogId} ${outcome}`));
+      await service.startPull('phi-4-mini');
+      await settle();
+
+      expect(service.cancelPull('phi-4-mini')).toEqual({ catalogId: 'phi-4-mini', outcome: 'stopped' });
+      expect((await service.startPull('phi-4-mini')).status).toBe('queued');
+      answerCheck();
+      await settle();
+
+      expect(ollamaBackend.pullModel).toHaveBeenCalledTimes(1);
+      expect(ollamaBackend.pullModel).toHaveBeenCalledWith('phi4-mini', expect.any(Function), expect.any(AbortSignal));
+      expect(ended).toEqual(['phi-4-mini landed']);
+      expect(service.isPullPending('phi-4-mini')).toBe(false);
+    });
+
+    it('reports the end once when the copy asked for again is dropped while the stopped pull still winds down', async () => {
+      const healthy = { running: true, healthy: true, modelsLoaded: [] };
+      let answerCheck: () => void = () => undefined;
+      ollamaBackend.healthCheck
+        .mockResolvedValueOnce(healthy)
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              answerCheck = () => resolve(healthy);
+            }),
+        )
+        .mockResolvedValue(healthy);
+      const ended: string[] = [];
+      service.onPullEnded((catalogId, outcome) => ended.push(`${catalogId} ${outcome}`));
+      await service.startPull('phi-4-mini');
+      await settle();
+
+      expect(service.cancelPull('phi-4-mini').outcome).toBe('stopped');
+      expect((await service.startPull('phi-4-mini')).status).toBe('queued');
+      expect((await service.startPull('phi-4-mini')).status).toBe('in_progress');
+      expect(service.cancelPull('phi-4-mini').outcome).toBe('dropped');
+      expect(ended).toEqual([]);
+      expect(service.isPullPending('phi-4-mini')).toBe(true);
+      answerCheck();
+      await settle();
+
+      expect(ollamaBackend.pullModel).not.toHaveBeenCalled();
+      expect(ended).toEqual(['phi-4-mini stopped']);
+      expect(service.isPullPending('phi-4-mini')).toBe(false);
     });
 
     it('leaves a Lemonade download it has handed over running and says so: Lemonade finishes it anyway', async () => {
@@ -735,6 +794,54 @@ describe('ModelPullerService.startPull', () => {
 
       expect(service.cancelPull('phi-4-mini')).toEqual({ catalogId: 'phi-4-mini', outcome: 'cleared' });
       expect(modelRegistry.removeTrackedModel).toHaveBeenCalledWith('phi-4-mini');
+    });
+
+    it('only forgets the failed download when asked to and leaves a retry of it waiting in the queue', async () => {
+      const asked: string[] = [];
+      let finishFirst: () => void = () => undefined;
+      ollamaBackend.pullModel.mockImplementation(async (modelId) => {
+        asked.push(modelId);
+        if (modelId === 'phi4-mini') {
+          await new Promise<void>((resolve) => {
+            finishFirst = resolve;
+          });
+        }
+      });
+      modelRegistry.getTrackedModel.mockImplementation((id: string) =>
+        id === 'gemma3-270m' ? ({ catalogId: 'gemma3-270m', state: 'error', errorMessage: 'pull model manifest: 412' } as TrackedModel) : undefined,
+      );
+      const ended: string[] = [];
+      service.onPullEnded((catalogId, outcome) => ended.push(`${catalogId} ${outcome}`));
+      await service.startPull('phi-4-mini');
+      expect((await service.startPull('gemma3-270m')).status).toBe('queued');
+      await settle();
+
+      expect(service.cancelPull('gemma3-270m', { onlyFailed: true })).toEqual({ catalogId: 'gemma3-270m', outcome: 'cleared' });
+      expect(modelRegistry.removeTrackedModel).toHaveBeenCalledWith('gemma3-270m');
+      expect(service.isPullPending('gemma3-270m')).toBe(true);
+      finishFirst();
+      await settle();
+
+      expect(asked).toEqual(['phi4-mini', 'gemma3:270m']);
+      expect(ended).toEqual(['phi-4-mini landed', 'gemma3-270m landed']);
+    });
+
+    it('leaves a running download alone when asked only to forget a failed one', async () => {
+      ollamaBackend.pullModel.mockImplementation(
+        (_modelId, _onProgress, signal) =>
+          new Promise<void>((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new Error('Stopped downloading phi4-mini')));
+          }),
+      );
+      await service.startPull('phi-4-mini');
+      await settle();
+      modelRegistry.getTrackedModel.mockReturnValue({ catalogId: 'phi-4-mini', state: 'pulling' } as TrackedModel);
+
+      expect(service.cancelPull('phi-4-mini', { onlyFailed: true })).toEqual({ catalogId: 'phi-4-mini', outcome: 'not_found' });
+      await settle();
+
+      expect(service.isPullPending('phi-4-mini')).toBe(true);
+      expect(modelRegistry.removeTrackedModel).not.toHaveBeenCalled();
     });
 
     it('leaves a model that is downloaded alone', () => {

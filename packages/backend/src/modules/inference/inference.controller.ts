@@ -633,14 +633,15 @@ export class InferenceController {
 
   /**
    * Stop wanting a model: drop it from the download queue, stop its download, or forget a download
-   * of it that failed. The setup wizard calls this when a model is unticked while it downloads. Same
+   * of it that failed. The setup wizard calls this when a model is unticked while it downloads.
+   * Settings' Dismiss on a failed card sends `onlyFailed`, which only forgets the failed download. Same
    * guards as starting a download, which this undoes.
    */
   @UseGuards(AuthGuard, HubManagerGuard, DemoModeGuard)
   @Post('models/pull/cancel')
   @ApiResponse({ type: CancelModelPullResponseDto })
   cancelPullModel(@Body() body: CancelModelPullBody): CancelModelPullResponseDto {
-    return CancelModelPullResponseDto.parse(this.modelPuller.cancelPull(body.modelId), { reportOnly: true });
+    return CancelModelPullResponseDto.parse(this.modelPuller.cancelPull(body.modelId, { onlyFailed: body.onlyFailed }), { reportOnly: true });
   }
 
   /**

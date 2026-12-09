@@ -134,6 +134,9 @@ export class UnloadModelBody extends createZodDto(modelOnBackendSchema) {}
 /** A catalog model whose download the Hub should stop or forget (`POST models/pull/cancel`). */
 const cancelModelPullBodySchema = z.object({
   modelId: z.string().trim().min(1),
+  // Only forget a download of it that failed (Dismiss in Settings). A retry of it that is queued or
+  // running is left alone.
+  onlyFailed: z.boolean().optional(),
 });
 
 export class CancelModelPullBody extends createZodDto(cancelModelPullBodySchema) {}

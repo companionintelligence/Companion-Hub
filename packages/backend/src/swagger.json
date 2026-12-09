@@ -14879,6 +14879,9 @@
           "modelId": {
             "type": "string",
             "minLength": 1
+          },
+          "onlyFailed": {
+            "type": "boolean"
           }
         },
         "required": [

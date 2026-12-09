@@ -17,8 +17,11 @@ import { InferenceBackendRegistry } from './backends/backend-registry';
  */
 const MIN_BITS_PER_WEIGHT = 4;
 
-/** How a queued pull ended, for {@link ModelPullerService.onPullEnded}. */
-export type PullOutcome = 'landed' | 'failed';
+/**
+ * How a queued pull ended, for {@link ModelPullerService.onPullEnded}. `stopped` when someone asked
+ * for that ({@link ModelPullerService.cancelPull}), which is not a failed download.
+ */
+export type PullOutcome = 'landed' | 'failed' | 'stopped';
 
 /**
  * The engines whose download stops when the Hub hangs up on it: Ollama cancels a pull whose client
@@ -283,7 +286,11 @@ export class ModelPullerService {
     }
 
     const tracked = this.modelRegistry.getTrackedModel(catalogId);
-    if (tracked?.state === 'pulling' || this.pullActiveIds.has(catalogId)) {
+    // A pull that was stopped but is still winding down (its check of the model or of the engine's
+    // address had not returned) is not in progress: this download waits in the queue behind it.
+    // Answered `in_progress`, it would never run.
+    const stopping = this.runningPulls.get(catalogId)?.controller.signal.aborted === true;
+    if (this.pullQueue.includes(catalogId) || (!stopping && (tracked?.state === 'pulling' || this.pullActiveIds.has(catalogId)))) {
       return { catalogId, status: 'in_progress' };
     }
 
@@ -326,18 +333,24 @@ export class ModelPullerService {
    * of it that failed. The setup wizard asks for this when a model is unticked, so a model ticked by
    * mistake does not download in full or hold up the ones behind it. A model already downloaded is
    * left alone. So is a download an engine outside {@link ENGINES_THAT_STOP_A_DOWNLOAD} has begun.
+   *
+   * With `onlyFailed` (Dismiss on a failed card in Settings) it only forgets the failed download and
+   * leaves a retry of it that is queued or running alone.
    */
-  cancelPull(catalogId: string): PullCancelResult {
-    const queuedAt = this.pullQueue.indexOf(catalogId);
+  cancelPull(catalogId: string, options?: { onlyFailed?: boolean }): PullCancelResult {
+    const queuedAt = options?.onlyFailed ? -1 : this.pullQueue.indexOf(catalogId);
     if (queuedAt >= 0) {
       this.pullQueue.splice(queuedAt, 1);
-      this.pullActiveIds.delete(catalogId);
       this.logger.info(`[ModelPuller] Dropped ${catalogId} from the download queue`);
-      this.notifyPullEnded(catalogId, 'failed');
+      // Queued again behind a stopped pull that is still winding down: that pull reports the end.
+      if (!this.runningPulls.has(catalogId)) {
+        this.pullActiveIds.delete(catalogId);
+        this.notifyPullEnded(catalogId, 'stopped');
+      }
       return { catalogId, outcome: 'dropped' };
     }
 
-    const running = this.runningPulls.get(catalogId);
+    const running = options?.onlyFailed ? undefined : this.runningPulls.get(catalogId);
     if (running) {
       if (running.engine && !ENGINES_THAT_STOP_A_DOWNLOAD.has(running.engine)) {
         return {
@@ -425,8 +438,9 @@ export class ModelPullerService {
   /**
    * Call `listener` each time a queued pull ends, once the model is no longer pending: `landed` when it
    * downloaded or was found already installed when its turn came, `failed` when the engine or the
-   * re-check at its turn refused it, the download broke off, or {@link cancelPull} dropped or stopped
-   * it. Not for a pull `startPull` refused, which was never pending. Returns the unsubscribe.
+   * re-check at its turn refused it or the download broke off, `stopped` when {@link cancelPull}
+   * dropped or stopped it. Not for a pull `startPull` refused, which was never pending. Returns the
+   * unsubscribe.
    */
   onPullEnded(listener: (catalogId: string, outcome: PullOutcome) => void): () => void {
     this.endedListeners.add(listener);
@@ -456,15 +470,17 @@ export class ModelPullerService {
         throw new Error(`Model ${catalogId} not found in catalog`);
       }
       const evaluation = await this.evaluatePull(catalogId, tier);
-      if (run.controller.signal.aborted) {
-        throw new Error(`Stopped downloading ${catalogId}`);
-      }
 
+      // Before the stop: a model already on disk has nothing to stop. It is recorded as installed.
       if (evaluation.alreadyInstalled) {
         this.markAlreadyInstalled(catalogId);
         this.logger.info(`[ModelPuller] ${catalogId} already installed in ${curated.backend} — skipping download`);
         landed = true;
         return;
+      }
+
+      if (run.controller.signal.aborted) {
+        throw new Error(`Stopped downloading ${catalogId}`);
       }
 
       if (!evaluation.canPull) {
@@ -521,8 +537,11 @@ export class ModelPullerService {
       throw err;
     } finally {
       this.runningPulls.delete(catalogId);
-      this.pullActiveIds.delete(catalogId);
-      this.notifyPullEnded(catalogId, landed ? 'landed' : 'failed');
+      // Asked for again after it was stopped: that download waits in the queue and reports its own end.
+      if (!this.pullQueue.includes(catalogId)) {
+        this.pullActiveIds.delete(catalogId);
+        this.notifyPullEnded(catalogId, landed ? 'landed' : run.controller.signal.aborted ? 'stopped' : 'failed');
+      }
     }
   }
 

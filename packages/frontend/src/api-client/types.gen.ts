@@ -1619,6 +1619,7 @@ export type UpdateRocmInstallStateBody = {
 
 export type CancelModelPullBody = {
     modelId: string;
+    onlyFailed?: boolean;
 };
 
 export type CancelModelPullResponseDto = {
