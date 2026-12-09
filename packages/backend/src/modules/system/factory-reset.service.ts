@@ -101,10 +101,22 @@ const FACTORY_RESET_TABLES = [
  * - `removed`: the Portal took the empty app list and released them.
  * - `not_paired`: the Hub had no tunnel registration, so there was nothing to tell.
  * - `failed`: the Portal couldn't be reached or refused. They are still listed.
- * - `unconfirmed`: the Portal hadn't answered by `PORTAL_RELEASE_TIMEOUT_MS`. The removal goes on, and
- *   the log says how it ended. It may fail after all: the reset takes the device key meanwhile.
+ * - `unconfirmed`: the Portal hadn't answered `PORTAL_RELEASE_TIMEOUT_MS` after the removal started.
+ *   The removal goes on. The log says how it ended. It may fail after all: the reset takes the device
+ *   key meanwhile.
  */
 export type FactoryResetPortalApps = 'kept' | 'removed' | 'not_paired' | 'failed' | 'unconfirmed';
+
+/** How a removal of the apps from Companion Portal ended: what it answered, or why it failed. */
+type PortalReleaseEnd = { outcome: 'released' | 'not_paired' } | { error: unknown };
+
+/** A removal of the apps from Companion Portal, under way since the reset began. Neither promise rejects. */
+interface PortalRelease {
+  /** How it ended, whenever that is. */
+  readonly end: Promise<PortalReleaseEnd>;
+  /** How it ended, or undefined when it hadn't `PORTAL_RELEASE_TIMEOUT_MS` after it started. */
+  readonly byDeadline: Promise<PortalReleaseEnd | undefined>;
+}
 
 const FACTORY_RESET_DONE = 'Factory reset complete. Pair the Hub again, then sign in to create the first operator account.';
 
@@ -123,12 +135,17 @@ export interface FactoryResetOptions {
 @Injectable()
 export class FactoryResetService {
   /**
-   * How long the reset waits for the whole removal before the registration and the device key go. The
-   * removal is a state sync that may try three times, with 1 s and 2 s between tries, then a read of
+   * How long after it started the removal has to answer before the registration and the device key go.
+   * The removal is a state sync that may try three times, with 1 s and 2 s between tries, then a read of
    * the device's apps and a request for the exposed ports. On a Windows Hub it took 17 s, and the 8 s
    * this used to be reported a removal that went on to succeed as failed. A Portal that is down or never
    * answers must still not hold the reset for good: past this the result says the removal isn't
    * confirmed yet.
+   *
+   * Counted from the start of the reset, where the removal starts, not from the wait for it. The removal
+   * runs beside the app teardown and the data wipe, so the reset adds at most what is left of this
+   * once they are done. Waited for after them, it added the whole 45 s to a teardown that can itself
+   * take minutes.
    */
   static readonly PORTAL_RELEASE_TIMEOUT_MS = 45_000;
 
@@ -267,12 +284,32 @@ export class FactoryResetService {
     // Until the database goes, the Hub is still paired while its app rows go one by one. A sync then
     // released the apps from the Portal whatever the person chose.
     const resumeExposureSync = this.holdExposureSync();
-    let portalApps: FactoryResetPortalApps;
+    let portalApps: FactoryResetPortalApps = 'kept';
+    let release: PortalRelease | undefined;
+    let waitedForRelease = false;
     try {
-      await this.tearDownApps();
-      // Asked as this device, so before `wipeDatabase` takes the registration and `resetRegistration` the key.
-      portalApps = options.removeAppsFromPortal ? await this.releaseAppsFromPortal() : 'kept';
+      const teardown = this.tearDownApps();
+      if (options.removeAppsFromPortal) {
+        // Started with the teardown, so the Portal's answer comes while the apps go. Its removal of the
+        // exposed ports waits for the teardown, which it is handed settled either way.
+        release = this.startPortalRelease(
+          teardown.then(
+            () => undefined,
+            () => undefined,
+          ),
+        );
+        if (!release) {
+          portalApps = 'failed';
+        }
+      }
+      await teardown;
       await this.wipeDataMounts();
+      // Asked as this device, so waited for before `wipeDatabase` takes the registration. The device
+      // key goes after that.
+      if (release) {
+        waitedForRelease = true;
+        portalApps = await this.waitForPortalRelease(release);
+      }
       await this.wipeDatabase();
       await this.clearRegistrationArtifacts();
       // `resetSettings` takes the device key, so a pairing this stops keeps none that Portal issued it.
@@ -286,6 +323,12 @@ export class FactoryResetService {
       await this.restoreCloudAppStore();
       this.cache.clear();
       await this.clearBearerOrgMembership();
+    } catch (error) {
+      // Stopped before it waited for the removal, which goes on with the registration and the key in place.
+      if (release && !waitedForRelease) {
+        this.logPortalReleaseWhenItEnds(release, 'for a factory reset that stopped before it finished');
+      }
+      throw error;
     } finally {
       resumeExposureSync();
     }
@@ -313,60 +356,71 @@ export class FactoryResetService {
   }
 
   /**
-   * Tell the Portal this Hub serves no apps, so it releases every app it lists for the device. Only
-   * when the person asked for it: by default the list stays, so pairing again restores the apps.
-   * Never fails the reset. A Portal that is down or refuses leaves the apps listed, and the result
-   * says so. One that hasn't answered by `PORTAL_RELEASE_TIMEOUT_MS` isn't waited for any longer: the
-   * result says the removal isn't confirmed yet, and the log says how it ended.
+   * Start telling the Portal this Hub serves no apps, so it releases every app it lists for the device.
+   * Only when the person asked for it: by default the list stays, so pairing again restores the apps.
+   * `appsGone` settles once the teardown has ended; see `ExposureSyncService.releaseAllAppsFromPortal`.
+   *
+   * Undefined when it could not start, which is logged. Never fails the reset: see `waitForPortalRelease`.
    */
-  private async releaseAppsFromPortal(): Promise<FactoryResetPortalApps> {
-    let release: Promise<'released' | 'not_paired'>;
+  private startPortalRelease(appsGone: Promise<void>): PortalRelease | undefined {
+    let end: Promise<PortalReleaseEnd>;
     try {
       const exposureSync = this.moduleRef.get(ExposureSyncService, { strict: false });
       if (!exposureSync) {
         this.logger.warn('Factory reset could not take the apps off Companion Portal: the app sync service is not available');
-        return 'failed';
+        return undefined;
       }
-      release = exposureSync.releaseAllAppsFromPortal();
+      // Settled at once: a removal that fails while the apps are torn down is not left unhandled.
+      end = exposureSync.releaseAllAppsFromPortal({ appsGone }).then(
+        (outcome): PortalReleaseEnd => ({ outcome }),
+        (error: unknown): PortalReleaseEnd => ({ error }),
+      );
     } catch (error) {
       this.logPortalAppsLeft(error);
+      return undefined;
+    }
+
+    // The deadline runs from here, while the reset goes on with the teardown.
+    const deadline = FactoryResetService.PORTAL_RELEASE_TIMEOUT_MS;
+    const byDeadline = withTimeout(end, deadline, `Companion Portal did not answer within ${deadline / 1000} s`).catch(() => undefined);
+    return { end, byDeadline };
+  }
+
+  /**
+   * Wait for the removal, at most until `PORTAL_RELEASE_TIMEOUT_MS` after it started. A Portal that is
+   * down or refuses leaves the apps listed. The result says so. One that hasn't answered by then isn't
+   * waited for any longer: the result says the removal isn't confirmed yet. The log says how it ended.
+   */
+  private async waitForPortalRelease(release: PortalRelease): Promise<FactoryResetPortalApps> {
+    const end = await release.byDeadline;
+    if (!end) {
+      const deadline = FactoryResetService.PORTAL_RELEASE_TIMEOUT_MS;
+      this.logger.warn(
+        `Factory reset goes on without Companion Portal's answer to removing this Hub's apps, which it did not give within ${deadline / 1000} s. Its answer is logged when it comes.`,
+      );
+      this.logPortalReleaseWhenItEnds(release, 'after the factory reset went on without its answer');
+      return 'unconfirmed';
+    }
+    if ('error' in end) {
+      this.logPortalAppsLeft(end.error);
       return 'failed';
     }
+    return end.outcome === 'released' ? 'removed' : 'not_paired';
+  }
 
-    const deadline = FactoryResetService.PORTAL_RELEASE_TIMEOUT_MS;
-    let answered = false;
-    try {
-      const outcome = await withTimeout(
-        release.finally(() => {
-          answered = true;
-        }),
-        deadline,
-        `Companion Portal did not answer within ${deadline / 1000} s`,
-      );
-      return outcome === 'released' ? 'removed' : 'not_paired';
-    } catch (error) {
-      if (answered) {
-        this.logPortalAppsLeft(error);
-        return 'failed';
-      }
-    }
-
-    this.logger.warn(
-      `Factory reset goes on without Companion Portal's answer to removing this Hub's apps, which it did not give within ${deadline / 1000} s. Its answer is logged when it comes.`,
-    );
-    release.then(
-      (outcome) =>
-        this.logger.info(
-          outcome === 'released'
-            ? "Companion Portal confirmed removing this Hub's apps after the factory reset went on without its answer"
-            : "Removing this Hub's apps from Companion Portal sent nothing after the factory reset went on: the Hub had no tunnel registration",
-        ),
-      (error: unknown) =>
+  /** Log how a removal the reset did not wait to the end for ended. `when` says what the reset did. */
+  private logPortalReleaseWhenItEnds(release: PortalRelease, when: string): void {
+    void release.end.then((end) => {
+      if ('error' in end) {
         this.logger.warn(
-          `Companion Portal may still list this Hub's apps: removing them failed after the factory reset went on without the Portal's answer: ${error instanceof Error ? error.message : String(error)}. Delete the device in the Portal to remove them.`,
-        ),
-    );
-    return 'unconfirmed';
+          `Companion Portal may still list this Hub's apps: removing them failed ${when}: ${end.error instanceof Error ? end.error.message : String(end.error)}. Delete the device in the Portal to remove them.`,
+        );
+      } else if (end.outcome === 'released') {
+        this.logger.info(`Companion Portal confirmed removing this Hub's apps ${when}`);
+      } else {
+        this.logger.info(`Removing this Hub's apps from Companion Portal sent nothing ${when}: the Hub had no tunnel registration`);
+      }
+    });
   }
 
   private logPortalAppsLeft(error: unknown): void {

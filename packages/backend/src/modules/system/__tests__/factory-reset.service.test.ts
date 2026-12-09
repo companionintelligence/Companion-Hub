@@ -69,9 +69,15 @@ describe('FactoryResetService', () => {
   let bearerOrgMembership: BearerOrgMembershipCache;
   let moduleRefMock: MockProxy<ModuleRef>;
   let logger: MockProxy<LoggerService>;
+  let configuration: {
+    get: ReturnType<typeof vi.fn>;
+    forgetPersistedUserSettings: ReturnType<typeof vi.fn>;
+    replaceHubLocalKey: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(async () => {
     uninstallExecute.mockClear();
+    configuration = { get: vi.fn(configurationValue), forgetPersistedUserSettings: vi.fn(), replaceHubLocalKey: vi.fn() };
     logger = mock<LoggerService>();
     db = {
       execute: vi.fn().mockResolvedValue(undefined),
@@ -93,14 +99,7 @@ describe('FactoryResetService', () => {
         { provide: DOCKERODE, useValue: {} },
         { provide: ModuleRef, useValue: moduleRefMock },
         { provide: FilesystemService, useValue: filesystem },
-        {
-          provide: ConfigurationService,
-          useValue: {
-            get: vi.fn(configurationValue),
-            forgetPersistedUserSettings: vi.fn(),
-            replaceHubLocalKey: vi.fn(),
-          },
-        },
+        { provide: ConfigurationService, useValue: configuration },
         { provide: CacheService, useValue: cache },
         // Real instance: the point of the assertion below is that the wipe empties this map.
         SessionUserCache,
@@ -413,6 +412,154 @@ describe('FactoryResetService', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    /*
+     * The removal waited for the whole app teardown and then had 45 s of its own, so a reset with apps
+     * held its request for minutes. It now runs beside the teardown and the data wipe, with its 45 s
+     * counted from the start. The reset waits for it only before the registration and the key go.
+     */
+    describe('beside the app teardown', () => {
+      /** Lets the reset's file reads, which memfs answers on `setImmediate`, run while timers are fake. */
+      const flushIo = async () => {
+        for (let turn = 0; turn < 50; turn += 1) {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      };
+
+      /** An app whose teardown takes `ms`. */
+      const teardownTaking = (ms: number) => {
+        db.query.app.findMany.mockResolvedValueOnce([{ id: 1, appName: 'wordpress', appStoreSlug: 'ci-marketplace' }]);
+        uninstallExecute.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve({ success: true, message: 'ok' }), ms)));
+      };
+
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it('starts the removal before the first app is torn down and lets its exposed ports wait for the teardown', async () => {
+        teardownTaking(30_000);
+        let gone = false;
+        releaseAllAppsFromPortal.mockImplementationOnce(async ({ appsGone }: { appsGone: Promise<void> }) => {
+          await appsGone;
+          gone = true;
+          return 'released';
+        });
+
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await flushIo();
+
+        expect(releaseAllAppsFromPortal).toHaveBeenCalledTimes(1);
+        expect(releaseAllAppsFromPortal.mock.invocationCallOrder[0]).toBeLessThan(uninstallExecute.mock.invocationCallOrder[0] ?? 0);
+        expect(gone).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(30_000);
+        await expect(pending).resolves.toMatchObject({ portalApps: 'removed' });
+        expect(gone).toBe(true);
+      });
+
+      it('waits for the removal after the data folders are wiped and before the database and the device key go', async () => {
+        let answered = false;
+        releaseAllAppsFromPortal.mockImplementationOnce(
+          () =>
+            new Promise((resolve) =>
+              setTimeout(() => {
+                answered = true;
+                resolve('released');
+              }, 30_000),
+            ),
+        );
+        const answeredBefore: Record<string, boolean> = {};
+        filesystem.createDirectory.mockImplementation(async () => {
+          answeredBefore.dataFolders ??= answered;
+          return true;
+        });
+        db.execute.mockImplementationOnce(async () => {
+          answeredBefore.wipe = answered;
+        });
+        registrationService.resetRegistration.mockImplementationOnce(async () => {
+          answeredBefore.registration = answered;
+        });
+        configuration.forgetPersistedUserSettings.mockImplementationOnce(() => {
+          answeredBefore.deviceKeyInMemory = answered;
+        });
+
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await flushIo();
+        expect(answeredBefore).toEqual({ dataFolders: false });
+        expect(db.execute).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(30_000);
+        await expect(pending).resolves.toMatchObject({ portalApps: 'removed' });
+        expect(answeredBefore).toEqual({ dataFolders: false, wipe: true, registration: true, deviceKeyInMemory: true });
+      });
+
+      it('counts the deadline from the start of the removal, not from the end of the teardown', async () => {
+        teardownTaking(30_000);
+        releaseAllAppsFromPortal.mockImplementationOnce(() => new Promise(() => undefined));
+
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await vi.advanceTimersByTimeAsync(30_000);
+        await flushIo();
+        // The teardown and the data wipe are done. The reset waits for the removal.
+        expect(filesystem.createDirectory).toHaveBeenCalled();
+        expect(db.execute).not.toHaveBeenCalled();
+
+        // 45 s after the start. Counted from the end of the teardown, the reset would wait until 75 s.
+        await vi.advanceTimersByTimeAsync(FactoryResetService.PORTAL_RELEASE_TIMEOUT_MS - 30_000);
+        await flushIo();
+        expect(db.execute).toHaveBeenCalled();
+
+        const result = await pending;
+        expect(result.portalApps).toBe('unconfirmed');
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('did not give within 45 s'));
+      });
+
+      it('takes an answer that came during a teardown longer than the deadline', async () => {
+        teardownTaking(60_000);
+        releaseAllAppsFromPortal.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve('released'), 20_000)));
+
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        await expect(pending).resolves.toMatchObject({ portalApps: 'removed' });
+      });
+
+      it('says the apps are still listed when the removal failed while the apps were torn down', async () => {
+        teardownTaking(30_000);
+        releaseAllAppsFromPortal.mockRejectedValueOnce(new Error('Companion Portal answered 503'));
+
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await flushIo();
+        await vi.advanceTimersByTimeAsync(30_000);
+
+        await expect(pending).resolves.toMatchObject({ portalApps: 'failed' });
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Companion Portal answered 503'));
+      });
+
+      it('logs how the removal ended when the reset stops before it waits for it', async () => {
+        let fail: (error: Error) => void = () => undefined;
+        releaseAllAppsFromPortal.mockImplementationOnce(
+          () =>
+            new Promise((_, reject) => {
+              fail = reject;
+            }),
+        );
+        vi.spyOn(service, 'wipeDataMounts').mockRejectedValueOnce(new Error('files left'));
+
+        await expect(service.execute({ removeAppsFromPortal: true })).rejects.toThrow('files left');
+        expect(db.execute).not.toHaveBeenCalled();
+        expect(registrationService.resetRegistration).not.toHaveBeenCalled();
+
+        fail(new Error('Companion Portal answered 503'));
+        await flushIo();
+
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/may still list this Hub's apps.*stopped before it finished.*answered 503/));
+      });
     });
 
     describe('when the Portal has not answered by the deadline', () => {
