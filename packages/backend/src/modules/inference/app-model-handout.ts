@@ -489,8 +489,14 @@ export function decideModelPrePull(input: {
   if (input.installedLocally) return decide(false, 'already installed on this node');
   // #1679 turned pre-pull on for Lemonade, whose registry varies by version: 10.2.0 (the fleet's)
   // lacks 13 of the catalog's Lemonade rows and answers a pull of one with a misleading error.
+  // Ollama says no only when it is older than the row's `minEngineVersion`.
   if (input.engineOffers === false) {
-    return decide(false, `the local ${input.backendType} server does not list ${model.backendModelId} in its model registry`);
+    return decide(
+      false,
+      input.backendType === 'ollama'
+        ? `the local ollama server is too old to download ${model.backendModelId}`
+        : `the local ${input.backendType} server does not list ${model.backendModelId} in its model registry`,
+    );
   }
   if (input.poolServedBy.length > 0) {
     return decide(false, `already served by pool node(s) ${input.poolServedBy.join(', ')}`);
