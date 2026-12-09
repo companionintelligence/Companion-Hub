@@ -717,7 +717,8 @@ export class AppCredentialsService implements OnApplicationShutdown {
         this.logger.warn(`[AppBootstrap] preferred model ${preferredId} does not meet ${slug}'s requirements; recommending one that does.`);
       } else {
         this.logger.warn(
-          `[AppBootstrap] preferred model ${preferredId} is not runnable on tier=${tier}/platform=${profile.os?.platform ?? 'unknown'}; falling back to recommended.`,
+          `[AppBootstrap] preferred model ${preferredId} is not runnable on tier=${tier}/platform=${profile.os?.platform ?? 'unknown'}, ` +
+            'or its engine cannot download it; falling back to recommended.',
         );
       }
     }

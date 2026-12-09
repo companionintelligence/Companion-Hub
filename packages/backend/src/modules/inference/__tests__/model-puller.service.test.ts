@@ -342,6 +342,67 @@ describe('ModelPullerService.evaluatePull', () => {
     expect(result.reason).not.toMatch(/hardware tier/);
   });
 
+  // Ollama 0.30.8 asked for gemma4:e2b got HTTP 412 from Ollama's registry, which a save then showed only in a toast.
+  it('refuses an Ollama model this Ollama is too old to download, naming both versions', async () => {
+    const gemma = {
+      ...curated,
+      id: 'gemma4-e2b',
+      backendModelId: 'gemma4:e2b',
+      requirements: { ...curated.requirements, minEngineVersion: '0.30.9' },
+    } as CuratedModel;
+    modelRegistry.getCuratedModel.mockReturnValue(gemma);
+    modelRegistry.getModelsForTier.mockReturnValue([]);
+    ollamaBackend.offersModel.mockReturnValue(false);
+    ollamaBackend.serverVersion.mockReturnValue('0.30.8');
+
+    const result = await service.evaluatePull('gemma4-e2b');
+
+    expect(result.canPull).toBe(false);
+    expect(result.reason).toBe(
+      'Ollama 0.30.8 is too old to download gemma4:e2b, which needs Ollama 0.30.9 or newer. Update Ollama, or choose another model.',
+    );
+    expect(ollamaBackend.refreshServerVersion).toHaveBeenCalledTimes(1);
+  });
+
+  // The refusal above asks the operator to update Ollama. The retry comes within the minute a reading stands.
+  it('reads the Ollama version again before refusing and pulls once the update shows', async () => {
+    const gemma = {
+      ...curated,
+      id: 'gemma4-e2b',
+      backendModelId: 'gemma4:e2b',
+      requirements: { ...curated.requirements, minEngineVersion: '0.30.9' },
+    } as CuratedModel;
+    modelRegistry.getCuratedModel.mockReturnValue(gemma);
+    // The tier list leaves out a row Ollama does not offer, so it must be read after the version is.
+    modelRegistry.getModelsForTier.mockImplementation(() => (ollamaBackend.refreshServerVersion.mock.calls.length > 0 ? [gemma] : []));
+    ollamaBackend.offersModel.mockReturnValueOnce(false).mockReturnValue(true);
+    ollamaBackend.refreshServerVersion.mockResolvedValue();
+
+    const result = await service.evaluatePull('gemma4-e2b');
+
+    expect(ollamaBackend.refreshServerVersion).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ canPull: true, alreadyInstalled: false });
+  });
+
+  it('keeps the refusal without reading the version of an Ollama that did not answer', async () => {
+    const gemma = {
+      ...curated,
+      id: 'gemma4-e2b',
+      backendModelId: 'gemma4:e2b',
+      requirements: { ...curated.requirements, minEngineVersion: '0.30.9' },
+    } as CuratedModel;
+    modelRegistry.getCuratedModel.mockReturnValue(gemma);
+    ollamaBackend.healthCheck.mockResolvedValue({ running: false, healthy: false, modelsLoaded: [] });
+    ollamaBackend.offersModel.mockReturnValue(false);
+    ollamaBackend.serverVersion.mockReturnValue('0.30.8');
+
+    const result = await service.evaluatePull('gemma4-e2b');
+
+    expect(ollamaBackend.refreshServerVersion).not.toHaveBeenCalled();
+    expect(result.canPull).toBe(false);
+    expect(result.reason).toMatch(/^Ollama 0\.30\.8 is too old to download gemma4:e2b/);
+  });
+
   it('counts a model Lemonade lists as user.<id> as installed, so a restart does not re-register it', async () => {
     const embedder = {
       ...curated,

@@ -152,11 +152,21 @@ export interface InferenceBackend {
 
   /**
    * Whether the engine's server can supply a catalog `backendModelId` — has it, or can download it —
-   * from the registry listing its last health probe read. Optional: only an engine whose server lists
-   * its whole registry implements it (Lemonade's `GET /v1/models?show_all=true`). `null` when it
+   * from what its last health probe read. Optional: Lemonade reads its whole registry
+   * (`GET /v1/models?show_all=true`); Ollama compares its version with the catalog's
+   * `minEngineVersion` for the tag, since its registry refuses an older client. `null` when it
    * cannot say, which callers treat as offered: the behaviour before this existed.
    */
   offersModel?(modelId: string): boolean | null;
+
+  /** The engine's own version from its last health probe, for messages; null before one was read. Optional. */
+  serverVersion?(): string | null;
+
+  /**
+   * Read the engine's version now, however recent the last reading. Optional: Ollama keeps a reading for
+   * a minute. A refusal that tells the operator to update must not be repeated on the old one.
+   */
+  refreshServerVersion?(): Promise<void>;
 
   /**
    * The name the engine's server knows a catalog `backendModelId` by, when that can differ from the

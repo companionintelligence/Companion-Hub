@@ -470,6 +470,14 @@ describe('decideModelPrePull', () => {
     expect(decideModelPrePull({ ...base, backendType: 'lemonade', engineOffers: null })).toMatchObject({ pull: true });
     expect(decideModelPrePull({ ...base, backendType: 'lemonade', engineOffers: true })).toMatchObject({ pull: true });
   });
+
+  // Ollama says no only when it is older than the row's `minEngineVersion`; its registry is not a list.
+  it('says an Ollama that cannot download the model is too old for it', () => {
+    expect(decideModelPrePull({ ...base, backendType: 'ollama', engineOffers: false })).toMatchObject({
+      pull: false,
+      reason: 'the local ollama server is too old to download qwen3-coder:30b',
+    });
+  });
 });
 
 describe('capHandoutAtServedWindow', () => {

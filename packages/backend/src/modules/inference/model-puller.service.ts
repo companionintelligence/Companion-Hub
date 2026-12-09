@@ -10,6 +10,7 @@ import { MemoryManagerService } from './memory-manager.service';
 import { isCatalogModelInstalled, isPulledState, isServedModelForCatalog, trackedPullCounts } from './model-availability.util';
 import type { PullEvaluation, PullStartResult } from './pull-evaluation.types';
 import { InferenceBackendRegistry } from './backends/backend-registry';
+import { ollamaTooOldReason } from './backends/ollama.backend';
 
 /**
  * No quantization the catalog carries stores a weight in fewer bits: q4_0 and the q4_K family keep
@@ -92,7 +93,6 @@ export class ModelPullerService {
 
     const profile = await this.hardwareInspector.getProfile();
     const effectiveTier = tier ?? profile.tier;
-    const tierModels = this.modelRegistry.getModelsForTier(effectiveTier);
     const availableDiskMb = await this.getAvailableDiskMb();
     const { availableMb: availableMemoryMb, capacityMb: memoryCapacityMb, onGpu } = await this.getModelMemoryMb(profile);
     const requiredDiskMb = curated.requirements?.diskMb ?? 0;
@@ -126,14 +126,26 @@ export class ModelPullerService {
 
     // Before the tier check, which would otherwise misreport this as a hardware limit: the registry
     // drops such a row from every tier (ModelRegistryService.engineOffers).
-    if (backend.offersModel?.(curated.backendModelId) === false) {
+    let offered = backend.offersModel?.(curated.backendModelId);
+    if (offered === false && health?.running && backend.refreshServerVersion) {
+      // The refusal below tells the operator to update the engine. Read its version again first, so the
+      // retry after an update is not refused on a reading up to a minute old. Not when the engine did not
+      // answer the health probe just now: a second read would only wait out the same failure.
+      await backend.refreshServerVersion();
+      offered = backend.offersModel?.(curated.backendModelId);
+    }
+    if (offered === false) {
+      const version = backend.serverVersion?.() ?? null;
+      const minimum = curated.requirements.minEngineVersion;
       return {
         catalogId,
         alreadyInstalled: false,
         canPull: false,
         reason:
-          `${curated.backend} on this node does not list ${curated.backendModelId} in its model registry, so it cannot download it. ` +
-          `Upgrade ${curated.backend}, or choose a model it lists.`,
+          curated.backend === 'ollama' && version && minimum
+            ? ollamaTooOldReason(version, curated.backendModelId, minimum)
+            : `${curated.backend} on this node does not list ${curated.backendModelId} in its model registry, so it cannot download it. ` +
+              `Upgrade ${curated.backend}, or choose a model it lists.`,
         requiredDiskMb,
         requiredMemoryMb,
         availableDiskMb,
@@ -141,6 +153,8 @@ export class ModelPullerService {
       };
     }
 
+    // Read after the engine's answers above: the tier list leaves out a row its engine does not offer.
+    const tierModels = this.modelRegistry.getModelsForTier(effectiveTier);
     if (!tierModels.some((m) => m.id === catalogId)) {
       return {
         catalogId,

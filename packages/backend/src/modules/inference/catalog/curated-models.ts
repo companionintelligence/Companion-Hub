@@ -749,6 +749,73 @@ const MOE_ACTIVE_PARAMS_B: Record<string, number> = {
   'hy3-295b': 21, // Hy3 — 295B total, 21B active per the vendor card (192 experts, 8 used)
 };
 
+// The oldest Ollama that can download each Ollama row's build: the `requires` field of the config blob its registry manifest
+// names. Ollama's registry answers an older client with HTTP 412 ("The model you are attempting to pull requires a newer
+// version of Ollama"), so the Hub offers such a row only to an Ollama at or above it (`OllamaBackend.offersModel`). Read on
+// 2026-12-08 from registry.ollama.ai for the 144 registry rows and the four Ollama embedders (one manifest and one config
+// blob each, no weights); the rows not listed name no `requires`. The six `hf.co/` rows come from Hugging Face's registry endpoint, which serves no such
+// field. Re-read it when a row is added or a tag is re-pushed: `scripts/catalog/check-rows.ts` prints each row's `requires`.
+const OLLAMA_MIN_VERSION: Record<string, string> = {
+  'gemma4-e2b': '0.30.9', // gemma4:e2b
+  'gemma4-e4b': '0.30.9', // gemma4:e4b
+  'gemma4-12b': '0.30.9', // gemma4:12b
+  'gemma4-26b': '0.30.9', // gemma4:26b
+  'gemma4-26b-mtp': '0.30.9', // gemma4:26b-a4b-it-mtp-q4_K_M
+  'gemma4-31b': '0.30.9', // gemma4:31b
+  'qwen4-35b': '0.40.21', // qwen4:35b-a3b
+  'qwen3-8-27b': '0.32.12', // qwen3.8:27b
+  'qwen3-8-27b-mtp': '0.32.12', // qwen3.8:27b-mtp-q4_K_M
+  'qwen3-6-27b': '0.30.0', // qwen3.6:27b
+  'qwen3-6-27b-mtp': '0.30.0', // qwen3.6:27b-mtp-q4_K_M
+  'qwen3-6-35b': '0.30.0', // qwen3.6:35b
+  'qwen3-6-35b-mtp': '0.30.0', // qwen3.6:35b-a3b-mtp-q4_K_M
+  'qwen3-5-0-8b': '0.30.0', // qwen3.5:0.8b
+  'qwen3-5-2b': '0.30.0', // qwen3.5:2b
+  'qwen3-5-4b': '0.30.0', // qwen3.5:4b
+  'qwen3-5-9b': '0.30.0', // qwen3.5:9b
+  'qwen3-5-27b': '0.30.0', // qwen3.5:27b
+  'qwen3-5-35b': '0.30.0', // qwen3.5:35b
+  'qwen3-5-122b': '0.17.1', // qwen3.5:122b
+  'nemotron-3-nano-4b': '0.17.1', // nemotron-3-nano:4b
+  'nemotron-3-super-120b': '0.17.1', // nemotron-3-super:120b
+  'gpt-oss-20b': '0.30.0', // gpt-oss:20b
+  'gpt-oss-120b': '0.30.0', // gpt-oss:120b
+  'gemma3-1b': '0.30.0', // gemma3:1b
+  'gemma3-4b': '0.30.0', // gemma3:4b
+  'gemma3-12b': '0.30.0', // gemma3:12b
+  'gemma3-27b': '0.30.0', // gemma3:27b
+  'gemma3n-e4b': '0.40.0', // gemma3n:e4b
+  'laguna-xs-2-1': '0.32.3', // laguna-xs-2.1:latest
+  'ornith-9b': '0.30.11', // ornith:9b
+  'ornith-35b': '0.30.11', // ornith:35b
+  'lfm2-5-8b': '0.30.0', // lfm2.5:8b
+  'north-mini-code-1-0': '0.30.10', // north-mini-code-1.0:latest
+  'gemma4-26b-think': '0.20.0', // bjoernb/gemma4-26b-think:latest
+  'muse-glimmer-30b': '0.32.8', // muse-glimmer:30b
+  'glm-4-7-flash-30b': '0.15.0', // glm-4.7-flash:latest
+  'nemotron-3-5-lightning-30b': '0.32.9', // nemotron-3.5-lightning:30b
+  'mimo-v2-6-9b': '0.40.15', // mimo-v2.6:9b
+  'flint-40b': '0.40.9', // flint:40b
+  'flint-1-1-40b': '0.40.9', // flint-1.1:40b-a2b-q4_K_M
+  'nemotron-3-5-bolt-e4b': '0.40.10', // nemotron-3.5-bolt:e4b
+  'lfm3-1-7b': '0.40.13', // lfm3:1.7b
+  'ripple-preview-65b': '0.40.16', // ripple-preview:65b
+  'nemotron-3-5-super-120b': '0.40.5', // nemotron-3.5-super:120b
+  'lfm3-vl-2b': '0.40.13', // lfm3-vl:2b
+  'lfm2-5-24b': '0.40.4', // lfm2.5:24b
+  'nemotron-cascade-2-30b': '0.17.1', // nemotron-cascade-2:30b
+  'qwen3-8-flash-next-125b': '0.33.3', // qwen3.8-flash-next:125b-a6b-q4_K_M
+  'qwen3-coder-next-80b': '0.15.5', // qwen3-coder-next:q4_K_M
+  'lfm2-5-thinking-1-2b': '0.14.3', // lfm2.5-thinking:1.2b
+  'qwen3-vl-4b': '0.30.0', // qwen3-vl:4b
+  'qwen3-vl-8b': '0.30.0', // qwen3-vl:8b
+  'k2-horizon-0-9b': '0.40.4', // ifm/k2-horizon:0.9b-q4_K_M
+  'k2-horizon-3-7b': '0.40.4', // ifm/k2-horizon:3.7b-q4_K_M
+  'k2-horizon-7b': '0.40.4', // ifm/k2-horizon:7b-q4_K_M
+  'k2-horizon-32b': '0.40.4', // ifm/k2-horizon:32b-q4_K_M
+  'k2-horizon-mova-36b': '0.40.4', // ifm/k2-horizon:36b-q4_K_M
+};
+
 /**
  * Shared TOON-row → CuratedModel mapper for both the Ollama catalog table and any
  * per-backend LLM table (e.g. `LEMONADE_LLM_TOON`) that follows the same column schema.
@@ -829,6 +896,7 @@ function buildLlmModel(
       supportedPlatforms: overrides?.supportedPlatforms ?? defaultSupportedPlatforms(backend),
       npuRequired: false,
       minTier: tier,
+      ...(backend === 'ollama' && OLLAMA_MIN_VERSION[row.id ?? ''] ? { minEngineVersion: OLLAMA_MIN_VERSION[row.id ?? ''] } : {}),
     },
     runtime: {
       contextWindow: contextWindowK ? contextWindowK * 1000 : 131072,
