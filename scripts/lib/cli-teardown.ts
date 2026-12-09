@@ -28,7 +28,7 @@ import { confirmDestructiveAction } from './cli-prompt.js';
 import { isApplianceMode, requireRepoRoot } from './cli-repo-context.js';
 import { BASE_COMMAND, type HubEnv } from './cli-types.js';
 import { dim, printMessageBox } from './cli-ui.js';
-import { effectiveDockerHost, getProcessDockerEnginePin } from './docker-engine.js';
+import { dockerHostFlags, dockerHostOverrides, effectiveDockerHost, getProcessDockerEnginePin } from './docker-engine.js';
 import { GPU_PROBE_INTERVAL_SECONDS, GPU_PROBE_TIMER_UNIT } from './gpu-probe-timer.js';
 import {
   canModify,
@@ -49,9 +49,10 @@ type HubDocker = {
   capture: DockerCliRunner;
   bestEffort: (args: string[]) => boolean;
   /**
-   * The same call as a command for the operator to paste. It names the engine with `--host`, which
-   * sh and PowerShell both pass through and which wins over DOCKER_HOST and DOCKER_CONTEXT, because
-   * the leftovers were found on the pinned engine and the operator's shell may default to another.
+   * The same call as a command for the operator to paste. It names the engine with `--host` (and the
+   * WSL engine's client certificate), which sh and PowerShell both pass through and which wins over
+   * DOCKER_HOST and DOCKER_CONTEXT, because the leftovers were found on the pinned engine and the
+   * operator's shell may default to another.
    */
   command: (args: string[]) => string;
 };
@@ -61,6 +62,7 @@ type HubDocker = {
  * (envOverridesForContext, `state/docker-engine.json`); the app teardown, the sweeps, the final
  * check, and the root container used the default one, so with two engines (Docker Desktop beside
  * colima or a WSL engine) reset could remove nothing from the Hub's engine and still find nothing left.
+ * The engine's TLS settings go with it (dockerHostOverrides): the WSL engine takes nothing else.
  *
  * The pin file is read up front and never re-resolved: it lives in the data dir this command
  * deletes, and resolving would write it back there. A pin `compose down` made meanwhile wins. A
@@ -69,16 +71,16 @@ type HubDocker = {
 function hubDocker(dataDir: string | undefined): HubDocker {
   const pinnedBeforeDelete = dataDir ? effectiveDockerHost({ dataDir, resolveIfMissing: false }) : null;
   const host = (): string | null => getProcessDockerEnginePin()?.dockerHost ?? pinnedBeforeDelete;
-  const env = (): Record<string, string> => {
+  const env = (): Record<string, string | undefined> => {
     const pinned = host();
-    return pinned ? { DOCKER_HOST: pinned } : {};
+    return pinned ? dockerHostOverrides(pinned) : {};
   };
   return {
     capture: (args) => runCapture('docker', args, env()),
     bestEffort: (args) => runBestEffort('docker', args, env()),
     command: (args) => {
       const pinned = host();
-      return ['docker', ...(pinned ? ['--host', shellArgument(pinned)] : []), ...args].join(' ');
+      return ['docker', ...(pinned ? dockerHostFlags(pinned).map((flag) => shellArgument(flag)) : []), ...args].join(' ');
     },
   };
 }

@@ -164,9 +164,17 @@ export default () => {
 
   const { mutate: pullApps, isPending: isPulling } = useMutation({
     // throwOnError: the generated client resolves on a non-2xx, which would run onSuccess for a failed pull.
-    mutationFn: () => pullAppStores({ throwOnError: true }),
-    onSuccess: async () => {
+    mutationFn: async () => {
+      const { data } = await pullAppStores({ throwOnError: true });
+      return data;
+    },
+    onSuccess: async (data) => {
       await invalidateStoreCatalogQueries(queryClient);
+      // A store the Hub couldn't pull (Portal down, say) is a 201 with `success: false`, not an error status.
+      if (data?.success === false) {
+        toast.error(t(data.message || 'APP_STORES_UPDATE_ERROR'));
+        return;
+      }
       toast.success(t('APP_STORES_UPDATE_SUCCESS'));
     },
     onError: () => {

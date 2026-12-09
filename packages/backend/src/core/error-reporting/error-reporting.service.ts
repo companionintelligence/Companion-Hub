@@ -253,8 +253,8 @@ export class ErrorReportingService {
     });
   }
 
-  captureException(error: unknown, context?: Record<string, unknown>): void {
-    if (!this.isEnabled()) {
+  captureException(error: unknown, context?: Record<string, unknown>, options?: { debounceKey?: string; debounceMs?: number }): void {
+    if (!this.isEnabled() || this.isDebounced(options)) {
       return;
     }
 
@@ -271,18 +271,8 @@ export class ErrorReportingService {
     context?: Record<string, unknown>,
     options?: { debounceKey?: string; debounceMs?: number },
   ): void {
-    if (!this.isEnabled()) {
+    if (!this.isEnabled() || this.isDebounced(options)) {
       return;
-    }
-
-    if (options?.debounceKey) {
-      const now = Date.now();
-      const lastSent = this.debounce.get(options.debounceKey);
-      const debounceMs = options.debounceMs ?? this.messageDebounceMs;
-      if (lastSent !== undefined && now - lastSent < debounceMs) {
-        return;
-      }
-      this.debounce.set(options.debounceKey, now);
     }
 
     Sentry.withScope((scope) => {
@@ -402,6 +392,20 @@ export class ErrorReportingService {
       const detail = titleDetail ? `: ${titleDetail}` : '';
       Sentry.captureMessage(appFailureTitle(context.phase, String(context.appUrn), detail), level);
     });
+  }
+
+  /** Whether an event under `debounceKey` went out within `debounceMs` (5 minutes by default). Records this one when not. */
+  private isDebounced(options?: { debounceKey?: string; debounceMs?: number }): boolean {
+    if (!options?.debounceKey) {
+      return false;
+    }
+    const now = Date.now();
+    const lastSent = this.debounce.get(options.debounceKey);
+    if (lastSent !== undefined && now - lastSent < (options.debounceMs ?? this.messageDebounceMs)) {
+      return true;
+    }
+    this.debounce.set(options.debounceKey, now);
+    return false;
   }
 
   private applyContext(scope: Sentry.Scope, context?: Record<string, unknown>): void {

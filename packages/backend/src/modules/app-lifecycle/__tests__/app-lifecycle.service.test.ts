@@ -7488,7 +7488,107 @@ describe('AppLifecycleService', () => {
 
       await service.updateAppConfig({ actor: TEST_ACTOR, appUrn, form: { port: 9090 } });
 
-      expect(restartSpy).toHaveBeenCalledWith({ appUrn, skipPull: true, actor: { kind: 'system', reason: 'restart-after-config-update' } });
+      expect(restartSpy).toHaveBeenCalledWith({
+        appUrn,
+        skipPull: true,
+        actor: { kind: 'system', reason: 'restart-after-config-update' },
+        heldClaim: expect.any(Symbol),
+      });
+    });
+
+    /*
+     * Turning the Hub login on for a running app writes it to the row, then waits on the Portal before the
+     * restart puts it on the containers. The status sync takes down an app routed without a login it has on
+     * unless an operation holds the app. It took this one down and blamed an older Hub.
+     */
+    describe('holding a running app until its restart is queued', () => {
+      const loginOff = { id: 1, status: 'running', enableAuth: false, config: { port: 8080, enableAuth: false } };
+      const statusSyncClaim = () => operationRegistry.claim(appUrn, 'stop');
+
+      it('holds it from before the login is written and through the wait on the Portal, then hands the hold to the restart', async () => {
+        appsRepository.getAppByUrn.mockResolvedValue(loginOff as any);
+        let atLoginWrite: unknown;
+        appsRepository.updateAppById.mockImplementation(async (_id, patch) => {
+          if ('enableAuth' in (patch ?? {})) atLoginWrite = operationRegistry.liveOperation(appUrn);
+          return { id: 1, ...patch } as any;
+        });
+        let duringPortalSync: unknown;
+        vi.spyOn(exposureSyncService, 'syncExposureAfterRoutingChange').mockImplementation(async () => {
+          duringPortalSync = statusSyncClaim();
+        });
+        const restartSpy = vi.spyOn(service, 'restartApp').mockResolvedValue({ requestId: crypto.randomUUID() });
+
+        await service.updateAppConfig({ actor: TEST_ACTOR, appUrn, form: { port: 8080, enableAuth: true } });
+
+        expect(atLoginWrite).toEqual({ command: 'restart', stage: 'claimed' });
+        expect(duringPortalSync).toEqual({ claimed: false, busy: { command: 'restart', stage: 'claimed' } });
+        expect(restartSpy).toHaveBeenCalledWith(expect.objectContaining({ heldClaim: expect.any(Symbol) }));
+      });
+
+      it('lets the restart register under the hold, so nothing gets in between', async () => {
+        appsRepository.getAppByUrn.mockResolvedValue(loginOff as any);
+        vi.spyOn(exposureSyncService, 'syncExposureAfterRoutingChange').mockResolvedValue(undefined);
+        // The restart stays queued, so the registry still lists it.
+        appEventsQueue.publish.mockImplementation(async (event: any) =>
+          event.command === 'restart' ? new Promise(() => undefined) : ({ success: true, message: 'OK' } as any),
+        );
+
+        await service.updateAppConfig({ actor: TEST_ACTOR, appUrn, form: { port: 8080, enableAuth: true } });
+        await vi.waitFor(() => expect(appEventsQueue.publish).toHaveBeenCalledWith(expect.objectContaining({ command: 'restart', appUrn })));
+
+        expect(operationRegistry.liveOperation(appUrn)).toEqual({ command: 'restart', stage: 'dispatched' });
+        expect(statusSyncClaim()).toMatchObject({ claimed: false });
+      });
+
+      it('lets the app go when the restart does not go out', async () => {
+        const claim = operationRegistry.claim(appUrn, 'restart');
+        appsRepository.getAppByUrn.mockResolvedValue(null as any);
+
+        await expect(
+          service.restartApp({
+            appUrn,
+            skipPull: true,
+            actor: { kind: 'system', reason: 'restart-after-config-update' },
+            heldClaim: claim.claimed ? claim.token : undefined,
+          }),
+        ).rejects.toThrow('APP_ERROR_APP_NOT_FOUND');
+
+        expect(operationRegistry.liveOperation(appUrn)).toBeUndefined();
+      });
+
+      it('lets the app go when the save fails before its restart', async () => {
+        appsRepository.getAppByUrn.mockResolvedValue(loginOff as any);
+        appEventsQueue.publish.mockResolvedValue({ success: false, message: 'queue closed' } as any);
+
+        await expect(service.updateAppConfig({ actor: TEST_ACTOR, appUrn, form: { port: 8080, enableAuth: true } })).rejects.toThrow(
+          'APP_ERROR_APP_FAILED_TO_UPDATE',
+        );
+
+        expect(operationRegistry.liveOperation(appUrn)).toBeUndefined();
+      });
+
+      it('leaves an app another operation holds to that one, whose end the restart waits for as before', async () => {
+        appsRepository.getAppByUrn.mockResolvedValue(loginOff as any);
+        operationRegistry.register(appUrn, { requestId: 'backup-1', command: 'backup', tier: 'non_cancellable' });
+        const restartSpy = vi.spyOn(service, 'restartApp').mockResolvedValue({ requestId: crypto.randomUUID() });
+
+        await service.updateAppConfig({ actor: TEST_ACTOR, appUrn, form: { port: 8080, enableAuth: true } });
+
+        expect(restartSpy).toHaveBeenCalledWith({ appUrn, skipPull: true, actor: { kind: 'system', reason: 'restart-after-config-update' } });
+        expect(operationRegistry.get(appUrn)?.requestId).toBe('backup-1');
+      });
+
+      it('holds nothing for an app it does not restart', async () => {
+        appsRepository.getAppByUrn.mockResolvedValue({ ...loginOff, status: 'stopped' } as any);
+        let duringPortalSync: unknown;
+        vi.spyOn(exposureSyncService, 'syncExposureAfterRoutingChange').mockImplementation(async () => {
+          duringPortalSync = operationRegistry.liveOperation(appUrn);
+        });
+
+        await service.updateAppConfig({ actor: TEST_ACTOR, appUrn, form: { port: 8080, enableAuth: true } });
+
+        expect(duringPortalSync).toBeUndefined();
+      });
     });
 
     describe("purging Cloudflare's copies when the Hub login covers more", () => {

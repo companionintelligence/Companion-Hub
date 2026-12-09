@@ -2,8 +2,19 @@
 
 use super::*;
 
-pub(crate) fn compose_env_file_var(env_path: &Path) -> String {
-    docker_bind_mount_path(env_path)
+/// The two variables that name the Hub's env file for every `docker compose` call.
+///
+/// The compose file uses the file twice. The `/data/.env` bind is resolved by the Docker engine, so
+/// `ENV_FILE` is the engine's form of the path (see [`docker_bind_mount_path`]). `env_file:` is read
+/// by the compose client, here, so `ENV_FILE_NATIVE` is the path as this machine sees it. With the
+/// engine inside WSL those are `/mnt/c/...` and `C:\...`. Given only the first, compose on Windows
+/// could not open it and skipped it without a word (`required: false`), so the Hub started without
+/// the file's settings in its environment. On Linux and macOS the two values are the same path.
+pub(crate) fn compose_env_file_vars(env_path: &Path) -> [(&'static str, String); 2] {
+    [
+        ("ENV_FILE", docker_bind_mount_path(env_path)),
+        ("ENV_FILE_NATIVE", env_path.to_string_lossy().into_owned()),
+    ]
 }
 
 fn compose_resource_candidates(resource_dir: &Path) -> Vec<PathBuf> {

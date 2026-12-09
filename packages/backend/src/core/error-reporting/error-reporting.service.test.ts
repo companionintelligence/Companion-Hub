@@ -537,6 +537,33 @@ describe('ErrorReportingService', () => {
   it('reads "no free worker" only on a refusal that carries the queue code', () => {
     expect(classifyAppFailure("Queue 'app-events-queue' had no free worker for 45 min, so 'start' was not sent").errorClass).toBe('unclassified');
   });
+
+  // The exception filter reports every store read Portal didn't answer this way. A page load makes four.
+  it('sends one exception per debounce key inside the window but every exception without a key', () => {
+    vi.useFakeTimers();
+    try {
+      const service = new ErrorReportingService({ get: vi.fn(() => ({})) } as any);
+      const refused = { debounceKey: 'portal-unreachable:portal_unreachable' };
+
+      service.captureException(new Error('first'), undefined, refused);
+      service.captureException(new Error('second'), undefined, refused);
+      service.captureException(new Error('timed out'), undefined, { debounceKey: 'portal-unreachable:portal_timeout' });
+      service.captureException(new Error('no key'));
+      service.captureException(new Error('no key again'));
+      vi.advanceTimersByTime(5 * 60_000);
+      service.captureException(new Error('after the window'), undefined, refused);
+
+      expect(vi.mocked(Sentry.captureException).mock.calls.map(([error]) => (error as Error).message)).toEqual([
+        'first',
+        'timed out',
+        'no key',
+        'no key again',
+        'after the window',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('ErrorReportingService consent gating', () => {

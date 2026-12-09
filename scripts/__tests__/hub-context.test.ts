@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setTailscalePersistedStateProbeForTests } from '../lib/cli-compose-env';
 import { isApplianceMode, isHubRepoRoot, requireRepoRoot } from '../lib/cli-repo-context';
 import { stripAnsi } from '../lib/cli-ui';
-import type { PinnedDockerEngine, ReachableEngine } from '../lib/docker-engine';
+import { type PinnedDockerEngine, type ReachableEngine, WSL_ENGINE_TLS_HOST, wslEngineClientCertDir } from '../lib/docker-engine';
 import {
   applyDockerEnginePin,
   buildComposeBaseArgs,
@@ -32,7 +32,11 @@ const dockerEngine = vi.hoisted(() => ({
   resolveAndPinHubDockerEngine: vi.fn(),
   splitBrainConflict: vi.fn(),
 }));
-vi.mock('../lib/docker-engine.js', () => dockerEngine);
+// The engine-picking calls are stubbed; how a picked host becomes environment variables is the real one.
+vi.mock('../lib/docker-engine.js', async (importOriginal) => {
+  const { dockerHostOverrides, WSL_ENGINE_TLS_HOST, wslEngineClientCertDir } = await importOriginal<typeof import('../lib/docker-engine')>();
+  return { dockerHostOverrides, WSL_ENGINE_TLS_HOST, wslEngineClientCertDir, ...dockerEngine };
+});
 
 const seedAppliance = vi.hoisted(() => ({
   resolvePostgresPassword: vi.fn(),
@@ -106,6 +110,7 @@ afterEach(() => {
   // reset makes each test declare the engine/seed behavior it depends on.
   vi.resetAllMocks();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 // --- checkout detection ---
@@ -687,10 +692,36 @@ describe('applyDockerEnginePin', () => {
     const result = applyDockerEnginePin({ ENV_FILE: '.env.dev', COMPOSE_PROFILES: 'cloudflare', DOCKER_CONTEXT: 'desktop-linux' }, '/data/dir');
 
     expect(result.DOCKER_HOST).toBe(WSL_ENGINE.dockerHost);
-    expect(Object.keys(result)).not.toContain('DOCKER_CONTEXT');
+    // Undefined, so `{ ...process.env, ...overrides }` leaves the shell's DOCKER_CONTEXT out too.
+    expect(Object.keys(result)).toContain('DOCKER_CONTEXT');
+    expect(result.DOCKER_CONTEXT).toBeUndefined();
     expect(result.ENV_FILE).toBe('.env.dev');
     expect(result.COMPOSE_PROFILES).toBe('cloudflare');
     expect(result.CI_HUB_DOCKER_PATH_STYLE).toBe('wsl-mnt');
+  });
+
+  // The engine the desktop app sets up in WSL takes only TLS. Given DOCKER_HOST alone, compose sent
+  // it plain HTTP: "Client sent an HTTP request to an HTTPS server", after `up` had already removed
+  // the running Hub's containers.
+  it("gives compose the WSL engine's client certificate along with its address", () => {
+    stubEngineResolution({ ...WSL_ENGINE, dockerHost: WSL_ENGINE_TLS_HOST });
+
+    const result = applyDockerEnginePin({ ENV_FILE: '.env.dev' }, '/data/dir');
+
+    expect(result).toMatchObject({ DOCKER_HOST: WSL_ENGINE_TLS_HOST, DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: wslEngineClientCertDir() });
+  });
+
+  it('drops TLS settings from the shell when the pinned engine is another one, which they would break', () => {
+    stubEngineResolution(PLAIN_ENGINE);
+    vi.stubEnv('DOCKER_HOST', '');
+    vi.stubEnv('DOCKER_TLS_VERIFY', '1');
+    vi.stubEnv('DOCKER_CERT_PATH', '/certs/for/another/engine');
+
+    const result = applyDockerEnginePin({ ENV_FILE: '.env.dev' }, '/data/dir');
+
+    expect(Object.keys(result)).toEqual(expect.arrayContaining(['DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH']));
+    expect(result.DOCKER_TLS_VERIFY).toBeUndefined();
+    expect(result.DOCKER_CERT_PATH).toBeUndefined();
   });
 
   it('omits CI_HUB_DOCKER_PATH_STYLE when the pinned engine has no path style', () => {
@@ -756,6 +787,8 @@ describe('envOverridesForContext', () => {
     // On Windows both are in the engine's form of the path, so they are read back before comparing.
     expect(hostPathFromDockerPath(String(overrides.ROOT_FOLDER_HOST))).toBe(dataDir);
     expect(hostPathFromDockerPath(String(overrides.ENV_FILE))).toBe(join(dataDir, PRIMARY_ENV_NAME));
+    // Compose reads the env file itself, so it also gets the path as this machine sees it.
+    expect(overrides.ENV_FILE_NATIVE).toBe(join(dataDir, PRIMARY_ENV_NAME));
     expect(overrides.DOCKER_HOST).toBe(WSL_ENGINE.dockerHost);
     // The engine pin is persisted per data dir; pinning against the cwd would write the wrong state file.
     expect(dockerEngine.resolveAndPinHubDockerEngine).toHaveBeenCalledWith({ dataDir });
@@ -770,6 +803,8 @@ describe('envOverridesForContext', () => {
     const overrides = envOverridesForContext(resolveHubContext('local'));
 
     expect(overrides.ENV_FILE).toBe('.env.local');
+    // Empty rather than unset, so a value left in the shell cannot outrank ENV_FILE.
+    expect(overrides.ENV_FILE_NATIVE).toBe('');
     expect(overrides.ROOT_FOLDER_HOST).toBeUndefined();
     expect(overrides.DOCKER_HOST).toBeUndefined();
     expect(overrides.CI_HUB_DOCKER_PATH_STYLE).toBeUndefined();
@@ -817,6 +852,21 @@ describe('envOverridesForContext', () => {
 
       expect(overrides.ROOT_FOLDER_HOST).toBe('/c/Users/hub/AppData/Roaming/companion-hub');
       expect(overrides.ENV_FILE).toBe('/c/Users/hub/AppData/Roaming/companion-hub/.env');
+    });
+
+    /**
+     * Compose reads `env_file` itself, on Windows, where neither `/mnt/c/...` nor `/c/...` exists. With
+     * only ENV_FILE it skipped the file without a word and the Hub started without its settings.
+     */
+    it.each<[string, PinnedDockerEngine]>([
+      ['the WSL engine', WSL_ENGINE],
+      ['Docker Desktop', { ...WSL_ENGINE, kind: 'desktop', contextName: 'desktop-linux', pathStyle: 'drive' }],
+    ])('hands compose the native path of the env file it reads itself, on %s', (_label, engine) => {
+      stubEngineResolution(engine);
+
+      const overrides = envOverridesForContext(windowsInstall);
+
+      expect(overrides.ENV_FILE_NATIVE).toBe(windowsInstall.envFile);
     });
   });
 });

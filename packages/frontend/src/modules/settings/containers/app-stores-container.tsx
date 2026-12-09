@@ -21,8 +21,13 @@ export const AppStoresContainer = () => {
 
   const pullMutation = useMutation({
     ...pullAppStoresMutation(),
-    onSuccess: async () => {
+    onSuccess: async (data) => {
       await invalidateStoreCatalogQueries(queryClient);
+      // A store the Hub couldn't pull (Portal down, say) is a 201 with `success: false`, not an error status.
+      if (data?.success === false) {
+        toast.error(t(data.message || 'APP_STORES_UPDATE_ERROR'));
+        return;
+      }
       toast.success(t('APP_STORES_UPDATE_SUCCESS'));
     },
     onError: () => {

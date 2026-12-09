@@ -2554,12 +2554,26 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
   }
 
   /**
-   * Restart an app by its ID
+   * Restart an app by its ID.
+   *
+   * `heldClaim`: a claim on the app the caller took for this restart before it changed what the restart
+   * applies (`updateAppConfig`). The restart goes out under it, so no other operation gets in between,
+   * and hands it back if it doesn't go out.
    */
-  public async restartApp(params: { appUrn: AppUrn; skipPull?: boolean; actor: LifecycleActor }) {
-    await this.assertActorMay(params.actor, params.appUrn, 'restart');
-    const waitForApp = params.actor.kind === 'system' && RESTARTS_THAT_WAIT_FOR_THE_APP.has(params.actor.reason);
-    return this.withOperationClaim(params.appUrn, 'restart', (waited) => this.dispatchRestart({ ...params, onlyIfUp: waited }), { waitForApp });
+  public async restartApp(params: { appUrn: AppUrn; skipPull?: boolean; actor: LifecycleActor; heldClaim?: symbol }) {
+    const { heldClaim, ...restart } = params;
+    if (typeof heldClaim === 'symbol') {
+      try {
+        await this.assertActorMay(restart.actor, restart.appUrn, 'restart');
+        return await this.dispatchRestart(restart);
+      } finally {
+        // Nothing to hand back once the restart is registered: it took the claim over.
+        this.operationRegistry.releaseClaim(restart.appUrn, heldClaim);
+      }
+    }
+    await this.assertActorMay(restart.actor, restart.appUrn, 'restart');
+    const waitForApp = restart.actor.kind === 'system' && RESTARTS_THAT_WAIT_FOR_THE_APP.has(restart.actor.reason);
+    return this.withOperationClaim(restart.appUrn, 'restart', (waited) => this.dispatchRestart({ ...restart, onlyIfUp: waited }), { waitForApp });
   }
 
   /** `onlyIfUp`: a Hub restart that waited for another operation; see {@link stoppedWhileWaiting}. */
@@ -3379,128 +3393,154 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
       }
     }
 
-    /*
-     * ── STOP SERVING IT, BEFORE ANYTHING ELSE IS WRITTEN ─────────────────────
-     *
-     * The picker's "use the platform address", acted on rather than merely
-     * recorded. See {@link releaseClearedCustomDomain} for why this runs on the
-     * save that asked for it rather than in a heartbeat, why it runs after every
-     * refusal above, and why it clears the choice in the same write that clears
-     * the binding — which has to land before `generate_env` is published, because
-     * env generation reads the ROW and not the form.
-     */
-    await this.releaseClearedCustomDomain(appUrn, parsedForm, app);
-
-    const requestId = crypto.randomUUID();
-    const { success, message } = await this.appEventsQueue.publish({
-      command: 'generate_env',
-      appUrn,
-      requestId,
-      form: parsedForm,
-    });
-
-    if (!success) {
-      this.logger.error(`Failed to update app ${appUrn}: ${message}`);
-      throw new TranslatableError('APP_ERROR_APP_FAILED_TO_UPDATE', { id: appUrn }, HttpStatus.INTERNAL_SERVER_ERROR, { cause: message });
-    }
-
-    await this.recordMainPort(appUrn, parsedForm.port ?? appInfo.port);
-
-    const changed = await this.appRepository.updateAppById(app.id, {
-      // `parsedForm`, not the request snapshot: the row must record what was actually applied.
-      // Reading the snapshot here wrote `exposed: true` (and kept the domain) for a request the
-      // production guard or the non-exposable reset had just disabled — disagreeing with the
-      // `config` blob stored in this same call, which does carry the corrected form.
-      exposed: parsedForm.exposed ?? false,
-      exposedLocal: parsedForm.exposedLocal ?? false,
-      // What compose runs the form as: a legacy form's `exposedLocal` is Public Web, not This Machine Only.
-      exposureMode: getEffectiveExposureMode(parsedForm),
-      openPort: servedOpenPort(parsedForm),
-      port: parsedForm.port ?? appInfo.port,
-      domain: parsedForm.domain ?? null,
-      localSubdomain: parsedForm.localSubdomain ?? null,
-      publicDomain: parsedForm.publicDomain ?? null,
-      /*
-       * Absent is not clear here. Every field beside this one is rewritten from
-       * the form on every save, because the settings dialog sends all of them.
-       * `customDomain` is sent only by a client that knows about custom domains,
-       * so treating an omitted field as "clear it" would let an older client — or
-       * any caller that patches one setting — silently unbind a domain the
-       * customer is being served on. The empty string is a real instruction: it
-       * is what the picker sends for "use the platform address".
-       */
-      ...customDomainColumns(parsedForm),
-      config: toStoredConfig(parsedForm),
-      // A form that leaves it out keeps the app's (`keepGuestVisibility` above).
-      isVisibleOnGuestDashboard: parsedForm.isVisibleOnGuestDashboard ?? false,
-      enableAuth: requiresHubLogin(parsedForm),
-      maxBackups: parsedForm.maxBackups ?? null,
-    });
-
-    await this.claimCustomDomainIntent(app.id, parsedForm.customDomain);
-
-    const { appName, appStoreId } = extractAppUrn(appUrn);
-    // The row as it was published: the sync judged it by its stored form, not its columns.
-    const routingChanged = didPublicRoutingIdentityChange(
-      publicRoutingSnapshotOf(app as AppPublicRoutingSnapshot),
-      parsedForm,
-      appName,
-      appStoreId,
-      resolveHubPublicDomainRoot(this.config.getConfig()),
-    );
-
-    if (!changed?.pendingRestart) {
-      await this.appRepository.updateAppById(app.id, { pendingRestart: settingsChanged });
-    }
-
-    // Sync tunnel/DNS state with Companion Portal. When subdomain or public domain changed,
-    // run a release pass first so the old hostname is removed from Cloudflare DNS.
-    this.logger.info(`[Cloudflare] Config updated for ${appUrn}. Triggering state sync.`);
-    await this.syncExposureAfterRoutingChange(appUrn, routingChanged);
-
-    /*
-     * The Hub login now covers what the app's public address served without it. Cloudflare may still
-     * hold copies of those answers and hand them to anyone, so they are purged once the app runs with
-     * the login: before that, the old container could fill the cache again. A stopped app serves
-     * nothing, so its purge goes now. So does one for an app another operation holds, but that
-     * operation was sent the old form (an update) or still has the old container up (a stop), so the
-     * purge also stays due for the start or restart that next applies the save.
-     */
-    const purgeEdgeCache =
-      publishesCloudflarePublicRoute(publicRoutingSnapshotOf(app as AppPublicRoutingSnapshot)) &&
-      publishesCloudflarePublicRoute(parsedForm) &&
-      hubLoginCoversMore(app.config as Parameters<typeof hubLoginCoversMore>[0], parsedForm);
-
-    // If the app is currently running, automatically restart it so the new
-    // environment variables take effect immediately. The restart is fire-and-
-    // forget — the config write has already succeeded at this point.
+    // If the app is currently running, it restarts below so the new environment variables take effect.
     const runningStatuses = ['running', 'starting', 'restarting'] as const;
-    if (runningStatuses.includes(app.status as (typeof runningStatuses)[number])) {
-      this.logger.info(`App ${appUrn} is running — triggering automatic restart after config update`);
-      if (purgeEdgeCache) {
-        this.exposureSyncService.markEdgeCachePurgeDue(appUrn);
-      }
-      // Part of the save the caller was authorized for: the app only picks up the config they saved.
-      this.fireAndForgetLifecycle('restart-after-config-update', appUrn, async () => {
-        try {
-          return await this.restartApp({ appUrn, skipPull: true, actor: { kind: 'system', reason: 'restart-after-config-update' } });
-        } catch (error) {
-          // No restart went out, so the old container may still serve without the login. Purge now,
-          // and keep the purge due for the restart that finally puts the login in front of it.
-          if (this.exposureSyncService.isEdgeCachePurgeDue(appUrn)) {
-            await this.exposureSyncService.purgeEdgeCache(appUrn);
-          }
-          throw error;
-        }
-      });
-    } else if (purgeEdgeCache) {
-      if (app.status === 'stopping' || !STATUSES_MEANING_NOT_RUNNING.has(app.status)) {
-        this.exposureSyncService.markEdgeCachePurgeDue(appUrn);
-      }
-      this.fireAndForgetLifecycle('purge-edge-cache-after-config-update', appUrn, () => this.exposureSyncService.purgeEdgeCache(appUrn));
-    }
+    const restartsApp = runningStatuses.includes(app.status as (typeof runningStatuses)[number]);
+    /*
+     * A running app is held from here, before the save writes what its restart applies, until that
+     * restart is queued. The row has the Hub login on from the write below, while the running
+     * containers were made without it until the restart replaces them. The status sync takes down an
+     * app routed without a login it has on unless an operation holds it
+     * (`AppStatusSyncService.takeDownIfRoutedWithoutLogin`). The save waits on the Portal before the
+     * restart goes out, long enough for a sync to land in between. While another operation holds the
+     * app, that one keeps it and the restart waits for it as before.
+     */
+    const hold = restartsApp ? this.operationRegistry.claim(appUrn, 'restart') : undefined;
+    let heldClaim = hold?.claimed ? hold.token : undefined;
+    try {
+      /*
+       * ── STOP SERVING IT, BEFORE ANYTHING ELSE IS WRITTEN ─────────────────────
+       *
+       * The picker's "use the platform address", acted on rather than merely
+       * recorded. See {@link releaseClearedCustomDomain} for why this runs on the
+       * save that asked for it rather than in a heartbeat, why it runs after every
+       * refusal above, and why it clears the choice in the same write that clears
+       * the binding — which has to land before `generate_env` is published, because
+       * env generation reads the ROW and not the form.
+       */
+      await this.releaseClearedCustomDomain(appUrn, parsedForm, app);
 
-    return { requestId };
+      const requestId = crypto.randomUUID();
+      const { success, message } = await this.appEventsQueue.publish({
+        command: 'generate_env',
+        appUrn,
+        requestId,
+        form: parsedForm,
+      });
+
+      if (!success) {
+        this.logger.error(`Failed to update app ${appUrn}: ${message}`);
+        throw new TranslatableError('APP_ERROR_APP_FAILED_TO_UPDATE', { id: appUrn }, HttpStatus.INTERNAL_SERVER_ERROR, { cause: message });
+      }
+
+      await this.recordMainPort(appUrn, parsedForm.port ?? appInfo.port);
+
+      const changed = await this.appRepository.updateAppById(app.id, {
+        // `parsedForm`, not the request snapshot: the row must record what was actually applied.
+        // Reading the snapshot here wrote `exposed: true` (and kept the domain) for a request the
+        // production guard or the non-exposable reset had just disabled — disagreeing with the
+        // `config` blob stored in this same call, which does carry the corrected form.
+        exposed: parsedForm.exposed ?? false,
+        exposedLocal: parsedForm.exposedLocal ?? false,
+        // What compose runs the form as: a legacy form's `exposedLocal` is Public Web, not This Machine Only.
+        exposureMode: getEffectiveExposureMode(parsedForm),
+        openPort: servedOpenPort(parsedForm),
+        port: parsedForm.port ?? appInfo.port,
+        domain: parsedForm.domain ?? null,
+        localSubdomain: parsedForm.localSubdomain ?? null,
+        publicDomain: parsedForm.publicDomain ?? null,
+        /*
+         * Absent is not clear here. Every field beside this one is rewritten from
+         * the form on every save, because the settings dialog sends all of them.
+         * `customDomain` is sent only by a client that knows about custom domains,
+         * so treating an omitted field as "clear it" would let an older client — or
+         * any caller that patches one setting — silently unbind a domain the
+         * customer is being served on. The empty string is a real instruction: it
+         * is what the picker sends for "use the platform address".
+         */
+        ...customDomainColumns(parsedForm),
+        config: toStoredConfig(parsedForm),
+        // A form that leaves it out keeps the app's (`keepGuestVisibility` above).
+        isVisibleOnGuestDashboard: parsedForm.isVisibleOnGuestDashboard ?? false,
+        enableAuth: requiresHubLogin(parsedForm),
+        maxBackups: parsedForm.maxBackups ?? null,
+      });
+
+      await this.claimCustomDomainIntent(app.id, parsedForm.customDomain);
+
+      const { appName, appStoreId } = extractAppUrn(appUrn);
+      // The row as it was published: the sync judged it by its stored form, not its columns.
+      const routingChanged = didPublicRoutingIdentityChange(
+        publicRoutingSnapshotOf(app as AppPublicRoutingSnapshot),
+        parsedForm,
+        appName,
+        appStoreId,
+        resolveHubPublicDomainRoot(this.config.getConfig()),
+      );
+
+      if (!changed?.pendingRestart) {
+        await this.appRepository.updateAppById(app.id, { pendingRestart: settingsChanged });
+      }
+
+      // Sync tunnel/DNS state with Companion Portal. When subdomain or public domain changed,
+      // run a release pass first so the old hostname is removed from Cloudflare DNS.
+      this.logger.info(`[Cloudflare] Config updated for ${appUrn}. Triggering state sync.`);
+      await this.syncExposureAfterRoutingChange(appUrn, routingChanged);
+
+      /*
+       * The Hub login now covers what the app's public address served without it. Cloudflare may still
+       * hold copies of those answers and hand them to anyone, so they are purged once the app runs with
+       * the login: before that, the old container could fill the cache again. A stopped app serves
+       * nothing, so its purge goes now. So does one for an app another operation holds, but that
+       * operation was sent the old form (an update) or still has the old container up (a stop), so the
+       * purge also stays due for the start or restart that next applies the save.
+       */
+      const purgeEdgeCache =
+        publishesCloudflarePublicRoute(publicRoutingSnapshotOf(app as AppPublicRoutingSnapshot)) &&
+        publishesCloudflarePublicRoute(parsedForm) &&
+        hubLoginCoversMore(app.config as Parameters<typeof hubLoginCoversMore>[0], parsedForm);
+
+      // The restart is fire-and-forget: the config write has already succeeded at this point.
+      if (restartsApp) {
+        this.logger.info(`App ${appUrn} is running — triggering automatic restart after config update`);
+        if (purgeEdgeCache) {
+          this.exposureSyncService.markEdgeCachePurgeDue(appUrn);
+        }
+        // The restart has the hold from here: it takes it over once queued, or hands it back.
+        const restartClaim = heldClaim;
+        heldClaim = undefined;
+        // Part of the save the caller was authorized for: the app only picks up the config they saved.
+        this.fireAndForgetLifecycle('restart-after-config-update', appUrn, async () => {
+          try {
+            return await this.restartApp({
+              appUrn,
+              skipPull: true,
+              actor: { kind: 'system', reason: 'restart-after-config-update' },
+              ...(restartClaim ? { heldClaim: restartClaim } : {}),
+            });
+          } catch (error) {
+            // No restart went out, so the old container may still serve without the login. Purge now,
+            // and keep the purge due for the restart that finally puts the login in front of it.
+            if (this.exposureSyncService.isEdgeCachePurgeDue(appUrn)) {
+              await this.exposureSyncService.purgeEdgeCache(appUrn);
+            }
+            throw error;
+          }
+        });
+      } else if (purgeEdgeCache) {
+        if (app.status === 'stopping' || !STATUSES_MEANING_NOT_RUNNING.has(app.status)) {
+          this.exposureSyncService.markEdgeCachePurgeDue(appUrn);
+        }
+        this.fireAndForgetLifecycle('purge-edge-cache-after-config-update', appUrn, () => this.exposureSyncService.purgeEdgeCache(appUrn));
+      }
+
+      return { requestId };
+    } finally {
+      // A save that failed before its restart went out lets the app go.
+      if (heldClaim) {
+        this.operationRegistry.releaseClaim(appUrn, heldClaim);
+      }
+    }
   }
 
   /**
