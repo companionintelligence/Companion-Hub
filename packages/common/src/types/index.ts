@@ -75,6 +75,7 @@ export { gpuRuntimeReady } from '../inference/gpu-runtime.js';
 export { OPERATOR_MINTABLE_SCOPES } from './api-key-scopes.js';
 export type { OperatorMintableScope } from './api-key-scopes.js';
 export { MCP_ACCESS_CHOICES, mcpAccessGranted } from './mcp-access.js';
+export { REHYDRATE_CATALOG_DOWNLOADING } from './app-restore.js';
 export type { McpAccessChoice } from './mcp-access.js';
 export type {
   HardwareProfile,

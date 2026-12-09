@@ -5,6 +5,7 @@ import type { LifecycleActor } from '@/core/portal/lifecycle-actor';
 import { MarketplaceWhoIsService } from '@/core/portal/marketplace-whois.service';
 import { AppLifecycleController } from '../app-lifecycle.controller';
 import { AppLifecycleService } from '../app-lifecycle.service';
+import { CatalogStillDownloadingError } from '../app-rehydration';
 import { AppRehydrationService } from '../app-rehydration.service';
 import { HubAccessService } from '../hub-access.service';
 import { PairingAppRestoreService } from '../pairing-app-restore.service';
@@ -62,6 +63,25 @@ describe('AppLifecycleController — names the actor for every lifecycle call', 
 
     expect(whois.lifecycleActor).toHaveBeenCalledWith(req, 'install');
     expect(rehydration.executeRehydrate).toHaveBeenCalledWith(expect.objectContaining({ actor }));
+  });
+
+  // The restore after pairing tries again at its next pass. Passed on as an error, the restore page
+  // read "App restore failed" while the Hub restored the apps seconds later.
+  it('rehydrate answers a catalog still downloading with a code the restore page waits on, not an error', async () => {
+    const message = 'CI Portal lists 1 app(s) for this device, but the app catalog is still downloading, so they cannot be restored yet';
+    rehydration.executeRehydrate.mockRejectedValue(new CatalogStillDownloadingError(message));
+
+    await expect(controller.executeRehydrate({ source: 'restore' } as never, req)).resolves.toEqual({
+      success: false,
+      code: 'CATALOG_DOWNLOADING',
+      message,
+    });
+  });
+
+  it('rehydrate still fails on anything else', async () => {
+    rehydration.executeRehydrate.mockRejectedValue(new Error('CI Hub device API key is not configured'));
+
+    await expect(controller.executeRehydrate({ source: 'restore' } as never, req)).rejects.toThrow('CI Hub device API key is not configured');
   });
 
   it.each([

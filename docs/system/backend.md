@@ -743,7 +743,11 @@ pairing soon after the reset can meet it half done. Read half done, the catalog 
 download had not reached, the restore skipped them as unlisted and the next sync released them. So the
 restore waits up to a minute for a download under way to end (`ReposHelpers.waitForCatalogDownloads`)
 before it reads the catalog. One still running then holds the apps check, which asks again 5 s later
-without backing off. `PairingAppRestoreService.forget()` also drops the cooldown of its own
+without backing off. The restore page's request joined that run and gets the same answer, as
+`{ success: false, code: 'CATALOG_DOWNLOADING' }` from `POST /api/app-lifecycle/rehydrate` rather than
+an error. The page then only reads the restore status until a later restore is on record, so the Hub's
+next pass restores the apps as the Hub, not as the person signed in (`restore-apps-page.test.tsx`).
+`PairingAppRestoreService.forget()` also drops the cooldown of its own
 catalog download, which would otherwise keep a pairing within ten minutes of the last one from
 downloading the catalog the reset emptied.
 

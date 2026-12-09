@@ -2074,6 +2074,7 @@
   "RESTORE_APPS_CHECKING": "Asking your CI Account which apps this computer had...",
   "RESTORE_APPS_CHECKING_SLOW": "This is taking longer than usual. You can go on to setup now. Any apps your CI Account lists will still be restored.",
   "RESTORE_APPS_CONTINUE_TO_SETUP": "Continue to setup",
+  "RESTORE_APPS_WAITING_FOR_CATALOG": "This Hub is still downloading its app catalog. Your apps are restored as soon as the download ends.",
   "AI_SETTINGS_PROFILE_NOT_READY": "AI profile is not loaded yet. Please retry in a moment.",
   "AI_SETTINGS_SAVED_WITH_ISSUES": "AI settings saved with {{count}} model issue(s).",
   "AI_SETTINGS_ENGINE_UNREACHABLE": "The Hub can't reach {{engine}}, so {{model}} couldn't download ({{reason}}). Check that {{engine}} is running and accepts connections from the Hub, then save again.",
