@@ -7,6 +7,7 @@ import { LoggerService } from '@/core/logger/logger.service';
 import type { PortalClientService, PortalDispatchDevice } from '@/core/portal/portal-client.service';
 import type { HubPoolPeerService } from '../hub-pool-peer.service';
 import { HubPoolPortalReportService } from '../hub-pool-portal-report.service';
+import { HubPoolThroughputService } from '../hub-pool-throughput.service';
 import type { PoolPeerCapabilities } from '../hub-pool.types';
 
 const ON = { enabled: true, disabledBy: null } as const;
@@ -35,6 +36,7 @@ describe('HubPoolPortalReportService', () => {
   let peerService: MockProxy<HubPoolPeerService>;
   let portal: MockProxy<PortalClientService>;
   let deviceKey: string | undefined;
+  let throughput: HubPoolThroughputService;
   let service: HubPoolPortalReportService;
 
   const pooling = (directions: HubPoolDirectionalState = { inbound: ON, outbound: ON }) => peerService.directions.mockReturnValue(directions);
@@ -51,7 +53,8 @@ describe('HubPoolPortalReportService', () => {
     peerService.listPeers.mockResolvedValue([peer(A, 'connected')]);
     peerService.getOwnCapabilities.mockResolvedValue(engines({ healthy: true, modelsLoaded: ['llama3.2:3b'] }));
     portal.requestDispatchDevices.mockResolvedValue([device('dev-a', A), device('dev-b', B)]);
-    service = new HubPoolPortalReportService(logger, configuration, peerService, portal);
+    throughput = new HubPoolThroughputService();
+    service = new HubPoolPortalReportService(logger, configuration, peerService, throughput, portal);
   });
 
   afterEach(() => {
@@ -75,6 +78,15 @@ describe('HubPoolPortalReportService', () => {
       models: ['llama3.2:3b'],
     });
     expect(portal.requestDispatchDevices).toHaveBeenCalledWith({ timeoutMs: 2_000 });
+  });
+
+  it('says how fast this Hub last wrote a reply, and nothing about a peer it timed', async () => {
+    throughput.recordDecode({ nodeKey: 'peer-row-1', backend: 'ollama', model: 'qwen3:8b' }, { tokens: 900, ms: 1000 });
+    expect((await service.readPoolReport())?.speed).toBeUndefined();
+
+    throughput.recordDecode({ nodeKey: 'local', backend: 'ollama', model: 'llama3.2:3b' }, { tokens: 128, ms: 2000 });
+
+    expect((await service.readPoolReport())?.speed).toStrictEqual({ model: 'llama3.2:3b', tokensPerSec: 64 });
   });
 
   it('names the models its healthy engines hold, once each, in a steady order', async () => {
@@ -174,7 +186,7 @@ describe('HubPoolPortalReportService', () => {
     expect(portal.requestDispatchDevices).not.toHaveBeenCalled();
 
     deviceKey = 'device-key-one';
-    await expect(new HubPoolPortalReportService(logger, configuration, peerService).readPoolReport()).resolves.toBeNull();
+    await expect(new HubPoolPortalReportService(logger, configuration, peerService, throughput).readPoolReport()).resolves.toBeNull();
   });
 
   it('matches a name two devices report only when one of them is still active', async () => {
