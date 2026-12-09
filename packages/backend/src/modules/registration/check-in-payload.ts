@@ -83,6 +83,7 @@ export interface CheckInPayload {
 export interface CheckInAiPool {
   peers: { device_id: string; status: HubPoolReportPeer['status'] }[];
   models?: string[];
+  speed?: { model: string; tokens_per_sec: number };
 }
 
 /** {@link CheckInPayload.host_resources}: CPU load in percent, storage in GB, GPU memory in MB. */
@@ -222,10 +223,14 @@ const POOL_MODELS_MAX = 200;
 const POOL_MODEL_NAME_MAX = 160;
 
 /** The report as it goes on the wire. A name too long to keep is left out, since a cut one names nothing. */
-function describeAiPool({ peers, models }: HubPoolReport): CheckInAiPool {
+function describeAiPool({ peers, models, speed }: HubPoolReport): CheckInAiPool {
   const wire: CheckInAiPool = { peers: peers.slice(0, POOL_PEERS_MAX).map(({ deviceId, status }) => ({ device_id: deviceId, status })) };
   if (models) {
     wire.models = models.filter((name) => name.length <= POOL_MODEL_NAME_MAX).slice(0, POOL_MODELS_MAX);
+  }
+  // A rate under a tenth of a token a second rounds to none, which is not a speed.
+  if (speed && speed.tokensPerSec > 0 && speed.model.length <= POOL_MODEL_NAME_MAX) {
+    wire.speed = { model: speed.model, tokens_per_sec: speed.tokensPerSec };
   }
   return wire;
 }

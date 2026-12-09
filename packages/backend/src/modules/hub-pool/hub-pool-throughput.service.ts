@@ -588,6 +588,21 @@ export class HubPoolThroughputService {
     return estimates;
   }
 
+  /**
+   * The generation rate of the model this node last timed, for display. Unlike
+   * {@link estimatesFor} it does not forget with age: a rate is a fact about the hardware that a quiet
+   * afternoon does not change, and nothing is placed on this one.
+   */
+  latestDecode(nodeKey: string): { model: string; tokensPerSec: number } | null {
+    let latest: { model: string; decode: DecodeMean } | null = null;
+    for (const { target, decode } of this.tracked.values()) {
+      if (target.nodeKey === nodeKey && decode && (!latest || decode.at >= latest.decode.at)) {
+        latest = { model: target.model, decode };
+      }
+    }
+    return latest && { model: latest.model, tokensPerSec: floorTenth(latest.decode.tokensPerSecSum / latest.decode.weight) };
+  }
+
   private touch(target: ThroughputTarget, now: number): TrackedThroughput {
     const key = keyOf(target);
     const existing = this.tracked.get(key);
