@@ -1086,6 +1086,7 @@
   "SETTINGS_FACTORY_RESET_REMOVE_PORTAL_APPS": "Also remove this Hub's apps from Companion Portal",
   "SETTINGS_FACTORY_RESET_REMOVE_PORTAL_APPS_HINT": "Pairing this Hub again then starts with no apps. Custom domains on those apps are kept, but stay unbound until you bind them again.",
   "SETTINGS_FACTORY_RESET_PORTAL_APPS_LEFT": "The Hub was reset, but Companion Portal didn't confirm removing its apps, so they are still listed there. To remove them, delete this device in the Portal.",
+  "SETTINGS_FACTORY_RESET_PORTAL_APPS_UNCONFIRMED": "The Hub was reset, but Companion Portal hadn't confirmed removing its apps yet. Check the Portal in a few minutes. If they are still listed there, delete this device in the Portal to remove them.",
   "SETTINGS_FACTORY_RESET_CONTINUE": "Continue to pairing",
   "SETTINGS_FACTORY_RESET_NO_DEVICE_NAME": "This Hub has no device name yet, so factory reset stays locked.",
   "SETTINGS_FACTORY_RESET_SUCCESS": "Factory reset complete. Opening the pairing screen…",

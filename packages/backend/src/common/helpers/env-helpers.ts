@@ -728,6 +728,57 @@ function leadingJsonObject(text: string, error: unknown): Record<string, unknown
   }
 }
 
+/**
+ * What boot resolves each environment key the General settings come from to when settings.json has no
+ * value for it: the environment the Hub started with, then the data env file, then the default. Boot
+ * puts the saved values into `process.env`, so this is the only record of these left once it has run.
+ * A factory reset empties settings.json and puts the running Hub back on them
+ * (`ConfigurationService.forgetPersistedUserSettings`). Empty until `generateSystemEnvFile` has run.
+ */
+let environmentWithoutSettings: ReadonlyMap<string, string> = new Map();
+
+export function environmentWithoutSettingsFile(): ReadonlyMap<string, string> {
+  return environmentWithoutSettings;
+}
+
+/**
+ * The host folder apps keep their data in, from the saved App data path or `CI_HUB_APP_DATA_PATH`, and
+ * `ROOT_FOLDER_HOST` without either. Throws for a path that is not a host path. Without `logger` it
+ * logs nothing, for a path this boot does not use.
+ */
+function resolveHostAppDataPath(configured: string, rootFolderHost: string, logger?: LoggerService): string {
+  let appDataPath = configured;
+  const appDataSegment = '/app-data';
+
+  while (appDataPath?.endsWith(appDataSegment)) {
+    logger?.warn('Your app data path setting should not end with /app-data. Please remove the /app-data suffix.');
+    appDataPath = appDataPath.slice(0, -appDataSegment.length);
+  }
+
+  if (appDataPath && !isAbsoluteHostPath(appDataPath)) {
+    appDataPath = path.resolve(rootFolderHost, appDataPath);
+    logger?.debug(`Resolved relative CI_HUB_APP_DATA_PATH against ROOT_FOLDER_HOST to: ${appDataPath}`);
+  }
+
+  const finalAppDataPath = appDataPath || rootFolderHost;
+
+  if (!isAbsoluteHostPath(finalAppDataPath)) {
+    throw new Error(
+      `CI_HUB_APP_DATA_PATH must be an absolute path, got: ${finalAppDataPath}. ` +
+        'Please set ROOT_FOLDER_HOST to an absolute path or set CI_HUB_APP_DATA_PATH to an absolute path.',
+    );
+  }
+
+  if (finalAppDataPath.startsWith('/app') || finalAppDataPath.startsWith('/data/')) {
+    throw new Error(
+      `CI_HUB_APP_DATA_PATH must be a host path, not a container path. Got: ${finalAppDataPath}. ` +
+        'Please ensure ROOT_FOLDER_HOST is set to an absolute host path.',
+    );
+  }
+
+  return finalAppDataPath;
+}
+
 /** Applies resolved environment without replacing runtime or .env.local values. */
 function applyEnvMapToProcess(envMap: Map<string, string>) {
   for (const [key, value] of envMap.entries()) {
@@ -784,6 +835,13 @@ export const generateSystemEnvFile = async (): Promise<Map<string, string>> => {
 
   const settingsData = settings.settings;
 
+  // Each key `resolveSetting` resolves, as it is without settings.json. See `environmentWithoutSettingsFile`.
+  const withoutSettings = new Map<string, string>();
+  const resolveSetting = (key: string, settingsVal: string | undefined, fallback: string) => {
+    withoutSettings.set(key, resolve(key, { envMap, fallback }));
+    return resolve(key, { envMap, settingsVal, fallback });
+  };
+
   await generateSeed(logger);
 
   const jwtSecret = resolve('JWT_SECRET', { envMap, fallback: '' }) || envUtils.deriveEntropy('jwt_secret');
@@ -805,33 +863,16 @@ export const generateSystemEnvFile = async (): Promise<Map<string, string>> => {
     );
   }
 
-  let appDataPath = settingsData.appDataPath || resolve('CI_HUB_APP_DATA_PATH', { envMap, fallback: '' });
-  const appDataSegment = '/app-data';
-
-  while (appDataPath?.endsWith(appDataSegment)) {
-    logger.warn('Your app data path setting should not end with /app-data. Please remove the /app-data suffix.');
-    appDataPath = appDataPath.slice(0, -appDataSegment.length);
-  }
-
-  if (appDataPath && !isAbsoluteHostPath(appDataPath)) {
-    appDataPath = path.resolve(rootFolderHost, appDataPath);
-    logger.debug(`Resolved relative CI_HUB_APP_DATA_PATH against ROOT_FOLDER_HOST to: ${appDataPath}`);
-  }
-
-  const finalAppDataPath = appDataPath || rootFolderHost;
-
-  if (!isAbsoluteHostPath(finalAppDataPath)) {
-    throw new Error(
-      `CI_HUB_APP_DATA_PATH must be an absolute path, got: ${finalAppDataPath}. ` +
-        'Please set ROOT_FOLDER_HOST to an absolute path or set CI_HUB_APP_DATA_PATH to an absolute path.',
+  const envAppDataPath = resolve('CI_HUB_APP_DATA_PATH', { envMap, fallback: '' });
+  const finalAppDataPath = resolveHostAppDataPath(settingsData.appDataPath || envAppDataPath, rootFolderHost, logger);
+  try {
+    withoutSettings.set(
+      'CI_HUB_APP_DATA_PATH',
+      // The saved path wins this boot, so the environment's is not reported on.
+      settingsData.appDataPath ? resolveHostAppDataPath(envAppDataPath, rootFolderHost) : finalAppDataPath,
     );
-  }
-
-  if (finalAppDataPath.startsWith('/app') || finalAppDataPath.startsWith('/data/')) {
-    throw new Error(
-      `CI_HUB_APP_DATA_PATH must be a host path, not a container path. Got: ${finalAppDataPath}. ` +
-        'Please ensure ROOT_FOLDER_HOST is set to an absolute host path.',
-    );
+  } catch {
+    // Boot goes on with the saved path, and so does a reset.
   }
 
   envMap.set('ROOT_FOLDER_HOST', rootFolderHost);
@@ -846,13 +887,14 @@ export const generateSystemEnvFile = async (): Promise<Map<string, string>> => {
   envMap.delete('MCP_ALLOW_DESTRUCTIVE');
   envMap.set('CI_HUB_APP_DATA_PATH', finalAppDataPath);
 
-  envMap.set('INTERNAL_IP', resolve('INTERNAL_IP', { envMap, settingsVal: settingsData.listenIp, fallback: '127.0.0.1' }));
+  envMap.set('INTERNAL_IP', resolveSetting('INTERNAL_IP', settingsData.listenIp, '127.0.0.1'));
   // Validate the winning time zone from every source, not only the fallback.
   const hostTimeZone = getHostTimeZone();
   const requestedTz = resolve('TZ', { envMap, settingsVal: settingsData.timeZone, fallback: hostTimeZone ?? DEFAULT_TZ });
   const canonicalTz = canonicalTimeZone(requestedTz);
   // Preserve the detected host zone when a configured value is invalid.
   const timeZone = canonicalTz ?? hostTimeZone ?? DEFAULT_TZ;
+  withoutSettings.set('TZ', canonicalTimeZone(resolve('TZ', { envMap, fallback: hostTimeZone ?? DEFAULT_TZ })) ?? hostTimeZone ?? DEFAULT_TZ);
 
   if (!canonicalTz) {
     // JSON encoding prevents malformed settings values from forging log lines.
@@ -865,7 +907,7 @@ export const generateSystemEnvFile = async (): Promise<Map<string, string>> => {
   envMap.set('TZ', timeZone);
   // Keep inherited TZ consistent because ConfigurationService lets process.env win.
   process.env.TZ = timeZone;
-  envMap.set('DNS_IP', resolve('DNS_IP', { envMap, settingsVal: settingsData.dnsIp, fallback: DEFAULT_DNS_IP }));
+  envMap.set('DNS_IP', resolveSetting('DNS_IP', settingsData.dnsIp, DEFAULT_DNS_IP));
   const domain = resolveHubDomain({
     portalDomain: settingsData.portalDomain,
     paired: Boolean(settingsData.ciHubApiKey?.trim()),
@@ -876,18 +918,8 @@ export const generateSystemEnvFile = async (): Promise<Map<string, string>> => {
   // As for TZ above: `applyEnvMapToProcess` leaves an inherited value alone and ConfigurationService
   // lets process.env win, so without this the container's pre-pairing DOMAIN would come back.
   process.env.DOMAIN = domain;
-  envMap.set(
-    'LOCAL_DOMAIN',
-    resolve('LOCAL_DOMAIN', {
-      envMap,
-      settingsVal: settingsData.localDomain?.trim() || undefined,
-      fallback: DEFAULT_LOCAL_DOMAIN,
-    }),
-  );
-  envMap.set(
-    'CI_HUB_FORWARD_AUTH_URL',
-    resolve('CI_HUB_FORWARD_AUTH_URL', { envMap, settingsVal: settingsData.forwardAuthUrl, fallback: DEFAULT_FORWARD_AUTH_URL }),
-  );
+  envMap.set('LOCAL_DOMAIN', resolveSetting('LOCAL_DOMAIN', settingsData.localDomain?.trim() || undefined, DEFAULT_LOCAL_DOMAIN));
+  envMap.set('CI_HUB_FORWARD_AUTH_URL', resolveSetting('CI_HUB_FORWARD_AUTH_URL', settingsData.forwardAuthUrl, DEFAULT_FORWARD_AUTH_URL));
 
   envMap.set('POSTGRES_HOST', resolve('POSTGRES_HOST', { envMap, fallback: DEFAULT_POSTGRES_HOST }));
   envMap.set('POSTGRES_DBNAME', resolve('POSTGRES_DBNAME', { envMap, fallback: DEFAULT_POSTGRES_DBNAME }));
@@ -907,15 +939,12 @@ export const generateSystemEnvFile = async (): Promise<Map<string, string>> => {
   }
   envMap.set('RABBITMQ_PASSWORD', rabbitmqPassword.password);
 
-  envMap.set('DEMO_MODE', resolve('DEMO_MODE', { envMap, settingsVal: boolStr(settingsData.demoMode), fallback: DEFAULT_DEMO_MODE }));
+  envMap.set('DEMO_MODE', resolveSetting('DEMO_MODE', boolStr(settingsData.demoMode), DEFAULT_DEMO_MODE));
   envMap.set(
     'DISABLE_PASSWORD_RESET',
-    resolve('DISABLE_PASSWORD_RESET', { envMap, settingsVal: boolStr(settingsData.disablePasswordReset), fallback: DEFAULT_DISABLE_PASSWORD_RESET }),
+    resolveSetting('DISABLE_PASSWORD_RESET', boolStr(settingsData.disablePasswordReset), DEFAULT_DISABLE_PASSWORD_RESET),
   );
-  envMap.set(
-    'GUEST_DASHBOARD',
-    resolve('GUEST_DASHBOARD', { envMap, settingsVal: boolStr(settingsData.guestDashboard), fallback: DEFAULT_GUEST_DASHBOARD }),
-  );
+  envMap.set('GUEST_DASHBOARD', resolveSetting('GUEST_DASHBOARD', boolStr(settingsData.guestDashboard), DEFAULT_GUEST_DASHBOARD));
   // The saved choice only, never the environment. No choice is written as the default, so the env
   // never turns reporting on.
   envMap.set(
@@ -924,28 +953,21 @@ export const generateSystemEnvFile = async (): Promise<Map<string, string>> => {
   );
   envMap.set(
     'PERSIST_TRAEFIK_CONFIG',
-    resolve('PERSIST_TRAEFIK_CONFIG', { envMap, settingsVal: boolStr(settingsData.persistTraefikConfig), fallback: DEFAULT_PERSIST_TRAEFIK_CONFIG }),
+    resolveSetting('PERSIST_TRAEFIK_CONFIG', boolStr(settingsData.persistTraefikConfig), DEFAULT_PERSIST_TRAEFIK_CONFIG),
   );
   envMap.set(
     'QUEUE_TIMEOUT_IN_MINUTES',
-    resolve('QUEUE_TIMEOUT_IN_MINUTES', {
-      envMap,
-      settingsVal: typeof settingsData.eventsTimeout === 'number' ? String(settingsData.eventsTimeout) : undefined,
-      fallback: DEFAULT_QUEUE_TIMEOUT_IN_MINUTES,
-    }),
+    resolveSetting(
+      'QUEUE_TIMEOUT_IN_MINUTES',
+      typeof settingsData.eventsTimeout === 'number' ? String(settingsData.eventsTimeout) : undefined,
+      DEFAULT_QUEUE_TIMEOUT_IN_MINUTES,
+    ),
   );
   envMap.set(
     'MAX_BACKUPS',
-    resolve('MAX_BACKUPS', {
-      envMap,
-      settingsVal: typeof settingsData.maxBackups === 'number' ? String(settingsData.maxBackups) : undefined,
-      fallback: DEFAULT_MAX_BACKUPS,
-    }),
+    resolveSetting('MAX_BACKUPS', typeof settingsData.maxBackups === 'number' ? String(settingsData.maxBackups) : undefined, DEFAULT_MAX_BACKUPS),
   );
-  envMap.set(
-    'ADVANCED_SETTINGS',
-    resolve('ADVANCED_SETTINGS', { envMap, settingsVal: boolStr(settingsData.advancedSettings), fallback: DEFAULT_ADVANCED_SETTINGS }),
-  );
+  envMap.set('ADVANCED_SETTINGS', resolveSetting('ADVANCED_SETTINGS', boolStr(settingsData.advancedSettings), DEFAULT_ADVANCED_SETTINGS));
   // The Log level saved in Settings first, then the environment. The compose files always set
   // LOG_LEVEL (info unless the env file says otherwise) and CI-OS writes LOG_LEVEL=info into its env
   // file, so in resolve()'s env-first order a saved level never applied. As for TZ, process.env gets
@@ -964,16 +986,13 @@ export const generateSystemEnvFile = async (): Promise<Map<string, string>> => {
   }
   envMap.set('LOG_LEVEL', logLevel);
   process.env.LOG_LEVEL = logLevel;
+  withoutSettings.set('LOG_LEVEL', envLogLevel);
   envMap.set(
     'EXPERIMENTAL_INSECURE_COOKIE',
-    resolve('EXPERIMENTAL_INSECURE_COOKIE', {
-      envMap,
-      settingsVal: boolStr(settingsData.experimental_insecureCookie),
-      fallback: DEFAULT_EXPERIMENTAL_INSECURE_COOKIE,
-    }),
+    resolveSetting('EXPERIMENTAL_INSECURE_COOKIE', boolStr(settingsData.experimental_insecureCookie), DEFAULT_EXPERIMENTAL_INSECURE_COOKIE),
   );
 
-  envMap.set('THEME_COLOR', resolve('THEME_COLOR', { envMap, settingsVal: settingsData.themeColor, fallback: DEFAULT_THEME_COLOR }));
+  envMap.set('THEME_COLOR', resolveSetting('THEME_COLOR', settingsData.themeColor, DEFAULT_THEME_COLOR));
 
   // Prefer mounted data because Docker Compose can retain stale host-shell values.
   const ciCloudUrl = envMap.get('CI_CLOUD_URL')?.trim() || resolve('CI_CLOUD_URL', { envMap, fallback: '' });
@@ -985,6 +1004,7 @@ export const generateSystemEnvFile = async (): Promise<Map<string, string>> => {
   const newEnvContent = envUtils.envMapToString(envMap);
 
   applyEnvMapToProcess(envMap);
+  environmentWithoutSettings = withoutSettings;
 
   const wroteResolved = await writeResolvedEnvFile(resolvedEnvFilePath, newEnvContent, logger);
   if (wroteResolved) {

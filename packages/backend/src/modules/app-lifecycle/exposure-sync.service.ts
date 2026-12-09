@@ -1256,9 +1256,14 @@ export class ExposureSyncService implements OnModuleDestroy {
    * registry pins. Only the Hub removes those (`PortExposeService.releaseUnrestoredRegistryEntries`),
    * so they are removed here too. Left, the next pairing put them back.
    *
+   * That removal leaves alone every row an app in the table names. A factory reset sends this while
+   * it tears the apps down. It passes `appsGone`, which settles once the teardown has ended. The
+   * removal waits for it. Sent sooner, it left the rows of the apps not torn down yet. The state sync
+   * and the read of the device's apps don't wait.
+   *
    * Throws when the Portal didn't take it, so the caller can say the apps are still listed.
    */
-  public async releaseAllAppsFromPortal(): Promise<'released' | 'not_paired'> {
+  public async releaseAllAppsFromPortal(options: { appsGone?: Promise<void> } = {}): Promise<'released' | 'not_paired'> {
     const orgInfo = await this.registrationService.getDeviceRegistrationInfo();
     if (!orgInfo?.tunnelId) {
       return 'not_paired';
@@ -1273,7 +1278,11 @@ export class ExposureSyncService implements OnModuleDestroy {
     const { PortExposeService } = await import('../custom-apps/port-expose.service');
     const portExpose = this.moduleRef.get(PortExposeService, { strict: false });
     if (portExpose) {
-      const released = await portExpose.releaseUnrestoredRegistryEntries(await this.cloudflareClientService.getDeviceApplications());
+      const portalApps = await this.cloudflareClientService.getDeviceApplications();
+      await options.appsGone;
+      // The organization read above, not the registration row: a factory reset that stopped waiting
+      // for this answer wipes that row, and the removal then sent nothing and still said it released.
+      const released = await portExpose.releaseUnrestoredRegistryEntries(portalApps, orgInfo.id);
       if (released.length > 0) {
         this.logger.info(`[Portal] Removed Companion Portal's entries for ${released.length} exposed port(s): ${released.join(', ')}`);
       }
