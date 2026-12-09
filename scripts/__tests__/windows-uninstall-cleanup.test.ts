@@ -223,7 +223,9 @@ const NOT_THE_HUBS = ['b55000000001', 'devdb', 'sha256:devpostgres', 'myproject_
  * The fake docker. It handles the queries the cleanup scripts make, renders the Go templates they use, and fails on
  * any other template the way docker does. Every call is appended to FAKE_DOCKER_LOG as a JSON array of its arguments.
  * Removals change the state file the way the engine would: a network with a container still attached, or a volume a
- * container still mounts, can't be removed, and `rm -v` takes only the anonymous volumes not mounted by name.
+ * container still mounts, can't be removed, and `rm -v` takes only the anonymous volumes not mounted by name. With
+ * FAKE_DOCKER_ENGINE_DOWN set it answers as docker does when its engine is stopped. `context show` prints
+ * FAKE_DOCKER_CONTEXT.
  */
 const FAKE_DOCKER_JS = String.raw`'use strict';
 const fs = require('node:fs');
@@ -305,7 +307,16 @@ function list(items, opts, quietField) {
 
 const [command, ...rest] = args;
 const sub = rest[0];
-if (command === 'ps') {
+const clientOnly = command === 'context' && sub === 'show';
+// A stopped engine, such as the one in WSL with its distro stopped: every call that needs it fails.
+if (process.env.FAKE_DOCKER_ENGINE_DOWN && !clientOnly) {
+  fail('error during connect: Get "https://127.0.0.1:2376/v1.51/version": dial tcp 127.0.0.1:2376: connectex: No connection could be made because the target machine actively refused it.');
+}
+if (clientOnly) {
+  process.stdout.write((process.env.FAKE_DOCKER_CONTEXT || 'default') + '\n');
+} else if (command === 'version') {
+  process.stdout.write('Client:\n Version: 29.9.0\n\nServer:\n Engine:\n  Version: 29.9.0\n');
+} else if (command === 'ps') {
   list(state.containers, parse(rest), 'id');
 } else if (command === 'inspect') {
   const opts = parse(rest);
@@ -673,6 +684,7 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with docker only in the 
 
   it("uses the desktop app's docker and says so in the log", () => {
     expect(output).toContain(`[cleanup][INFO] docker is not on PATH; using the one in ${bin}`);
+    expect(output).not.toContain('is not answering');
   });
 
   it('keeps using the docker on PATH when there is one', () => {
@@ -692,6 +704,30 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with docker only in the 
     expect(noDockerOutput).not.toContain('docker is not on PATH');
     expect(noDockerCalls).toEqual([]);
   });
+});
+
+// The Docker engine in WSL answers only while its distro runs. Stopped, every docker call failed behind 2>$null and
+// the log read like a run that found nothing to remove.
+describeEachShell('uninstall-cleanup.ps1 Docker cleanup with the engine not answering under %s', (_name, shell) => {
+  it(
+    'warns, naming the engine, that the Hub may remain and carries on as before',
+    () => {
+      const sandbox = makeSandbox({ FAKE_DOCKER_ENGINE_DOWN: '1', FAKE_DOCKER_CONTEXT: 'wsl-engine' });
+      moveFakeDocker(sandbox, desktopDockerBin(sandbox));
+      const output = runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
+      expect(output).toContain(
+        "[cleanup][WARN] The Docker engine (context wsl-engine) is not answering; the Hub's and the apps' containers may remain",
+      );
+      expect(output).not.toContain('Docker is not available');
+      const calls = dockerCalls(sandbox);
+      expect(calls[0]).toEqual(['version']);
+      // The rest of the run is unchanged: it still asks for the apps and removes the networks older installs used.
+      expect(calls).toContainEqual(['ps', '-a', '--filter', 'label=ci-hub.managed=true', '--format', '{{.Label `com.docker.compose.project`}}']);
+      expect(removals(sandbox)).toContain('network rm ci_hub_network');
+      expect(engineAfter(sandbox)).toEqual(FIXTURE);
+    },
+    PS_TIMEOUT,
+  );
 });
 
 // The NSIS hook starts the 32-bit Windows PowerShell, where Windows sets ProgramFiles to Program Files (x86). Only

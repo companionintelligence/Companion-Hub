@@ -249,6 +249,17 @@ function Add-DesktopDockerToPath {
 
 Add-DesktopDockerToPath
 
+# The engine the desktop app sets up in WSL answers only while its WSL distro runs. Stopped, every
+# docker call below fails behind 2>$null and the log reads like a run that found nothing to remove.
+# The cleanup doesn't start the engine. It says so and goes on.
+function Test-DockerEngine {
+    docker version 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { return }
+    $context = @(docker context show 2>$null) | Select-Object -First 1
+    $engine = if ($context) { "The Docker engine (context $context)" } else { 'The Docker engine' }
+    Write-CleanupLog 'WARN' "$engine is not answering; the Hub's and the apps' containers may remain"
+}
+
 function Get-ContainerNamesByFilter {
     param([string]$Filter)
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
@@ -373,6 +384,7 @@ function Remove-MarketplaceApps {
 }
 
 if (Get-Command docker -ErrorAction SilentlyContinue) {
+    Test-DockerEngine
     Remove-MarketplaceApps
 
     $hubImages = @(Get-ProjectImageIds 'ci-os-hub') + @(Get-ProjectImageIds 'ci-hub') |
