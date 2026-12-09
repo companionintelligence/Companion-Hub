@@ -37,7 +37,7 @@
 ; That box is on the template's confirm page, and the template itself deletes only its own
 ; app-data folders when it's ticked. The hook passes it on as -DeleteAppData, so the cleanup
 ; also deletes the Hub's data folder, tunnel token and Docker volumes. Unticked (the default)
-; they stay, and a reinstall comes back paired with its apps and data. The 2.13 template also
+; they stay. A reinstall then comes back paired with its apps and data. The 2.13 template also
 ; ticks it for `/DELETEAPPDATA` on the command line, silent or not. Without that flag a silent
 ; (/S) or passive (/P) uninstall skips the confirm page and its state stays empty: the data
 ; stays.
@@ -62,6 +62,9 @@
     StrCpy $DeleteAppDataCheckboxState 0
     Goto ci_hub_skip_cleanup
   ci_hub_run_cleanup:
+  ; A real uninstall. A newer installer that died after holding this version's script (see
+  ; CiHubHoldPreviousCleanup below) left it as a .update-hold: put it back so the cleanup runs.
+  !insertmacro CI_HUB_RELEASE_CLEANUP_SCRIPTS "$INSTDIR" 1
   ; Overwrites $0-$3 and $R0-$R3, so it comes before the script lookup below sets $0.
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   DetailPrint "Companion Hub: running uninstall cleanup..."
@@ -101,10 +104,13 @@
 ; far has the script in resources\; the flat layout is held too, under its own name.
 ;
 ; When the window closes the held copy goes, unless the installed version is still there
-; (Cancel, or "Do not uninstall" with a different folder): then it goes back. The install
-; deletes a held copy in its own folder before it puts its files there. Nothing holding data
-; moves, so an installer that dies in between loses nothing: the installed version's uninstall
-; just skips its cleanup.
+; (Cancel, "Do not uninstall" with a different folder, or an install that stopped early): then
+; it goes back. The install deletes a held copy in its own folder once its own files are in
+; place. It can't do that any earlier: the template's running-app check comes right after
+; NSIS_HOOK_PREINSTALL. Cancel there stops the install with the old version still in that
+; folder. Nothing holding data moves, so an installer that dies in between loses nothing. An
+; uninstaller from 0.3.20 or earlier just skips its cleanup. A later one puts the held copy
+; back first.
 ;
 ; Not covered: the old template's own deletion of %APPDATA% and %LOCALAPPDATA%
 ; \computer.ci.app.hub (the desktop app's settings and WebView2 profile) when its box is
@@ -125,12 +131,15 @@ Var CiHubPreviousInstallDir
   ${EndIf}
 !macroend
 
-; RESTORE 1 puts the held copy back (unless a script is there again), 0 deletes it.
-!macro CI_HUB_RELEASE_CLEANUP_SCRIPT SCRIPT HELD RESTORE
+; RESTORE 1 puts the held copy back as FOLDER\NAME (unless a script is there again), 0 deletes it.
+!macro CI_HUB_RELEASE_CLEANUP_SCRIPT FOLDER NAME HELD RESTORE
   ${If} ${FileExists} "${HELD}"
     ${If} ${RESTORE} == 1
-    ${AndIfNot} ${FileExists} "${SCRIPT}"
-      Rename "${HELD}" "${SCRIPT}"
+    ${AndIfNot} ${FileExists} "${FOLDER}\${NAME}"
+      ; An old uninstaller that stopped part way can have removed resources\ already. Rename
+      ; doesn't create it.
+      CreateDirectory "${FOLDER}"
+      Rename "${HELD}" "${FOLDER}\${NAME}"
     ${Else}
       Delete "${HELD}"
     ${EndIf}
@@ -144,12 +153,12 @@ Var CiHubPreviousInstallDir
 !macroend
 
 !macro CI_HUB_RELEASE_CLEANUP_SCRIPTS DIR RESTORE
-  !insertmacro CI_HUB_RELEASE_CLEANUP_SCRIPT "${DIR}\resources\uninstall-cleanup.ps1" "${DIR}\uninstall-cleanup.ps1.update-hold" ${RESTORE}
-  !insertmacro CI_HUB_RELEASE_CLEANUP_SCRIPT "${DIR}\uninstall-cleanup.ps1" "${DIR}\uninstall-cleanup-flat.ps1.update-hold" ${RESTORE}
+  !insertmacro CI_HUB_RELEASE_CLEANUP_SCRIPT "${DIR}\resources" "uninstall-cleanup.ps1" "${DIR}\uninstall-cleanup.ps1.update-hold" ${RESTORE}
+  !insertmacro CI_HUB_RELEASE_CLEANUP_SCRIPT "${DIR}" "uninstall-cleanup.ps1" "${DIR}\uninstall-cleanup-flat.ps1.update-hold" ${RESTORE}
 !macroend
 
-!macro NSIS_HOOK_PREINSTALL
-  ; This version's files are about to go here: a held copy in this folder is out of date.
+!macro NSIS_HOOK_POSTINSTALL
+  ; This version's files are here now: a held copy in this folder is out of date.
   !insertmacro CI_HUB_RELEASE_CLEANUP_SCRIPTS "$INSTDIR" 0
   ${If} $CiHubPreviousInstallDir == $INSTDIR
     StrCpy $CiHubPreviousInstallDir ""

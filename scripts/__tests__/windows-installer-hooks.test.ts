@@ -169,6 +169,15 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
     expect(heldCopies()).toEqual([]);
   }, 30_000);
 
+  // "Do not uninstall" (or "Add/Reinstall" for the same version) with the app open: Cancel on the running-app prompt,
+  // which the template shows right after NSIS_HOOK_PREINSTALL, stops the install with the old version still there.
+  it('gives the script back when the install stops at the running-app prompt', () => {
+    const original = plant('0.3.5');
+    run(`"${harness('current')}" /MODE=appopen /DIR="${install}"`);
+    expect(cleanupScript(install)).toBe(original);
+    expect(heldCopies()).toEqual([]);
+  }, 30_000);
+
   it('holds a script in the install folder itself the same way', () => {
     const original = plant('0.3.5', 'flat');
     run(`"${harness('current')}" /MODE=cancel /DIR="${install}"`);
@@ -198,6 +207,16 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
     run(`"${harness('current')}" /MODE=crash /DIR="${install}"`, 2);
     run(`"${harness('current')}" /MODE=cancel /DIR="${install}"`);
     expect(cleanupScript(install)).toBe(original);
+    expect(heldCopies()).toEqual([]);
+  }, 30_000);
+
+  it("runs this version's cleanup on a real uninstall after an installer stopped holding its script", () => {
+    plant('current');
+    run(`"${harness('current')}" /MODE=crash /DIR="${install}"`, 2);
+    expect(heldCopies()).toHaveLength(1);
+    uninstallFromSettings(true);
+    expect(events()).toContain('cleanup DeleteAppData=True');
+    expect(exists('hub-data', 'hub.env')).toBe(false);
     expect(heldCopies()).toEqual([]);
   }, 30_000);
 });

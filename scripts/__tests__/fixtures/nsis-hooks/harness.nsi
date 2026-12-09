@@ -12,6 +12,8 @@
 ;                     ticked (/DELETEAPPDATA stands in for the click), install into <dir>, end
 ;   cancel            end before the "Already Installed" page does anything
 ;   otherdir /NEW=n   install into n without uninstalling <dir>, end
+;   appopen           install into <dir> without uninstalling it, but the running-app check
+;                     that follows NSIS_HOOK_PREINSTALL is cancelled: no files written, end
 ;   crash             stop right after the window opens (exit code 2): no install, no end
 Unicode true
 Name "Hook Harness"
@@ -87,13 +89,22 @@ Section
     StrCpy $INSTDIR $R1
   ${ElseIf} $R0 == "otherdir"
     StrCpy $INSTDIR $R2
+  ${ElseIf} $R0 == "appopen"
+    StrCpy $INSTDIR $R1
   ${EndIf}
 
   ${If} $R0 == "upgrade"
   ${OrIf} $R0 == "otherdir"
+  ${OrIf} $R0 == "appopen"
     !ifmacrodef NSIS_HOOK_PREINSTALL
       !insertmacro NSIS_HOOK_PREINSTALL
     !endif
+    ; The template's CheckIfAppIsRunning comes here. Cancel on its prompt aborts the section.
+    ; The window then closes without anything installed.
+    ${If} $R0 == "appopen"
+      Call OnGUIEnd
+      Return
+    ${EndIf}
     CreateDirectory "$INSTDIR\resources"
     FileOpen $R9 "$INSTDIR\resources\uninstall-cleanup.ps1" w
     FileWrite $R9 "# new version$\r$\n"
@@ -101,6 +112,9 @@ Section
     FileOpen $R9 "$INSTDIR\${MAINBINARYNAME}.exe" w
     FileClose $R9
     WriteUninstaller "$INSTDIR\uninstall.exe"
+    !ifmacrodef NSIS_HOOK_POSTINSTALL
+      !insertmacro NSIS_HOOK_POSTINSTALL
+    !endif
   ${EndIf}
   Call OnGUIEnd
 SectionEnd
