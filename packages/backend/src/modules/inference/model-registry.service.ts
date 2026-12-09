@@ -618,7 +618,10 @@ export class ModelRegistryService implements OnModuleInit {
       tracked.state = tracked.pinned && state === 'loaded' ? 'pinned' : state;
       // Out of memory, or on its way: whatever loads it next is a new load, and says whose it was.
       if (state !== 'loaded' && state !== 'pinned') this.hubLoaded.delete(catalogId);
+      // Only this error's reason: Settings > AI shows it on the model's card, where an older failure's
+      // reason would describe something that no longer holds.
       if (errorMessage) tracked.errorMessage = errorMessage;
+      else delete tracked.errorMessage;
       if (state === 'pinned') this.pinModel(catalogId);
       if (state === 'loaded' || state === 'pinned') {
         tracked.lastUsedAt = Date.now();

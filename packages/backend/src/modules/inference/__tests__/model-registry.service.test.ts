@@ -553,6 +553,17 @@ describe('ModelRegistryService', () => {
       expect(tracked?.state).toBe('error');
       expect(tracked?.errorMessage).toBe('Network error');
     });
+
+    // Settings > AI shows the reason on the model's card.
+    it("keeps only the latest failure's reason", () => {
+      service.trackModel('phi-4-mini', 'pulling');
+      service.updateModelState('phi-4-mini', 'error', 'pull model manifest: 412');
+      service.updateModelState('phi-4-mini', 'pulled');
+      expect(service.getTrackedModel('phi-4-mini')?.errorMessage).toBeUndefined();
+
+      service.updateModelState('phi-4-mini', 'error');
+      expect(service.getTrackedModel('phi-4-mini')?.errorMessage).toBeUndefined();
+    });
   });
 
   // After a restart nothing is tracked and a request's load is weighed only for a tracked model (#2539).
