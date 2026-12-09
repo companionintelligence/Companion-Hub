@@ -155,6 +155,26 @@ describe('AppOperationRegistry', () => {
       expect(registry.claim(APP, 'start', now + 46 * 60 * 1000).claimed).toBe(true);
     });
 
+    // A command waits in the Hub for a worker (`Queue.publish`, #2731). The wait for its reply starts when it is
+    // sent. One that waited 30 minutes and then ran for 20 still holds its app.
+    it('counts an operation from when the queue sent it, once a worker has taken it', () => {
+      registry.register(APP, { requestId: REQ, command: 'update', tier: 'before_ponr' });
+      const now = Date.now();
+      registry.markSent(APP, REQ, now + 30 * 60 * 1000);
+
+      expect(registry.liveOperation(APP, now + 50 * 60 * 1000)).toEqual({ command: 'update', stage: 'dispatched' });
+      expect(registry.claim(APP, 'start', now + 50 * 60 * 1000).claimed).toBe(false);
+      expect(registry.liveOperation(APP, now + 76 * 60 * 1000)).toBeUndefined();
+    });
+
+    it('does not let a stale message move the send time of a newer operation', () => {
+      registry.register(APP, { requestId: REQ, command: 'stop', tier: 'safe' });
+      const now = Date.now();
+      registry.markSent(APP, 'older-request', now + 30 * 60 * 1000);
+
+      expect(registry.liveOperation(APP, now + 46 * 60 * 1000)).toBeUndefined();
+    });
+
     it('keeps an install call apart from the operations it checks against', () => {
       registry.beginInstallCall(APP);
 

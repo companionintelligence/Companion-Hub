@@ -35,7 +35,7 @@ export interface CommandExecutionContext {
   /** Report progress percentage to durable job tracking. */
   updateProgress?(percent: number): Promise<void>;
   /**
-   * The one time limit for the whole command, counted from when it was queued
+   * The one time limit for the whole command, counted from when it was sent to the queue
    * (`AppCommandDeadline.untilReply`). A long command fits every step inside it, the root helpers
    * of a backup or restore included.
    */

@@ -23,7 +23,7 @@ import { AgentNotifyService } from '../agent-notify/agent-notify.service';
 import { ErrorReportingService } from '@/core/error-reporting/error-reporting.service';
 import { NetworkDiagnosticsService } from '../network/network-diagnostics.service';
 import { isPortExposeApp, requiresHubLogin } from '@ci-hub/common/schemas';
-import { AppOperationRegistry, operationStaleAfterMs } from './app-operation-registry';
+import { AppOperationRegistry, operationLiveSince, operationStaleAfterMs } from './app-operation-registry';
 import { ExposureSyncService } from './exposure-sync.service';
 import { parseDbTimestampMs } from '@/common/helpers/db-timestamp';
 
@@ -213,7 +213,7 @@ export class AppStatusSyncService {
           // waits for the command. Past that the caller has given up on it, and an entry that never
           // clears, such as a force stop hung on Docker, must not hold the app forever.
           const operation = this.operationRegistry.get(appUrn);
-          if (operation && Date.now() - operation.createdAt < queueTimeoutMs) {
+          if (operation && Date.now() - operationLiveSince(operation) < queueTimeoutMs) {
             this.logger.debug(`Skipping ${appUrn} - '${app.status}' operation still in progress`);
             skippedCount++;
             continue;

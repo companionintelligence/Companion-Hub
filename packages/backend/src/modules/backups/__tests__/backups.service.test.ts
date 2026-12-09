@@ -5,6 +5,7 @@ import { AppsRepository } from '@/modules/apps/apps.repository';
 import { LoggerService } from '@/core/logger/logger.service';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { AppEventsQueue } from '@/modules/queue/entities/app-events';
+import { QUEUE_UNAVAILABLE_CODE } from '@/modules/queue/queue.constants';
 import { AppLifecycleService } from '@/modules/app-lifecycle/app-lifecycle.service';
 import { AppOperationRegistry } from '@/modules/app-lifecycle/app-operation-registry';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
@@ -161,6 +162,23 @@ describe('BackupsService', () => {
       expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(1, { status: 'running' });
     });
 
+    // No worker came free for it, or RabbitMQ was down: the queue never sent it, so nothing stopped the app (#2731).
+    it('keeps a running app running in the UI when the queue never sent the backup', async () => {
+      const appUrn = 'test-app' as any;
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1, name: 'test-app', status: 'running', config: {} } as any);
+      appEventsQueue.publish.mockResolvedValue({
+        success: false,
+        message: "Queue 'app-events-queue' had no free worker for 45 min, so 'backup' for test-app was not sent",
+        errorCode: QUEUE_UNAVAILABLE_CODE,
+      } as any);
+      configService.get.mockReturnValue(false);
+
+      await service.backupApp({ appUrn, actor: GRANTED_ACTOR });
+      await vi.waitFor(() => expect(sseService.emit).toHaveBeenCalledWith('app', { event: 'backup_error', appUrn, appStatus: 'running' }));
+
+      expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(1, { status: 'running' });
+    });
+
     it('should throw if demo mode', async () => {
       configService.get.mockReturnValue(true);
       await expect(service.backupApp({ appUrn: 'test' as any, actor: GRANTED_ACTOR })).rejects.toThrow('SERVER_ERROR_NOT_ALLOWED_IN_DEMO');
@@ -190,6 +208,21 @@ describe('BackupsService', () => {
 
       await service.restoreApp({ appUrn, filename: 'backup.tar.gz', actor: GRANTED_ACTOR });
       await vi.waitFor(() => expect(sseService.emit).toHaveBeenCalledWith('app', { event: 'restore_error', appUrn, appStatus: 'stopped' }));
+    });
+
+    it('keeps a running app running in the UI when the queue never sent the restore', async () => {
+      const appUrn = 'test-app' as any;
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1, name: 'test-app', status: 'running', config: {} } as any);
+      appEventsQueue.publish.mockResolvedValue({
+        success: false,
+        message: "Queue 'app-events-queue' is unavailable while RabbitMQ is connecting.",
+        errorCode: QUEUE_UNAVAILABLE_CODE,
+      } as any);
+
+      await service.restoreApp({ appUrn, filename: 'backup.tar.gz', actor: GRANTED_ACTOR });
+      await vi.waitFor(() => expect(sseService.emit).toHaveBeenCalledWith('app', { event: 'restore_error', appUrn, appStatus: 'running' }));
+
+      expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(1, { status: 'running' });
     });
 
     it('starts an app that was running again as the Hub, not as whoever asked', async () => {

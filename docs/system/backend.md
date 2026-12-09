@@ -419,6 +419,44 @@ there. Operator-facing walkthrough: [`docs/editor-inference.md`](../editor-infer
 
 RabbitMQ consumers handle long-running install/update operations. Frontend polls + SSE for progress.
 
+Each work queue sends at most as many commands as it has workers (`Queue.publish`). A command that
+finds them all busy waits in the Hub and is signed when it is sent, so one queued behind a long
+download is not refused as expired: the window of its signature (`DEFAULT_QUEUE_MESSAGE_MAX_SKEW_MS`
+in `message-signing.ts`) starts at the send. The log says when a command has to wait ("waits in the
+Hub for one") and when it is sent after waiting. A command that outlives the wait for its reply
+keeps its worker's slot until the worker finishes it, or for as long again if it never does. One
+whose worker finished before the reply timed out (the reply was late or lost) gives its slot back at
+once. A reconnect frees those slots. The command's deadline (`AppCommandDeadline.untilReply`) counts
+from the send too, as does the time its operation holds the app (`operationLiveSince`). Cron sends
+do not wait for a slot. A command still waiting for a worker lives only in the Hub's memory, so a
+Hub restart drops it.
+
+The RPC clients are created with `maxAttempts: 3`. With that, rabbitmq-client sends a command whose
+reply timed out again with the same signature. A free worker refuses that copy as expired and the
+publisher takes the refusal as the answer, so the slot of a command that outlives its reply usually
+comes back then.
+
+A command waits for a worker for at most the queue's reply timeout, as long as a message could wait
+in RabbitMQ before. It is then answered with `QUEUE_UNAVAILABLE_CODE` and a message saying the queue
+had no free worker. It is never sent. Callers treat it as they treat RabbitMQ being down: a start,
+stop, restart, update, uninstall, backup or restore leaves a running or stopped app as it was. Error
+reporting files it as `queue-no-free-worker` rather than `queue-unavailable`. Code running inside a
+worker must not publish to its own queue and wait for the reply: once every worker does that, the
+commands they wait on cannot start until that timeout ends them. A restart queued without waiting,
+as the exposure sync after a command does, is fine.
+
+Tests:
+
+- `queue.entity.test.ts`, the "commands waiting for a worker (#2731)" block
+- `app-operation-registry.test.ts`, "counts an operation from when the queue sent it"
+- `app-lifecycle.service.test.ts`, "counts the deadline from when the queue sent the command",
+  "records when the queue sent the command before the command waits for its locks" and "an update
+  the queue never sent leaves a running app running" (uninstall too)
+- `backups.service.test.ts`, "keeps a running app running in the UI when the queue never sent the
+  backup" (restore too)
+- `error-reporting.service.test.ts`, "files a command no worker came free for apart from RabbitMQ
+  being down"
+
 An install's progress ticks (`status_change` with `progress`) carry `downloadedBytes` and
 `totalBytes` once Docker has reported layer sizes. `SSEService` keeps the latest tick of each
 install still running and sends it to every new `app` subscriber after the hello, so a page opened

@@ -48,16 +48,31 @@ export interface OperationEntry {
   cancelRequestedWhileQueued: boolean;
   /** Wall-clock registration time (ms since epoch), for diagnostics. */
   createdAt: number;
+  /**
+   * When the queue sent the command (ms since epoch), set once a worker takes it. The Hub holds a
+   * command until a worker is free (`Queue.publish`). The wait for its reply starts at the send.
+   */
+  sentAt?: number;
 }
 
 /**
  * How long a lifecycle operation holds its app: as long as the queue waits for a command, which is
  * the events timeout or the image pull timeout, whichever is longer. Past that its caller has given
  * up on it, and an entry that never clears (a stop hung on Docker, say) must not hold the app for
- * good. The status sync judges a transitional row by the same window.
+ * good. The status sync judges a transitional row by the same window. It counts from
+ * {@link operationLiveSince}.
  */
 export function operationStaleAfterMs(eventsTimeoutMinutes: number): number {
   return appEventsQueueTimeoutMs(eventsTimeoutMinutes);
+}
+
+/**
+ * Where an entry's window starts. A command waits in the Hub for a worker for at most the queue's
+ * timeout, which the window from registration covers. Once it is sent, the wait for its reply runs
+ * for the queue's timeout again, so the window starts over at the send.
+ */
+export function operationLiveSince(entry: Pick<OperationEntry, 'createdAt' | 'sentAt'>): number {
+  return entry.sentAt ?? entry.createdAt;
 }
 
 /** The operation an app has under way, as {@link AppOperationRegistry.liveOperation} reports it. */
@@ -143,7 +158,7 @@ export class AppOperationRegistry {
   liveOperation(appUrn: AppUrn, now = Date.now()): LiveOperation | undefined {
     const staleAfterMs = this.staleAfterMs();
     const entry = this.ops.get(appUrn);
-    if (entry && now - entry.createdAt < staleAfterMs) {
+    if (entry && now - operationLiveSince(entry) < staleAfterMs) {
       return { command: entry.command, stage: 'dispatched' };
     }
 
@@ -346,6 +361,14 @@ export class AppOperationRegistry {
     }
     entry.phase = phase;
     this.logger.debug(`[op-registry] phase ${appUrn} -> ${phase} (req=${entry.requestId})`);
+  }
+
+  /** Record when the queue sent this request's command. No-op when the app's entry belongs to another request. */
+  markSent(appUrn: AppUrn, requestId: string, sentAt: number): void {
+    const entry = this.ops.get(appUrn);
+    if (entry?.requestId === requestId) {
+      entry.sentAt = sentAt;
+    }
   }
 
   /**
