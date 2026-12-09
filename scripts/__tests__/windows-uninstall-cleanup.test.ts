@@ -920,23 +920,31 @@ describe('Windows uninstall scripts', () => {
     const hooks = read('packages/desktop/src-tauri/windows/installer-hooks.nsh');
     const macro = extractBlock(hooks, '!macro NSIS_HOOK_PREUNINSTALL', '!macroend');
     const updateGuard = macro.indexOf('StrCmp $UpdateMode "1" ci_hub_skip_cleanup');
+    const markerGuard = macro.indexOf('IfFileExists "$INSTDIR\\${CI_HUB_REPLACING_MARKER}" 0 ci_hub_run_cleanup');
     const inPlaceGuard = macro.indexOf('StrCmp $EXEDIR $INSTDIR ci_hub_keep_everything');
     const closeApp = macro.indexOf('!insertmacro CheckIfAppIsRunning "$INSTDIR\\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"');
     const cleanup = macro.indexOf('nsExec::ExecToLog');
     expect(updateGuard, 'update-mode guard missing').toBeGreaterThanOrEqual(0);
-    expect(inPlaceGuard, 'in-place guard missing or before the update-mode guard').toBeGreaterThan(updateGuard);
+    expect(markerGuard, 'replacing-marker guard missing or before the update-mode guard').toBeGreaterThan(updateGuard);
+    expect(inPlaceGuard, 'in-place guard missing or before the marker guard').toBeGreaterThan(markerGuard);
     expect(closeApp, 'running-app check missing or before the in-place guard').toBeGreaterThan(inPlaceGuard);
     expect(cleanup, 'cleanup runs before the running-app check').toBeGreaterThan(closeApp);
   });
 
-  // A newer installer runs the installed version's uninstaller from the install folder (`_?=`). That replaces the
-  // app. The hook clears the box's state too, so the template keeps its own app-data folders.
-  it('NSIS hook keeps everything when a newer installer runs the uninstaller in place', () => {
+  // An installer replacing a different version runs its uninstaller from the install folder (`_?=`) and leaves a
+  // marker there. Only that pair keeps everything: the same version's "Uninstall Companion Hub" and scripted
+  // uninstalls run in place too, without the marker. The hook clears the box's state, so the template keeps its own
+  // app-data folders. The marker goes only past the template's running-app check, whose Cancel leads to a second run.
+  it('NSIS hook keeps everything only when run in place by an installer that left its marker', () => {
     const hooks = read('packages/desktop/src-tauri/windows/installer-hooks.nsh');
+    expect(hooks).toMatch(/^!define CI_HUB_REPLACING_MARKER "\.ci-hub-replacing"$/m);
     const macro = extractBlock(hooks, '!macro NSIS_HOOK_PREUNINSTALL', '!macroend');
     expect(macro).toContain('StrCmp "$EXEDIR\\" $INSTDIR ci_hub_keep_everything ci_hub_run_cleanup');
     const keep = macro.slice(macro.indexOf('ci_hub_keep_everything:'), macro.indexOf('ci_hub_run_cleanup:'));
     expect(keep).toMatch(/StrCpy \$DeleteAppDataCheckboxState 0\s+Goto ci_hub_skip_cleanup/);
+    expect(keep).not.toContain('Delete ');
+    const post = extractBlock(hooks, '!macro NSIS_HOOK_POSTUNINSTALL', '!macroend');
+    expect(post).toContain('Delete "$INSTDIR\\${CI_HUB_REPLACING_MARKER}"');
   });
 
   // windows-installer-hooks.test.ts runs these where makensis is installed. This pins the wiring it can't see: MUI's
@@ -948,8 +956,14 @@ describe('Windows uninstall scripts', () => {
     const hold = extractBlock(prefinish, 'Function CiHubHoldPreviousCleanup', 'FunctionEnd');
     const end = extractBlock(prefinish, 'Function .onGUIEnd', 'FunctionEnd');
     expect(hold).toContain('ReadRegStr $CiHubPreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""');
-    expect(hold).toContain('!insertmacro CI_HUB_HOLD_CLEANUP_SCRIPTS "$CiHubPreviousInstallDir"');
+    // Only over a different version: the same version's "Uninstall Companion Hub" is a real uninstall.
+    const differentVersion = hold.slice(hold.indexOf('${If} $0 != "${VERSION}"'));
+    expect(hold).toMatch(/ReadRegStr \$0 SHCTX "\$\{UNINSTKEY\}" "DisplayVersion"\s+\$\{If\} \$0 != "\$\{VERSION\}"/);
+    expect(differentVersion).toContain('!insertmacro CI_HUB_HOLD_CLEANUP_SCRIPTS "$CiHubPreviousInstallDir"');
+    expect(differentVersion).toMatch(/FileOpen \$0 "\$CiHubPreviousInstallDir\\\$\{CI_HUB_REPLACING_MARKER\}" w/);
     expect(end).toContain('!insertmacro CI_HUB_RELEASE_CLEANUP_SCRIPTS "$CiHubPreviousInstallDir" 1');
+    expect(end).toContain('Delete "$CiHubPreviousInstallDir\\${CI_HUB_REPLACING_MARKER}"');
+    expect(extractBlock(hooks, '!macro NSIS_HOOK_POSTINSTALL', '!macroend')).toContain('Delete "$INSTDIR\\${CI_HUB_REPLACING_MARKER}"');
     // Both places the released hooks look for the script.
     const holdBoth = extractBlock(hooks, '!macro CI_HUB_HOLD_CLEANUP_SCRIPTS', '!macroend');
     expect(holdBoth).toContain('"${DIR}\\resources\\uninstall-cleanup.ps1"');

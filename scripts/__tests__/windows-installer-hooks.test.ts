@@ -7,8 +7,11 @@
  * build it around the repo's hooks and around the hooks 0.3.4 and 0.3.5 shipped, then run it on a scratch install
  * folder. Its cleanup script is a fake that logs how it was called and deletes a planted data folder.
  *
+ * An in-place run isn't always a replacement: the same version's "Uninstall Companion Hub" and scripted uninstalls
+ * (`uninstall.exe /S /DELETEAPPDATA _?=<dir>`) run the uninstaller the same way. Their cleanup has to run.
+ *
  * Windows only, where makensis is found: $MAKENSIS, the copy a Tauri build downloads to
- * %LOCALAPPDATA%\tauri, or PATH. The harness writes one registry value under a random HKCU\Software key, deleted
+ * %LOCALAPPDATA%\tauri, or PATH. The harness writes a few registry values under a random HKCU\Software key, deleted
  * afterwards. Nothing here looks for, starts or stops a process.
  */
 import { spawnSync } from 'node:child_process';
@@ -20,12 +23,16 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const repoRoot = path.resolve(import.meta.dirname, '../..');
 const FIXTURES = path.join(import.meta.dirname, 'fixtures', 'nsis-hooks');
-const HOOKS = {
-  current: path.join(repoRoot, 'packages/desktop/src-tauri/windows/installer-hooks.nsh'),
-  '0.3.4': path.join(FIXTURES, 'hook-0.3.4.nsh'),
-  '0.3.5': path.join(FIXTURES, 'hook-0.3.5.nsh'),
+const CURRENT_HOOK = path.join(repoRoot, 'packages/desktop/src-tauri/windows/installer-hooks.nsh');
+// `current` and `next` are two releases with this repo's hooks: 0.3.21 is the first one with them.
+const BUILDS = {
+  '0.3.4': { hook: path.join(FIXTURES, 'hook-0.3.4.nsh'), version: '0.3.4' },
+  '0.3.5': { hook: path.join(FIXTURES, 'hook-0.3.5.nsh'), version: '0.3.5' },
+  current: { hook: CURRENT_HOOK, version: '0.3.21' },
+  next: { hook: CURRENT_HOOK, version: '0.3.22' },
 };
-type Version = keyof typeof HOOKS;
+type Build = keyof typeof BUILDS;
+const MARKER = '.ci-hub-replacing';
 
 function findMakensis(): string | undefined {
   if (process.platform !== 'win32') return undefined;
@@ -46,7 +53,7 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
   const work = path.join(root, 'work');
   const install = path.join(work, 'Companion Hub');
   const registryKey = `Software\\ci-hub-nsis-hook-test-${randomUUID()}`;
-  const harness = (version: Version) => path.join(root, `harness-${version}.exe`);
+  const harness = (build: Build) => path.join(root, `harness-${build}.exe`);
 
   // cmd.exe passes the line on as written: `_?=` takes the rest of it, spaces and all, unquoted.
   const run = (commandLine: string, exitCode = 0) => {
@@ -61,10 +68,12 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
     layout === 'resources' ? path.join(folder, 'resources', 'uninstall-cleanup.ps1') : path.join(folder, 'uninstall-cleanup.ps1');
   const cleanupScript = (folder: string, layout: Layout = 'resources') =>
     fs.existsSync(scriptPath(folder, layout)) ? fs.readFileSync(scriptPath(folder, layout), 'utf-8') : undefined;
-  const heldCopies = () => (fs.readdirSync(work, { recursive: true }) as string[]).filter((name) => name.endsWith('.update-hold'));
+  const workFiles = () => fs.readdirSync(work, { recursive: true }) as string[];
+  const heldCopies = () => workFiles().filter((name) => name.endsWith('.update-hold'));
+  const markers = () => workFiles().filter((name) => path.basename(name) === MARKER);
 
   /** An installed version: its uninstaller and files in `install`, the Hub's data and the desktop app's beside it. */
-  const plant = (version: Version, layout: Layout = 'resources') => {
+  const plant = (build: Build, layout: Layout = 'resources') => {
     fs.rmSync(work, { recursive: true, force: true });
     fs.mkdirSync(path.join(work, 'hub-data'), { recursive: true });
     fs.writeFileSync(path.join(work, 'hub-data', 'hub.env'), 'planted\n');
@@ -79,11 +88,11 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
         'param([switch]$DeleteAppData)',
         `$work = '${work.replaceAll("'", "''")}'`,
         `Add-Content -Path (Join-Path $work 'events.log') -Value "cleanup DeleteAppData=$([bool]$DeleteAppData)"`,
-        `if ($DeleteAppData -or $${version === '0.3.4'}) { Remove-Item -Recurse -Force (Join-Path $work 'hub-data') }`,
+        `if ($DeleteAppData -or $${build === '0.3.4'}) { Remove-Item -Recurse -Force (Join-Path $work 'hub-data') }`,
         '',
       ].join('\n'),
     );
-    run(`"${harness(version)}" /MODE=writeuninst /DIR="${install}"`);
+    run(`"${harness(build)}" /MODE=writeuninst /DIR="${install}"`);
     return cleanupScript(install, layout);
   };
 
@@ -95,8 +104,11 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
     run(`"${copy}" ${ticked ? '/DELETEAPPDATA ' : ''}_?=${install}\\`);
   };
 
+  /** A deployment tool's uninstall: in place, like the installer's, but no installer runs. */
+  const scriptedUninstall = (ticked: boolean) => run(`"${install}\\uninstall.exe" /S ${ticked ? '/DELETEAPPDATA ' : ''}_?=${install}`);
+
   beforeAll(() => {
-    for (const [version, hook] of Object.entries(HOOKS)) {
+    for (const [build, { hook, version }] of Object.entries(BUILDS)) {
       const result = spawnSync(
         makensis as string,
         [
@@ -104,14 +116,15 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
           '-INPUTCHARSET',
           'UTF8',
           `-DHOOK=${hook}`,
-          `-DOUT=${harness(version as Version)}`,
+          `-DVERSION=${version}`,
+          `-DOUT=${harness(build as Build)}`,
           `-DROOT=${work}`,
           `-DMANUPRODUCTKEY=${registryKey}`,
           path.join(FIXTURES, 'harness.nsi'),
         ],
         { encoding: 'utf-8' },
       );
-      expect(result.status, `makensis, ${version}:\n${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(result.status, `makensis, ${build}:\n${result.stdout}\n${result.stderr}`).toBe(0);
     }
   }, 120_000);
 
@@ -120,13 +133,18 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
     if (root) fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it('keeps the Hub data when a newer installer runs the uninstaller in place, even with the delete box ticked', () => {
-    plant('current');
-    run(`"${install}\\uninstall.exe" /DELETEAPPDATA _?=${install}`);
-    expect(events()).not.toContain('cleanup');
-    expect(exists('hub-data', 'hub.env')).toBe(true);
-    expect(exists('bundle-appdata', 'settings.json')).toBe(true);
-  }, 30_000);
+  it.each([true, false])(
+    'runs the cleanup for a scripted uninstall in place, deleting the data only with /DELETEAPPDATA (%s)',
+    (ticked) => {
+      plant('current');
+      scriptedUninstall(ticked);
+      expect(events()).toContain('check-running');
+      expect(events()).toContain(`cleanup DeleteAppData=${ticked ? 'True' : 'False'}`);
+      expect(exists('hub-data', 'hub.env')).toBe(!ticked);
+      expect(exists('bundle-appdata', 'settings.json')).toBe(!ticked);
+    },
+    30_000,
+  );
 
   it.each([true, false])(
     'deletes the data from Windows Settings only with the delete box ticked (%s)',
@@ -142,15 +160,35 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
   );
 
   it.each(['0.3.4', '0.3.5', 'current'] as const)(
-    'keeps the Hub data when installing over %s with "Uninstall before installing" and the box ticked',
-    (version) => {
-      plant(version);
-      run(`"${harness('current')}" /MODE=upgrade /DIR="${install}"`);
+    'keeps the Hub data when a newer version installs over %s with "Uninstall before installing" and the box ticked',
+    (build) => {
+      plant(build);
+      run(`"${harness('next')}" /MODE=upgrade /DIR="${install}"`);
       expect(events()).toContain('old uninstaller exit 0');
       expect(events()).not.toContain('cleanup');
       expect(exists('hub-data', 'hub.env')).toBe(true);
+      // The template's own app-data folders: only an uninstaller with this repo's hooks clears the box for them.
+      if (build === 'current') expect(exists('bundle-appdata', 'settings.json')).toBe(true);
       expect(cleanupScript(install)).toBe('# new version\r\n');
       expect(heldCopies()).toEqual([]);
+      expect(markers()).toEqual([]);
+    },
+    30_000,
+  );
+
+  // The same version's "Already Installed" page offers "Uninstall Companion Hub", which runs the uninstaller in place
+  // too. That is an uninstall: nothing is held, no marker is written and the box decides.
+  it.each([true, false])(
+    'runs the cleanup for "Uninstall Companion Hub" on the same version, deleting the data only with the box ticked (%s)',
+    (ticked) => {
+      plant('current');
+      run(`"${harness('current')}" /MODE=upgrade /DIR="${install}"${ticked ? '' : ' /UNTICKED'}`);
+      expect(events()).toContain('old uninstaller exit 0');
+      expect(events()).toContain(`cleanup DeleteAppData=${ticked ? 'True' : 'False'}`);
+      expect(exists('hub-data', 'hub.env')).toBe(!ticked);
+      expect(exists('bundle-appdata', 'settings.json')).toBe(!ticked);
+      expect(heldCopies()).toEqual([]);
+      expect(markers()).toEqual([]);
     },
     30_000,
   );
@@ -160,6 +198,7 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
     run(`"${harness('current')}" /MODE=cancel /DIR="${install}"`);
     expect(cleanupScript(install)).toBe(original);
     expect(heldCopies()).toEqual([]);
+    expect(markers()).toEqual([]);
 
     plant('0.3.5');
     const other = path.join(work, 'Other Folder');
@@ -167,15 +206,54 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
     expect(cleanupScript(install)).toBe(original);
     expect(cleanupScript(other)).toBe('# new version\r\n');
     expect(heldCopies()).toEqual([]);
+    expect(markers()).toEqual([]);
   }, 30_000);
 
-  // "Do not uninstall" (or "Add/Reinstall" for the same version) with the app open: Cancel on the running-app prompt,
-  // which the template shows right after NSIS_HOOK_PREINSTALL, stops the install with the old version still there.
+  // "Do not uninstall" with the app open: Cancel on the running-app prompt, which the template shows right after
+  // NSIS_HOOK_PREINSTALL, stops the install with the old version still there.
   it('gives the script back when the install stops at the running-app prompt', () => {
     const original = plant('0.3.5');
     run(`"${harness('current')}" /MODE=appopen /DIR="${install}"`);
     expect(cleanupScript(install)).toBe(original);
     expect(heldCopies()).toEqual([]);
+    expect(markers()).toEqual([]);
+  }, 30_000);
+
+  // Cancel on the old uninstaller's running-app prompt sends the installer back to "Already Installed". Next runs the
+  // uninstaller again, so the marker has to outlast the first run.
+  it('keeps the Hub data when the old uninstaller is cancelled at its running-app prompt and run again', () => {
+    plant('current');
+    run(`"${harness('next')}" /MODE=upgrade /RETRY /DIR="${install}"`);
+    expect(events()).toContain('uninstall cancelled at the running-app check');
+    expect(events()).toMatch(/old uninstaller exit [1-9][\s\S]*old uninstaller exit 0/);
+    expect(events()).not.toContain('cleanup');
+    expect(exists('hub-data', 'hub.env')).toBe(true);
+    expect(cleanupScript(install)).toBe('# new version\r\n');
+    expect(heldCopies()).toEqual([]);
+    expect(markers()).toEqual([]);
+  }, 30_000);
+
+  // The page after "Already Installed" has a Cancel too. The old version is gone by then. The data stays: the
+  // uninstaller ran before anyone could know the install wouldn't follow.
+  it.each(['0.3.5', 'current'] as const)(
+    'leaves no held copy, marker or folder when the install is cancelled after the old %s was uninstalled',
+    (build) => {
+      plant(build);
+      run(`"${harness('next')}" /MODE=uninstcancel /DIR="${install}"`);
+      expect(events()).toContain('old uninstaller exit 0');
+      expect(events()).not.toContain('cleanup');
+      expect(exists('hub-data', 'hub.env')).toBe(true);
+      expect(exists('Companion Hub')).toBe(false);
+    },
+    30_000,
+  );
+
+  it('runs the cleanup when the same version is uninstalled from "Already Installed" and the install is cancelled', () => {
+    plant('current');
+    run(`"${harness('current')}" /MODE=uninstcancel /DIR="${install}"`);
+    expect(events()).toContain('cleanup DeleteAppData=True');
+    expect(exists('hub-data', 'hub.env')).toBe(false);
+    expect(exists('Companion Hub')).toBe(false);
   }, 30_000);
 
   it('holds a script in the install folder itself the same way', () => {
@@ -190,6 +268,7 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
     expect(exists('hub-data', 'hub.env')).toBe(true);
     expect(cleanupScript(install, 'flat')).toBeUndefined();
     expect(heldCopies()).toEqual([]);
+    expect(markers()).toEqual([]);
   }, 30_000);
 
   it('loses nothing when the installer stops after holding the script', () => {
@@ -197,6 +276,7 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
     run(`"${harness('current')}" /MODE=crash /DIR="${install}"`, 2);
     expect(cleanupScript(install)).toBeUndefined();
     expect(heldCopies()).toHaveLength(1);
+    expect(markers()).toHaveLength(1);
     // Uninstalled from Windows Settings afterwards, box ticked: the cleanup is skipped and the data stays.
     uninstallFromSettings(true);
     expect(events()).not.toContain('cleanup');
@@ -208,15 +288,34 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
     run(`"${harness('current')}" /MODE=cancel /DIR="${install}"`);
     expect(cleanupScript(install)).toBe(original);
     expect(heldCopies()).toEqual([]);
+    expect(markers()).toEqual([]);
   }, 30_000);
 
-  it("runs this version's cleanup on a real uninstall after an installer stopped holding its script", () => {
+  it("runs this version's cleanup from Windows Settings after an installer stopped holding its script", () => {
     plant('current');
-    run(`"${harness('current')}" /MODE=crash /DIR="${install}"`, 2);
+    run(`"${harness('next')}" /MODE=crash /DIR="${install}"`, 2);
     expect(heldCopies()).toHaveLength(1);
+    expect(markers()).toHaveLength(1);
     uninstallFromSettings(true);
     expect(events()).toContain('cleanup DeleteAppData=True');
     expect(exists('hub-data', 'hub.env')).toBe(false);
     expect(heldCopies()).toEqual([]);
+    expect(markers()).toEqual([]);
+  }, 30_000);
+
+  // Until something deletes it, the marker a dead installer left makes an in-place uninstall keep everything. The next
+  // installer to start deletes it, whatever its version.
+  it('deletes the marker an installer that stopped left behind when the next one starts', () => {
+    const original = plant('current');
+    run(`"${harness('next')}" /MODE=crash /DIR="${install}"`, 2);
+    expect(markers()).toHaveLength(1);
+    run(`"${harness('current')}" /MODE=cancel /DIR="${install}"`);
+    expect(markers()).toEqual([]);
+    expect(cleanupScript(install)).toBe(original);
+    expect(heldCopies()).toEqual([]);
+
+    scriptedUninstall(true);
+    expect(events()).toContain('cleanup DeleteAppData=True');
+    expect(exists('hub-data', 'hub.env')).toBe(false);
   }, 30_000);
 });
