@@ -73,19 +73,15 @@ export function adoptSetupCodeFromUrl(): string | null {
 /**
  * The desktop app runs on the Hub's machine and reads the code from the Hub's data directory, so a
  * person pairing there is never asked for it. Null outside the desktop app or with no code on disk.
+ * Not stored: the page decides whether to send it. It never sends one the Hub has turned down.
  */
-export async function adoptSetupCodeFromDesktop(): Promise<string | null> {
+export async function readSetupCodeFromDesktop(): Promise<string | null> {
   if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
     return null;
   }
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    const code = (await invoke<string | null>('hub_setup_code'))?.trim();
-    if (!code) {
-      return null;
-    }
-    setRegistrationSetupCode(code);
-    return code;
+    return (await invoke<string | null>('hub_setup_code'))?.trim() || null;
   } catch {
     return null;
   }

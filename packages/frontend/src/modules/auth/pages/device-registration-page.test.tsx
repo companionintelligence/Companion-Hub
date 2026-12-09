@@ -47,8 +47,8 @@ vi.mock('react-router', async () => {
 
 // The setup-code helpers are the real ones: they only hold the code and read the address bar.
 vi.mock('@/lib/registration-api', async (importOriginal) => ({
-  ...(({ adoptSetupCodeFromDesktop, adoptSetupCodeFromUrl, getRegistrationSetupCode, setRegistrationSetupCode, SETUP_CODE_REQUIRED }) => ({
-    adoptSetupCodeFromDesktop,
+  ...(({ readSetupCodeFromDesktop, adoptSetupCodeFromUrl, getRegistrationSetupCode, setRegistrationSetupCode, SETUP_CODE_REQUIRED }) => ({
+    readSetupCodeFromDesktop,
     adoptSetupCodeFromUrl,
     getRegistrationSetupCode,
     setRegistrationSetupCode,
@@ -897,6 +897,52 @@ describe('DeviceRegistrationPage', () => {
           expect(getRegistrationSetupCode()).toBe('ABCD-EFGH');
           expect(screen.queryByText(/not right/i)).not.toBeInTheDocument();
           expect(toast.error).not.toHaveBeenCalled();
+        });
+
+        it('reads the code again when the window opened before the Hub wrote it, so nobody is asked for it', async () => {
+          // The Hub's first start. The app reads before the Hub has written its code, which comes while
+          // the first check is out.
+          shell.hubSetupCode = null;
+          readSetupCode();
+          hubWithSetupCode('ABCD-EFGH');
+          fetchRegistrationStatusResult.mockImplementation(async () => {
+            shell.hubSetupCode = 'ABCD-EFGH';
+            return statusOk('unregistered');
+          });
+
+          render(<DeviceRegistrationPage />);
+
+          fireEvent.click(await screen.findByTestId('drift-restore'));
+          expect(await screen.findByText(RESTORE_BANNER)).toBeInTheDocument();
+          expect(getRegistrationSetupCode()).toBe('ABCD-EFGH');
+          expect(toast.error).not.toHaveBeenCalled();
+          expect(screen.queryByLabelText(/setup code/i)).not.toBeInTheDocument();
+        });
+
+        it('sends a code the Hub turned down once, though it reads the app again on every check', async () => {
+          // Only the poll's clock: the app's answer comes through a module import, which takes real time.
+          vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+          // The app reads a data directory that is not this Hub's. Each wrong code counts towards the lockout.
+          shell.hubSetupCode = 'WRNG-C0DE';
+          readSetupCode();
+          hubWithSetupCode('ABCD-EFGH');
+
+          render(<DeviceRegistrationPage />);
+          await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/not right/i));
+          for (let poll = 0; poll < 4; poll++) {
+            await act(async () => {
+              await vi.advanceTimersByTimeAsync(5_000);
+            });
+            await act(async () => {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            });
+          }
+
+          const checks = fetchDeviceRegistrationInfoResult.mock.calls.map(([code]) => code);
+          expect(checks.length).toBeGreaterThan(3);
+          expect(checks.filter((code) => code === 'WRNG-C0DE')).toHaveLength(1);
+          expect(getRegistrationSetupCode()).toBeNull();
+          expect(screen.getByRole('alert')).toHaveTextContent(/not right/i);
         });
       });
     });

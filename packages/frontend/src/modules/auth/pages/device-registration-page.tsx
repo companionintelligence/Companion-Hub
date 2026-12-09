@@ -10,7 +10,7 @@ import {
   fetchRegistrationStatusResult,
   markRegistrationRestoreIntentDetailed,
   pairWithCode,
-  adoptSetupCodeFromDesktop,
+  readSetupCodeFromDesktop,
   adoptSetupCodeFromUrl,
   getRegistrationSetupCode,
   setRegistrationSetupCode,
@@ -289,6 +289,13 @@ export default function DeviceRegistrationPage() {
   const [setupCodeAsked, setSetupCodeAsked] = useState(false);
   /** The Hub turned down the code in the field; it is not sent again until the person edits it. */
   const setupCodeRejectedRef = useRef(false);
+  /**
+   * Every code the Hub has turned down while this page was open. The desktop app's code is read again
+   * when the Hub asks for one the page doesn't hold, but never sent again once turned down. An app that
+   * reads another Hub's data directory would otherwise send its wrong code every few seconds. Each one
+   * counts towards the Hub's lockout.
+   */
+  const refusedSetupCodesRef = useRef(new Set<string>());
   /** What is wrong with the setup code, shown at its own field rather than at the pairing code's. */
   const [setupCodeError, setSetupCodeError] = useState<string | null>(null);
   const isTauri = '__TAURI_INTERNALS__' in window;
@@ -302,7 +309,7 @@ export default function DeviceRegistrationPage() {
    * wrong code goes to the Hub once, from the check the field starts, not twice.
    */
   const loadDeviceInfo = useCallback(
-    async (sentCode: string | null) => {
+    async function loadDeviceInfo(sentCode: string | null): Promise<void> {
       try {
         const deviceResult = await fetchDeviceRegistrationInfoResult(sentCode);
         if (!deviceResult.ok) {
@@ -330,6 +337,22 @@ export default function DeviceRegistrationPage() {
         }
 
         const required = deviceData.setup_code_required === true;
+        if (required && !sentCode && isTauri) {
+          // The app read the code when this page opened. On the Hub's first start the window can open
+          // before the Hub has written it, when that read finds none. Read it again before asking anyone.
+          const desktopCode = await readSetupCodeFromDesktop();
+          if (getRegistrationSetupCode() !== sentCode) {
+            // A code was stored while the app read. The check that stored it answers for it.
+            return;
+          }
+          if (desktopCode && !refusedSetupCodesRef.current.has(desktopCode)) {
+            setRegistrationSetupCode(desktopCode);
+            setSetupCodeInput(desktopCode);
+            setupCodeRejectedRef.current = false;
+            return loadDeviceInfo(desktopCode);
+          }
+        }
+
         setSetupCodeRequired(required);
         if (required) {
           setSetupCodeAsked(true);
@@ -340,6 +363,7 @@ export default function DeviceRegistrationPage() {
             // and each ask with a wrong code counts towards the Hub's lockout.
             setRegistrationSetupCode(null);
             setupCodeRejectedRef.current = true;
+            refusedSetupCodesRef.current.add(sentCode);
             setSetupCodeError(t('DEVICE_REGISTRATION_SETUP_CODE_WRONG'));
           }
         } else {
@@ -354,7 +378,7 @@ export default function DeviceRegistrationPage() {
         setDeviceInfoError(t('DEVICE_REGISTRATION_DEVICE_INFO_FAILED'));
       }
     },
-    [setSetupCodeRequired, t],
+    [isTauri, setSetupCodeRequired, t],
   );
 
   const loadStateDrift = useCallback(async () => {
@@ -545,11 +569,11 @@ export default function DeviceRegistrationPage() {
         // the code arrived, which dropped the code. Asked every time, not only with none stored: a code
         // left from an earlier pairing in this window is one the Hub has retired.
         // A code that arrives after the wait is still stored, so the field shows it whenever it comes.
-        const adopted = adoptSetupCodeFromDesktop().then((code) => {
-          if (code && !cancelled) {
+        const adopted = readSetupCodeFromDesktop().then((code) => {
+          if (code && !cancelled && !refusedSetupCodesRef.current.has(code)) {
+            setRegistrationSetupCode(code);
             setSetupCodeInput(code);
           }
-          return code;
         });
         await Promise.race([adopted, sleep(DESKTOP_SETUP_CODE_WAIT_MS)]);
       }
@@ -669,6 +693,7 @@ export default function DeviceRegistrationPage() {
         // Stop sending it. This page asks again every few seconds. Each wrong code counts towards the
         // Hub's lockout.
         setupCodeRejectedRef.current = true;
+        refusedSetupCodesRef.current.add(sentCode);
         setRegistrationSetupCode(null);
       }
       setSetupCodeError(t(setupCodeRejectedRef.current ? 'DEVICE_REGISTRATION_SETUP_CODE_WRONG' : 'DEVICE_REGISTRATION_SETUP_CODE_NEEDED'));
