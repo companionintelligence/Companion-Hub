@@ -981,10 +981,12 @@ describeEachShell('uninstall-cleanup.ps1 update listener firewall rule under %s'
 
 describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
   // The publish copy carries the same script; the generator test below checks that.
+  const scoopUninstaller = () => (JSON.parse(read(SCOOP_MANIFEST)) as { uninstaller: { script: string[] } }).uninstaller.script.join('\n');
+
   it(
     "removes every marketplace app's containers and networks and keeps all volumes and images",
     () => {
-      const script = (JSON.parse(read(SCOOP_MANIFEST)) as { uninstaller: { script: string[] } }).uninstaller.script.join('\n');
+      const script = scoopUninstaller();
       const sandbox = makeSandbox();
       runPowerShell(shell, sandbox, harness(script, { importFunctions: false }));
       const removed = removals(sandbox);
@@ -995,6 +997,30 @@ describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
       expect(removed.filter((call) => call.startsWith('volume rm') || call.startsWith('image rm'))).toEqual([]);
       expect(names(engineAfter(sandbox).volumes)).toEqual(names(FIXTURE.volumes));
       expect(removed.filter((call) => NOT_THE_HUBS.some((name) => call.includes(name)))).toEqual([]);
+    },
+    PS_TIMEOUT,
+  );
+
+  // The desktop app's docker.exe for the engine in WSL, which nothing puts on PATH. Scoop runs only on Windows. Its
+  // lookup takes only a docker with an extension, which the fake has only there.
+  it.skipIf(process.platform !== 'win32')(
+    "uses the desktop app's docker when none is on PATH and leaves the shell's PATH as it was",
+    () => {
+      const sandbox = makeSandbox();
+      moveFakeDocker(sandbox, desktopDockerBin(sandbox));
+      const file = path.join(sandbox.root, 'scoop-uninstaller.ps1');
+      fs.writeFileSync(file, scoopUninstaller());
+      // Scoop runs the script in the user's own shell with Invoke-Command, as here.
+      const body = [
+        '$before = $env:PATH',
+        `Invoke-Command ([scriptblock]::Create([IO.File]::ReadAllText('${file}')))`,
+        '"path-unchanged=$($env:PATH -eq $before)"',
+        '"docker-after=$([bool](Get-Command docker -ErrorAction SilentlyContinue))"',
+      ].join('\n');
+      const result = runPowerShell(shell, sandbox, harness(body, { importFunctions: false }));
+      expect(removals(sandbox)).toEqual(expect.arrayContaining(['rm -f a99000000002', 'rm -f ci-hub']));
+      expect(result.stdout).toContain('path-unchanged=True');
+      expect(result.stdout).toContain('docker-after=False');
     },
     PS_TIMEOUT,
   );
