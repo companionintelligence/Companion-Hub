@@ -7,7 +7,9 @@ import { ConfigurationService } from '@/core/config/configuration.service';
 import type { HubPoolPeer } from '@/core/database/drizzle/types';
 import { LoggerService } from '@/core/logger/logger.service';
 import { PortalClientService, type PortalDispatchDevice } from '@/core/portal/portal-client.service';
+import { LOCAL_CANDIDATE_KEY } from './hub-pool-load.service';
 import { HubPoolPeerService } from './hub-pool-peer.service';
+import { HubPoolThroughputService } from './hub-pool-throughput.service';
 
 /** How long Portal's list of this organization's devices is reused while it still names every peer. */
 const DEVICE_LIST_REUSE_MS = 60 * 60 * 1000;
@@ -18,8 +20,8 @@ const MODEL_LIST_TIMEOUT_MS = 2_000;
 
 /**
  * What this Hub tells Portal about its pool on the check-in: which devices of its organization it is
- * paired with, whether it reaches each one, and the names of the models it offers them. No tailnet
- * names, keys, hardware, or load leave the Hub this way.
+ * paired with, whether it reaches each one, the names of the models it offers them, and how fast it
+ * last wrote a reply. No tailnet names, keys, hardware, load, or anything said leave the Hub this way.
  *
  * A peer row is keyed by its tailnet name and holds no Portal device id. So the names are matched here
  * against the list Portal already gives this Hub for pool discovery (`GET /devices/pool-peers`), and
@@ -34,6 +36,7 @@ export class HubPoolPortalReportService implements HubPoolReportReader {
     private readonly logger: LoggerService,
     private readonly configuration: ConfigurationService,
     private readonly peerService: HubPoolPeerService,
+    private readonly throughput: HubPoolThroughputService,
     // Optional, as in `HubPoolDiscoveryService`: a Hub with no Portal client has nobody to tell.
     @Optional()
     @Inject(forwardRef(() => PortalClientService))
@@ -67,7 +70,8 @@ export class HubPoolPortalReportService implements HubPoolReportReader {
       return null;
     }
 
-    return models ? { peers, models } : { peers };
+    const speed = this.throughput.latestDecode(LOCAL_CANDIDATE_KEY);
+    return { peers, ...(models && { models }), ...(speed && { speed }) };
   }
 
   /**
