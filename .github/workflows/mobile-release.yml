@@ -172,7 +172,7 @@ jobs:
 
   android:
     name: Android to Play (internal)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     needs: version
     environment: production
