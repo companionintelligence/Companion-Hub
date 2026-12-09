@@ -1,6 +1,6 @@
-import { render, screen } from '@/tests/test-utils';
+import { fireEvent, render, screen } from '@/tests/test-utils';
 import { useAppContext } from '@/context/app-context';
-import { MemoryRouter } from 'react-router';
+import { Link, MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SettingsPage from './settings-page';
 
@@ -33,7 +33,7 @@ vi.mock('../containers/logs', () => ({
 }));
 
 vi.mock('../containers/network-settings', () => ({
-  NetworkSettingsContainer: () => <div>Network</div>,
+  NetworkSettingsContainer: ({ section }: { section?: string | null }) => <div>Network{section ? ` at ${section}` : ''}</div>,
 }));
 
 vi.mock('../containers/system-inspector', () => ({
@@ -50,14 +50,17 @@ vi.mock('../containers/app-stores-container', () => ({
 
 const mockUseAppContext = vi.mocked(useAppContext);
 
-function renderSettingsPage(initialEntry: string) {
+/** Given several entries, the last is on screen as if the person reached it with Back or Forward. */
+function renderSettingsPage(at: string | string[], { link }: { link?: string } = {}) {
   mockUseAppContext.mockReturnValue({
     userSettings: {},
     user: { username: 'admin@ci.computer', totpEnabled: false },
   } as ReturnType<typeof useAppContext>);
 
+  const entries = Array.isArray(at) ? at : [at];
   return render(
-    <MemoryRouter initialEntries={[initialEntry]}>
+    <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
+      {link ? <Link to={link}>Follow the link</Link> : null}
       <SettingsPage />
     </MemoryRouter>,
   );
@@ -117,6 +120,29 @@ describe('SettingsPage', () => {
 
     expect(await screen.findByRole('tab', { name: 'COMMON_SYSTEM' })).toBeInTheDocument();
     expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+  });
+
+  it('hands the Network tab the card a link points at', async () => {
+    renderSettingsPage('/settings?tab=network&section=pool');
+
+    expect(await screen.findByText('Network at pool')).toBeInTheDocument();
+  });
+
+  it('hands it the card when a link to it is followed', async () => {
+    renderSettingsPage('/settings', { link: '/settings?tab=network&section=pool' });
+    expect(await screen.findByText('User settings')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('link', { name: 'Follow the link' }));
+
+    expect(await screen.findByText('Network at pool')).toBeInTheDocument();
+  });
+
+  // usePageScrollRestoration puts the page back where that entry was left. Jumping to the card would undo it.
+  it('hands it no card on Back or Forward', async () => {
+    renderSettingsPage(['/settings', '/settings?tab=network&section=pool']);
+
+    expect(await screen.findByText('Network')).toBeInTheDocument();
+    expect(screen.queryByText('Network at pool')).toBeNull();
   });
 
   it('expands only the logs tab to the full available size', async () => {

@@ -58,7 +58,7 @@ export const TailscaleServicesSection = () => {
   const [tag, setTag] = useState('');
   const [showForm, setShowForm] = useState(false);
 
-  const { data, isLoading } = useQuery({ ...getServicesStatusOptions(), refetchInterval: 15_000 });
+  const { data, isLoading, isError, refetch, isFetching } = useQuery({ ...getServicesStatusOptions(), refetchInterval: 15_000 });
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: getServicesStatusQueryKey() });
@@ -88,6 +88,24 @@ export const TailscaleServicesSection = () => {
       toast.error(errorText(error));
     },
   });
+
+  /* Only while there is nothing to show yet. A poll that fails after an answer leaves that answer up, since
+     the form under it may hold an OAuth client the operator is halfway through pasting. */
+  if (isError && !data) {
+    return (
+      <Card data-testid="tailscale-services-card">
+        <SectionHeader icon={Network} title={t('SETTINGS_NETWORK_TS_SERVICES_TITLE')} />
+        <CardContent className="space-y-3">
+          <p className="text-sm text-destructive" data-testid="tailscale-services-status-error">
+            {t('SETTINGS_NETWORK_STATUS_ERROR')}
+          </p>
+          <Button type="button" size="sm" variant="outline" loading={isFetching} onClick={() => refetch()}>
+            {t('COMMON_RETRY')}
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
 
   if (isLoading || !data) {
     return <LoadingCard icon={Network} title={t('SETTINGS_NETWORK_TS_SERVICES_TITLE')} />;
