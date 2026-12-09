@@ -756,6 +756,8 @@ describe('envOverridesForContext', () => {
     // On Windows both are in the engine's form of the path, so they are read back before comparing.
     expect(hostPathFromDockerPath(String(overrides.ROOT_FOLDER_HOST))).toBe(dataDir);
     expect(hostPathFromDockerPath(String(overrides.ENV_FILE))).toBe(join(dataDir, PRIMARY_ENV_NAME));
+    // Compose reads the env file itself, so it also gets the path as this machine sees it.
+    expect(overrides.ENV_FILE_NATIVE).toBe(join(dataDir, PRIMARY_ENV_NAME));
     expect(overrides.DOCKER_HOST).toBe(WSL_ENGINE.dockerHost);
     // The engine pin is persisted per data dir; pinning against the cwd would write the wrong state file.
     expect(dockerEngine.resolveAndPinHubDockerEngine).toHaveBeenCalledWith({ dataDir });
@@ -770,6 +772,8 @@ describe('envOverridesForContext', () => {
     const overrides = envOverridesForContext(resolveHubContext('local'));
 
     expect(overrides.ENV_FILE).toBe('.env.local');
+    // Empty rather than unset, so a value left in the shell cannot outrank ENV_FILE.
+    expect(overrides.ENV_FILE_NATIVE).toBe('');
     expect(overrides.ROOT_FOLDER_HOST).toBeUndefined();
     expect(overrides.DOCKER_HOST).toBeUndefined();
     expect(overrides.CI_HUB_DOCKER_PATH_STYLE).toBeUndefined();
@@ -817,6 +821,21 @@ describe('envOverridesForContext', () => {
 
       expect(overrides.ROOT_FOLDER_HOST).toBe('/c/Users/hub/AppData/Roaming/companion-hub');
       expect(overrides.ENV_FILE).toBe('/c/Users/hub/AppData/Roaming/companion-hub/.env');
+    });
+
+    /**
+     * Compose reads `env_file` itself, on Windows, where neither `/mnt/c/...` nor `/c/...` exists. With
+     * only ENV_FILE it skipped the file without a word and the Hub started without its settings.
+     */
+    it.each<[string, PinnedDockerEngine]>([
+      ['the WSL engine', WSL_ENGINE],
+      ['Docker Desktop', { ...WSL_ENGINE, kind: 'desktop', contextName: 'desktop-linux', pathStyle: 'drive' }],
+    ])('hands compose the native path of the env file it reads itself, on %s', (_label, engine) => {
+      stubEngineResolution(engine);
+
+      const overrides = envOverridesForContext(windowsInstall);
+
+      expect(overrides.ENV_FILE_NATIVE).toBe(windowsInstall.envFile);
     });
   });
 });

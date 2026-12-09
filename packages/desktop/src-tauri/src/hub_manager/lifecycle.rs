@@ -23,7 +23,7 @@ fn start_database_first(
     );
 
     let output = docker_command()
-        .env("ENV_FILE", compose_env_file_var(env_path))
+        .envs(compose_env_file_vars(env_path))
         .args([
             "compose",
             "--env-file",
@@ -463,7 +463,7 @@ fn start_hub_inner(
     ensure_postgres_password_matches_env(env_path, data_dir)?;
     // Queue may already be running from a prior start; sync password before Hub comes up.
     let _ = docker_command()
-        .env("ENV_FILE", compose_env_file_var(env_path))
+        .envs(compose_env_file_vars(env_path))
         .args([
             "compose",
             "--env-file",
@@ -537,7 +537,7 @@ fn start_hub_inner(
             ]);
         }
         let output = match docker_command()
-            .env("ENV_FILE", compose_env_file_var(env_path))
+            .envs(compose_env_file_vars(env_path))
             .args(&compose_up_args)
             .output()
         {
@@ -768,18 +768,16 @@ pub fn pull_stack_images(
     );
     for attempt in 1..=PULL_ATTEMPTS {
         let mut command = docker_command();
-        command
-            .env("ENV_FILE", compose_env_file_var(env_path))
-            .args([
-                "compose",
-                "--env-file",
-                &env_path.to_string_lossy(),
-                "--project-name",
-                "ci-hub",
-                "-f",
-                &compose_path.to_string_lossy(),
-                "pull",
-            ]);
+        command.envs(compose_env_file_vars(env_path)).args([
+            "compose",
+            "--env-file",
+            &env_path.to_string_lossy(),
+            "--project-name",
+            "ci-hub",
+            "-f",
+            &compose_path.to_string_lossy(),
+            "pull",
+        ]);
         let run = run_until_quiet(command, PULL_QUIET_LIMIT).map_err(|e| {
             StackPullError::Failed(format!("Failed to run docker compose pull: {}", e))
         })?;
@@ -858,7 +856,7 @@ pub fn stop_hub_for_update(compose_path: &Path, env_path: &Path) -> Result<Strin
 
     note_hub_stop();
     let output = docker_command()
-        .env("ENV_FILE", compose_env_file_var(env_path))
+        .envs(compose_env_file_vars(env_path))
         .args([
             "compose",
             "--env-file",
@@ -994,7 +992,7 @@ fn stop_hub_stack(compose_path: &Path, env_path: &Path, data_dir: &Path) -> Resu
 
     note_hub_stop();
     let output = docker_command()
-        .env("ENV_FILE", compose_env_file_var(env_path))
+        .envs(compose_env_file_vars(env_path))
         .args([
             "compose",
             "--env-file",
