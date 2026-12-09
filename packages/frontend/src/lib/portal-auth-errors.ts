@@ -1,3 +1,18 @@
+/**
+ * Sign-in refusals the Hub words itself (backend `TranslatableError`s): every way in shows the same sentence.
+ * Anything else a sign-in route answers is shown as a generic failure.
+ */
+export const HUB_WORDED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set([
+  'AUTH_ERROR_NOT_ORG_MEMBER',
+  'AUTH_ERROR_ORG_CHECK_UNAVAILABLE',
+  'AUTH_ERROR_PORTAL_REJECTED_HUB',
+]);
+
+/** The translation key in an error body's `message` when it is one of {@link HUB_WORDED_SIGN_IN_REFUSALS}, else null. */
+export function hubWordedSignInRefusal(message: unknown): string | null {
+  return typeof message === 'string' && HUB_WORDED_SIGN_IN_REFUSALS.has(message) ? message : null;
+}
+
 export function portalErrorTranslationKey(portalError: string): string {
   switch (portalError) {
     case 'account_mismatch':

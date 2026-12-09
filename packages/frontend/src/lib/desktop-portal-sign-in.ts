@@ -18,17 +18,24 @@ import { apiFetch, setTauriSessionId } from '@/lib/api-fetch';
 import { DESKTOP_PORTAL_CLIENT_ID, desktopSecureStore } from '@/lib/desktop-session';
 import { openAuthInSystemBrowser } from '@/lib/helpers/open-auth-browser';
 import { getTauriInvoke } from '@/lib/helpers/tauri-invoke';
+import { hubWordedSignInRefusal } from '@/lib/portal-auth-errors';
 
 /** `email` is what admits the account: the Hub refuses an address Portal has not verified. */
 const DESKTOP_PORTAL_SCOPES = ['openid', 'email', 'profile'] as const;
 
 export class DesktopSignInError extends Error {
   readonly status: number | null;
+  /**
+   * The Hub's own sentence for why it refused the sign-in, as a translation key (one of
+   * `HUB_WORDED_SIGN_IN_REFUSALS`). Null for every other failure.
+   */
+  readonly messageKey: string | null;
 
-  constructor(message: string, status: number | null = null) {
+  constructor(message: string, status: number | null = null, messageKey: string | null = null) {
     super(message);
     this.name = 'DesktopSignInError';
     this.status = status;
+    this.messageKey = messageKey;
   }
 }
 
@@ -155,7 +162,10 @@ export async function signInDesktopWithPortal(options: { signal?: AbortSignal } 
     headers: { Authorization: `Bearer ${session.accessToken}`, 'X-Portal-Id-Token': idToken },
   });
   if (!res.ok) {
-    throw new DesktopSignInError(`The Hub did not accept the Portal sign-in (${res.status}).`, res.status);
+    // A refusal the Hub words itself says whether trying again can help. A pairing Portal no longer
+    // accepts (503 `AUTH_ERROR_PORTAL_REJECTED_HUB`) never clears by itself.
+    const refusal = (await res.json().catch(() => null)) as { message?: unknown } | null;
+    throw new DesktopSignInError(`The Hub did not accept the Portal sign-in (${res.status}).`, res.status, hubWordedSignInRefusal(refusal?.message));
   }
   const body = (await res.json()) as { sessionId: string; redirectPath?: string };
   setTauriSessionId(body.sessionId);

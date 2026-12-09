@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { portalErrorTranslationKey } from './portal-auth-errors';
+import { hubWordedSignInRefusal, portalErrorTranslationKey } from './portal-auth-errors';
 
 describe('portalErrorTranslationKey', () => {
   it('maps known portal error codes to translation keys', () => {
@@ -23,5 +23,20 @@ describe('portalErrorTranslationKey', () => {
   it('falls back to the generic callback error key', () => {
     expect(portalErrorTranslationKey('callback_error')).toBe('AUTH_PORTAL_ERROR_CALLBACK_ERROR');
     expect(portalErrorTranslationKey('unknown')).toBe('AUTH_PORTAL_ERROR_CALLBACK_ERROR');
+  });
+});
+
+describe('hubWordedSignInRefusal', () => {
+  it('passes on the refusals the Hub words itself', () => {
+    expect(hubWordedSignInRefusal('AUTH_ERROR_PORTAL_REJECTED_HUB')).toBe('AUTH_ERROR_PORTAL_REJECTED_HUB');
+    expect(hubWordedSignInRefusal('AUTH_ERROR_ORG_CHECK_UNAVAILABLE')).toBe('AUTH_ERROR_ORG_CHECK_UNAVAILABLE');
+    expect(hubWordedSignInRefusal('AUTH_ERROR_NOT_ORG_MEMBER')).toBe('AUTH_ERROR_NOT_ORG_MEMBER');
+  });
+
+  it('passes on nothing else, so no other text from a response body becomes a translation key', () => {
+    expect(hubWordedSignInRefusal('Portal sign-in could not be used on this Hub')).toBeNull();
+    expect(hubWordedSignInRefusal('INTERNAL_SERVER_ERROR')).toBeNull();
+    expect(hubWordedSignInRefusal(undefined)).toBeNull();
+    expect(hubWordedSignInRefusal({ message: 'AUTH_ERROR_PORTAL_REJECTED_HUB' })).toBeNull();
   });
 });
