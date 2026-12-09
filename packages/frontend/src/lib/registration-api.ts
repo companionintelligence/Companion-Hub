@@ -73,29 +73,35 @@ export function adoptSetupCodeFromUrl(): string | null {
 /**
  * The desktop app runs on the Hub's machine and reads the code from the Hub's data directory, so a
  * person pairing there is never asked for it. Null outside the desktop app or with no code on disk.
+ * Not stored: the page decides whether to send it. It never sends one the Hub has turned down.
  */
-export async function adoptSetupCodeFromDesktop(): Promise<string | null> {
+export async function readSetupCodeFromDesktop(): Promise<string | null> {
   if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
     return null;
   }
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    const code = (await invoke<string | null>('hub_setup_code'))?.trim();
-    if (!code) {
-      return null;
-    }
-    setRegistrationSetupCode(code);
-    return code;
+    return (await invoke<string | null>('hub_setup_code'))?.trim() || null;
   } catch {
     return null;
   }
 }
 
 /** The header every pairing call sends the setup code in, when there is one. */
-function setupCodeHeaders(): Record<string, string> | undefined {
-  const code = getRegistrationSetupCode();
+function setupCodeHeaders(code: string | null = getRegistrationSetupCode()): Record<string, string> | undefined {
   return code ? { [SETUP_CODE_HEADER]: code } : undefined;
 }
+
+/** What prepare-fresh or mark-restore-intent answered. */
+type SetupCallResult = {
+  ok: boolean;
+  data: {
+    success?: boolean;
+    message?: string;
+    /** `SETUP_CODE_REQUIRED` when the Hub refused it for want of its setup code. */
+    code?: string;
+  };
+};
 
 type PairDeviceResult = {
   success?: boolean;
@@ -108,8 +114,12 @@ type PairDeviceResult = {
   subdomain?: string;
 };
 
-export async function fetchDeviceRegistrationInfoResult() {
-  return sdkResult(getDeviceId({ headers: setupCodeHeaders() } as Parameters<typeof getDeviceId>[0]));
+/**
+ * `setupCode` is the code to send, by default the one stored now. A caller that acts on the answer
+ * passes the code it read, so it can tell an answer for that code from one for a code stored since.
+ */
+export async function fetchDeviceRegistrationInfoResult(setupCode: string | null = getRegistrationSetupCode()) {
+  return sdkResult(getDeviceId({ headers: setupCodeHeaders(setupCode) } as Parameters<typeof getDeviceId>[0]));
 }
 
 export async function fetchRegistrationStatus(): Promise<RegistrationStatus | null> {
@@ -146,20 +156,16 @@ export async function pairWithCode(
   };
 }
 
-export async function prepareFreshRegistrationDetailed(): Promise<{
-  ok: boolean;
-  data: { success?: boolean; message?: string };
-}> {
-  const result = await sdkResult(prepareFreshSetup({ headers: setupCodeHeaders() } as Parameters<typeof prepareFreshSetup>[0]));
-  return { ok: result.ok, data: (result.data ?? {}) as { success?: boolean; message?: string } };
+/** `setupCode` as for {@link fetchDeviceRegistrationInfoResult}. */
+export async function prepareFreshRegistrationDetailed(setupCode: string | null = getRegistrationSetupCode()): Promise<SetupCallResult> {
+  const result = await sdkResult(prepareFreshSetup({ headers: setupCodeHeaders(setupCode) } as Parameters<typeof prepareFreshSetup>[0]));
+  return { ok: result.ok, data: (result.data ?? {}) as SetupCallResult['data'] };
 }
 
-export async function markRegistrationRestoreIntentDetailed(): Promise<{
-  ok: boolean;
-  data: { success?: boolean; message?: string };
-}> {
-  const result = await sdkResult(markRestoreIntent({ headers: setupCodeHeaders() } as Parameters<typeof markRestoreIntent>[0]));
-  return { ok: result.ok, data: (result.data ?? {}) as { success?: boolean; message?: string } };
+/** `setupCode` as for {@link fetchDeviceRegistrationInfoResult}. */
+export async function markRegistrationRestoreIntentDetailed(setupCode: string | null = getRegistrationSetupCode()): Promise<SetupCallResult> {
+  const result = await sdkResult(markRestoreIntent({ headers: setupCodeHeaders(setupCode) } as Parameters<typeof markRestoreIntent>[0]));
+  return { ok: result.ok, data: (result.data ?? {}) as SetupCallResult['data'] };
 }
 
 export async function fetchRegistrationStatusResult() {
