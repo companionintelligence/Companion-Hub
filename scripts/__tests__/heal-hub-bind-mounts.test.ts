@@ -38,8 +38,10 @@ import {
   dockerSocketIsRootOnlyInsideContainers,
   ensureHubBindMountsWritable,
   hostPathWritable,
+  hubContainerMayBeRunning,
   probeDockerSocketOwnershipInContainer,
   quarantineAndRecreateTunnelDir,
+  removeStaleRootOwnedFiles,
   repairCriticalBindMountFiles,
   restrictPrivateStateFile,
   repairHostRootOwnedBindMounts,
@@ -171,9 +173,10 @@ describe('ensureHubBindMountsWritable', () => {
 // and the code under test returns early there.
 describe.skipIf(process.platform === 'win32')('credential files in state/ (settings.json, seed)', () => {
   const tmpRoot = join(process.cwd(), '.tmp-heal-hub-private-state-test');
-  // Read once, before any test stands in for root by mocking these.
-  const ownUid = (process.getuid as () => number)();
-  const ownGid = (process.getgid as () => number)();
+  // Read once, before any test stands in for root by mocking these. Windows has none and skips
+  // this block, but still loads it.
+  const ownUid = process.getuid?.() ?? 0;
+  const ownGid = process.getgid?.() ?? 0;
   const modeOf = (filePath: string) => statSync(filePath).mode & 0o777;
   const ownedBy = (filePath: string, owner: { uid: number; gid: number }) => fakeOwners.set(path.resolve(filePath), owner);
   const root = { uid: 0, gid: 0 };
@@ -404,8 +407,9 @@ describe.skipIf(process.platform === 'win32')('credential files in state/ (setti
 // A Hub owned by someone other than whoever ran cihub. Desktop installs never get here.
 describe.skipIf(process.platform === 'win32')('a Hub owned by another account', () => {
   const tmpRoot = join(process.cwd(), '.tmp-heal-hub-other-account-test');
-  const ownUid = (process.getuid as () => number)();
-  const ownGid = (process.getgid as () => number)();
+  // Windows has none and skips this block, but still loads it.
+  const ownUid = process.getuid?.() ?? 0;
+  const ownGid = process.getgid?.() ?? 0;
   const hubUser = { uid: 1234, gid: 2345 };
   const ownedBy = (filePath: string, owner: { uid: number; gid: number }) => fakeOwners.set(path.resolve(filePath), owner);
 
@@ -489,6 +493,166 @@ describe.skipIf(process.platform === 'win32')('a Hub owned by another account', 
     expect(() => ensureHubBindMountsWritable(internalRoot, { envFile, skipDockerHeal: true })).toThrow(/Leaving it in place/);
     expect(existsSync(tokenPath)).toBe(true);
     expect(readdirSync(join(tokenPath, '..', '..')).some((name) => name.startsWith('tunnel.stale'))).toBe(false);
+  });
+});
+
+// `cihub up` and `cihub setup` prepare the bind mounts whether or not the Hub is running. They
+// deleted these files every time. A running Hub went on writing its logs to the deleted files, so
+// nothing it logged reached the logs folder until it restarted (Companion-Hub#2722).
+describe('files a running Hub holds open', () => {
+  const tmpRoot = join(process.cwd(), '.tmp-heal-hub-open-files-test');
+  const cliUid = typeof process.getuid === 'function' ? process.getuid() : 1000;
+  const cliGid = typeof process.getgid === 'function' ? process.getgid() : 1000;
+  const hubFiles = ['state/.env.resolved', 'logs/app.log', 'logs/error.log', 'state/traefik/dynamic/hub.yml'];
+
+  function writeHubFiles(internalRoot: string, files: readonly string[] = hubFiles): string[] {
+    return files.map((file) => {
+      const filePath = join(internalRoot, ...file.split('/'));
+      mkdirSync(path.dirname(filePath), { recursive: true });
+      writeFileSync(filePath, 'written by the Hub\n');
+      return filePath;
+    });
+  }
+
+  beforeEach(() => {
+    rmSync(tmpRoot, { recursive: true, force: true });
+    mkdirSync(tmpRoot, { recursive: true });
+    spawnSyncMock.mockReset();
+    execSyncMock.mockReset();
+    chownSyncMock.mockReset();
+    fakeOwners.clear();
+    process.env.CI_HUB_CONTAINER_UID = String(cliUid);
+    process.env.CI_HUB_CONTAINER_GID = String(cliGid);
+    execSyncMock.mockImplementation(() => {
+      throw new Error('docker unavailable');
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fakeOwners.clear();
+    rmSync(tmpRoot, { recursive: true, force: true });
+    delete process.env.CI_HUB_CONTAINER_UID;
+    delete process.env.CI_HUB_CONTAINER_GID;
+  });
+
+  it('leaves the files of a running Hub alone and asks Docker nothing when none is stale', () => {
+    const { internalRoot } = makeHubDataLayout(tmpRoot);
+    const files = writeHubFiles(internalRoot);
+
+    ensureHubBindMountsWritable(internalRoot, { skipDockerHeal: true });
+
+    for (const filePath of files) {
+      expect(readFileSync(filePath, 'utf8'), filePath).toBe('written by the Hub\n');
+    }
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+  });
+
+  it('removes stale files only while the Hub is down', () => {
+    const { internalRoot } = makeHubDataLayout(tmpRoot);
+    const files = writeHubFiles(internalRoot);
+    const allStale = () => true;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    expect(removeStaleRootOwnedFiles(internalRoot, allStale, () => true)).toEqual([]);
+    expect(files.filter((filePath) => existsSync(filePath))).toEqual(files);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('the Hub may be running with them open'));
+
+    expect(removeStaleRootOwnedFiles(internalRoot, allStale, () => false)).toEqual(hubFiles.map((file) => join(...file.split('/'))));
+    expect(files.filter((filePath) => existsSync(filePath))).toEqual([]);
+  });
+
+  it('asks about the Hub only when a file is stale', () => {
+    const { internalRoot } = makeHubDataLayout(tmpRoot);
+    writeHubFiles(internalRoot);
+    const hubMayBeUp = vi.fn(() => false);
+
+    expect(removeStaleRootOwnedFiles(internalRoot, () => false, hubMayBeUp)).toEqual([]);
+    expect(hubMayBeUp).not.toHaveBeenCalled();
+  });
+
+  describe('hubContainerMayBeRunning', () => {
+    const missing = { status: 1, stdout: '', stderr: 'Error: No such object: ci-hub' };
+    const inspected = (state: string) => ({ status: 0, stdout: `${state}\n`, stderr: '' });
+
+    it('is up while Docker reports a Hub container running or restarting, under either name', () => {
+      spawnSyncMock.mockReturnValueOnce(inspected('running'));
+      expect(hubContainerMayBeRunning()).toBe(true);
+      spawnSyncMock.mockReturnValueOnce(missing).mockReturnValueOnce(inspected('restarting'));
+      expect(hubContainerMayBeRunning()).toBe(true);
+      expect(spawnSyncMock).toHaveBeenLastCalledWith('docker', ['inspect', '--format', '{{.State.Status}}', 'ci-os-hub'], expect.anything());
+    });
+
+    it('is down only when Docker answers that no Hub container is up', () => {
+      spawnSyncMock.mockReturnValueOnce(inspected('exited')).mockReturnValueOnce(missing);
+      expect(hubContainerMayBeRunning()).toBe(false);
+      spawnSyncMock.mockReturnValue(missing);
+      expect(hubContainerMayBeRunning()).toBe(false);
+    });
+
+    it("counts as up when Docker can't be asked, so the files stay", () => {
+      spawnSyncMock.mockReturnValueOnce({ status: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon at tcp://127.0.0.1:9' });
+      expect(hubContainerMayBeRunning()).toBe(true);
+      spawnSyncMock.mockReturnValueOnce({ status: null, stdout: '', stderr: '', error: new Error('spawnSync docker ENOENT') });
+      expect(hubContainerMayBeRunning()).toBe(true);
+    });
+  });
+
+  // Owners are faked through statSync and modes are real, so this needs POSIX modes and a uid.
+  describe.skipIf(process.platform === 'win32')('left by an older root-owned container', () => {
+    const staleFiles = ['state/.env.resolved', 'logs/app.log', 'logs/error.log'];
+
+    function rootOwnedReadOnly(internalRoot: string): string[] {
+      const files = writeHubFiles(internalRoot, staleFiles);
+      for (const filePath of files) {
+        chmodSync(filePath, 0o444);
+        fakeOwners.set(path.resolve(filePath), { uid: 0, gid: 0 });
+      }
+      return files;
+    }
+
+    function dockerReportsHub(state: string | null): void {
+      spawnSyncMock.mockImplementation((cmd: string, args: string[] = []) => {
+        if (cmd === 'docker' && args[0] === 'inspect') {
+          return state ? { status: 0, stdout: `${state}\n`, stderr: '' } : { status: 1, stdout: '', stderr: 'Error: No such object' };
+        }
+        return { status: 1, stdout: '', stderr: 'denied' };
+      });
+    }
+
+    it('leaves them while the Hub runs', () => {
+      const { internalRoot } = makeHubDataLayout(tmpRoot);
+      const files = rootOwnedReadOnly(internalRoot);
+      dockerReportsHub('running');
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      ensureHubBindMountsWritable(internalRoot, { skipDockerHeal: true });
+
+      expect(files.filter((filePath) => existsSync(filePath))).toEqual(files);
+    });
+
+    it('removes them when no Hub container is up', () => {
+      const { internalRoot } = makeHubDataLayout(tmpRoot);
+      const files = rootOwnedReadOnly(internalRoot);
+      dockerReportsHub(null);
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      ensureHubBindMountsWritable(internalRoot, { skipDockerHeal: true });
+
+      expect(files.filter((filePath) => existsSync(filePath))).toEqual([]);
+    });
+
+    it('leaves a root-owned file the Hub can still write', () => {
+      const { internalRoot } = makeHubDataLayout(tmpRoot);
+      const [appLog] = writeHubFiles(internalRoot, ['logs/app.log']);
+      fakeOwners.set(path.resolve(appLog as string), { uid: 0, gid: 0 });
+      dockerReportsHub(null);
+
+      ensureHubBindMountsWritable(internalRoot, { skipDockerHeal: true });
+
+      expect(existsSync(appLog as string)).toBe(true);
+      expect(spawnSyncMock.mock.calls.some(([cmd, args]) => cmd === 'docker' && Array.isArray(args) && args[0] === 'inspect')).toBe(false);
+    });
   });
 });
 
@@ -668,6 +832,13 @@ describe('repairHostRootOwnedBindMounts policy', () => {
 describe('dockerBindMountPath', () => {
   const originalPlatform = process.platform;
   const originalStyle = process.env.CI_HUB_DOCKER_PATH_STYLE;
+  const originalDataDir = process.env.CI_HUB_DATA_DIR;
+
+  // The engine a Hub on this machine pinned outranks CI_HUB_DOCKER_PATH_STYLE, so point the data
+  // dir at a folder with no pin in it.
+  beforeEach(() => {
+    process.env.CI_HUB_DATA_DIR = join(process.cwd(), '.tmp-heal-hub-no-pinned-engine');
+  });
 
   afterEach(() => {
     Object.defineProperty(process, 'platform', { value: originalPlatform });
@@ -675,6 +846,11 @@ describe('dockerBindMountPath', () => {
       delete process.env.CI_HUB_DOCKER_PATH_STYLE;
     } else {
       process.env.CI_HUB_DOCKER_PATH_STYLE = originalStyle;
+    }
+    if (originalDataDir === undefined) {
+      delete process.env.CI_HUB_DATA_DIR;
+    } else {
+      process.env.CI_HUB_DATA_DIR = originalDataDir;
     }
   });
 

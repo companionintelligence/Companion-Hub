@@ -492,6 +492,10 @@ fn start_hub_inner(
     // Best-effort: release orphaned docker-proxy processes that may hold Traefik ports.
     let _ = release_orphaned_traefik_port_proxies(data_dir);
 
+    // Here rather than at every launch and only with the Hub down: a running Hub has its logs open.
+    // A refresh counts as down. Compose replaces the container below, so the old Hub's open logs go
+    // with it. Left in place, the root-owned files would lock out the new Hub that runs as this user.
+    remove_stale_root_owned_files(data_dir, || !should_refresh_stack && hub_may_still_be_up());
     ensure_host_state_tree_writable(data_dir).map_err(|error| {
         let message = format!(
             "Failed to prepare writable state directory before startup: {}",
