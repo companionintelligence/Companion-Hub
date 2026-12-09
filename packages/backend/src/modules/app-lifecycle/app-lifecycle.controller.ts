@@ -2,7 +2,7 @@ import { TranslatableError } from '@/common/error/translatable-error';
 import { castAppUrn } from '@/common/helpers/app-helpers';
 import { Body, Controller, Delete, Get, HttpStatus, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
-import type { McpAccessChoice } from '@ci-hub/common/types';
+import { REHYDRATE_CATALOG_DOWNLOADING, type McpAccessChoice } from '@ci-hub/common/types';
 import { MarketplaceWhoIsService } from '@/core/portal/marketplace-whois.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { HubManagerGuard } from '../auth/hub-manager.guard';
@@ -32,9 +32,6 @@ interface RehydrateBody {
   force?: boolean;
   source?: 'restore';
 }
-
-/** What `POST rehydrate` answers while the app catalog is still downloading, so the restore page waits. */
-export const CATALOG_DOWNLOADING = 'CATALOG_DOWNLOADING';
 
 @UseGuards(AuthGuard)
 @Controller('app-lifecycle')
@@ -95,7 +92,8 @@ export class AppLifecycleController {
    * (`CATALOG_DOWNLOAD_WAIT_MS`) and gives up for this pass if it is still going. The restore after
    * pairing tries again at its next pass. Passed on as an error, it read "App restore failed" on the
    * restore page while the Hub restored the apps seconds later. So it is answered with a code. The page
-   * asks again until a run finishes. It joins the one under way when there is one.
+   * then waits for the Hub's own restore to finish. It does not ask for another run: one it started
+   * would install as the person on the page, not as the Hub.
    */
   @Post('rehydrate')
   async executeRehydrate(@Body() body: RehydrateBody, @Req() req: Request) {
@@ -108,7 +106,7 @@ export class AppLifecycleController {
       });
     } catch (error) {
       if (error instanceof CatalogStillDownloadingError) {
-        return { success: false, code: CATALOG_DOWNLOADING, message: error.message };
+        return { success: false, code: REHYDRATE_CATALOG_DOWNLOADING, message: error.message };
       }
       throw error;
     }

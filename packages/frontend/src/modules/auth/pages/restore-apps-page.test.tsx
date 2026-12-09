@@ -467,54 +467,72 @@ describe('RestoreAppsPage', () => {
   });
 
   /*
-   * A pairing right after a factory reset meets the app catalog download the reset started. The restore
-   * waits a minute for it and gives up for that pass. The Hub tries again 15 s on. The page read that
-   * pass as a failed restore and kept saying so while the Hub restored the apps.
+   * A pairing right after a factory reset meets the app catalog download the reset started. The Hub's
+   * own restore waits a minute for it and gives up for that pass. The Hub tries again at its next pass,
+   * as itself. The page read the pass that gave up as a failed restore and kept saying so while the Hub
+   * restored the apps.
    */
   describe('while the app catalog is still downloading', () => {
-    const stillDownloading = sdkOk({
-      success: false,
-      code: 'CATALOG_DOWNLOADING',
-      message: 'CI Portal lists 1 app(s) for this device, but the app catalog is still downloading, so they cannot be restored yet',
-    });
+    const FAILED = 'App restore failed. You can retry from the app store or Settings.';
+    const stillDownloading = sdkOk(
+      {
+        success: false,
+        code: 'CATALOG_DOWNLOADING',
+        message: 'CI Portal lists 1 app(s) for this device, but the app catalog is still downloading, so they cannot be restored yet',
+      },
+      201,
+    );
     const summary = {
       completedAt: '2026-12-08T10:45:00.000Z',
       restored: [{ name: 'CyberChef', urn: 'cyberchef:ci-marketplace', status: 'running', usesAi: false }],
       notRestored: [],
       aiModelChosen: false,
     };
+    const hubRun = { completedAt: summary.completedAt, queuedUrns: ['cyberchef:ci-marketplace'], startedUrns: [], skipped: [] };
+    const answeredFromHubRun = sdkOk({
+      success: true,
+      message: 'Rehydration already completed for this registration epoch',
+      alreadyCompleted: true,
+      plan: { portalAppCount: 1, items: [] },
+      queued: ['cyberchef:ci-marketplace'],
+      started: [],
+      skipped: [],
+    });
+
+    /** The Hub's restore after pairing has finished and is on record. */
+    let hubFinished: boolean;
+    /** The person may manage the Hub, so the finished restore's summary is theirs to see. */
+    let manages: boolean;
+
+    const passTime = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
 
     beforeEach(() => {
       sessionStorage.clear();
       vi.useFakeTimers({ shouldAdvanceTime: true });
-      const underWay = sdkOk({ completed: false, restoreIntent: true, checking: false, noticePending: true });
-      // Asked by the page's gate, then by the page. The summary is there once a run has finished.
-      getRehydrateStatus.mockImplementation(async () => {
-        const lastRun = await executeRehydrate.mock.results.at(-1)?.value;
-        return lastRun?.data?.success === true
-          ? sdkOk({ completed: true, restoreIntent: true, checking: false, noticePending: true, summary })
-          : underWay;
-      });
+      hubFinished = false;
+      manages = true;
+      // Asked by the page's gate, then by the page.
+      getRehydrateStatus.mockImplementation(async () =>
+        hubFinished
+          ? sdkOk({ completed: true, restoreIntent: true, checking: false, noticePending: manages, state: hubRun, ...(manages ? { summary } : {}) })
+          : sdkOk({ completed: false, restoreIntent: true, checking: false, noticePending: manages }),
+      );
     });
 
     afterEach(() => {
       vi.useRealTimers();
     });
 
-    it('says it is waiting for the catalog rather than that the restore failed, then shows the restore', async () => {
-      executeRehydrate
-        .mockResolvedValueOnce(stillDownloading)
-        .mockResolvedValueOnce(stillDownloading)
-        .mockResolvedValue(
-          sdkOk({
-            success: true,
-            message: 'Queued 1 install(s) and 0 start(s) from Portal',
-            plan: { portalAppCount: 1, items: [{ portalApp: { name: 'CyberChef', slug: 'cyberchef' }, action: 'install', hasExistingData: false }] },
-            queued: ['cyberchef:ci-marketplace'],
-            started: [],
-            skipped: [],
-          }),
-        );
+    /*
+     * The Hub runs its next pass as itself. A restore asked for from here in the meantime started first
+     * and installed as this person, who may not be allowed to install every app.
+     */
+    it('waits for the Hub to restore the apps itself, asking for no restore of its own, then shows them', async () => {
+      executeRehydrate.mockResolvedValue(stillDownloading);
       const { toast } = await import('sonner');
 
       await act(async () => {
@@ -522,26 +540,80 @@ describe('RestoreAppsPage', () => {
       });
 
       expect(await screen.findByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
-      expect(screen.queryByText('App restore failed. You can retry from the app store or Settings.')).not.toBeInTheDocument();
+      expect(screen.queryByText(FAILED)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
 
-      // It asks again while the download goes on. Each request waits on the Hub for the download.
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2_100);
-      });
-      await waitFor(() => expect(executeRehydrate).toHaveBeenCalledTimes(2));
+      const readsBefore = getRehydrateStatus.mock.calls.length;
+      await passTime(10_000);
+      expect(getRehydrateStatus.mock.calls.length).toBeGreaterThan(readsBefore + 2);
+      expect(executeRehydrate).toHaveBeenCalledTimes(1);
       expect(screen.getByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
 
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2_100);
-      });
+      hubFinished = true;
+      await passTime(2_100);
+
       expect(await screen.findByText('Your apps are back on this Hub')).toBeInTheDocument();
-      expect(executeRehydrate).toHaveBeenCalledTimes(3);
+      expect(executeRehydrate).toHaveBeenCalledTimes(1);
       expect(toast.error).not.toHaveBeenCalled();
       expect(navigate).not.toHaveBeenCalled();
     });
 
-    it('stops asking and shows the failure when a later attempt fails for another reason', async () => {
+    // Someone who does not manage the Hub gets no summary. The request answers from the Hub's run.
+    it('asks once for the restore the Hub finished when no summary is shown here, then goes on to the Hub', async () => {
+      manages = false;
+      executeRehydrate.mockResolvedValueOnce(stillDownloading).mockResolvedValue(answeredFromHubRun);
+
+      await act(async () => {
+        render(<RestoreAppsPage />);
+      });
+      expect(await screen.findByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
+
+      await passTime(6_000);
+      expect(executeRehydrate).toHaveBeenCalledTimes(1);
+
+      hubFinished = true;
+      await passTime(2_100);
+
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/home', { replace: true }));
+      expect(executeRehydrate).toHaveBeenCalledTimes(2);
+    });
+
+    // Through the tunnel, a gateway answers 524 when the Hub takes more than 100 s.
+    it('keeps waiting when a gateway gives up on a request or the connection drops', async () => {
+      manages = false;
+      executeRehydrate
+        .mockResolvedValueOnce(stillDownloading)
+        .mockResolvedValueOnce(sdkFail(524))
+        .mockResolvedValueOnce({ error: new TypeError('Failed to fetch') })
+        .mockResolvedValue(answeredFromHubRun);
+      const { toast } = await import('sonner');
+
+      await act(async () => {
+        render(<RestoreAppsPage />);
+      });
+      expect(await screen.findByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
+
+      getRehydrateStatus.mockResolvedValueOnce(sdkFail(502));
+      await passTime(2_100);
+      expect(screen.getByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
+
+      hubFinished = true;
+      await passTime(2_100);
+      await waitFor(() => expect(executeRehydrate).toHaveBeenCalledTimes(2));
+      expect(screen.getByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
+
+      await passTime(2_100);
+      await waitFor(() => expect(executeRehydrate).toHaveBeenCalledTimes(3));
+      expect(screen.getByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
+
+      await passTime(2_100);
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/home', { replace: true }));
+      expect(screen.queryByText(FAILED)).not.toBeInTheDocument();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('stops waiting and shows the failure when the restore it then asks for fails for another reason', async () => {
+      manages = false;
       executeRehydrate.mockResolvedValueOnce(stillDownloading).mockResolvedValue(sdkFail(500));
 
       await act(async () => {
@@ -549,16 +621,95 @@ describe('RestoreAppsPage', () => {
       });
       expect(await screen.findByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
 
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2_100);
-      });
-      expect(await screen.findByText('App restore failed. You can retry from the app store or Settings.')).toBeInTheDocument();
+      hubFinished = true;
+      await passTime(2_100);
+
+      expect(await screen.findByText(FAILED)).toBeInTheDocument();
       expect(screen.queryByText(WAITING_FOR_CATALOG)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+      await passTime(10_000);
+      expect(executeRehydrate).toHaveBeenCalledTimes(2);
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    // A finished restore on record sends a failure to finish it on to the Hub, as it did before the wait.
+    it('goes on to the Hub when finishing a restore on record fails after the wait', async () => {
+      sessionStorage.setItem('ci-hub-registration-drift-choice', 'restore');
+      // `cihub register` pairs again without a reset, so the last pairing's record is still there.
+      const earlierRun = { ...hubRun, completedAt: '2026-11-30T09:00:00.000Z' };
+      getRehydrateStatus.mockImplementation(async () =>
+        sdkOk({ completed: true, restoreIntent: true, checking: false, noticePending: false, state: hubFinished ? hubRun : earlierRun }),
+      );
+      executeRehydrate.mockResolvedValueOnce(stillDownloading).mockResolvedValue(sdkFail(500));
+      const { toast } = await import('sonner');
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(10_000);
+        render(<RestoreAppsPage />);
       });
+      expect(await screen.findByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
+
+      // The earlier pairing's record is not the restore it waits for.
+      await passTime(6_000);
+      expect(executeRehydrate).toHaveBeenCalledTimes(1);
+      expect(navigate).not.toHaveBeenCalled();
+
+      hubFinished = true;
+      await passTime(2_100);
+
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/home', { replace: true }));
       expect(executeRehydrate).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(FAILED)).not.toBeInTheDocument();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    // A download on a slow link can take minutes. With no button the page held the person until it ended.
+    it('offers to go on to the Hub while it waits, then reads and asks nothing more once the person has gone', async () => {
+      executeRehydrate.mockResolvedValue(stillDownloading);
+
+      await act(async () => {
+        render(<RestoreAppsPage />);
+      });
+      expect(await screen.findByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('button', { name: 'Continue to dashboard' }));
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/home', { replace: true }));
+      expect(acknowledgeRestore).toHaveBeenCalled();
+
+      const reads = getRehydrateStatus.mock.calls.length;
+      hubFinished = true;
+      await passTime(10_000);
+      expect(getRehydrateStatus).toHaveBeenCalledTimes(reads);
+      expect(executeRehydrate).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not ask again while the Hub still answers its last request', async () => {
+      manages = false;
+      let answerHeld: (value: unknown) => void = () => undefined;
+      executeRehydrate
+        .mockResolvedValueOnce(stillDownloading)
+        .mockImplementationOnce(() => new Promise((resolve) => (answerHeld = resolve)))
+        .mockResolvedValue(answeredFromHubRun);
+
+      await act(async () => {
+        render(<RestoreAppsPage />);
+      });
+      expect(await screen.findByText(WAITING_FOR_CATALOG)).toBeInTheDocument();
+
+      hubFinished = true;
+      await passTime(2_100);
+      await waitFor(() => expect(executeRehydrate).toHaveBeenCalledTimes(2));
+
+      await passTime(10_000);
+      expect(executeRehydrate).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        answerHeld(answeredFromHubRun);
+      });
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/home', { replace: true }));
+      expect(executeRehydrate).toHaveBeenCalledTimes(2);
+      expect(navigate).toHaveBeenCalledTimes(1);
     });
   });
 });
