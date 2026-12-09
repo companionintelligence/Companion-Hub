@@ -195,7 +195,7 @@ On Windows, both packaged installers run the same cleanup before removing the ap
 - **NSIS `-setup.exe`** — `src-tauri/windows/installer-hooks.nsh` (`NSIS_HOOK_PREUNINSTALL`, wired via `bundle.windows.nsis.installerHooks`), run before `$INSTDIR` is removed.
 - **WiX `.msi`** — `src-tauri/windows/cleanup-on-uninstall.wxs` (a custom action wired via `bundle.windows.wix.fragmentPaths` + `componentGroupRefs`), sequenced `Before="RemoveFiles"` and gated to real uninstalls via `(REMOVE="ALL") AND (NOT UPGRADINGPRODUCTCODE)`.
 
-Either way, uninstalling the packaged build removes the Hub's and every marketplace app's Docker containers, networks and images, the `Companion Hub\bin` entry on the user PATH and the WSL engine's `CompanionHub-WSL-Docker.vbs` logon script. The Hub's data goes only when "Delete the application data" is ticked on the NSIS uninstaller's confirm page: `%APPDATA%\companion-hub`, the Hub's files in the `%APPDATA%\tunnel` folder beside it, the desktop app's `computer.ci.app.hub` folders and every Docker volume. Unticked (the default), a silent or passive uninstall, and the `.msi` keep it, so a reinstall comes back paired with its apps and data (the apps stopped until started, unless the reinstall is a newer version). The NSIS hook closes the app first, and skips all of this when the uninstaller runs with `/UPDATE`. WinGet is covered transitively (its manifest installs one of these two). `distribution/README.md` has the details.
+Either way, uninstalling the packaged build removes the Hub's and every marketplace app's Docker containers, networks and images, the `Companion Hub\bin` entry on the user PATH and the WSL engine's `CompanionHub-WSL-Docker.vbs` logon script. The Hub's data goes only when "Delete the application data" is ticked on the NSIS uninstaller's confirm page: `%APPDATA%\companion-hub`, the Hub's files in the `%APPDATA%\tunnel` folder beside it, the desktop app's `computer.ci.app.hub` folders and every Docker volume. The box unticked (the default), a silent or passive uninstall without `/DELETEAPPDATA` and the `.msi` keep it, so a reinstall comes back paired with its apps and data (the apps stopped until started, unless the reinstall is a newer version). The NSIS hook closes the app first. It skips all of this when the uninstaller runs with `/UPDATE` or when an installer replacing the app with another version runs it, box ticked or not. That installer marks the install folder for the uninstaller and moves the installed version's cleanup script out of the way while it runs, so an older uninstaller skips its cleanup as well. The same version's "Uninstall Companion Hub" and scripted `_?=` uninstalls are real uninstalls and run the cleanup (`scripts/__tests__/windows-installer-hooks.test.ts`). WinGet is covered transitively (its manifest installs one of these two). `distribution/README.md` has the details.
 
 **Release builds** embed only the bootstrap splash from `packages/desktop/bootstrap/` — the full product UI is served by the Hub stack container at `http://127.0.0.1:<API_PORT>/` after startup. No frontend build is required to bundle the desktop app:
 
@@ -233,7 +233,7 @@ Cross-compiling between Linux/Windows/macOS is not supported by Tauri — use th
 - If you see `error: no such command: tauri`, install the Tauri CLI:
 
   ```cmd
-  cargo install tauri-cli --version "^2" --locked
+  cargo install tauri-cli --version 2.13.0 --locked
   ```
 
 - If Docker pulls fail from SSH sessions, the Docker Desktop credential helper may need to be cleared — see [Docker docs on credential stores](https://docs.docker.com/reference/cli/docker/login/#credential-stores)
@@ -277,7 +277,7 @@ packages/desktop/
 
 | Issue | Solution |
 |---|---|
-| `error: no such command: tauri` | Install: `cargo install tauri-cli --version "^2" --locked` |
+| `error: no such command: tauri` | Install: `cargo install tauri-cli --version 2.13.0 --locked` |
 | Windows build fails with "cannot compile" | Load VS env: `call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" x64` |
 | Linux build fails with missing headers | Install all deps listed in Prerequisites → Linux section |
 | App shows blank window | **Vite dev** (`local:desktop`): ensure Vite is on port 5005. **Stack dev** (`dev:desktop`): ensure the Hub container is up and `API_PORT` in `.env.dev` matches the WebView URL — run `curl http://127.0.0.1:$API_PORT/api/health/live`. The launcher reads `API_PORT` automatically; restart `pnpm run dev:desktop` after port changes. **Release**: rebuild frontend (`pnpm run --filter=frontend build`) |

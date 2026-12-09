@@ -22,7 +22,7 @@ const path = require('node:path');
  * with both ran the full `cargo tauri build` anyway.
  *
  * Note the desktop CI workflow (.github/workflows/desktop-build.yml) does NOT go
- * through this script — it calls `npx @tauri-apps/cli@2 build` directly — so this
+ * through this script. It calls `npx @tauri-apps/cli@2.13.0 build` directly, so this
  * guard is for local and root-build use, not for that pipeline.
  */
 if (process.env.SKIP_DESKTOP_BUILD === '1') {
@@ -70,19 +70,43 @@ execSync('node ../../scripts/sync-docker-compose-prod.cjs', {
   stdio: 'inherit',
 });
 
+// The Windows installer hooks (src-tauri/windows/installer-hooks.nsh) are written against this
+// CLI's NSIS template. The desktop workflows pin it too.
+const TAURI_CLI_VERSION = '2.13.0';
+const installTauriCli = [
+  `cargo install tauri-cli --version ${TAURI_CLI_VERSION} --locked`,
+  `or use the published CLI, as CI does: npx --yes @tauri-apps/cli@${TAURI_CLI_VERSION} build`,
+];
+
+let tauriCliVersionOutput = '';
 try {
-  execSync('cargo tauri --version', {
+  tauriCliVersionOutput = execSync('cargo tauri --version', {
     cwd: process.cwd(),
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    encoding: 'utf8',
     shell: true,
   });
 } catch {
   // Named separately from cargo: "Rust is missing" and "Rust is here but the Tauri
   // CLI is not" need different fixes, and the old message claimed both at once.
-  refuse('cargo is installed, but the Tauri CLI (cargo-tauri) is not.', [
-    'cargo install tauri-cli --version "^2" --locked',
-    'or use the published CLI, as CI does: npx --yes @tauri-apps/cli@2 build',
-  ]);
+  refuse('cargo is installed, but the Tauri CLI (cargo-tauri) is not.', installTauriCli);
+}
+
+// Only Windows builds the NSIS installer. A template older than 2.13 never inserts
+// NSIS_HOOK_PREFINISHPAGE, so makensis stops with "resolving install function".
+if (process.platform === 'win32') {
+  const found = /(\d+)\.(\d+)\.(\d+)/.exec(tauriCliVersionOutput);
+  const wanted = TAURI_CLI_VERSION.split('.').map(Number);
+  const parts = found ? found.slice(1).map(Number) : [];
+  // Major, then minor, then patch: the first part that differs decides.
+  const firstDifference = parts.map((part, i) => part - wanted[i]).find((diff) => diff !== 0) ?? 0;
+  if (!found || firstDifference < 0) {
+    const here = found ? found[0] : 'a version it does not report';
+    refuse(`the Windows installer needs Tauri CLI ${TAURI_CLI_VERSION}. cargo-tauri here is ${here}.`, installTauriCli);
+  }
+  if (found[0] !== TAURI_CLI_VERSION) {
+    console.warn(`\n[!] cargo-tauri ${found[0]} is not ${TAURI_CLI_VERSION}, the version the NSIS installer hooks are checked against.\n`);
+  }
 }
 
 const options = {

@@ -153,7 +153,7 @@ describe('desktop-release.yml update manifest', () => {
   it('refuses to build an app that has no update key for its environment, before compiling', () => {
     const step = desktopRelease.indexOf('- name: Require an update signing key in the app');
     expect(step).toBeGreaterThan(-1);
-    expect(step).toBeLessThan(desktopRelease.indexOf('tauri-apps/cli@2 build'));
+    expect(step).toBeLessThan(desktopRelease.search(/tauri-apps\/cli@[\d.]+ build/));
     expect(desktopRelease.slice(step, step + 900)).toContain('listedKeys(source, list).length === 0');
   });
 

@@ -920,11 +920,66 @@ describe('Windows uninstall scripts', () => {
     const hooks = read('packages/desktop/src-tauri/windows/installer-hooks.nsh');
     const macro = extractBlock(hooks, '!macro NSIS_HOOK_PREUNINSTALL', '!macroend');
     const updateGuard = macro.indexOf('StrCmp $UpdateMode "1" ci_hub_skip_cleanup');
+    const markerGuard = macro.indexOf('IfFileExists "$INSTDIR\\${CI_HUB_REPLACING_MARKER}" 0 ci_hub_run_cleanup');
+    const inPlaceGuard = macro.indexOf('StrCmp $EXEDIR $INSTDIR ci_hub_keep_everything');
     const closeApp = macro.indexOf('!insertmacro CheckIfAppIsRunning "$INSTDIR\\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"');
     const cleanup = macro.indexOf('nsExec::ExecToLog');
     expect(updateGuard, 'update-mode guard missing').toBeGreaterThanOrEqual(0);
-    expect(closeApp, 'running-app check missing or before the update-mode guard').toBeGreaterThan(updateGuard);
+    expect(markerGuard, 'replacing-marker guard missing or before the update-mode guard').toBeGreaterThan(updateGuard);
+    expect(inPlaceGuard, 'in-place guard missing or before the marker guard').toBeGreaterThan(markerGuard);
+    expect(closeApp, 'running-app check missing or before the in-place guard').toBeGreaterThan(inPlaceGuard);
     expect(cleanup, 'cleanup runs before the running-app check').toBeGreaterThan(closeApp);
+  });
+
+  // An installer replacing a different version runs its uninstaller from the install folder (`_?=`) and leaves a
+  // marker there. Only that pair keeps everything: the same version's "Uninstall Companion Hub" and scripted
+  // uninstalls run in place too, without the marker. The hook clears the box's state, so the template keeps its own
+  // app-data folders. The marker goes only past the template's running-app check, whose Cancel leads to a second run.
+  it('NSIS hook keeps everything only when run in place by an installer that left its marker', () => {
+    const hooks = read('packages/desktop/src-tauri/windows/installer-hooks.nsh');
+    expect(hooks).toMatch(/^!define CI_HUB_REPLACING_MARKER "\.ci-hub-replacing"$/m);
+    const macro = extractBlock(hooks, '!macro NSIS_HOOK_PREUNINSTALL', '!macroend');
+    expect(macro).toContain('StrCmp "$EXEDIR\\" $INSTDIR ci_hub_keep_everything ci_hub_run_cleanup');
+    const keep = macro.slice(macro.indexOf('ci_hub_keep_everything:'), macro.indexOf('ci_hub_run_cleanup:'));
+    expect(keep).toMatch(/StrCpy \$DeleteAppDataCheckboxState 0\s+Goto ci_hub_skip_cleanup/);
+    expect(keep).not.toContain('Delete ');
+    const post = extractBlock(hooks, '!macro NSIS_HOOK_POSTUNINSTALL', '!macroend');
+    expect(post).toContain('Delete "$INSTDIR\\${CI_HUB_REPLACING_MARKER}"');
+  });
+
+  // windows-installer-hooks.test.ts runs these where makensis is installed. This pins the wiring it can't see: MUI's
+  // .onGUIInit calls MUI_CUSTOMFUNCTION_GUIINIT before the first page.
+  it("NSIS installer holds the installed version's cleanup script from before the first page to the end", () => {
+    const hooks = read('packages/desktop/src-tauri/windows/installer-hooks.nsh');
+    expect(hooks).toMatch(/^!define MUI_CUSTOMFUNCTION_GUIINIT CiHubHoldPreviousCleanup$/m);
+    const prefinish = extractBlock(hooks, '!macro NSIS_HOOK_PREFINISHPAGE', '!macroend');
+    const hold = extractBlock(prefinish, 'Function CiHubHoldPreviousCleanup', 'FunctionEnd');
+    const end = extractBlock(prefinish, 'Function .onGUIEnd', 'FunctionEnd');
+    expect(hold).toContain('ReadRegStr $CiHubPreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""');
+    // Only over a different version: the same version's "Uninstall Companion Hub" is a real uninstall.
+    const differentVersion = hold.slice(hold.indexOf('${If} $0 != "${VERSION}"'));
+    expect(hold).toMatch(/ReadRegStr \$0 SHCTX "\$\{UNINSTKEY\}" "DisplayVersion"\s+\$\{If\} \$0 != "\$\{VERSION\}"/);
+    expect(differentVersion).toContain('!insertmacro CI_HUB_HOLD_CLEANUP_SCRIPTS "$CiHubPreviousInstallDir"');
+    expect(differentVersion).toMatch(/FileOpen \$0 "\$CiHubPreviousInstallDir\\\$\{CI_HUB_REPLACING_MARKER\}" w/);
+    expect(end).toContain('!insertmacro CI_HUB_RELEASE_CLEANUP_SCRIPTS "$CiHubPreviousInstallDir" 1');
+    expect(end).toContain('Delete "$CiHubPreviousInstallDir\\${CI_HUB_REPLACING_MARKER}"');
+    expect(extractBlock(hooks, '!macro NSIS_HOOK_POSTINSTALL', '!macroend')).toContain('Delete "$INSTDIR\\${CI_HUB_REPLACING_MARKER}"');
+    // Both places the released hooks look for the script.
+    const holdBoth = extractBlock(hooks, '!macro CI_HUB_HOLD_CLEANUP_SCRIPTS', '!macroend');
+    expect(holdBoth).toContain('"${DIR}\\resources\\uninstall-cleanup.ps1"');
+    expect(holdBoth).toContain('"${DIR}\\uninstall-cleanup.ps1"');
+  });
+
+  // NSIS_HOOK_PREFINISHPAGE, where those functions live, is new in the 2.13 template. An older CLI fails the build
+  // ("resolving install function"); a newer one has to be checked against the hooks first.
+  it('desktop builds use the one Tauri CLI version the NSIS hooks are written against', () => {
+    const pinned = /Tauri CLI (\d+\.\d+\.\d+)'s/.exec(read('packages/desktop/src-tauri/windows/installer-hooks.nsh'))?.[1];
+    expect(pinned).toBe('2.13.0');
+    for (const workflow of ['.github/workflows/desktop-build.yml', '.github/workflows/desktop-release.yml']) {
+      const versions = [...read(workflow).matchAll(/@tauri-apps\/cli@(\S+)/g)].map((match) => match[1]);
+      expect(versions.length, workflow).toBeGreaterThan(0);
+      expect(new Set(versions), workflow).toEqual(new Set([pinned]));
+    }
   });
 
   it('NSIS hook passes -DeleteAppData only when "Delete the application data" is ticked', () => {
