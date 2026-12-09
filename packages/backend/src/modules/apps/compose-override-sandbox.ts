@@ -653,3 +653,35 @@ export function collectComposeOverrideViolations(
 export function describeComposeOverrideViolations(violations: ComposeOverrideViolation[]): string {
   return violations.map((v) => `${v.path}${v.detail ? ` (${v.detail})` : ''} [${v.rule}]`).join(', ');
 }
+
+/** `traefik.http.routers.<router>.<option>`. Traefik reads router and option names without regard to case. */
+const HTTP_ROUTER_LABEL = /^traefik\.http\.routers\.([^.]+)\.(.+)$/i;
+
+/**
+ * The HTTP routers an app's user config sets any label on, in lower case, and whether it sets the
+ * router's middlewares: the routers it declares and the Hub's routers it changes. Compose lays these
+ * labels over the Hub's, so the containers carry them as written here, past the Hub's login on every
+ * router (`withHubLoginOnEveryRouter`). Nothing for an override that is missing or can't be read.
+ */
+export function composeOverrideRouters(composeYaml: string | null | undefined): Map<string, { setsMiddlewares: boolean }> {
+  const routers = new Map<string, { setsMiddlewares: boolean }>();
+  const parsed = composeYaml ? parseOverride(composeYaml, []) : undefined;
+  const services = isMapping(parsed) && isMapping(parsed.services) ? Object.values(parsed.services) : [];
+  for (const service of services) {
+    const labels = isMapping(service) ? service.labels : undefined;
+    const keys = Array.isArray(labels)
+      ? labels.filter((entry): entry is string => typeof entry === 'string').map((entry) => entry.split('=')[0] ?? '')
+      : isMapping(labels)
+        ? Object.keys(labels)
+        : [];
+    for (const key of keys) {
+      const [, router, option] = HTTP_ROUTER_LABEL.exec(key) ?? [];
+      if (router && option) {
+        const name = router.toLowerCase();
+        const setsMiddlewares = routers.get(name)?.setsMiddlewares === true || option.toLowerCase() === 'middlewares';
+        routers.set(name, { setsMiddlewares });
+      }
+    }
+  }
+  return routers;
+}

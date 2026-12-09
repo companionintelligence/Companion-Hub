@@ -109,6 +109,15 @@ const stackUpdateOutcomeMessage = (t: TFunction, outcome: StackUpdateOutcome) =>
 const FACTORY_RESET_DONE_ROUTE = '/device-registration';
 /** How long the reset's toast is on screen before the page leaves. */
 const FACTORY_RESET_TOAST_MS = 3000;
+/**
+ * What the reset says when it was asked to take the apps off Companion Portal and couldn't confirm it:
+ * the Portal refused or couldn't be reached (`failed`), or hadn't answered when the reset went on
+ * without it (`unconfirmed`), so it may still remove them.
+ */
+const FACTORY_RESET_PORTAL_APPS_NOTICE: Partial<Record<string, string>> = {
+  failed: 'SETTINGS_FACTORY_RESET_PORTAL_APPS_LEFT',
+  unconfirmed: 'SETTINGS_FACTORY_RESET_PORTAL_APPS_UNCONFIRMED',
+};
 
 /**
  * A `cihub` install has no desktop app, so the card says that instead of offering one. Unknown keeps the card.
@@ -154,8 +163,8 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
   const [factoryResetting, setFactoryResetting] = useState(false);
   // Off by default: the apps stay listed in Companion Portal, so pairing this Hub again reinstalls them.
   const [factoryResetRemovePortalApps, setFactoryResetRemovePortalApps] = useState(false);
-  // The reset ran, but the Portal couldn't be told to drop the apps. The dialog stays to say so.
-  const [factoryResetPortalAppsLeft, setFactoryResetPortalAppsLeft] = useState(false);
+  // The reset ran, but the Portal didn't confirm dropping the apps. The dialog stays to say so.
+  const [factoryResetPortalAppsNotice, setFactoryResetPortalAppsNotice] = useState<string | null>(null);
   const [shellUpdate, setShellUpdate] = useState<UpdateInfo | null>(null);
   const [shellVersion, setShellVersion] = useState<string | null>(null);
   const [updatingShell, setUpdatingShell] = useState(false);
@@ -236,7 +245,7 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
     (open: boolean) => {
       // The Hub is already reset when the dialog is only left open to say the Portal still lists its
       // apps. Closing it goes on to pairing, as a reset that needed no warning does.
-      if (!open && factoryResetPortalAppsLeft) {
+      if (!open && factoryResetPortalAppsNotice) {
         factoryResetPhase.current = 'leaving';
         window.location.href = FACTORY_RESET_DONE_ROUTE;
         return;
@@ -249,7 +258,7 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
         setFactoryResetRemovePortalApps(false);
       }
     },
-    [factoryResetPortalAppsLeft],
+    [factoryResetPortalAppsNotice],
   );
 
   const handleFactoryReset = useCallback(async () => {
@@ -279,20 +288,20 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
       // The saved choice is gone, so this page stops reporting on its own cached answer now, not at the next refresh.
       resetTelemetryConsent();
       factoryResetPhase.current = 'done';
-      const portalAppsLeft = (result.data as { portalApps?: string } | undefined)?.portalApps === 'failed';
-      // Asked to take the apps off the Portal and it couldn't be reached: say so before leaving, since a
+      const portalAppsNotice = FACTORY_RESET_PORTAL_APPS_NOTICE[(result.data as { portalApps?: string } | undefined)?.portalApps ?? ''];
+      // Asked to take the apps off the Portal and it didn't confirm: say so before leaving, since a
       // toast would go with the page. The X, Escape and a click outside can close the dialog while the
       // reset runs, so it opens again to say it. Closed, it left the page on a Hub that was reset.
-      if (portalAppsLeft && factoryResetPanelMounted.current) {
+      if (portalAppsNotice && factoryResetPanelMounted.current) {
         setFactoryResetting(false);
-        setFactoryResetPortalAppsLeft(true);
+        setFactoryResetPortalAppsNotice(portalAppsNotice);
         setFactoryResetOpen(true);
         return;
       }
       setFactoryResetOpen(false);
       // A panel that went away while the reset ran has no dialog left to warn in.
-      if (portalAppsLeft) {
-        toast.warning(t('SETTINGS_FACTORY_RESET_PORTAL_APPS_LEFT'));
+      if (portalAppsNotice) {
+        toast.warning(t(portalAppsNotice));
       } else {
         toast.success(t('SETTINGS_FACTORY_RESET_SUCCESS'));
       }
@@ -1033,11 +1042,11 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
               <DialogHeader>
                 <DialogTitle>{t('SETTINGS_FACTORY_RESET_DIALOG_TITLE')}</DialogTitle>
               </DialogHeader>
-              {factoryResetPortalAppsLeft ? (
+              {factoryResetPortalAppsNotice ? (
                 <>
                   <DialogDescription className="py-2">
                     <span role="alert" data-testid="factory-reset-portal-apps-left">
-                      {t('SETTINGS_FACTORY_RESET_PORTAL_APPS_LEFT')}
+                      {t(factoryResetPortalAppsNotice)}
                     </span>
                   </DialogDescription>
                   <DialogFooter>

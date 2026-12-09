@@ -4,6 +4,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   dockerEnvForHost,
+  dockerHostFlags,
+  dockerHostOverrides,
   WSL_ENGINE_TLS_HOST,
   clearProcessDockerEnginePin,
   dockerEngineStatePath,
@@ -156,5 +158,75 @@ describe('dockerEnvForHost', () => {
       expect(env.DOCKER_TLS_VERIFY).toBeUndefined();
       expect(env.DOCKER_CERT_PATH).toBeUndefined();
     }
+  });
+});
+
+describe('dockerHostOverrides', () => {
+  const certDir = path.join('/home/u', '.docker', 'companionhub-wsl');
+
+  // `cihub up`, `down`, `logs` and `reset` set DOCKER_HOST alone. The WSL engine answered every
+  // call with "Client sent an HTTP request to an HTTPS server".
+  it("gives the WSL engine its client certificate, as overrides laid over the shell's environment", () => {
+    const overrides = dockerHostOverrides(WSL_ENGINE_TLS_HOST, { DOCKER_CONTEXT: 'wsl-engine' }, '/home/u');
+    expect(overrides).toEqual({ DOCKER_HOST: WSL_ENGINE_TLS_HOST, DOCKER_CONTEXT: undefined, DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: certDir });
+    // Undefined drops the inherited value from a child's environment; a missing key would keep it.
+    expect(Object.keys(overrides)).toContain('DOCKER_CONTEXT');
+  });
+
+  it("drops the shell's TLS settings for another engine they were not meant for", () => {
+    const overrides = dockerHostOverrides('unix:///var/run/docker.sock', { DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: '/elsewhere' }, '/home/u');
+    expect(overrides).toEqual({
+      DOCKER_HOST: 'unix:///var/run/docker.sock',
+      DOCKER_CONTEXT: undefined,
+      DOCKER_TLS_VERIFY: undefined,
+      DOCKER_CERT_PATH: undefined,
+    });
+    expect(Object.keys(overrides)).toEqual(expect.arrayContaining(['DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH']));
+  });
+
+  it('keeps the TLS settings the shell gave for the host it named in DOCKER_HOST', () => {
+    const shell = { DOCKER_HOST: 'tcp://203.0.113.5:2376/', DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: '/certs/remote' };
+    expect(dockerHostOverrides('tcp://203.0.113.5:2376', shell, '/home/u')).toMatchObject({
+      DOCKER_HOST: 'tcp://203.0.113.5:2376',
+      DOCKER_TLS_VERIFY: '1',
+      DOCKER_CERT_PATH: '/certs/remote',
+    });
+  });
+
+  // CI_HUB_DOCKER_HOST is how the docs say to point the Hub at one engine; the shell's TLS settings
+  // for it used to reach compose and must still.
+  it('keeps the TLS settings the shell gave for the host it named in CI_HUB_DOCKER_HOST', () => {
+    const shell = { CI_HUB_DOCKER_HOST: 'tcp://203.0.113.5:2376', DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: '/certs/remote' };
+    expect(dockerHostOverrides('tcp://203.0.113.5:2376', shell, '/home/u')).toMatchObject({
+      DOCKER_HOST: 'tcp://203.0.113.5:2376',
+      DOCKER_TLS_VERIFY: '1',
+      DOCKER_CERT_PATH: '/certs/remote',
+    });
+  });
+
+  it("uses the Hub's certificate for the WSL engine even when the shell names it with other settings", () => {
+    const shell = { DOCKER_HOST: WSL_ENGINE_TLS_HOST, DOCKER_CERT_PATH: '/somewhere/else' };
+    expect(dockerHostOverrides(WSL_ENGINE_TLS_HOST, shell, '/home/u')).toMatchObject({ DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: certDir });
+  });
+});
+
+describe('dockerHostFlags', () => {
+  it('adds the client certificate for the WSL engine, which --host alone would send plain HTTP', () => {
+    const certDir = path.join('/home/u', '.docker', 'companionhub-wsl');
+    expect(dockerHostFlags(WSL_ENGINE_TLS_HOST, '/home/u')).toEqual([
+      '--host',
+      WSL_ENGINE_TLS_HOST,
+      '--tlsverify',
+      '--tlscacert',
+      path.join(certDir, 'ca.pem'),
+      '--tlscert',
+      path.join(certDir, 'cert.pem'),
+      '--tlskey',
+      path.join(certDir, 'key.pem'),
+    ]);
+  });
+
+  it('is --host alone for any other engine', () => {
+    expect(dockerHostFlags('unix:///run/hub-engine.sock', '/home/u')).toEqual(['--host', 'unix:///run/hub-engine.sock']);
   });
 });

@@ -29,6 +29,21 @@ export {
   type RegistrationStatusPhase,
 };
 
+/**
+ * `RegistrationService`'s in-memory status, for a reader outside the registration module. It is the
+ * status `GET /api/registration/phase` reports. `RegistrationModule` provides it as the service itself.
+ *
+ * `registration.service.ts` imports `AuthService`, so `AuthService` resolves this token through
+ * `ModuleRef` with `strict: false` instead of importing the service back. This file imports nothing
+ * but shared types, so naming the token loads no module graph.
+ */
+export const REGISTRATION_STATUS_READER = 'REGISTRATION_STATUS_READER';
+
+export interface RegistrationStatusReader {
+  /** The phase and degraded reasons this process holds now. No database read, no check-in. */
+  getRegistrationStatus(): RegistrationStatus;
+}
+
 // ---------------------------------------------------------------------------
 // Transition rules
 // ---------------------------------------------------------------------------

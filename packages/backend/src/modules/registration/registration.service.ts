@@ -33,6 +33,7 @@ import {
   type RegistrationCheckIn,
   type RegistrationPhaseReport,
   type RegistrationStatus,
+  type RegistrationStatusReader,
   PROVISIONING_PHASES,
   isOperational,
   requiresPortalRePairing,
@@ -324,7 +325,7 @@ function portalRefusalCode(data: unknown): { code?: string; organizationName?: s
 }
 
 @Injectable()
-export class RegistrationService implements OnApplicationBootstrap, OnApplicationShutdown {
+export class RegistrationService implements OnApplicationBootstrap, OnApplicationShutdown, RegistrationStatusReader {
   private _currentPhase: ProvisioningPhase = 'unregistered';
   private _degradedReasons: DegradedReason[] = [];
   /**

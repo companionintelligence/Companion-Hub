@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DATA_DIR } from '@/common/constants';
 import { slowDisk } from '@/tests/utils/slow-disk';
-import { generateSystemEnvFile, writeSettingsJsonFile } from '../env-helpers';
+import { environmentWithoutSettingsFile, generateSystemEnvFile, writeSettingsJsonFile } from '../env-helpers';
 
 // On the suite's memfs disk. The writes that overlap are held between their open and their bytes by
 // `slowDisk`, which is the window two real writes can both truncate the file in.
@@ -137,5 +137,86 @@ describe('generateSystemEnvFile with a settings.json that does not parse', () =>
 
     expect(fs.readFileSync(SETTINGS_PATH, 'utf8')).toBe(cutOff);
     expect(keptCopies()).toHaveLength(0);
+  });
+});
+
+// Boot puts the saved General settings into process.env, so once it has run this is the only record
+// of what they are without settings.json, which a factory reset leaves.
+describe('generateSystemEnvFile: the General settings without settings.json', () => {
+  const envBefore = { ...process.env };
+  const GENERAL_KEYS = [
+    'TZ',
+    'LOG_LEVEL',
+    'GUEST_DASHBOARD',
+    'MAX_BACKUPS',
+    'THEME_COLOR',
+    'LOCAL_DOMAIN',
+    'CI_HUB_APP_DATA_PATH',
+    'QUEUE_TIMEOUT_IN_MINUTES',
+  ];
+
+  beforeEach(() => {
+    process.env.CI_CLOUD_URL = 'https://cloud.example.com';
+    for (const key of GENERAL_KEYS) delete process.env[key];
+  });
+
+  afterEach(() => {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in envBefore)) delete process.env[key];
+    }
+    Object.assign(process.env, envBefore);
+  });
+
+  it('notes what each one resolves to with no saved value, while the boot applies the saved ones', async () => {
+    // The zone a boot falls back on without a saved one: the data env file's here, rather than the host's.
+    fs.writeFileSync(path.join(DATA_DIR, '.env'), 'ROOT_FOLDER_HOST=/opt/ci-hub\nTZ=Europe/Paris\n');
+    fs.writeFileSync(
+      SETTINGS_PATH,
+      asWritten({
+        timeZone: 'Pacific/Chatham',
+        guestDashboard: true,
+        maxBackups: 7,
+        logLevel: 'debug',
+        themeColor: 'purple',
+        localDomain: 'home.lan',
+        appDataPath: '/srv/hub-data',
+        eventsTimeout: 30,
+      }),
+    );
+
+    const env = await generateSystemEnvFile();
+
+    const applied = {
+      TZ: 'Pacific/Chatham',
+      GUEST_DASHBOARD: 'true',
+      MAX_BACKUPS: '7',
+      LOG_LEVEL: 'debug',
+      THEME_COLOR: 'purple',
+      LOCAL_DOMAIN: 'home.lan',
+      CI_HUB_APP_DATA_PATH: '/srv/hub-data',
+      QUEUE_TIMEOUT_IN_MINUTES: '30',
+    };
+    expect(Object.fromEntries(env)).toMatchObject(applied);
+    expect(process.env).toMatchObject(applied);
+    expect(Object.fromEntries(environmentWithoutSettingsFile())).toMatchObject({
+      TZ: 'Europe/Paris',
+      GUEST_DASHBOARD: 'false',
+      MAX_BACKUPS: '0',
+      LOG_LEVEL: 'info',
+      THEME_COLOR: 'blue',
+      LOCAL_DOMAIN: 'localhost',
+      CI_HUB_APP_DATA_PATH: '/opt/ci-hub',
+      QUEUE_TIMEOUT_IN_MINUTES: '5',
+    });
+  });
+
+  it('notes the value from the environment the Hub started with, which a saved one never overrides', async () => {
+    process.env.GUEST_DASHBOARD = 'true';
+    fs.writeFileSync(SETTINGS_PATH, asWritten({ guestDashboard: false }));
+
+    const env = await generateSystemEnvFile();
+
+    expect(env.get('GUEST_DASHBOARD')).toBe('true');
+    expect(environmentWithoutSettingsFile().get('GUEST_DASHBOARD')).toBe('true');
   });
 });

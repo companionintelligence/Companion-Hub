@@ -4,6 +4,7 @@ import { isTauriDesktopApp } from '@/lib/hub-runtime-mode';
 import { getHubBaseUrlSync, isMobileClient, usesCloudConnect } from '@/lib/mobile-connection';
 import { forgetPortalAccountEmail, resolvePortalSessionHint } from '@/lib/portal-session-hint';
 import { buildPortalSsoStartUrl } from '@/lib/portal-sso-url';
+import { asLegacyTranslate } from '@/lib/i18n/legacy-translate';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { openPortalSignInOutsideApp } from '../helpers/open-portal-sign-in';
@@ -113,7 +114,7 @@ export function usePortalSignIn(redirectUrl: string | null) {
       return;
     }
     if (authPolicy.openHubSsoInSystemBrowser) {
-      openPortalSignInOutsideApp(portalSsoHref, t('COMMON_AN_ERROR_OCCURRED'));
+      openPortalSignInOutsideApp(portalSsoHref, asLegacyTranslate(t));
       return;
     }
     window.location.assign(portalSsoHref);

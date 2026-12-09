@@ -1,5 +1,7 @@
 import type { ErrorEvent } from '@sentry/node';
+import { AxiosError } from 'axios';
 import { describe, expect, it } from 'vitest';
+import { PortalUnreachableError } from '@/core/portal/portal-unreachable.error';
 import { ApiKeyStoreUnavailableError } from '@/modules/api-keys/api-key.errors';
 import { scrubEvent, scrubString, scrubUrl } from './sentry-scrubber';
 
@@ -216,6 +218,24 @@ describe('scrubEvent infrastructure noise', () => {
     const result = scrub(event);
 
     expect(result.fingerprint).toEqual(['app-failure', 'start', 'queue-unavailable']);
+  });
+
+  // The exception filter sends these itself. Their text matches the database checks (ENOTFOUND here),
+  // and their cause is an axios error with the errno, so the Portal check has to come first.
+  it.each([
+    ['refused', 'connect ECONNREFUSED 192.0.2.10:443', 'ECONNREFUSED'],
+    ['unresolved', 'getaddrinfo ENOTFOUND portal.example.com', 'ENOTFOUND'],
+    ['timed out', 'timeout of 30000ms exceeded', 'ECONNABORTED'],
+  ])('groups a Portal request that was %s as a portal-unreachable warning, not a database outage', (_label, message, code) => {
+    const original = new PortalUnreachableError(new AxiosError(message, code));
+    const event = errorEvent(original.message, 'PortalUnreachableError');
+    event.exception?.values?.push({ type: 'AxiosError', value: message });
+
+    const result = scrubEvent(event, { originalException: original });
+
+    expect(result?.level).toBe('warning');
+    expect(result?.fingerprint).toEqual(['portal-unreachable']);
+    expect(result?.tags?.error_class).toBe('portal-unreachable');
   });
 
   it('keeps an ordinary hub defect as an error', () => {

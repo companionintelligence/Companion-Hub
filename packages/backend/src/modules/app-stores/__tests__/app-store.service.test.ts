@@ -7,6 +7,7 @@ import { ReposHelpers } from '../repos.helpers';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { MarketplaceCacheBus } from '@/modules/marketplace/marketplace-cache.bus';
 import { PortalClientService } from '@/core/portal/portal-client.service';
+import { PORTAL_HTTP_ERROR_CODE, PORTAL_TIMEOUT_CODE, PORTAL_UNREACHABLE_CODE } from '@/core/portal/portal.constants';
 import { mock, MockProxy } from 'vitest-mock-extended';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 
@@ -82,6 +83,28 @@ describe('AppStoreService', () => {
     await expect(service.pullRepositories()).resolves.toEqual({ success: false });
     expect(repoHelpers.pullRepo).toHaveBeenCalledTimes(2);
     expect(marketplaceCacheBus.invalidate).toHaveBeenCalled();
+  });
+
+  // Settings shows this key, so a person reads that Portal is down rather than a bare "failed".
+  it.each([
+    ['refused or unresolved', PORTAL_UNREACHABLE_CODE],
+    ['silent past the timeout', PORTAL_TIMEOUT_CODE],
+  ])('says Portal could not be reached when CI Marketplace is %s', async (_label, errorCode) => {
+    appStoreRepository.getEnabledAppStores.mockResolvedValue([
+      { id: 2, name: 'CI Marketplace', url: 'http://portal/api', slug: 'ci-marketplace', enabled: true, type: 'ci_cloud_api' } as any,
+    ]);
+    repoHelpers.pullRepo.mockResolvedValue({ success: false, message: 'connect ECONNREFUSED 192.0.2.10:443', errorCode });
+
+    await expect(service.pullRepositories()).resolves.toEqual({ success: false, message: 'APP_STORES_UPDATE_PORTAL_UNREACHABLE' });
+  });
+
+  it('names no reason when Portal answered with an error', async () => {
+    appStoreRepository.getEnabledAppStores.mockResolvedValue([
+      { id: 2, name: 'CI Marketplace', url: 'http://portal/api', slug: 'ci-marketplace', enabled: true, type: 'ci_cloud_api' } as any,
+    ]);
+    repoHelpers.pullRepo.mockResolvedValue({ success: false, message: 'Failed: 500', errorCode: PORTAL_HTTP_ERROR_CODE });
+
+    await expect(service.pullRepositories()).resolves.toEqual({ success: false });
   });
 
   it('reports success when every store was pulled', async () => {

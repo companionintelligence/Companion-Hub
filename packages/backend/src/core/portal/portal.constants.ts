@@ -25,6 +25,21 @@ export const PORTAL_HTTP_ERROR_CODE = 'portal_http_error';
 
 export type PortalRequestErrorCode = typeof PORTAL_TIMEOUT_CODE | typeof PORTAL_UNREACHABLE_CODE | typeof PORTAL_HTTP_ERROR_CODE;
 
+/** Why a Portal request got no answer at all: it timed out, or it never connected. */
+export type PortalNoAnswerCode = typeof PORTAL_TIMEOUT_CODE | typeof PORTAL_UNREACHABLE_CODE;
+
+/**
+ * Marks a `PortalUnreachableError` (`portal-unreachable.error.ts`). `isTransientDbError` and the
+ * Sentry scrubber have to tell it apart. They load before Nest does (`instrument.ts`), so they can't
+ * import the class. This file imports nothing.
+ */
+export const PORTAL_UNREACHABLE_ERROR = Symbol('PortalUnreachableError');
+
+/** Whether `error` is a `PortalUnreachableError`, for code that can't import the class. */
+export function isPortalUnreachableError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && PORTAL_UNREACHABLE_ERROR in error;
+}
+
 /**
  * Portal's answers on the entitlement check and the install bundle when it can't tell which
  * organization this Hub is asking for: the Hub named none on a device tied between two, or named one
@@ -45,6 +60,6 @@ export function portalOrganizationRefusal(status: number, code: unknown) {
  * or a connection that never formed. A connect that ran out of time at the socket arrives as
  * `ETIMEDOUT` on the attempt and is the second kind: no request was ever sent.
  */
-export function portalErrorCodeFor(error: { code?: unknown }): PortalRequestErrorCode {
+export function portalErrorCodeFor(error: { code?: unknown }): PortalNoAnswerCode {
   return error.code === 'ECONNABORTED' ? PORTAL_TIMEOUT_CODE : PORTAL_UNREACHABLE_CODE;
 }

@@ -293,3 +293,69 @@ fn a_launch_still_seeds_a_traefik_file_that_is_empty() {
         TRAEFIK_DYNAMIC_CONFIG_SEED
     );
 }
+
+/// A Hub data folder in a temp dir, with the files a running Hub holds open. One level down, since
+/// the bind-mount setup makes the tunnel folder beside the data folder.
+fn data_dir_with_hub_files() -> (tempfile::TempDir, PathBuf) {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let data_dir = tempdir.path().join("companion-hub");
+    for (subdir, file) in HUB_STALE_ROOT_OWNED_FILES {
+        std::fs::create_dir_all(data_dir.join(subdir)).expect("subdir");
+        std::fs::write(data_dir.join(subdir).join(file), "written by the Hub\n").expect("file");
+    }
+    (tempdir, data_dir)
+}
+
+fn hub_files_left(data_dir: &std::path::Path) -> Vec<String> {
+    HUB_STALE_ROOT_OWNED_FILES
+        .iter()
+        .filter(|(subdir, file)| data_dir.join(subdir).join(file).exists())
+        .map(|(subdir, file)| format!("{subdir}/{file}"))
+        .collect()
+}
+
+/// Every launch prepares the bind mounts, usually with the Hub already running. It deleted
+/// `logs/app.log` and `logs/error.log`. The Hub went on writing to the deleted files, so
+/// nothing it logged reached the logs folder until it restarted (Companion-Hub#2722).
+#[test]
+fn a_launch_leaves_the_running_hubs_logs_alone() {
+    let (_tempdir, data_dir) = data_dir_with_hub_files();
+
+    prepare_host_bind_mounts(&data_dir).expect("prepare bind mounts");
+
+    assert_eq!(
+        hub_files_left(&data_dir),
+        ["state/.env.resolved", "logs/app.log", "logs/error.log"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(data_dir.join("logs").join("app.log")).expect("app.log"),
+        "written by the Hub\n"
+    );
+}
+
+/// The files an old root-owned container left, which the Hub running as this user can't write,
+/// go on the way to a start. Not while the Hub may be running: then they are its open logs.
+#[test]
+fn stale_root_owned_files_go_only_while_the_hub_is_down() {
+    let (_tempdir, data_dir) = data_dir_with_hub_files();
+    let roots = |_: &std::path::Path| true;
+
+    assert!(remove_stale_files(&data_dir, roots, || true).is_empty());
+    assert_eq!(hub_files_left(&data_dir).len(), 3, "the Hub may be up");
+
+    assert_eq!(remove_stale_files(&data_dir, roots, || false).len(), 3);
+    assert!(hub_files_left(&data_dir).is_empty(), "the Hub is down");
+}
+
+/// A file this user can write is the Hub's own, wherever the Hub runs. Docker isn't asked about
+/// the Hub at all. On Windows that is every file: NTFS keeps no Linux owners.
+#[test]
+fn files_this_user_can_write_are_never_stale() {
+    let (_tempdir, data_dir) = data_dir_with_hub_files();
+
+    remove_stale_root_owned_files(&data_dir, || {
+        panic!("asked whether the Hub is up with nothing to remove")
+    });
+
+    assert_eq!(hub_files_left(&data_dir).len(), 3);
+}

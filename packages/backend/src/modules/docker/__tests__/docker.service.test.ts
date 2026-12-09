@@ -877,6 +877,121 @@ describe('DockerService', () => {
     });
   });
 
+  // For an app whose folder is gone: compose has nothing to run `down` from.
+  describe('removeAppContainersByLabel', () => {
+    const web = { Id: 'web', Names: ['/wordpress_ci-marketplace-wordpress-1'], State: 'running', Status: 'Up 6 hours' };
+    const db = { Id: 'db', Names: ['/wordpress_ci-marketplace-wordpress-db-1'], State: 'running', Status: 'Up 6 hours' };
+    let containers: Map<string, { stop: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> }>;
+    let volumeRemove: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      // Either label finds both: the project's and the Hub's own, which compose and the Hub both wrote.
+      dockerode.listContainers.mockResolvedValue([web, db] as any);
+      containers = new Map(
+        ['web', 'db'].map((id) => [id, { stop: vi.fn().mockResolvedValue(undefined), remove: vi.fn().mockResolvedValue(undefined) }]),
+      );
+      dockerode.getContainer.mockImplementation((id: string) => containers.get(id) as any);
+      dockerode.listVolumes.mockResolvedValue({ Volumes: [{ Name: 'wordpress_ci-marketplace_db_data' }], Warnings: [] } as any);
+      volumeRemove = vi.fn().mockResolvedValue(undefined);
+      dockerode.getVolume.mockReturnValue({ remove: volumeRemove } as any);
+    });
+
+    it("finds the app's containers by its project and by the Hub's app label and stops each before removing it", async () => {
+      await expect(service.removeAppContainersByLabel('wordpress:ci-marketplace' as any)).resolves.toEqual({
+        containers: ['wordpress_ci-marketplace-wordpress-1', 'wordpress_ci-marketplace-wordpress-db-1'],
+        volumesInUse: [],
+      });
+
+      const labels = dockerode.listContainers.mock.calls.map(([options]) => (options as { filters: { label: string[] } }).filters.label);
+      expect(labels).toEqual([
+        ['com.docker.compose.project=wordpress_ci-marketplace'],
+        ['ci-hub.appurn=wordpress:ci-marketplace'],
+        ['ci-os-hub.appurn=wordpress:ci-marketplace'],
+      ]);
+      for (const container of containers.values()) {
+        // No timeout of its own: Docker gives the container the `stop_grace_period` compose created it with.
+        expect(container.stop).toHaveBeenCalledWith();
+        expect(container.remove).toHaveBeenCalledWith({ force: true, v: false });
+        expect(container.stop.mock.invocationCallOrder[0]).toBeLessThan(container.remove.mock.invocationCallOrder[0] ?? 0);
+      }
+      expect(dockerode.listVolumes).not.toHaveBeenCalled();
+    });
+
+    // As `compose down` stops them, so the database is still up while the web service shuts down.
+    it('stops a service before the services it depends on, whatever order Docker lists them in', async () => {
+      const labelled = (info: typeof web, service: string, dependsOn?: string) => ({
+        ...info,
+        Labels: { 'com.docker.compose.service': service, ...(dependsOn ? { 'com.docker.compose.depends_on': dependsOn } : {}) },
+      });
+      dockerode.listContainers.mockResolvedValue([
+        labelled(db, 'wordpress-db'),
+        labelled(web, 'wordpress', 'wordpress-db:service_healthy:false'),
+      ] as any);
+
+      await expect(service.removeAppContainersByLabel('wordpress:ci-marketplace' as any)).resolves.toEqual({
+        containers: ['wordpress_ci-marketplace-wordpress-1', 'wordpress_ci-marketplace-wordpress-db-1'],
+        volumesInUse: [],
+      });
+      expect(containers.get('web')?.remove.mock.invocationCallOrder[0]).toBeLessThan(containers.get('db')?.stop.mock.invocationCallOrder[0] ?? 0);
+    });
+
+    it("takes the project's volumes too when asked, after the containers", async () => {
+      await service.removeAppContainersByLabel('wordpress:ci-marketplace' as any, { removeVolumes: true });
+
+      expect(containers.get('db')?.remove).toHaveBeenCalledWith({ force: true, v: true });
+      expect(dockerode.listVolumes).toHaveBeenCalledWith({ filters: { label: ['com.docker.compose.project=wordpress_ci-marketplace'] } });
+      expect(dockerode.getVolume).toHaveBeenCalledWith('wordpress_ci-marketplace_db_data');
+      expect(volumeRemove).toHaveBeenCalledTimes(1);
+      expect(containers.get('db')?.remove.mock.invocationCallOrder[0]).toBeLessThan(volumeRemove.mock.invocationCallOrder[0] ?? 0);
+    });
+
+    it('removes a container that will not stop and counts one already gone as removed', async () => {
+      containers.get('web')?.stop.mockRejectedValue(new Error('timeout'));
+      containers.get('db')?.remove.mockRejectedValue(Object.assign(new Error('no such container'), { statusCode: 404 }));
+
+      await expect(service.removeAppContainersByLabel('wordpress:ci-marketplace' as any)).resolves.toMatchObject({
+        containers: expect.arrayContaining(['wordpress_ci-marketplace-wordpress-1', 'wordpress_ci-marketplace-wordpress-db-1']),
+      });
+      expect(containers.get('web')?.remove).toHaveBeenCalledWith({ force: true, v: false });
+    });
+
+    it('throws naming each container Docker keeps, after trying the rest', async () => {
+      containers.get('web')?.remove.mockRejectedValue(Object.assign(new Error('conflict'), { statusCode: 409 }));
+
+      await expect(service.removeAppContainersByLabel('wordpress:ci-marketplace' as any, { removeVolumes: true })).rejects.toThrow(
+        'Docker did not remove container wordpress_ci-marketplace-wordpress-1 (conflict)',
+      );
+      expect(containers.get('db')?.remove).toHaveBeenCalled();
+      expect(volumeRemove).not.toHaveBeenCalled();
+    });
+
+    // Another project's container still uses it. Asking again would not free it. `compose down -v` leaves it too.
+    it('names a volume Docker keeps in use instead of throwing', async () => {
+      volumeRemove.mockRejectedValue(Object.assign(new Error('remove wordpress_ci-marketplace_db_data: volume is in use'), { statusCode: 409 }));
+
+      await expect(service.removeAppContainersByLabel('wordpress:ci-marketplace' as any, { removeVolumes: true })).resolves.toEqual({
+        containers: ['wordpress_ci-marketplace-wordpress-1', 'wordpress_ci-marketplace-wordpress-db-1'],
+        volumesInUse: ['wordpress_ci-marketplace_db_data'],
+      });
+      expect(loggerService.warn).toHaveBeenCalledWith(expect.stringContaining('wordpress_ci-marketplace_db_data'));
+    });
+
+    it('throws naming a volume Docker keeps for another reason', async () => {
+      volumeRemove.mockRejectedValue(Object.assign(new Error('driver failed'), { statusCode: 500 }));
+
+      await expect(service.removeAppContainersByLabel('wordpress:ci-marketplace' as any, { removeVolumes: true })).rejects.toThrow(
+        'Docker did not remove volume wordpress_ci-marketplace_db_data (driver failed)',
+      );
+    });
+
+    it('has nothing to do when the app has no container', async () => {
+      dockerode.listContainers.mockResolvedValue([]);
+
+      await expect(service.removeAppContainersByLabel('wordpress:ci-marketplace' as any)).resolves.toEqual({ containers: [], volumesInUse: [] });
+      expect(dockerode.getContainer).not.toHaveBeenCalled();
+    });
+  });
+
   describe('removeAppImages', () => {
     it('removes only the recorded images and the compose builds of the app, each once and never forced', async () => {
       dockerode.listImages.mockResolvedValue([{ Id: 'sha256:b' }, { Id: 'sha256:c' }] as any);

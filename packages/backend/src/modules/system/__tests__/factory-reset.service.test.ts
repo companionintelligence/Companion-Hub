@@ -20,6 +20,8 @@ import { PairingAppRestoreService } from '@/modules/app-lifecycle/pairing-app-re
 import { ExposureSyncService } from '@/modules/app-lifecycle/exposure-sync.service';
 import { clearPairingAppCheck } from '@/modules/app-lifecycle/registration-recovery-state';
 import { APP_DATA_DIR, TUNNEL_DIR } from '@/common/constants';
+import { generateSystemEnvFile } from '@/common/helpers/env-helpers';
+import { EnvUtils } from '@/modules/env/env.utils';
 import { TranslatableError } from '@/common/error/translatable-error';
 import * as schema from '@/core/database/drizzle/schema';
 import { app } from '@/core/database/drizzle/schema';
@@ -66,9 +68,17 @@ describe('FactoryResetService', () => {
   let registrationService: MockProxy<RegistrationService>;
   let bearerOrgMembership: BearerOrgMembershipCache;
   let moduleRefMock: MockProxy<ModuleRef>;
+  let logger: MockProxy<LoggerService>;
+  let configuration: {
+    get: ReturnType<typeof vi.fn>;
+    forgetPersistedUserSettings: ReturnType<typeof vi.fn>;
+    replaceHubLocalKey: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(async () => {
     uninstallExecute.mockClear();
+    configuration = { get: vi.fn(configurationValue), forgetPersistedUserSettings: vi.fn(), replaceHubLocalKey: vi.fn() };
+    logger = mock<LoggerService>();
     db = {
       execute: vi.fn().mockResolvedValue(undefined),
       delete: vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) })),
@@ -89,18 +99,11 @@ describe('FactoryResetService', () => {
         { provide: DOCKERODE, useValue: {} },
         { provide: ModuleRef, useValue: moduleRefMock },
         { provide: FilesystemService, useValue: filesystem },
-        {
-          provide: ConfigurationService,
-          useValue: {
-            get: vi.fn(configurationValue),
-            forgetPersistedUserSettings: vi.fn(),
-            replaceHubLocalKey: vi.fn(),
-          },
-        },
+        { provide: ConfigurationService, useValue: configuration },
         { provide: CacheService, useValue: cache },
         // Real instance: the point of the assertion below is that the wipe empties this map.
         SessionUserCache,
-        { provide: LoggerService, useValue: mock<LoggerService>() },
+        { provide: LoggerService, useValue: logger },
         { provide: RegistrationService, useValue: registrationService },
       ],
     }).compile();
@@ -356,7 +359,7 @@ describe('FactoryResetService', () => {
       expect(db.execute).toHaveBeenCalled();
     });
 
-    it('does not wait on a Portal that never answers', async () => {
+    it('does not wait for good on a Portal that never answers', async () => {
       releaseAllAppsFromPortal.mockImplementationOnce(() => new Promise(() => undefined));
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
@@ -365,11 +368,264 @@ describe('FactoryResetService', () => {
         await vi.advanceTimersByTimeAsync(FactoryResetService.PORTAL_RELEASE_TIMEOUT_MS);
         const result = await pending;
 
-        expect(result.portalApps).toBe('failed');
+        expect(result.portalApps).toBe('unconfirmed');
         expect(registrationService.resetRegistration).toHaveBeenCalled();
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    /*
+     * The removal is a state sync that may try three times, with 1 s and 2 s between tries, then a read
+     * of the device's apps and a request for the exposed ports. On a Windows Hub it took 17 s. The reset
+     * gave it 8, said the Portal still listed the apps and told the person to delete the device, and the
+     * removal finished nine seconds later.
+     */
+    it('waits for a removal that takes as long as one with the state sync retrying, before the registration and the key go', async () => {
+      let released = false;
+      releaseAllAppsFromPortal.mockImplementationOnce(
+        () =>
+          new Promise((resolve) =>
+            setTimeout(() => {
+              released = true;
+              resolve('released');
+            }, 17_000),
+          ),
+      );
+      const releasedBefore: Record<string, boolean> = {};
+      db.execute.mockImplementationOnce(async () => {
+        releasedBefore.wipe = released;
+      });
+      registrationService.resetRegistration.mockImplementationOnce(async () => {
+        releasedBefore.deviceKey = released;
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+      try {
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await vi.advanceTimersByTimeAsync(20_000);
+        const result = await pending;
+
+        expect(result.portalApps).toBe('removed');
+        expect(result.message).toBe('Factory reset complete. Pair the Hub again, then sign in to create the first operator account.');
+        expect(releasedBefore).toEqual({ wipe: true, deviceKey: true });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    /*
+     * The removal waited for the whole app teardown and then had 45 s of its own, so a reset with apps
+     * held its request for minutes. It now runs beside the teardown and the data wipe, with its 45 s
+     * counted from the start. The reset waits for it only before the registration and the key go.
+     */
+    describe('beside the app teardown', () => {
+      /** Lets the reset's file reads, which memfs answers on `setImmediate`, run while timers are fake. */
+      const flushIo = async () => {
+        for (let turn = 0; turn < 50; turn += 1) {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      };
+
+      /** An app whose teardown takes `ms`. */
+      const teardownTaking = (ms: number) => {
+        db.query.app.findMany.mockResolvedValueOnce([{ id: 1, appName: 'wordpress', appStoreSlug: 'ci-marketplace' }]);
+        uninstallExecute.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve({ success: true, message: 'ok' }), ms)));
+      };
+
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it('starts the removal before the first app is torn down and lets its exposed ports wait for the teardown', async () => {
+        teardownTaking(30_000);
+        let gone = false;
+        releaseAllAppsFromPortal.mockImplementationOnce(async ({ appsGone }: { appsGone: Promise<void> }) => {
+          await appsGone;
+          gone = true;
+          return 'released';
+        });
+
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await flushIo();
+
+        expect(releaseAllAppsFromPortal).toHaveBeenCalledTimes(1);
+        expect(releaseAllAppsFromPortal.mock.invocationCallOrder[0]).toBeLessThan(uninstallExecute.mock.invocationCallOrder[0] ?? 0);
+        expect(gone).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(30_000);
+        await expect(pending).resolves.toMatchObject({ portalApps: 'removed' });
+        expect(gone).toBe(true);
+      });
+
+      it('waits for the removal after the data folders are wiped and before the database and the device key go', async () => {
+        let answered = false;
+        releaseAllAppsFromPortal.mockImplementationOnce(
+          () =>
+            new Promise((resolve) =>
+              setTimeout(() => {
+                answered = true;
+                resolve('released');
+              }, 30_000),
+            ),
+        );
+        const answeredBefore: Record<string, boolean> = {};
+        filesystem.createDirectory.mockImplementation(async () => {
+          answeredBefore.dataFolders ??= answered;
+          return true;
+        });
+        db.execute.mockImplementationOnce(async () => {
+          answeredBefore.wipe = answered;
+        });
+        registrationService.resetRegistration.mockImplementationOnce(async () => {
+          answeredBefore.registration = answered;
+        });
+        configuration.forgetPersistedUserSettings.mockImplementationOnce(() => {
+          answeredBefore.deviceKeyInMemory = answered;
+        });
+
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await flushIo();
+        expect(answeredBefore).toEqual({ dataFolders: false });
+        expect(db.execute).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(30_000);
+        await expect(pending).resolves.toMatchObject({ portalApps: 'removed' });
+        expect(answeredBefore).toEqual({ dataFolders: false, wipe: true, registration: true, deviceKeyInMemory: true });
+      });
+
+      it('counts the deadline from the start of the removal, not from the end of the teardown', async () => {
+        teardownTaking(30_000);
+        releaseAllAppsFromPortal.mockImplementationOnce(() => new Promise(() => undefined));
+
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await vi.advanceTimersByTimeAsync(30_000);
+        await flushIo();
+        // The teardown and the data wipe are done. The reset waits for the removal.
+        expect(filesystem.createDirectory).toHaveBeenCalled();
+        expect(db.execute).not.toHaveBeenCalled();
+
+        // 45 s after the start. Counted from the end of the teardown, the reset would wait until 75 s.
+        await vi.advanceTimersByTimeAsync(FactoryResetService.PORTAL_RELEASE_TIMEOUT_MS - 30_000);
+        await flushIo();
+        expect(db.execute).toHaveBeenCalled();
+
+        const result = await pending;
+        expect(result.portalApps).toBe('unconfirmed');
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('did not give within 45 s'));
+      });
+
+      it('takes an answer that came during a teardown longer than the deadline', async () => {
+        teardownTaking(60_000);
+        releaseAllAppsFromPortal.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve('released'), 20_000)));
+
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        await expect(pending).resolves.toMatchObject({ portalApps: 'removed' });
+      });
+
+      it('says the apps are still listed when the removal failed while the apps were torn down', async () => {
+        teardownTaking(30_000);
+        releaseAllAppsFromPortal.mockRejectedValueOnce(new Error('Companion Portal answered 503'));
+
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await flushIo();
+        await vi.advanceTimersByTimeAsync(30_000);
+
+        await expect(pending).resolves.toMatchObject({ portalApps: 'failed' });
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Companion Portal answered 503'));
+      });
+
+      it('logs how the removal ended when the reset stops before it waits for it', async () => {
+        let fail: (error: Error) => void = () => undefined;
+        releaseAllAppsFromPortal.mockImplementationOnce(
+          () =>
+            new Promise((_, reject) => {
+              fail = reject;
+            }),
+        );
+        vi.spyOn(service, 'wipeDataMounts').mockRejectedValueOnce(new Error('files left'));
+
+        await expect(service.execute({ removeAppsFromPortal: true })).rejects.toThrow('files left');
+        expect(db.execute).not.toHaveBeenCalled();
+        expect(registrationService.resetRegistration).not.toHaveBeenCalled();
+
+        fail(new Error('Companion Portal answered 503'));
+        await flushIo();
+
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/may still list this Hub's apps.*stopped before it finished.*answered 503/));
+      });
+    });
+
+    describe('when the Portal has not answered by the deadline', () => {
+      let settle: { resolve: (outcome: string) => void; reject: (error: Error) => void };
+
+      beforeEach(() => {
+        releaseAllAppsFromPortal.mockImplementationOnce(
+          () =>
+            new Promise((resolve, reject) => {
+              settle = { resolve, reject };
+            }),
+        );
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      async function resetPastTheDeadline() {
+        const pending = service.execute({ removeAppsFromPortal: true });
+        await vi.advanceTimersByTimeAsync(FactoryResetService.PORTAL_RELEASE_TIMEOUT_MS);
+        return pending;
+      }
+
+      // Not `failed`: the removal is still under way and may well finish. "Still listed, delete the
+      // device" sent people to delete a device whose apps were gone a few seconds later.
+      it("says the removal isn't confirmed yet, not that the apps are still listed", async () => {
+        const result = await resetPastTheDeadline();
+
+        expect(result.success).toBe(true);
+        expect(result.portalApps).toBe('unconfirmed');
+        expect(result.message).toMatch(/hadn't confirmed removing this Hub's apps yet/);
+        expect(result.message).not.toMatch(/still lists/);
+        expect(db.execute).toHaveBeenCalled();
+        expect(registrationService.resetRegistration).toHaveBeenCalled();
+      });
+
+      it('logs the removal when the Portal confirms it after the reset went on', async () => {
+        await resetPastTheDeadline();
+        expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('confirmed removing'));
+
+        settle.resolve('released');
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("Companion Portal confirmed removing this Hub's apps"));
+      });
+
+      it('does not log a removal when the late answer is that the Hub had no tunnel registration', async () => {
+        await resetPastTheDeadline();
+
+        settle.resolve('not_paired');
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('confirmed removing'));
+        expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('no tunnel registration'));
+      });
+
+      it('logs that the apps may still be listed when the late removal fails', async () => {
+        await resetPastTheDeadline();
+
+        settle.reject(new Error('Companion Portal answered 401'));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/may still list this Hub's apps.*Companion Portal answered 401/));
+      });
     });
   });
 });
@@ -559,20 +815,28 @@ describe('FactoryResetService: data folders', () => {
  * services the reset reaches that way.
  */
 function resetOnDisk(
-  options: { rootFolderHost?: string; userSettings?: Record<string, unknown>; fileSettings?: Record<string, string>; moduleRef?: ModuleRef } = {},
+  options: {
+    rootFolderHost?: string;
+    userSettings?: Record<string, unknown>;
+    fileSettings?: Record<string, string>;
+    moduleRef?: ModuleRef;
+    configuration?: ConfigurationService;
+  } = {},
 ) {
   const logger = mock<LoggerService>();
-  const configuration = Object.assign(Object.create(ConfigurationService.prototype) as ConfigurationService, {
-    logger,
-    config: {
-      demoMode: false,
-      rootFolderHost: options.rootFolderHost ?? '/opt/ci-hub',
-      directories: { dataDir: '/data' },
-      userSettings: { ...options.userSettings },
-      // What boot lifts out of settings.json into the config itself (`ciHubApiKey`, `hubLocalKey`...).
-      ...options.fileSettings,
-    },
-  });
+  const configuration =
+    options.configuration ??
+    Object.assign(Object.create(ConfigurationService.prototype) as ConfigurationService, {
+      logger,
+      config: {
+        demoMode: false,
+        rootFolderHost: options.rootFolderHost ?? '/opt/ci-hub',
+        directories: { dataDir: '/data' },
+        userSettings: { ...options.userSettings },
+        // What boot lifts out of settings.json into the config itself (`ciHubApiKey`, `hubLocalKey`...).
+        ...options.fileSettings,
+      },
+    });
   const db = {
     execute: vi.fn().mockResolvedValue(undefined),
     delete: vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) })),
@@ -644,11 +908,9 @@ describe('FactoryResetService: settings the Hub holds in memory', () => {
     expect(configuration.getInferenceCloudProviders()).toEqual([]);
   });
 
-  it('puts the settings it read from settings.json back to their defaults, and keeps the ones from the environment', async () => {
+  it('puts the settings it read from settings.json back to their defaults', async () => {
     // As boot leaves them on a Hub that was then paired, and set up in Settings, in this process.
     setUp({
-      timeZone: 'Europe/Berlin',
-      maxBackups: 7,
       inferenceBackend: 'vllm',
       inferenceVllmApiKey: 'vllm-key-before-the-reset',
       defaultAppCpuLimit: '2',
@@ -663,11 +925,7 @@ describe('FactoryResetService: settings the Hub holds in memory', () => {
 
     await service.execute();
 
-    expect(JSON.parse(JSON.stringify(configuration.get('userSettings')))).toEqual({
-      timeZone: 'Europe/Berlin',
-      maxBackups: 7,
-      autoAllocateAppResources: true,
-    });
+    expect(JSON.parse(JSON.stringify(configuration.get('userSettings')))).toEqual({ autoAllocateAppResources: true });
     expect(configuration.getInferencePreferences()).toMatchObject({ preferredBackend: null, preferredVllmApiKey: null });
     expect(configuration.getHubPoolPreferences()).toMatchObject({ poolMdnsEnabled: false, poolPins: [] });
   });
@@ -687,6 +945,71 @@ describe('FactoryResetService: settings the Hub holds in memory', () => {
     expect(configuration.get('ciHubMoveKey')).toBeNull();
     expect(configuration.get('ciHubOrganizationId')).toBeNull();
     expect(configuration.get('userSettings')).not.toHaveProperty('ciHubApiKey');
+  });
+});
+
+/*
+ * Boot resolves the General settings from settings.json into `process.env` before Nest starts
+ * (`generateSystemEnvFile`), and the config reads them from there. A reset emptied the file, but the
+ * running Hub kept the old time zone, guest dashboard and backup count until a restart. Settings showed
+ * them, and the General form, which sends every field, wrote them back to the file on its next save.
+ */
+describe('FactoryResetService: the General settings the running Hub holds', () => {
+  const envBefore = { ...process.env };
+  const GENERAL_KEYS = ['TZ', 'LOG_LEVEL', 'GUEST_DASHBOARD', 'MAX_BACKUPS', 'THEME_COLOR', 'CI_HUB_APP_DATA_PATH'];
+
+  /** A Hub booted with `saved` in settings.json, as main.ts boots it. */
+  async function bootWithSaved(saved: Record<string, unknown>) {
+    vol.writeFileSync('/data/.env', 'ROOT_FOLDER_HOST=/opt/ci-hub\nTZ=Europe/Paris\n');
+    vol.writeFileSync(SETTINGS_PATH, JSON.stringify(saved));
+    await generateSystemEnvFile();
+
+    const configuration = Object.assign(Object.create(ConfigurationService.prototype) as ConfigurationService, {
+      logger: mock<LoggerService>(),
+      envUtils: new EnvUtils(),
+      envPath: '/data/.env',
+    });
+    Object.assign(configuration, { config: (configuration as unknown as { configure: () => unknown }).configure() });
+    return configuration;
+  }
+
+  beforeEach(() => {
+    Object.assign(process.env, { CI_CLOUD_URL: 'https://cloud.example.com', CI_HUB_VERSION: '0.0.0', POSTGRES_PASSWORD: 'postgres' });
+    for (const key of GENERAL_KEYS) delete process.env[key];
+  });
+
+  afterEach(() => {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in envBefore)) delete process.env[key];
+    }
+    Object.assign(process.env, envBefore);
+  });
+
+  it('go back to what the Hub has without a saved one, and the next save does not write the old ones back', async () => {
+    const configuration = await bootWithSaved({ timeZone: 'Pacific/Chatham', guestDashboard: true, maxBackups: 7, logLevel: 'debug' });
+    expect(configuration.get('userSettings')).toMatchObject({ timeZone: 'Pacific/Chatham', guestDashboard: true, maxBackups: 7 });
+    const { service } = resetOnDisk({ configuration });
+
+    await service.execute();
+
+    const general = { timeZone: 'Europe/Paris', guestDashboard: false, maxBackups: 0, logLevel: 'info', appDataPath: '/opt/ci-hub' };
+    expect(configuration.get('userSettings')).toMatchObject(general);
+    expect(process.env.TZ).toBe('Europe/Paris');
+
+    // As the General form saves: every field it shows, as it shows them.
+    const { timeZone, guestDashboard, maxBackups } = configuration.get('userSettings');
+    await configuration.setUserSettings({ timeZone, guestDashboard, maxBackups });
+    expect(onDisk()).toMatchObject({ timeZone: 'Europe/Paris', guestDashboard: false, maxBackups: 0 });
+  });
+
+  it('forget one saved in Settings since the boot', async () => {
+    const configuration = await bootWithSaved({});
+    await configuration.setUserSettings({ timeZone: 'Pacific/Chatham', guestDashboard: true });
+    const { service } = resetOnDisk({ configuration });
+
+    await service.execute();
+
+    expect(configuration.get('userSettings')).toMatchObject({ timeZone: 'Europe/Paris', guestDashboard: false });
   });
 });
 

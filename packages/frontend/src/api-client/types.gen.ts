@@ -1563,6 +1563,7 @@ export type AppMediaDto = {
 
 export type PullDto = {
     success: boolean;
+    message?: string;
 };
 
 export type CreateAppStoreBodyDto = {

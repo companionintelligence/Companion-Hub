@@ -1,12 +1,9 @@
 import { Alert, AlertDescription, AlertHeading, AlertIcon } from '@/components/ui/Alert/Alert';
 import { useHubAccess } from '@/lib/hooks/use-hub-access';
 import { useRegistrationStatus } from '@/lib/hooks/use-registration-status';
-import { isPortalCheckInFailing, isPortalRejected } from '@/lib/registration-status';
+import { isPortalCheckInFailing, isPortalRejected, PORTAL_RE_PAIR_COMMAND } from '@/lib/registration-status';
 import { AlertTriangle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-
-// Outside the translated message, so no translation can change what a person types.
-const RE_PAIR_COMMAND = 'cihub register --code <code>';
 
 /**
  * Hub-wide notice for a Hub that has lost its working link to Portal. Failing check-ins usually clear
@@ -40,7 +37,9 @@ export function PortalConnectionBanner() {
         <AlertHeading>{t(notice.title)}</AlertHeading>
         <AlertDescription>
           {t(notice.message)}
-          {rejected && manageHub && <code className="mt-1 block select-all rounded bg-muted px-2 py-1 font-mono text-xs">{RE_PAIR_COMMAND}</code>}
+          {rejected && manageHub && (
+            <code className="mt-1 block select-all rounded bg-muted px-2 py-1 font-mono text-xs">{PORTAL_RE_PAIR_COMMAND}</code>
+          )}
         </AlertDescription>
       </div>
     </Alert>

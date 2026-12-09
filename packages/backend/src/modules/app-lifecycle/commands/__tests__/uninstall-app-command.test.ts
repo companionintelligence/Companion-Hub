@@ -21,6 +21,7 @@ describe('UninstallAppCommand', () => {
   let logger: DeepMockProxy<LoggerService>;
   let dockerService: {
     composeApp: ReturnType<typeof vi.fn>;
+    removeAppContainersByLabel: ReturnType<typeof vi.fn>;
     removeAppImages: ReturnType<typeof vi.fn>;
     removeAppNetworks: ReturnType<typeof vi.fn>;
     removeAppDataDirAsRoot: ReturnType<typeof vi.fn>;
@@ -76,6 +77,7 @@ describe('UninstallAppCommand', () => {
 
     dockerService = {
       composeApp: vi.fn().mockResolvedValue({ success: true }),
+      removeAppContainersByLabel: vi.fn().mockResolvedValue({ containers: [], volumesInUse: [] }),
       removeAppImages: vi.fn().mockResolvedValue(undefined),
       imageIdLocally: vi.fn().mockResolvedValue(null),
       imageTagsLocally: vi.fn().mockResolvedValue([]),
@@ -501,6 +503,90 @@ describe('UninstallAppCommand', () => {
     expect(dockerService.removeAppImages).toHaveBeenCalledWith(appUrn, [], []);
     expect(dockerService.removeAppNetworks).toHaveBeenCalledWith(appUrn);
     expect(appFilesManager.deleteAppFolder).toHaveBeenCalledWith(appUrn);
+  });
+
+  it('looks for no container by label when compose down worked', async () => {
+    await command.execute(appUrn);
+
+    expect(dockerService.removeAppContainersByLabel).not.toHaveBeenCalled();
+  });
+
+  /*
+   * An app whose folder an update deleted while its containers, made by an older Hub, went on running.
+   * Compose is spawned from that folder and fails (`spawn docker ENOENT`). The uninstall used to say it
+   * worked and leave the containers running and the database volume for the next install to pick up.
+   */
+  describe("with the app's folder gone", () => {
+    beforeEach(() => {
+      dockerService.composeApp.mockRejectedValue(Object.assign(new Error('spawn docker ENOENT'), { code: 'ENOENT' }));
+    });
+
+    it('removes its containers and volumes by their labels, then the rest as before', async () => {
+      dockerService.removeAppContainersByLabel.mockResolvedValue({
+        containers: ['wordpress_ci-marketplace-wordpress-1', 'wordpress_ci-marketplace-wordpress-db-1'],
+        volumesInUse: [],
+      });
+
+      const result = await command.execute(appUrn);
+
+      expect(result).toEqual({ success: true, message: `App ${appUrn} uninstalled successfully` });
+      expect(dockerService.removeAppContainersByLabel).toHaveBeenCalledWith(appUrn, { removeVolumes: true });
+      expect(dockerService.removeAppContainersByLabel.mock.invocationCallOrder[0]).toBeLessThan(
+        traefikConfigService.regenerateTraefikConfig.mock.invocationCallOrder[0] ?? 0,
+      );
+      expect(appFilesManager.deleteAppFolder).toHaveBeenCalledWith(appUrn);
+    });
+
+    it('keeps the volumes when the data stays', async () => {
+      command = new UninstallAppCommand(makeModuleRef(), mock<Dockerode>(), false);
+
+      await command.execute(appUrn);
+
+      expect(dockerService.removeAppContainersByLabel).toHaveBeenCalledWith(appUrn, { removeVolumes: false });
+    });
+
+    it('fails when Docker keeps a container, deleting none of its files and giving back none of its ports', async () => {
+      dockerService.removeAppContainersByLabel.mockRejectedValue(new Error('Docker did not remove container wordpress-1 (conflict)'));
+
+      const result = await command.execute(appUrn);
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain('wordpress-1');
+      expect(appFilesManager.deleteAppFolder).not.toHaveBeenCalled();
+      expect(appFilesManager.deleteAppDataDirDetailed).not.toHaveBeenCalled();
+      expect(portManager.releaseAll).not.toHaveBeenCalled();
+    });
+
+    // Another project's container still uses the volume. `compose down -v` used to leave it and go on too.
+    it('finishes and reports a volume Docker keeps in use as left behind', async () => {
+      dockerService.removeAppContainersByLabel.mockResolvedValue({
+        containers: ['wordpress_ci-marketplace-wordpress-db-1'],
+        volumesInUse: ['wordpress_ci-marketplace_db_data'],
+      });
+
+      const result = await command.execute(appUrn);
+
+      expect(result).toEqual({
+        success: true,
+        message: `App ${appUrn} uninstalled, but its Docker volumes could not be fully removed and may leave a remnant on disk.`,
+        warningCode: 'APP_UNINSTALL_PARTIAL_REMNANT',
+        // The data in the volume is still there, so its backups stay.
+        appDataLeft: true,
+      });
+      expect(appFilesManager.deleteAppFolder).toHaveBeenCalledWith(appUrn);
+      expect(appFilesManager.deleteAppDataDirDetailed).toHaveBeenCalledWith(appUrn);
+      expect(portManager.releaseAll).toHaveBeenCalledWith(appUrn);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Docker kept wordpress_ci-marketplace_db_data'));
+    });
+
+    it('gives back its ports once its containers are gone', async () => {
+      await command.execute(appUrn);
+
+      expect(portManager.releaseAll).toHaveBeenCalledWith(appUrn);
+      expect(dockerService.removeAppContainersByLabel.mock.invocationCallOrder[0]).toBeLessThan(
+        portManager.releaseAll.mock.invocationCallOrder[0] ?? 0,
+      );
+    });
   });
 
   // apps.yml keeps a route to the starting page for each app router while the app's containers are

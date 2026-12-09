@@ -23,7 +23,8 @@ import { ApiKeyService } from '@/modules/api-keys/api-key.service';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
 import { FederatedIdentityRepository } from '@/modules/user/federated-identity.repository';
 import { normalizeUsername, UserRepository } from '@/modules/user/user.repository';
-import { HttpStatus, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { HttpStatus, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import psl from 'psl';
 import validator from 'validator';
 import type { LoginBody, RegisterBody } from './dto/auth.dto';
@@ -34,6 +35,7 @@ import { TotpAuthenticator } from './utils/totp-authenticator';
 import { BearerOrgMembershipCache } from './bearer-org-membership.cache';
 import type { User } from '@/core/database/drizzle/types';
 import { linksForCurrentPortal } from '@/modules/user/portal-links';
+import { REGISTRATION_STATUS_READER, type RegistrationStatusReader } from '@/modules/registration/registration-state';
 
 /** How long a password-verified sign-in waits for its 2FA code before it must start over. */
 const TOTP_SESSION_EXPIRATION_SECONDS = 5 * 60;
@@ -74,7 +76,24 @@ export type PairedOrgMembershipDetail = {
   role: UserOrgRole | null;
   /** Set with `not-member` when this Hub is paired to no organization, so there was nobody to check against. */
   unpaired?: true;
+  /**
+   * Set with `unknown` while this Hub reads `portal_rejected`: Portal has refused its device key long enough
+   * that no retry will answer. Only pairing the Hub again does.
+   */
+  portalRejected?: true;
 };
+
+/**
+ * The refusal for a sign-in whose membership could not be checked. Both deny. A Hub whose device key Portal
+ * keeps refusing names that, because "try again in a moment" never comes true for it.
+ */
+function orgCheckUnavailable(detail: PairedOrgMembershipDetail): TranslatableError {
+  return new TranslatableError(
+    detail.portalRejected ? 'AUTH_ERROR_PORTAL_REJECTED_HUB' : 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE',
+    {},
+    HttpStatus.SERVICE_UNAVAILABLE,
+  );
+}
 
 /** Portal never answered. Distinct from "Portal said these credentials are wrong". */
 export class PortalUnreachableError extends Error {
@@ -136,7 +155,31 @@ export class AuthService {
     private deviceRegistration: DeviceRegistrationRepository,
     private bearerOrgMembership: BearerOrgMembershipCache,
     private apiKeys: ApiKeyService,
+    // Last and optional, as in `RegistrationService`. Only `holdsPortalRejection` uses it.
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
+
+  /**
+   * Whether this Hub reads `portal_rejected` now, from `RegistrationService`'s in-memory status. That is
+   * what `GET /api/registration/phase` reports and the `/login` notice shows, so a sign-in refused here
+   * says what the page already says.
+   *
+   * Not the registration row. `setPhase` records `portal_rejected` on the first row, since it names no
+   * organization then. The WhoIs lookup reads the configured organization's row before the first one, so
+   * on a Hub holding two rows the row in hand may not be the one that says so.
+   *
+   * No status to read counts as not rejected: the sign-in then says "try again", as it did before.
+   */
+  private holdsPortalRejection(): boolean {
+    let reader: RegistrationStatusReader | undefined;
+    try {
+      reader = this.moduleRef?.get<RegistrationStatusReader>(REGISTRATION_STATUS_READER, { strict: false });
+    } catch {
+      return false;
+    }
+    const status = reader?.getRegistrationStatus();
+    return status?.phase === 'degraded' && status.degradedReasons.includes('portal_rejected');
+  }
 
   public getCookieDomain(domain?: string) {
     if (!domain || !validator.isFQDN(domain)) {
@@ -379,7 +422,7 @@ export class AuthService {
      */
     const detail = await this.resolvePairedOrgMembershipDetail(subject);
     if (detail.membership === 'unknown') {
-      throw new TranslatableError('AUTH_ERROR_ORG_CHECK_UNAVAILABLE', {}, HttpStatus.SERVICE_UNAVAILABLE);
+      throw orgCheckUnavailable(detail);
     }
     if (detail.membership === 'not-member' && !(isFirstOperator && detail.unpaired)) {
       throw new TranslatableError('AUTH_ERROR_NOT_ORG_MEMBER', {}, HttpStatus.FORBIDDEN);
@@ -460,6 +503,11 @@ export class AuthService {
       return { membership: 'not-member', role: null, unpaired: true };
     }
 
+    // An answer that is not one, on a Hub whose device key Portal has gone on refusing.
+    const unknown: PairedOrgMembershipDetail = this.holdsPortalRejection()
+      ? { membership: 'unknown', role: null, portalRejected: true }
+      : { membership: 'unknown', role: null };
+
     // `whoisApps` does not catch transport failures: a DNS failure, a refused connection or its own
     // 10s timeout rejects. Unhandled, that reached the Traefik forward-auth handler as a 500 per
     // request, each one paying the full timeout again.
@@ -471,7 +519,7 @@ export class AuthService {
       whois = await this.portal.whoisApps({ subject, appIds: ['_membership'], surface: 'hub', organizationId: registration.id });
     } catch (error) {
       this.logger.warn(`Portal WhoIs membership lookup failed: ${describeNetworkError(error)}`);
-      return { membership: 'unknown', role: null };
+      return unknown;
     }
 
     // ⚠ PORTAL'S 403 IS AN ANSWER. Device WhoIs refuses a subject who is in none of this device's
@@ -488,7 +536,7 @@ export class AuthService {
     // outage, a stale device key, a 403 that did not come from Portal, or a pairing tie Portal would not
     // settle (409 `ORGANIZATION_REQUIRED`).
     if (!whois || whois.status >= 400 || !whois.body) {
-      return { membership: 'unknown', role: null };
+      return unknown;
     }
 
     // An empty `organizations` IS an answer: Portal knows this subject and puts them in none of ours.

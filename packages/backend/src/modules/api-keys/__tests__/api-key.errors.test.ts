@@ -1,4 +1,6 @@
+import { AxiosError } from 'axios';
 import { describe, expect, it } from 'vitest';
+import { PortalUnreachableError } from '@/core/portal/portal-unreachable.error';
 import { ApiKeyStoreUnavailableError, isDatabaseCredentialError, isTransientDbError } from '../api-key.errors';
 
 /** Mimics DrizzleQueryError: wraps the driver failure as `cause`. */
@@ -70,6 +72,15 @@ describe('isTransientDbError', () => {
     const b = new Error('b', { cause: a });
     a.cause = b;
     expect(isTransientDbError(a)).toBe(false);
+  });
+
+  // Its message (`connect ECONNREFUSED …`) and its axios cause both carry the errno a dropped database connection does.
+  it('does NOT classify a Portal request nothing answered, however it is wrapped', () => {
+    const portal = new PortalUnreachableError(new AxiosError('connect ECONNREFUSED 192.0.2.10:443', 'ECONNREFUSED'));
+
+    expect(portal.message).toContain('ECONNREFUSED');
+    expect(isTransientDbError(portal)).toBe(false);
+    expect(isTransientDbError(new Error('Store read failed', { cause: portal }))).toBe(false);
   });
 });
 

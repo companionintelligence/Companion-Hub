@@ -112,7 +112,8 @@ vi.mock('sonner', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    // Values follow the key, so a test sees what a message was given. A key given none reads as itself.
+    t: (key: string, vars?: Record<string, unknown>) => (vars && Object.keys(vars).length ? `${key} ${JSON.stringify(vars)}` : key),
   }),
 }));
 
@@ -126,6 +127,11 @@ vi.mock('react-router', async () => {
     useLocation: () => mockLocation(),
   };
 });
+
+// Reads the registration status with react-query, which this file mocks down to `useMutation`. Its own test covers it.
+vi.mock('../components/portal-rejected-sign-in-notice', () => ({
+  PortalRejectedSignInNotice: () => <div data-testid="login-portal-rejected-slot" />,
+}));
 
 vi.mock('../components/login-form', () => ({
   LoginForm: (props: { loginType: string }) => mockLoginForm(props),
@@ -163,6 +169,13 @@ describe('LoginPage', () => {
     mockResolveHint.mockResolvedValue({ email: null, portalBaseUrl: null, source: null, portalReachable: true });
   });
 
+  it('has room for the note on a Hub whose pairing Portal refuses, above the form', () => {
+    render(<LoginPage />);
+
+    const slot = screen.getByTestId('login-portal-rejected-slot');
+    expect(slot.compareDocumentPosition(screen.getByTestId('login-type')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('defaults the login heading to the local admin account copy', () => {
     render(<LoginPage />);
 
@@ -181,6 +194,53 @@ describe('LoginPage', () => {
     expect(mockToastSuccess).toHaveBeenCalledWith('SETTINGS_SECURITY_PASSWORD_CHANGE_SUCCESS');
     const strip = setSearchParams.mock.calls[0]?.[0] as (prev: URLSearchParams) => URLSearchParams;
     expect(strip(new URLSearchParams('signed_out=password_changed')).has('signed_out')).toBe(false);
+  });
+
+  // The command stays out of the translations, so no translation can change what a person types. Every way
+  // this page shows the refusal hands it in.
+  describe('a Hub whose pairing CI Portal no longer accepts', () => {
+    const REFUSAL_WITH_COMMAND = 'AUTH_ERROR_PORTAL_REJECTED_HUB {"command":"cihub register --code <code>"}';
+    /** The options the page handed to `useMutation` for the email and password sign-in on its latest render. */
+    const loginOptions = () =>
+      mockUseMutation.mock.calls.at(-2)?.[0] as { onError?: (error: { message: string; intlParams?: Record<string, string> }) => void };
+
+    it('names the command in the CI Account button refusal', () => {
+      mockSearchParams.mockReturnValue([new URLSearchParams('portal_error=portal_rejected'), vi.fn()]);
+
+      render(<LoginPage />);
+
+      expect(mockToastError).toHaveBeenCalledWith(REFUSAL_WITH_COMMAND);
+    });
+
+    it('names the command in the email and password refusal', () => {
+      render(<LoginPage />);
+
+      act(() => {
+        loginOptions().onError?.({ message: 'AUTH_ERROR_PORTAL_REJECTED_HUB' });
+      });
+
+      expect(mockToastError).toHaveBeenCalledWith(REFUSAL_WITH_COMMAND);
+    });
+
+    it("names the command when the phone's cloud sign-in was refused for it", () => {
+      mockLocation.mockReturnValue({ state: { hubSignInFailure: { messageKey: 'AUTH_ERROR_PORTAL_REJECTED_HUB' } } });
+
+      render(<LoginPage />);
+
+      expect(screen.getByTestId('login-hub-signin-failure')).toHaveTextContent(REFUSAL_WITH_COMMAND);
+    });
+
+    it('gives any other refusal only the values the Hub sent with it', () => {
+      render(<LoginPage />);
+
+      act(() => {
+        loginOptions().onError?.({ message: 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE' });
+        loginOptions().onError?.({ message: 'SOME_ERROR', intlParams: { seconds: '30' } });
+      });
+
+      expect(mockToastError).toHaveBeenCalledWith('AUTH_ERROR_ORG_CHECK_UNAVAILABLE');
+      expect(mockToastError).toHaveBeenCalledWith('SOME_ERROR {"seconds":"30"}');
+    });
   });
 
   it("says why the phone's cloud sign-in did not carry over to this Hub", () => {

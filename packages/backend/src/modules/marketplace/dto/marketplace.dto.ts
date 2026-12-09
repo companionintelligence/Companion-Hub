@@ -45,6 +45,11 @@ const successResponseSchema = z.object({
   success: z.boolean(),
 });
 
+// `message` is a translation key for why a pull failed, when the Hub knows (Portal did not answer).
+const pullResponseSchema = successResponseSchema.extend({
+  message: z.string().optional(),
+});
+
 const appStoreSchema = z.object({
   slug: z.string(),
   name: z.string(),
@@ -84,7 +89,7 @@ export class SearchAppsQueryDto extends createZodDto(searchAppQuerySchema) {}
 export class SearchAppsDto extends createZodDto(searchAppsResponseSchema) {}
 
 // Pull
-export class PullDto extends createZodDto(successResponseSchema) {}
+export class PullDto extends createZodDto(pullResponseSchema) {}
 
 // App stores
 export class AppStoreDto extends createZodDto(appStoreSchema) {}

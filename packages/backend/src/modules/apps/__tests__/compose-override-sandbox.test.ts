@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { collectComposeOverrideViolations, composeServiceLabels, describeComposeOverrideViolations } from '../compose-override-sandbox';
+import {
+  collectComposeOverrideViolations,
+  composeOverrideRouters,
+  composeServiceLabels,
+  describeComposeOverrideViolations,
+} from '../compose-override-sandbox';
 import { appNetworkName } from '@/common/helpers/app-helpers';
 
 const CUSTOM_APP = 'plain-app:_user' as never;
@@ -421,5 +426,35 @@ describe('collectComposeOverrideViolations', () => {
     const text = describeComposeOverrideViolations(check(service('privileged: true\ncap_add: [SYS_ADMIN]')));
     expect(text).toContain('services.web.privileged [CUSTOM_APP_ERROR_PRIVILEGED_NOT_ALLOWED]');
     expect(text).toContain('services.web.cap_add.0 (SYS_ADMIN) [CUSTOM_APP_ERROR_CAP_ADD_NOT_ALLOWED]');
+  });
+});
+
+// The status sync leaves these routers to the operator when they lack the Hub login (`AppStatusSyncService`).
+describe('composeOverrideRouters', () => {
+  it('names each router the override sets a label on, in lower case and from either form of labels, with whether it sets the chain', () => {
+    const override = [
+      'services:',
+      '  web:',
+      '    labels:',
+      '      - traefik.http.routers.App-Admin.rule=Host(`a.ci.lan`)',
+      '      - traefik.enable=true',
+      '  worker:',
+      '    labels:',
+      '      traefik.http.routers.app.priority: 10',
+      '      traefik.http.routers.App.Middlewares: app-headers@docker',
+      '      traefik.http.middlewares.app-headers.headers.customresponseheaders.x-a: b',
+      '',
+    ].join('\n');
+
+    expect(Object.fromEntries(composeOverrideRouters(override))).toEqual({
+      'app-admin': { setsMiddlewares: false },
+      app: { setsMiddlewares: true },
+    });
+  });
+
+  it('names none for an override that is missing, sets no labels or cannot be read', () => {
+    expect(composeOverrideRouters(null).size).toBe(0);
+    expect(composeOverrideRouters(service('environment: [A=1]')).size).toBe(0);
+    expect(composeOverrideRouters('services: [').size).toBe(0);
   });
 });
