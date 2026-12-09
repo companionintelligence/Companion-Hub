@@ -951,6 +951,13 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     reply: (response: z.output<typeof appEventResultSchema>) => Promise<void>,
     meta: QueueMessageMeta = {},
   ) {
+    // The publisher waits for the reply from the send, so the app's entry holds the app for the queue's timeout from
+    // there (`operationLiveSince`). Recorded before the locks below: an install can wait long for the install lock, and
+    // its entry must not lapse meanwhile. A no-op when the entry belongs to another request.
+    if (meta.sentAt !== undefined) {
+      this.operationRegistry.markSent(data.appUrn, data.requestId, meta.sentAt);
+    }
+
     // This consumer registers before bootstrap has loaded the app stores, so a redelivered command waits for them.
     await this.marketplaceService.whenInitialized();
 

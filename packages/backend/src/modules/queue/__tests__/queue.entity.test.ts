@@ -428,9 +428,15 @@ describe('Queue — commands waiting for a worker (#2731)', () => {
   /**
    * A queue on a broker that behaves as RabbitMQ does for the Hub: its consumer takes at most `workers` messages at a
    * time, in the order they were sent, and a message waits in the broker until a worker is free. A send waits for
-   * its reply, for at most `replyTimeoutMs`. A worker that is still busy at that point keeps going.
+   * its reply, for at most `replyTimeoutMs`. A worker that is still busy at that point keeps going. The reply to a
+   * request `loseReplyOf` names never reaches the publisher.
    */
-  function onBroker(workers: number, run: (data: { requestId: string; command?: string }) => Promise<void>, replyTimeoutMs = minutes(45)) {
+  function onBroker(
+    workers: number,
+    run: (data: { requestId: string; command?: string }) => Promise<void>,
+    replyTimeoutMs = minutes(45),
+    loseReplyOf: (requestId: string) => boolean = () => false,
+  ) {
     const logger = mock<LoggerService>();
     const rabbit = mock<Connection>();
     let handler: ((req: { body: unknown }, reply: (r: unknown) => Promise<void>) => Promise<void>) | undefined;
@@ -465,6 +471,7 @@ describe('Queue — commands waiting for a worker (#2731)', () => {
         inBroker.push({
           body,
           settle: (reply) => {
+            if (loseReplyOf((body as { requestId: string }).requestId)) return;
             globalThis.clearTimeout(timer);
             out--;
             resolve({ body: reply });
@@ -539,7 +546,7 @@ describe('Queue — commands waiting for a worker (#2731)', () => {
   });
 
   it('keeps a command in the Hub, unsigned, until a worker is free, so nothing waits in RabbitMQ', async () => {
-    const { queue, rpcClient, maxOut } = onBroker(1, () => wait(minutes(20)));
+    const { queue, rpcClient, logger, maxOut } = onBroker(1, () => wait(minutes(20)));
     const start = Date.now();
 
     const first = queue.publish({ requestId: 'first' });
@@ -556,6 +563,9 @@ describe('Queue — commands waiting for a worker (#2731)', () => {
     // Signed when it was sent, 20 minutes after it was published.
     const [, body] = rpcClient.send.mock.calls[1] as [string, { __hub: { ts: number } }];
     expect(body.__hub.ts).toBe(start + minutes(20));
+    // The log says where the command was meanwhile.
+    expect(logger.info).toHaveBeenCalledWith("Every worker of queue 'app-events-queue' is busy, so the command waits in the Hub for one");
+    expect(logger.info).toHaveBeenCalledWith("Sending the command on queue 'app-events-queue' after 20 min waiting for a worker");
   });
 
   it('tells the worker when the message was sent, which is when the wait for its reply began', async () => {
@@ -601,6 +611,58 @@ describe('Queue — commands waiting for a worker (#2731)', () => {
     await vi.advanceTimersByTimeAsync(minutes(2));
 
     expect(rpcClient.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives the slot back at once when the reply timed out after its worker had finished', async () => {
+    // The worker is done in 5 s, but its reply never reaches the publisher.
+    const { queue, rpcClient } = onBroker(
+      1,
+      () => wait(5_000),
+      minutes(45),
+      (requestId) => requestId === 'lost',
+    );
+
+    const lost = queue.publish({ requestId: 'lost' });
+    await vi.advanceTimersByTimeAsync(minutes(45) + 1_000);
+    expect(await lost).toEqual({ success: false, message: 'RPC response timed out' });
+
+    const next = queue.publish({ requestId: 'next' });
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(rpcClient.send).toHaveBeenCalledTimes(2);
+    expect(await next).toEqual({ success: true, message: 'next done' });
+  });
+
+  // The queue keeps only the sends still waiting for their reply. A list of recently finished commands would lose this
+  // one once enough others had finished, and the slot would then stay taken for 45 minutes more.
+  it('gives the slot back when the reply of a finished command timed out, however many commands finished meanwhile', async () => {
+    const { queue, rpcClient } = onBroker(
+      2,
+      () => wait(1_000),
+      minutes(45),
+      (requestId) => requestId === 'lost',
+    );
+
+    const lost = queue.publish({ requestId: 'lost' });
+    const others = (async () => {
+      for (let n = 0; n < 300; n++) {
+        await queue.publish({ requestId: `other-${n}` });
+      }
+    })();
+    await vi.advanceTimersByTimeAsync(minutes(10));
+    await others;
+    await vi.advanceTimersByTimeAsync(minutes(35) + 1_000);
+    expect(await lost).toEqual({ success: false, message: 'RPC response timed out' });
+
+    // Both workers are free, so two commands go out at once.
+    const first = queue.publish({ requestId: 'first' });
+    const second = queue.publish({ requestId: 'second' });
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(rpcClient.send).toHaveBeenCalledTimes(303);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await first).toEqual({ success: true, message: 'first done' });
+    expect(await second).toEqual({ success: true, message: 'second done' });
   });
 
   it('lets go of a timed-out command when the connection is replaced', async () => {

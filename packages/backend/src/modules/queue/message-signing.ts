@@ -29,12 +29,14 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 export const QUEUE_MESSAGE_ENVELOPE_KEY = '__hub' as const;
 export const QUEUE_MESSAGE_VERSION = 1 as const;
 /**
- * Commands can legitimately sit in the durable queue across a Hub restart, so
- * the window is generous; replay inside it is caught by the nonce cache.
+ * A command the Hub sent just before it restarted can be redelivered to the new
+ * process, so the window is generous; replay inside it is caught by the nonce
+ * cache.
  *
  * A command that waits its turn does not count against it: `Queue.publish`
  * holds it in the Hub until one of the queue's workers can take it, and signs
- * it when it sends it. Widening this window to cover that wait would give
+ * it when it sends it. One still waiting there is not in the durable queue, so
+ * a Hub restart drops it. Widening this window to cover that wait would give
  * someone on the broker that much longer to hold a captured command back, or to
  * replay it once a Hub restart has emptied the nonce cache.
  */

@@ -267,6 +267,27 @@ describe('AppLifecycleService', () => {
       expect(operationRegistry.get(appUrn)?.requestId).toBe(retryRequestId);
     });
 
+    // An install can wait long in its worker for the install lock. Its entry holds the app from the send while it does
+    // (#2731). Counted from its registration, it could lapse meanwhile and let another command take the app.
+    it('records when the queue sent the command before the command waits for its locks', async () => {
+      const appUrn = 'test-app' as any;
+      const requestId = '00000000-0000-4000-8000-000000000008';
+      const entry = operationRegistry.register(appUrn, { requestId, command: 'install', tier: 'safe' });
+      const sentAt = entry.createdAt + 44 * 60_000;
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1, status: 'installing' } as any);
+      commandFactory.createCommand.mockReturnValue({ execute: vi.fn().mockResolvedValue({ success: true, message: 'OK' }) } as any);
+      const sentAtWhileWaiting: Array<number | undefined> = [];
+      mutex.acquire.mockImplementation(async () => {
+        sentAtWhileWaiting.push(operationRegistry.get(appUrn)?.sentAt);
+        return vi.fn();
+      });
+
+      await service.invokeCommand({ appUrn, command: 'install', requestId, form: {} } as any, vi.fn(), { sentAt });
+
+      expect(sentAtWhileWaiting[0]).toBe(sentAt);
+      expect(operationRegistry.liveOperation(appUrn, entry.createdAt + 50 * 60_000)).toBeUndefined();
+    });
+
     it('lets Cancel reach an install that resumes after a restart', async () => {
       const appUrn = 'test-app' as any;
       const data = { appUrn, command: 'install', requestId: '00000000-0000-4000-8000-000000000007', form: {} } as any;
@@ -9453,6 +9474,8 @@ describe('AppLifecycleService', () => {
       await service.invokeCommand(update, vi.fn(), { sentAt });
 
       expect(execute.mock.calls[0]?.[2]?.deadline?.endsAt).toBe(sentAt + 40 * 60_000);
+      // The app stays held for as long as the publisher waits for the reply, counted from the send too.
+      expect(operationRegistry.get(appUrn)?.sentAt).toBe(sentAt);
     });
 
     // A failed update that put the previous version back leaves the app on the status it had (see

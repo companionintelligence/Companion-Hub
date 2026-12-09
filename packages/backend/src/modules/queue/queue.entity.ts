@@ -48,6 +48,11 @@ class WorkerSlots {
 
   constructor(private readonly size: number) {}
 
+  /** Whether a {@link take} now would have to wait. */
+  allTaken(): boolean {
+    return this.taken >= this.size;
+  }
+
   /**
    * Resolves once a slot is free, with the function that gives it back, or with undefined when none came free within
    * `waitMs`. Giving a slot back twice is harmless.
@@ -113,6 +118,13 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
   private readonly workerSlots: WorkerSlots;
   /** Slots of commands whose reply timed out while their worker may still be on them, by request id. */
   private readonly heldPastReply = new Map<string, () => void>();
+  /**
+   * The sends still waiting for their reply, by request id, and whether a worker has finished the command since. A
+   * reply can time out after its worker has finished (it was still on its way, or it was lost). Nothing would then give
+   * back a slot held for that command until the fallback, so none is held. Only sends in flight are kept, so a busy
+   * queue cannot push one out before its reply times out.
+   */
+  private readonly awaitingReply = new Map<string, { finished: boolean }>();
 
   constructor(
     private rabbit: Connection,
@@ -198,8 +210,13 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
             rpcSuccess = false;
             rpcResultMessage = error instanceof Error ? error.message : String(error);
           } finally {
-            // A command whose reply timed out kept its worker's slot until now.
+            // A command whose reply timed out kept its worker's slot until now. One whose reply has not timed out yet
+            // is marked finished, in case it does.
             if (typeof body?.requestId === 'string') {
+              const awaiting = this.awaitingReply.get(body.requestId);
+              if (awaiting) {
+                awaiting.finished = true;
+              }
               this.heldPastReply.get(body.requestId)?.();
             }
 
@@ -304,6 +321,10 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
     // (`startAppAndWait`, `restartAppAndWait`, `regenerateAppEnv`, `updateAppConfig`) run from requests, timers and
     // reply handlers, outside any worker.
     const waitStartedAt = Date.now();
+    const mustWait = this.workerSlots.allTaken();
+    if (mustWait) {
+      this.logger.info(`Every worker of queue '${this.queueName}' is busy, so ${describeCommand(eventData.data)} waits in the Hub for one`);
+    }
     const giveBack = await this.workerSlots.take(this.replyTimeoutMs);
     if (!giveBack) {
       const message = `Queue '${this.queueName}' had no free worker for ${formatWait(Date.now() - waitStartedAt)}, so ${describeCommand(eventData.data)} was not sent`;
@@ -311,6 +332,13 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
       // Not "timed out": an install answered that way stays on Installing for its worker to finish (installApp).
       return { success: false, message, errorCode: QUEUE_UNAVAILABLE_CODE };
     }
+    if (mustWait) {
+      this.logger.info(
+        `Sending ${describeCommand(eventData.data)} on queue '${this.queueName}' after ${formatWait(Date.now() - waitStartedAt)} waiting for a worker`,
+      );
+    }
+    const requestId = (eventData.data as { requestId?: unknown }).requestId;
+    const send = { finished: false };
     let keepSlot = false;
     try {
       // The wait can be long, and RabbitMQ can have gone away meanwhile.
@@ -322,6 +350,11 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
 
       for (let attempt = 0; attempt < 2; attempt++) {
         const sentAt = Date.now();
+        // A retry sends the same request again, so only a finish after this send says no worker is on it.
+        if (typeof requestId === 'string') {
+          send.finished = false;
+          this.awaitingReply.set(requestId, send);
+        }
         try {
           const res = await this.rpcClient.send(this.queueName, this.outbound(eventData.data));
           const response = this.resultSchema.safeParse(res.body);
@@ -338,13 +371,17 @@ export class Queue<T extends z.ZodType, R extends z.ZodType<{ success: boolean; 
             continue;
           }
 
-          keepSlot = this.holdSlotPastReply(err, (eventData.data as { requestId?: unknown }).requestId, giveBack, Date.now() - sentAt);
+          // A worker that finished the command before its reply timed out is not on it any more.
+          keepSlot = !send.finished && this.holdSlotPastReply(err, requestId, giveBack, Date.now() - sentAt);
           return this.toFailureResult(err);
         }
       }
 
       return { success: false, message: 'Queue publish failed after retry' };
     } finally {
+      if (typeof requestId === 'string' && this.awaitingReply.get(requestId) === send) {
+        this.awaitingReply.delete(requestId);
+      }
       if (!keepSlot) {
         giveBack();
       }
