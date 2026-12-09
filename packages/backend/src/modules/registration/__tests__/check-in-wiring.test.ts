@@ -11,6 +11,8 @@ import { HardwareInspectorService } from '../../inference/hardware-inspector.ser
 import { HostResourcesService } from '../../inference/host-resources.service';
 import { InferenceModule } from '../../inference/inference.module';
 import { RegistrationModule } from '../registration.module';
+import { REGISTRATION_STATUS_READER } from '../registration-state';
+import { RegistrationService } from '../registration.service';
 
 /**
  * Guards the one failure mode the check-in's tunnel-health field has no runtime error for.
@@ -89,5 +91,25 @@ describe('check-in pool report wiring', () => {
 
   it('is satisfied by the service having the method the check-in calls', () => {
     expect(typeof HubPoolPortalReportService.prototype.readPoolReport).toBe('function');
+  });
+});
+
+/**
+ * Not the check-in, but the same silence. Sign-in resolves `REGISTRATION_STATUS_READER` through
+ * `ModuleRef` to say that Portal refuses this Hub's pairing. It treats a failed lookup as "not
+ * refused". Unbinding it breaks nothing that logs: sign-in goes back to "try again in a moment"
+ * while `/login` says no retry will help.
+ */
+describe('sign-in registration status wiring', () => {
+  it('binds REGISTRATION_STATUS_READER in RegistrationModule to RegistrationService and exports it', () => {
+    const providers = (Reflect.getMetadata('providers', RegistrationModule) ?? []) as unknown[];
+    const exports = (Reflect.getMetadata('exports', RegistrationModule) ?? []) as unknown[];
+
+    expect(providers).toContainEqual({ provide: REGISTRATION_STATUS_READER, useExisting: RegistrationService });
+    expect(exports).toContain(REGISTRATION_STATUS_READER);
+  });
+
+  it('is satisfied by the service having the method sign-in calls', () => {
+    expect(typeof RegistrationService.prototype.getRegistrationStatus).toBe('function');
   });
 });

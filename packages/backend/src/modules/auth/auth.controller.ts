@@ -1447,6 +1447,14 @@ export class AuthController {
           });
           return redirectError(hubOrigin, 'org_check_unavailable');
         }
+        // Not a retry either: Portal has gone on refusing this Hub's device key. Only pairing it again
+        // lets anyone new in.
+        if (code === 'AUTH_ERROR_PORTAL_REJECTED_HUB') {
+          this.logger.warn("Portal login refused: CI Portal no longer accepts this Hub's device key, so membership cannot be checked", {
+            portalEmailHash: hashEmailForLog(email),
+          });
+          return redirectError(hubOrigin, 'portal_rejected');
+        }
         if (code === 'AUTH_ERROR_USER_NOT_FOUND' || code === 'AUTH_ERROR_INVALID_CREDENTIALS') {
           this.logger.warn('Portal login blocked: no Hub person for this identity', {
             portalEmailHash: hashEmailForLog(email),

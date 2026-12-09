@@ -16,6 +16,7 @@ import { BearerOrgMembershipCache } from '../bearer-org-membership.cache';
 import { SessionUserCache } from '@/core/cache/session-user.cache';
 import { PortalClientService } from '@/core/portal/portal-client.service';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
+import { REGISTRATION_STATUS_READER, type RegistrationStatus } from '@/modules/registration/registration-state';
 import { ApiKeyService } from '@/modules/api-keys/api-key.service';
 import type { LoginBody } from '../dto/auth.dto';
 import axios from 'axios';
@@ -40,8 +41,12 @@ describe('AuthService', () => {
   let bearerOrgMembership: MockProxy<BearerOrgMembershipCache>;
   let encryptionService: MockProxy<EncryptionService>;
   let apiKeys: MockProxy<ApiKeyService>;
+  /** `RegistrationService`'s in-memory status, which `GET /api/registration/phase` reports. */
+  const registrationStatus = { getRegistrationStatus: vi.fn<() => RegistrationStatus>() };
 
   beforeEach(async () => {
+    registrationStatus.getRegistrationStatus.mockReset();
+    registrationStatus.getRegistrationStatus.mockReturnValue({ phase: 'publicly_ready', degradedReasons: [], registered: true });
     vi.mocked(axios.post).mockReset();
     vi.mocked(axios.get).mockReset();
 
@@ -62,6 +67,7 @@ describe('AuthService', () => {
         { provide: DeviceRegistrationRepository, useValue: mock<DeviceRegistrationRepository>() },
         { provide: BearerOrgMembershipCache, useValue: mock<BearerOrgMembershipCache>() },
         { provide: ApiKeyService, useValue: mock<ApiKeyService>() },
+        { provide: REGISTRATION_STATUS_READER, useValue: registrationStatus },
       ],
     }).compile();
 
@@ -871,6 +877,106 @@ describe('AuthService', () => {
       ).rejects.toMatchObject({ message: 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE', status: 503 });
 
       expect(userRepository.createUser).not.toHaveBeenCalled();
+    });
+
+    describe('while Portal goes on refusing this Hub’s device key (`portal_rejected`)', () => {
+      const rejected: RegistrationStatus = { phase: 'degraded', degradedReasons: ['portal_rejected'], registered: true };
+      /** Where `setPhase` writes `portal_rejected` when it names no organization. */
+      const rejectedFirstRow = { id: 'org-1', provisioningPhase: 'degraded', degradedReasons: '["portal_rejected"]' };
+      const admitNewcomer = () =>
+        authService.admitHubPerson({
+          issuer,
+          subject: 'portal-person',
+          email: 'person@example.com',
+          emailVerified: true,
+        });
+
+      beforeEach(() => {
+        federatedIdentityRepository.findByIssuerSubject.mockResolvedValue(undefined as never);
+        userRepository.getOperators.mockResolvedValue([{ id: 1, username: 'chamberlain@example.com' }] as never);
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue({ id: 'org-1' } as never);
+      });
+
+      it('says the pairing was refused (not that Portal could not be reached) and still admits nobody new', async () => {
+        // Portal answers WhoIs with the same 401 it gives the check-ins. Trying again never helps.
+        // "could not reach CI Portal" sent people to retry against a Portal that was up all along.
+        registrationStatus.getRegistrationStatus.mockReturnValue(rejected);
+        portal.whoisApps.mockResolvedValue({ status: 401, body: null });
+
+        await expect(admitNewcomer()).rejects.toMatchObject({ message: 'AUTH_ERROR_PORTAL_REJECTED_HUB', status: 503 });
+        expect(userRepository.createUser).not.toHaveBeenCalled();
+        expect(federatedIdentityRepository.create).not.toHaveBeenCalled();
+      });
+
+      it('says the same when WhoIs fails some other way on such a Hub', async () => {
+        registrationStatus.getRegistrationStatus.mockReturnValue(rejected);
+        portal.whoisApps.mockRejectedValue(new Error('connect ECONNREFUSED'));
+
+        await expect(admitNewcomer()).rejects.toMatchObject({ message: 'AUTH_ERROR_PORTAL_REJECTED_HUB', status: 503 });
+      });
+
+      it('keeps "try again" for a 401 on a Hub that has not been refused for long enough to say so', async () => {
+        // Portal also answers 401 when it cannot read its device table. Until the Hub has seen that for
+        // ten minutes and reads `portal_rejected`, it may be a blip.
+        portal.whoisApps.mockResolvedValue({ status: 401, body: null });
+
+        await expect(admitNewcomer()).rejects.toMatchObject({ message: 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE', status: 503 });
+      });
+
+      it('keeps "try again" for a Hub degraded for another reason', async () => {
+        registrationStatus.getRegistrationStatus.mockReturnValue({
+          phase: 'degraded',
+          degradedReasons: ['cloud_validation_failed'],
+          registered: true,
+        });
+        portal.whoisApps.mockResolvedValue({ status: 503, body: null });
+
+        await expect(admitNewcomer()).rejects.toMatchObject({ message: 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE', status: 503 });
+      });
+
+      // The `/login` note reads `RegistrationService`'s in-memory status. The refusal reads the same, so
+      // the page and the sign-in say the same thing.
+      it('names the refusal on a Hub holding two registrations, where WhoIs reads the row that does not say so', async () => {
+        // `setPhase` wrote `portal_rejected` to the first row. WhoIs names the configured organization.
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(rejectedFirstRow as never);
+        configurationService.get.mockImplementation(((key: string) => (key === 'ciHubOrganizationId' ? 'org-2' : undefined)) as never);
+        deviceRegistration.getDeviceRegistrationById.mockResolvedValue({
+          id: 'org-2',
+          provisioningPhase: 'publicly_ready',
+          degradedReasons: '[]',
+        } as never);
+        registrationStatus.getRegistrationStatus.mockReturnValue(rejected);
+        portal.whoisApps.mockResolvedValue({ status: 401, body: null });
+
+        await expect(admitNewcomer()).rejects.toMatchObject({ message: 'AUTH_ERROR_PORTAL_REJECTED_HUB', status: 503 });
+        expect(portal.whoisApps).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-2' }));
+      });
+
+      it('keeps "try again" for a row that says so while this process has not read it back, as the page shows no note then', async () => {
+        // Right after a restart the status is `starting` until boot restores `portal_rejected` from the row.
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(rejectedFirstRow as never);
+        registrationStatus.getRegistrationStatus.mockReturnValue({ phase: 'starting', degradedReasons: [], registered: false });
+        portal.whoisApps.mockResolvedValue({ status: 401, body: null });
+
+        await expect(admitNewcomer()).rejects.toMatchObject({ message: 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE', status: 503 });
+      });
+
+      it('still answers a settled "not a member" as one', async () => {
+        registrationStatus.getRegistrationStatus.mockReturnValue(rejected);
+        portal.whoisApps.mockResolvedValue({ status: 200, body: { organizations: [] } });
+
+        await expect(admitNewcomer()).rejects.toMatchObject({ message: 'AUTH_ERROR_NOT_ORG_MEMBER' });
+      });
+
+      it('still lets in someone already linked on this Hub', async () => {
+        const linked = { id: 1, username: 'chamberlain@example.com', accessStatus: 'active' };
+        federatedIdentityRepository.findByIssuerSubject.mockResolvedValue({ userId: 1, issuer, subject: 'portal-person' } as never);
+        userRepository.getUserById.mockResolvedValue(linked as never);
+        registrationStatus.getRegistrationStatus.mockReturnValue(rejected);
+        portal.whoisApps.mockResolvedValue({ status: 401, body: null });
+
+        await expect(admitNewcomer()).resolves.toMatchObject({ id: 1 });
+      });
     });
 
     it('refuses, rather than deferring forever, when this Hub is paired to no organization', async () => {

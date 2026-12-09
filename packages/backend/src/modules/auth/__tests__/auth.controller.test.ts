@@ -4054,6 +4054,49 @@ describe('AuthController', () => {
       expect(res.redirect).not.toHaveBeenCalledWith(expect.stringContaining('not_org_member'));
     });
 
+    it('sends a Hub whose pairing Portal refuses to its own error code, not to "try again"', async () => {
+      cache.get.mockReturnValue(
+        JSON.stringify({
+          codeVerifier: 'verifier',
+          redirectUrl: null,
+          hubOrigin: 'http://localhost:5002',
+          desktop: false,
+          binding: 'test-binding',
+        }),
+      );
+      config.get.mockImplementation((key: string) => {
+        if (key === 'ciCloudUrl') {
+          return 'https://hub.ci.computer';
+        }
+        if (key === 'userSettings') {
+          return { experimental: { insecureCookie: true } };
+        }
+        return '';
+      });
+      vi.mocked(exchangePortalAuthorizationCode).mockResolvedValue({
+        ok: true,
+        accessToken: 'access-token',
+        email: 'companion@example.com',
+        emailVerified: true,
+        subject: 'portal-person',
+        issuer: 'https://hub.ci.computer',
+      });
+      authService.admitHubPerson.mockRejectedValue(new TranslatableError('AUTH_ERROR_PORTAL_REJECTED_HUB', {}, 503));
+
+      const req = {
+        protocol: 'http',
+        get: vi.fn((header: string) => (header === 'host' ? 'localhost:5002' : undefined)),
+        headers: {},
+        cookies: { [portalBindingCookieName('state-123')]: 'test-binding' },
+      } as unknown as Request;
+      const res = { redirect: vi.fn(), cookie: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
+
+      await authController.portalCallback(req, res, 'auth-code', 'state-123');
+
+      expect(sessionManager.createSession).not.toHaveBeenCalled();
+      expect(res.redirect).toHaveBeenCalledWith(expect.stringContaining('portal_error=portal_rejected'));
+    });
+
     it('still signs a matching operator in on a plain browser callback', async () => {
       // The refusal above and the desktop handoff tests share this branch, so without this a
       // regression that refused EVERY browser login would leave the suite green.

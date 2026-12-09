@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/Button';
+import { asLegacyTranslate } from '@/lib/i18n/legacy-translate';
 import type React from 'react';
 import { useTranslation } from 'react-i18next';
 import { openPortalSignInOutsideApp } from '../helpers/open-portal-sign-in';
@@ -49,7 +50,7 @@ export const PortalSignInSection: React.FC<IProps> = ({
           intent={withPasswordForm ? undefined : 'primary'}
           className="h-10 w-full text-sm font-medium"
           disabled={withPasswordForm && !portalReachable}
-          onClick={() => openPortalSignInOutsideApp(portalSsoHref, t('COMMON_AN_ERROR_OCCURRED'))}
+          onClick={() => openPortalSignInOutsideApp(portalSsoHref, asLegacyTranslate(t))}
         >
           {label}
         </Button>

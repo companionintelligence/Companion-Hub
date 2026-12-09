@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, waitFor } from '@/tests/test-utils';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+// Values follow the key, so a test sees what a message was given. A key given none reads as itself.
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, vars?: Record<string, unknown>) => (vars && Object.keys(vars).length ? `${key} ${JSON.stringify(vars)}` : key),
+  }),
+}));
 
 const toastMock = vi.hoisted(() => ({ error: vi.fn() }));
 vi.mock('sonner', () => ({ toast: { error: (...a: unknown[]) => toastMock.error(...a) } }));
@@ -369,6 +374,16 @@ describe('useDesktopPortalAuth — failure handling (phone)', () => {
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('COMMON_AN_ERROR_OCCURRED', { id: 'desktop-portal-exchange' }));
     expect(api.setTauriSessionId).not.toHaveBeenCalled();
     expect(locationAssign).not.toHaveBeenCalled();
+  });
+
+  it('names the re-pair command when the Hub refused the sign-in because Portal no longer accepts its pairing', async () => {
+    dl.takePendingDesktopPortalAuth.mockResolvedValue({ error: 'portal_rejected' });
+
+    renderHook(() => useDesktopPortalAuth());
+
+    // Handed in, not translated: no translation can change what a person types.
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('AUTH_ERROR_PORTAL_REJECTED_HUB {"command":"cihub register --code <code>"}'));
+    expect(api.setTauriSessionId).not.toHaveBeenCalled();
   });
 });
 
