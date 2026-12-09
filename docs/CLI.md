@@ -291,6 +291,7 @@ cihub config [env]                                   # show resolved config valu
 
 - `--detached` runs the stack in the background (equivalent to `docker compose up -d`). Outside a CI-Hub checkout (the `cihub` a desktop install or a standalone binary puts on PATH), `up`, `restart` and `recreate` run detached unless you pass `--attached`. In a checkout they pick the mode `up` would: `dev` runs detached, other environments stay attached unless you pass `--detached`. In 0.3.6 and earlier, `restart` and `recreate` stayed attached in both places, `restart dev` in a checkout included. Attached, the command stays on `docker compose up`. Ctrl+C or a signal to it then makes Compose stop the containers, `cloudflared` included.
 - Outside a checkout, `up` and `restart` leave the keys the desktop app writes in the data dir's env file alone (`DOCKER_GID`, `CI_HUB_CONTAINER_UID`, `CI_HUB_CONTAINER_GID`) and add only the ones that are missing. That is a file the desktop app wrote, whose header reads `# Derived (recomputed every launch from the current binary)`. In a file `cihub up` seeded on a headless node no app recomputes anything, so `cihub` refreshes the keys it computes itself: `DOCKER_GID` from the host's docker group plus the `0` uid and gid it pins under Docker Desktop. Both env files there hold `JWT_SECRET`, `POSTGRES_PASSWORD` and `RABBITMQ_PASSWORD`. `cihub` restricts them to `0600` before it starts the stack. It leaves the mode alone when `CI_HUB_CONTAINER_UID` pins the Hub to a non-root uid other than the file's owner, since the Hub then reads the file as that uid.
+- Outside a checkout, `cihub up` first checks that the engine the Hub is pinned to answers. If it doesn't, or there is no `docker` command, `up` exits before anything is stopped or removed.
 - Before it starts the stack, `cihub up` checks the Docker versions the stack file needs. If Docker Compose is older than 2.33, which can't read the file, it stops and names the version it found. If Docker Engine is older than 28, which ignores the file's network priority, it warns that the Hub, Traefik, and the Tailscale helper may use the wrong network for internet and host traffic, and starts anyway. If it can't read a version, it says so and starts anyway. `restart` and `recreate` run the same check when they start the stack again. `cihub up local` (source dev) isn't checked.
 - The prod compose requires `RABBITMQ_PASSWORD` from the env file, and the Hub warns loudly on `admin` in production, which a later release will refuse ([#884](https://github.com/companionintelligence/Companion-Hub/issues/884)). So every `cihub up` except `cihub up local` rewrites `RABBITMQ_PASSWORD` in the env files when it is missing, empty or `admin`: outside a checkout in both of the data dir's env files, in a checkout in `.env.<env>`. It writes the strong value one of those files already has, or else 64 random hex characters, and leaves a strong value alone. The broker is then changed to match before the Hub starts. `cihub pool update` does the same before it pulls; see [`cihub pool update`](#cihub-pool-update).
 - After a reset (no `~/.local/share/companion-hub` seed), `cihub up prod` prompts interactively for a database password and writes a fresh install. Set `POSTGRES_PASSWORD` (or `CIHUB_POSTGRES_PASSWORD`) to skip the prompt.
@@ -390,11 +391,17 @@ compose (for example `init: true`, which makes `docker restart ci-hub` stop in u
 of waiting out the 10 s grace and being SIGKILLed) reached no node that was already installed.
 
 This replaces it with the compose built into this `cihub` — so the `cihub` must be the release that has
-the fix; run `cihub self-update` first. It never reads or writes the env file, which is why it is not
+the fix; run `cihub self-update` first. It never writes the env file, which is why it is not
 "run the seed again": the seed also generates new JWT, database and RabbitMQ secrets. `--execute` keeps
 the old file as `docker-compose.prod.yml.bak-<stamp>`, has Docker Compose resolve the new one against the
-node's own env file, and puts the old one back if that fails. The recreate touches only `ci-hub`: the
-queue, database, Traefik and installed apps keep running. Appliance installs only.
+node's own env file and puts the old one back if that fails or if the recreate does. After a failed
+recreate it starts `ci-hub` again on the old file and says whether it came back. Compose runs on the
+engine the Hub is pinned to, with the paths that engine mounts, as `cihub up` does. The recreate touches
+only `ci-hub`: the queue, database, Traefik and installed apps keep running. Appliance installs only.
+
+A Hub the desktop app runs is refused: the app copies its own compose file over this one each time it
+starts the Hub, so a refresh would last only until then. Update the desktop app there instead. The dry
+run still lists the differences.
 
 ### `cihub self-update`
 
@@ -2153,7 +2160,8 @@ appliance), `hub-context.ts` (env file, compose files, and working directory for
 context), `cli-prompt.ts` (every confirmation, so the non-TTY refusal is worded the same everywhere),
 `cli-proc.ts` (process execution), `cli-ui.ts` (colors, boxes, help and man rendering),
 `cli-compose-env.ts` (env file and compose profile handling), `docker-engine.ts` (engine discovery
-and pinning), `cli-version-skew.ts` (the CLI-vs-stack comparison the three update entry points
+and pinning), `docker-cli-path.ts` (on Windows, the desktop app's `docker.exe` when PATH has none,
+added by `start.ts` before any command runs), `cli-version-skew.ts` (the CLI-vs-stack comparison the three update entry points
 share) and `cli-self-update.ts` (which channel owns this binary, and the in-place replacement).
 
 `cli-fleet.ts` owns argument parsing and the eight subcommand runners only; the work is in

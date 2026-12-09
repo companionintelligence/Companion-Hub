@@ -13,7 +13,13 @@ import { buildEnvOverrides, getComposeFiles, getEnvFileOrExit } from './cli-comp
 import { isApplianceMode, isHubRepoRoot } from './cli-repo-context.js';
 import { BASE_COMMAND, type HubEnv } from './cli-types.js';
 import { colorize, dim, printMessageBox } from './cli-ui.js';
-import { enumerateDockerEngineCandidates, probeReachableEngines, resolveAndPinHubDockerEngine, splitBrainConflict } from './docker-engine.js';
+import {
+  dockerHostOverrides,
+  enumerateDockerEngineCandidates,
+  probeReachableEngines,
+  resolveAndPinHubDockerEngine,
+  splitBrainConflict,
+} from './docker-engine.js';
 import { resolveProdApplianceContext } from './paths.js';
 import { resolvePostgresPassword, seedApplianceInstall } from './seed-appliance.js';
 
@@ -84,8 +90,8 @@ export function applyDockerEnginePin(overrides: Record<string, string | undefine
       process.exit(1);
     }
     console.log(colorize(`→ Docker engine: ${engine.kind} at ${engine.dockerHost} (${engine.reason})`, 'dim'));
-    const next = { ...overrides, DOCKER_HOST: engine.dockerHost };
-    delete next.DOCKER_CONTEXT;
+    // With the WSL engine's client certificate: DOCKER_HOST alone sends it plain HTTP, which it refuses.
+    const next = { ...overrides, ...dockerHostOverrides(engine.dockerHost) };
     if (engine.pathStyle) {
       next.CI_HUB_DOCKER_PATH_STYLE = engine.pathStyle;
     }

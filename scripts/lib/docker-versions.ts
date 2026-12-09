@@ -80,6 +80,46 @@ function dockerStdout(args: string[], env: Record<string, string | undefined>): 
   return result.status === 0 && stdout ? stdout : null;
 }
 
+/**
+ * Stop `cihub up` on an appliance, before it changes anything, when the engine compose is about to
+ * use (the one `env` points at) does not answer. Port preparation removes the running Hub's
+ * containers through the shell's default engine before compose starts them on the pinned one. On a
+ * PC whose pinned engine compose could not reach (the WSL engine without its client certificate),
+ * that took a running Hub down and left it down.
+ */
+export function requireHubEngineAnswers(env: Record<string, string | undefined>): void {
+  const result = spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], {
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 20_000,
+  });
+  if (result.status === 0 && (result.stdout ?? '').trim()) return;
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+    // No docker to ask: the engine may be fine, so do not send the operator to start it.
+    printMessageBox(
+      'Docker not found',
+      [
+        'This computer has no `docker` command on PATH.',
+        'Nothing was stopped or removed. Install Docker, or open the desktop app once, then run this again.',
+      ],
+      'red',
+    );
+    process.exit(1);
+  }
+  const said = [result.error ? String(result.error) : '', ...(result.stderr ?? '').split(/\r?\n/)].map((line) => line.trim()).filter(Boolean);
+  printMessageBox(
+    'Docker engine not reachable',
+    [
+      `The Docker engine this Hub runs on (${env.DOCKER_HOST || 'the default one'}) did not answer.`,
+      ...(said.length > 0 ? [`Docker said: ${said[said.length - 1]}`] : []),
+      'Nothing was stopped or removed. Start that engine, or the desktop app, then run this again.',
+    ],
+    'red',
+  );
+  process.exit(1);
+}
+
 /** Both versions, from the Docker that `env` points at (the pinned engine on an appliance). */
 export function readDockerVersions(env: Record<string, string | undefined> = {}): DockerVersions {
   return {
