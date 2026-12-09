@@ -606,7 +606,8 @@ export class InstallAppCommand extends AppLifecycleCommand {
    * @param earlier What the app had before this install. Kept data is left exactly as it is, along with
    * anything this install added to it: the Hub cannot tell a file this install wrote from one kept
    * by an uninstall. A later install starts from the same place a completed one would.
-   * @param deadline The command's time limit. The root helper keeps to what is left of it.
+   * @param deadline The command's time limit. The sweep for leftovers after `compose down` and the root helper keep
+   * to what is left of it.
    * @returns A human-readable summary for the cancellation result. When something could not be removed (the app's
    * folder, its data, the containers and volumes a failed Compose teardown left or Docker still lists after it, or a
    * managed key that could not be revoked), also the warning the page shows, with the data's location on the host when
@@ -673,10 +674,11 @@ export class InstallAppCommand extends AppLifecycleCommand {
     }
 
     // A cancel during `compose up` kills the client while the engine may still be creating a container. That
-    // container lands after `down` has listed the project, and its volume stays with it. The next install would read
-    // that volume as data from before (#2730). Anything still listed after a short wait counts as a remnant.
+    // container lands after `down` has listed the project. Its volume stays with it. The next install would read
+    // that volume as data from before (#2730). Anything still listed after a short wait counts as a remnant. So does a
+    // sweep that runs out of time.
     try {
-      const left = await dockerService.removeAppLeftovers(appUrn, { volumes: !earlier.volumes });
+      const left = await dockerService.removeAppLeftovers(appUrn, { volumes: !earlier.volumes, deadline });
       if (left.containers.length > 0 || left.volumes.length > 0) {
         teardownFailed = true;
         logger.warn(`[install-cancel] Docker still lists ${[...left.containers, ...left.volumes].join(', ')} of ${appUrn} after compose down`);

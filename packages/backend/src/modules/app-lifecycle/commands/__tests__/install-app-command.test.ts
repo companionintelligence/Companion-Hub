@@ -914,7 +914,7 @@ describe('InstallAppCommand — pull policy', () => {
       });
     });
 
-    const cancelWhileCreating = async () => {
+    const cancelWhileCreating = async (deadline?: AppCommandDeadline) => {
       const ac = new AbortController();
       dockerService.composeApp = vi.fn(async (_urn: string, args: string) => {
         composeArgs.push(args);
@@ -932,10 +932,10 @@ describe('InstallAppCommand — pull policy', () => {
           engine.volumes.add('test-app_data-db');
         }
       });
-      return (await command.execute(appUrn, {}, { signal: ac.signal, setPhase: vi.fn() })) as Record<string, unknown>;
+      return (await command.execute(appUrn, {}, { signal: ac.signal, setPhase: vi.fn(), deadline })) as Record<string, unknown>;
     };
 
-    it('removes the container and the volume it holds, and reports a clean cancel', async () => {
+    it('reports a clean cancel once the container and the volume it holds are gone', async () => {
       const result = await cancelWhileCreating();
 
       expect(engine.containers.size).toBe(0);
@@ -979,6 +979,19 @@ describe('InstallAppCommand — pull policy', () => {
       expect(result.message).not.toContain('cleaned up');
       const logger = (command as any).moduleRef.get(LoggerService);
       expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('test-app-db-1, test-app_data-db'));
+    });
+
+    it('gives the sweep the command deadline and reports a partial clean-up when it runs out of time', async () => {
+      const deadline = AppCommandDeadline.after(60_000);
+      dockerService.removeAppLeftovers = vi.fn().mockRejectedValue(new Error('Docker did not finish within 30 seconds'));
+
+      const result = await cancelWhileCreating(deadline);
+
+      expect(dockerService.removeAppLeftovers).toHaveBeenCalledWith(appUrn, { volumes: true, deadline });
+      expect(result).toMatchObject({ cancelled: true, warningCode: 'APP_INSTALL_CANCELLED_PARTIAL_REMNANT' });
+      expect(result.message).not.toContain('cleaned up');
+      const logger = (command as any).moduleRef.get(LoggerService);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Docker did not finish within 30 seconds'));
     });
 
     it('reports a partial clean-up when Docker cannot be asked what is left', async () => {
