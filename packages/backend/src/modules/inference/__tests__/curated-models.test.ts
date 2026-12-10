@@ -648,6 +648,9 @@ describe('curated-models (TOON catalog)', () => {
       expect(byId.get(id)?.requirements.minEngineVersion, id).toBe('0.30.9');
     }
     expect(byId.get('qwen4-35b')?.requirements.minEngineVersion).toBe('0.40.21');
+    for (const id of ['qwen4-35b', 'qwen4-35b-lemonade', 'qwen4-35b-vllm', 'qwen4-35b-mlx']) {
+      expect(byId.get(id)?.runtime.contextWindow, id).toBe(1_048_576);
+    }
     expect(byId.get('k2-horizon-0-9b')?.requirements.minEngineVersion).toBe('0.40.4');
     // A build whose config names no `requires` pulls on any Ollama.
     expect(byId.get('llama3-2-3b')?.requirements.minEngineVersion).toBeUndefined();

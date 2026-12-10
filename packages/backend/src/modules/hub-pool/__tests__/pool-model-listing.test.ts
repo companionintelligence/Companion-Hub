@@ -93,9 +93,9 @@ describe('context-tier model IDs', () => {
       '/v1/models',
       {
         object: 'list',
-        data: [{ id: 'qwen4:35b-a3b', object: 'model', context_window: 524_288, modality: ['text'], state: 'loaded' }],
+        data: [{ id: 'qwen4:35b-a3b', object: 'model', context_window: 1_048_576, modality: ['text'], state: 'loaded' }],
       },
-      () => 524_288,
+      () => 1_048_576,
       () => 1_048_576,
     );
     const rows = response.data as Array<Record<string, unknown>>;
@@ -105,8 +105,9 @@ describe('context-tier model IDs', () => {
       'qwen4:35b-a3b@ctx-128k',
       'qwen4:35b-a3b@ctx-256k',
       'qwen4:35b-a3b@ctx-512k',
+      'qwen4:35b-a3b@ctx-1m',
     ]);
-    expect(rows[4]).toMatchObject({ base_model_id: 'qwen4:35b-a3b', context_tier: 524_288, context_window: 524_288 });
+    expect(rows[5]).toMatchObject({ base_model_id: 'qwen4:35b-a3b', context_tier: 1_048_576, context_window: 1_048_576 });
   });
 
   it('uses catalog windows for Ollama tags while omitting unavailable, embedding, and unknown rows', () => {
@@ -120,7 +121,7 @@ describe('context-tier model IDs', () => {
           { name: 'unknown:latest', model: 'unknown:latest' },
         ],
       },
-      (id) => (id === 'qwen4:35b-a3b' ? 262_144 : null),
+      (id) => (id === 'qwen4:35b-a3b' ? 1_048_576 : null),
       () => 1_048_576,
     );
     const rows = response.models as Array<Record<string, unknown>>;
@@ -132,6 +133,8 @@ describe('context-tier model IDs', () => {
       'qwen4:35b-a3b@ctx-64k',
       'qwen4:35b-a3b@ctx-128k',
       'qwen4:35b-a3b@ctx-256k',
+      'qwen4:35b-a3b@ctx-512k',
+      'qwen4:35b-a3b@ctx-1m',
     ]);
   });
 });

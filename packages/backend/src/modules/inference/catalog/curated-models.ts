@@ -395,6 +395,8 @@ import { GGUF_KV_GEOMETRY } from './kv-geometry.generated';
 // BF16) and 32.2 (MLX 4-bit). Tiers follow footprint: `high` for the 37 and 114 GB builds (ripple-preview-65b, 38.8 GB,
 // is `high`), and `high` for MLX too, since a medium node (16 to 32 GB RAM) cannot hold 32 GB of weights. Vision follows
 // the Ollama projector layer; tools and reasoning follow the model card, and no build's parser was run here.
+// Its native 1,048,576-token window is stored as 1048.576 ctxK (decimal thousands), not the rounded 1000K used by
+// older catalog rows; the exact value lets the API offer the supported 1m context tier.
 // Artificial Analysis's page (fetched 2026-12-04) shows reasoning (default effort high), text, image and video input,
 // and Intelligence Index v5.0.2 at 24.7. That is not the column's v4.3, and single-row patches are barred (2026-09-16
 // note), so intel, tps, ttft and e2e stay blank until the whole column is re-pulled.
@@ -493,7 +495,7 @@ llms[150|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reas
   gemma4-31b|gemma4:31b|Gemma 4 31B|general|31|20|medium|256|Google|19|1|1|1|0|35.6|1|63.9|19.19
   medgemma2-e4b|medgemma2:e4b-q4_K_M|MedGemma 2 E4B|general|4|6.6|low|128|Google||1|1|1|0|||
   medgemma2-26b|medgemma2:26b-q4_K_M|MedGemma 2 26B|general|26|19|medium|256|Google||1|1|1|0|||
-  qwen4-35b|qwen4:35b-a3b|Qwen 4 35B|general|35|37|high|1000|Alibaba||1|1|1|0|||
+  qwen4-35b|qwen4:35b-a3b|Qwen 4 35B|general|35|37|high|1048.576|Alibaba||1|1|1|0|||
   qwen3-8-27b|qwen3.8:27b|Qwen 3.8 27B|reasoning|27|18|medium|256|Alibaba|33.7|1|1|1|0|43.8|3.87|60.9
   qwen3-8-27b-mtp|qwen3.8:27b-mtp-q4_K_M|Qwen 3.8 27B (MTP)|reasoning|27|18|medium|256|Alibaba|33.7|1|1|1|0|43.8|3.87|60.9
   qwen3-6-27b|qwen3.6:27b|Qwen 3.6 27B|coding|27|17|medium|262|Alibaba|21.4|1|1|1|0|56.2|3.68|113.6
@@ -1043,7 +1045,7 @@ llms[42|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reaso
   gemma4-26b-lemonade|Gemma-4-26B-A4B-it-GGUF|Gemma 4 26B (Lemonade)|general|26|18.1|medium|256|Google||0|1|1|0||||ud-q4_K_M
   gemma4-26b-mtp-lemonade|Gemma-4-26B-A4B-it-MTP-GGUF|Gemma 4 26B (MTP, Lemonade)|general|26|18.5|medium|256|Google||0|1|1|0||||ud-q4_K_M
   gemma4-31b-lemonade|Gemma-4-31B-it-GGUF|Gemma 4 31B (Lemonade)|general|31|19.5|medium|256|Google||0|1|1|0||||q4_K_M
-  qwen4-35b-lemonade|Qwen4-35B-A3B-GGUF|Qwen 4 35B (Lemonade)|general|35|37.1|high|1000|Alibaba||0|1|1|0||||ud-q4_K_XL
+  qwen4-35b-lemonade|Qwen4-35B-A3B-GGUF|Qwen 4 35B (Lemonade)|general|35|37.1|high|1048.576|Alibaba||0|1|1|0||||ud-q4_K_XL
   qwen3-8-27b-lemonade|Qwen3.8-27B-GGUF|Qwen 3.8 27B (Lemonade)|reasoning|27|18.8|medium|256|Alibaba||1|1|1|0||||ud-q4_K_XL|18.04
   qwen3-6-27b-lemonade|Qwen3.6-27B-GGUF|Qwen 3.6 27B (Lemonade)|coding|27|18.5|medium|262|Alibaba||0|1|1|0||||ud-q4_K_XL
   qwen3-6-27b-mtp-lemonade|Qwen3.6-27B-MTP-GGUF|Qwen 3.6 27B (MTP, Lemonade)|coding|27|18.8|medium|262|Alibaba||0|1|1|0||||ud-q4_K_XL
@@ -1140,7 +1142,7 @@ llms[14|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reaso
   gpt-oss-20b-vllm|openai/gpt-oss-20b|GPT-OSS 20B (vLLM)|general|20|13.8|medium|131|OpenAI||1|0|1|0||||mxfp4
   gpt-oss-120b-vllm|openai/gpt-oss-120b|GPT-OSS 120B (vLLM)|general|120|65|high|131|OpenAI||1|0|1|0||||mxfp4
   phi-4-vllm|microsoft/phi-4|Phi-4 (vLLM)|general|15|29.4|high|16|Microsoft||0|0|0|0||||bf16
-  qwen4-35b-vllm|Qwen/Qwen4-35B-A3B|Qwen 4 35B (vLLM)|general|35|113.6|high|1000|Alibaba||1|1|1|0||||bf16
+  qwen4-35b-vllm|Qwen/Qwen4-35B-A3B|Qwen 4 35B (vLLM)|general|35|113.6|high|1048.576|Alibaba||1|1|1|0||||bf16
   qwen3-8-27b-vllm|Qwen/Qwen3.8-27B|Qwen 3.8 27B (vLLM)|reasoning|27|55.6|high|262|Alibaba||1|1|1|0||||bf16
   qwen3-6-35b-vllm|Qwen/Qwen3.6-35B-A3B|Qwen 3.6 35B (vLLM)|coding|35|71.9|high|262|Alibaba||1|1|1|0||||bf16
   gemma4-31b-vllm|google/gemma-4-31B-it|Gemma 4 31B (vLLM)|general|31|62.5|high|256|Google||1|1|1|0||||bf16
@@ -1224,7 +1226,7 @@ llms[79|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reaso
   llama3-2-3b-mlx|mlx-community/Llama-3.2-3B-Instruct-4bit|Llama 3.2 3B (MLX)|general|3|1.8|low||Meta||0|0|1|0||||mlx-4bit
   qwen3-8b-mlx|mlx-community/Qwen3-8B-4bit|Qwen 3 8B (MLX)|general|8|4.6|low|40|Alibaba||1|0|1|0||||mlx-4bit
   gpt-oss-20b-mlx|mlx-community/gpt-oss-20b-MXFP4-Q8|GPT-OSS 20B (MLX)|general|20|12.1|medium|131|OpenAI||1|0|1|0||||mxfp4
-  qwen4-35b-mlx|mlx-community/Qwen4-35B-A3B-4bit|Qwen 4 35B (MLX)|general|35|32.2|high|1000|Alibaba||1|1|1|0||||mlx-4bit
+  qwen4-35b-mlx|mlx-community/Qwen4-35B-A3B-4bit|Qwen 4 35B (MLX)|general|35|32.2|high|1048.576|Alibaba||1|1|1|0||||mlx-4bit
   qwen4-35b-mtp-mlx|mlx-community/Qwen4-35B-A3B-oQ4e-mtp|Qwen 4 35B (MTP, MLX)|general|35|35.2|high|1000|Alibaba||1|1|1|0||||mlx-4bit
   qwen3-8-27b-mlx|mlx-community/Qwen3.8-27B-4bit|Qwen 3.8 27B (MLX)|reasoning|27|16.1|medium|256|Alibaba||1|1|1|0||||mlx-4bit
   qwen3-30b-a3b-mlx|mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit|Qwen 3 30B A3B (MLX)|general|30|17.2|medium|256|Alibaba||1|0|1|0||||mlx-4bit
