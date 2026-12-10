@@ -103,3 +103,9 @@ pure def alwaysUnverifiedExcluded(p: PeerGateState): bool =
 pure def alwaysUnservableExcluded(p: PeerGateState): bool =
   not(p.servable) or (p.connected and p.enabled)
 ```
+
+## Story: Explicit context-tier model listings
+
+> As an OpenAI-compatible client user, I want separate model IDs for supported context tiers so I can choose a larger window deliberately, and the pool must route that request only to a node that advertises enough context.
+
+`GET /v1/models` publishes an `@ctx-64k`, `@ctx-128k`, `@ctx-256k`, `@ctx-512k`, or `@ctx-1m` alias only when the model's own context window and at least one current local or connected peer cap support it. A request using that alias sends the base model ID with `options.num_ctx` set to the tier. The pool excludes nodes whose advertised `maxNumCtx` is below the selected tier; if no node can serve it, the request fails with a context-tier error instead of falling back to a smaller node. Untiered model IDs keep their existing routing behavior.

@@ -134,10 +134,12 @@ import { foldOllamaTerminalRecords } from './ollama-terminal-record';
 import {
   LOCAL_LISTING_DEADLINE_MS,
   MERGED_LISTING_PATHS,
+  addContextTierModels,
   gatherListings,
   listedModelIds,
   mergeLocalListings,
   mergeModelListing,
+  parseContextTierModelId,
   peerOnlyModels,
 } from './pool-model-listing';
 import type { HubPoolPeer } from '@/core/database/drizzle/types';
@@ -830,9 +832,10 @@ export function applyContextCap(
   ordered: PoolCandidate[],
   capOf: (candidate: PoolCandidate) => number | null,
   request: { numCtx: number; source: PoolRoutingContextCap['source'] },
+  strict = false,
 ): { preferred: PoolCandidate[]; overCap: PoolCandidate[]; decision: PoolRoutingContextCap | null } {
   const caps = ordered.map(capOf);
-  if (caps.every((cap) => cap === null)) {
+  if (!strict && caps.every((cap) => cap === null)) {
     return { preferred: ordered, overCap: [], decision: null };
   }
   const preferred: PoolCandidate[] = [];
@@ -840,7 +843,7 @@ export function applyContextCap(
   const excluded: PoolRoutingContextCapExclusion[] = [];
   for (const [index, candidate] of ordered.entries()) {
     const cap = caps[index] ?? null;
-    if (cap === null || request.numCtx <= cap) {
+    if ((cap === null && !strict) || (cap !== null && request.numCtx <= cap)) {
       preferred.push(candidate);
       continue;
     }
@@ -853,7 +856,7 @@ export function applyContextCap(
   }
   const overridden = preferred.length === 0;
   const decision = { numCtx: request.numCtx, source: request.source, excluded, overridden };
-  return excluded.length === 0 || overridden ? { preferred: ordered, overCap: [], decision } : { preferred, overCap, decision };
+  return excluded.length === 0 || (overridden && !strict) ? { preferred: ordered, overCap: [], decision } : { preferred, overCap, decision };
 }
 
 const NOTHING_DEMOTED: ReadonlySet<PoolCandidate> = new Set();
@@ -2018,6 +2021,8 @@ export class PoolProxyService {
       prefixKey?: () => PrefixKey | null;
       /** The window the body asks for (`options.num_ctx`), read only if some candidate has a cap; `null` when it carries none. */
       numCtx?: () => number | null;
+      /** A context-tier model ID requires a candidate that states it can take the selected window. */
+      strictContextCap?: boolean;
     },
     /**
      * Whether the request being placed will occupy one of the engine's `OLLAMA_NUM_PARALLEL` slots.
@@ -2061,7 +2066,7 @@ export class PoolProxyService {
     // Shared, so the three prompt-size decisions cost one serialisation between them at most.
     const measurePromptBytes = prompt ? memoize(prompt.bytes) : undefined;
     const cap = measurePromptBytes
-      ? this.applyContextCaps(model, ordered, peers, measurePromptBytes, prompt?.numCtx)
+      ? this.applyContextCaps(model, ordered, peers, measurePromptBytes, prompt?.numCtx, prompt?.strictContextCap === true)
       : { preferred: ordered, overCap: [], decision: null };
     const ceiling = measurePromptBytes
       ? this.applyPromptCeilings(model, ordered, peers, measurePromptBytes)
@@ -2165,7 +2170,8 @@ export class PoolProxyService {
     // unmeasured fleet on the order it had before any of the five existed. The ceiling's own
     // "everything over means nothing moves" rule was judged on the whole list, so `overCeiling` is
     // already empty in that case.
-    const candidates = [cap.preferred, cap.overCap].flatMap((capGroup) =>
+    const capGroups = prompt?.strictContextCap === true ? [cap.preferred] : [cap.preferred, cap.overCap];
+    const candidates = capGroups.flatMap((capGroup) =>
       splitDemoted(capGroup, overCeiling).flatMap((group) =>
         splitDemoted(group, slots.demoted).flatMap((slotPart) =>
           splitByThroughput(slotPart, throughput, scoreOf).flatMap((part) =>
@@ -2391,22 +2397,25 @@ export class PoolProxyService {
     peers: HubPoolPeer[],
     measurePromptBytes: () => number,
     numCtxOf: (() => number | null) | undefined,
+    strictContextCap = false,
   ): ReturnType<typeof applyContextCap> {
     const capOf = this.contextCapOf(peers);
-    if (!ordered.some((candidate) => capOf(candidate) !== null)) {
+    if (!strictContextCap && !ordered.some((candidate) => capOf(candidate) !== null)) {
       return { preferred: ordered, overCap: [], decision: null };
     }
     const numCtx = numCtxOf?.() ?? null;
     const request =
       numCtx === null ? { numCtx: estimatePromptTokens(measurePromptBytes()), source: 'estimated' as const } : { numCtx, source: 'request' as const };
-    const result = applyContextCap(ordered, capOf, request);
+    const result = applyContextCap(ordered, capOf, request, strictContextCap);
     const decision = result.decision;
     if (decision && decision.excluded.length > 0) {
-      const nodes = decision.excluded.map((entry) => `${entry.node} (cap ${entry.maxNumCtx})`).join(', ');
+      const nodes = decision.excluded.map((entry) => `${entry.node} (cap ${entry.maxNumCtx ?? 'unknown'})`).join(', ');
       const window = decision.source === 'request' ? `num_ctx ${decision.numCtx}` : `~${decision.numCtx}-token prompt with no num_ctx`;
       this.logger.debug(
         decision.overridden
-          ? `[PoolProxy] ${window} for "${model}" is over every candidate's context cap — ${nodes} — so placing it anyway`
+          ? strictContextCap
+            ? `[PoolProxy] ${window} for "${model}" exceeds every candidate's context cap — ${nodes} — rejecting this context tier`
+            : `[PoolProxy] ${window} for "${model}" is over every candidate's context cap — ${nodes} — so placing it anyway`
           : `[PoolProxy] ${window} for "${model}" put ${nodes} behind every candidate whose cap can take it`,
       );
     }
@@ -2746,7 +2755,19 @@ export class PoolProxyService {
     const { path, method, res } = params;
     const startedAt = Date.now();
     const clientClosed = watch.clientClosed;
-    const model = await this.resolveModelAlias(params.model, params.body);
+    const contextTier = parseContextTierModelId(params.model);
+    if (contextTier && !['/v1/chat/completions', '/api/chat', '/api/generate'].includes(path)) {
+      res.status(400).json({
+        error: {
+          message: 'Context-tier model IDs require /v1/chat/completions, /api/chat, or /api/generate.',
+          type: 'invalid_request_error',
+          code: 'unsupported_context_tier_route',
+        },
+      });
+      return;
+    }
+    const modelAliasBase = contextTier?.baseModelId ?? params.model;
+    const model = await this.resolveModelAlias(modelAliasBase, params.body);
     if (!model) {
       const failed = this.routingLog.record({
         at: new Date().toISOString(),
@@ -2778,7 +2799,14 @@ export class PoolProxyService {
     }
     // The engine gets the resolved id, never the alias: it is the pool that knows what `auto` means
     // here, and a peer's engine would refuse the literal word.
-    const aliasedBody = model === params.model || !isRecord(params.body) ? params.body : { ...params.body, model };
+    let aliasedBody = model === modelAliasBase || !isRecord(params.body) ? params.body : { ...params.body, model };
+    if (contextTier && isRecord(aliasedBody)) {
+      aliasedBody = {
+        ...aliasedBody,
+        model,
+        options: { ...(isRecord(aliasedBody.options) ? aliasedBody.options : {}), num_ctx: contextTier.contextLength },
+      };
+    }
     // Streamed OpenAI-compatible dialects only report token usage when the request opts in — the
     // app that originated this call has no reason to know that, so the proxy adds it here rather
     // than never seeing a usage frame at all. See `response-usage-tap.ts`.
@@ -2805,7 +2833,15 @@ export class PoolProxyService {
       localProbes,
     } = await this.rankCandidates(
       model,
-      judged ? { bytes: () => payload()?.length ?? 0, streaming, prefixKey, numCtx: () => requestedWindow(path, body) } : undefined,
+      judged
+        ? {
+            bytes: () => payload()?.length ?? 0,
+            streaming,
+            prefixKey,
+            numCtx: () => contextTier?.contextLength ?? requestedWindow(path, body),
+            strictContextCap: contextTier !== null,
+          }
+        : undefined,
     );
     // After every placement step and the pin, so nothing puts an engine that has been answering with
     // garbage back in front — the local head start included.
@@ -2823,6 +2859,10 @@ export class PoolProxyService {
     const dialect = outputDialectOf(path);
 
     if (candidates.length === 0) {
+      const contextTierUnavailable = contextTier !== null && contextCap?.overridden === true;
+      const contextTierMessage = contextTierUnavailable
+        ? `No pool node currently advertises support for the requested ${contextTier.contextLength}-token context tier.`
+        : null;
       const failed = this.routingLog.record({
         at: new Date().toISOString(),
         direction: 'outbound',
@@ -2842,10 +2882,10 @@ export class PoolProxyService {
         contention,
         affinity: affinity.decision,
         outcome: 'failed',
-        status: null,
+        status: contextTierUnavailable ? 503 : null,
         durationMs: Date.now() - startedAt,
         usage: null,
-        reason: 'no candidate',
+        reason: contextTierMessage ?? 'no candidate',
         ...describeRequestShape(method, body, path),
       });
       res.setHeader(POOL_REQUEST_ID_HEADER, failed.id);
@@ -2854,13 +2894,17 @@ export class PoolProxyService {
       // second look at the inventory. Those URLs and errors stay on the machine's own network: a
       // reply through the tunnel gets the reason alone, and the routing log's row says only
       // `no candidate`, so the operator repeats the request from inside to see them.
-      res
-        .status(502)
-        .json(
-          arrivedThroughTunnel(res.req)
-            ? { error: describeNoCandidates(model, pin) }
-            : { error: describeNoCandidates(model, pin, localProbes), localBackends: localProbes },
-        );
+      if (contextTierMessage) {
+        res.status(503).json({ error: { message: contextTierMessage, type: 'server_error', code: 'context_tier_unavailable' } });
+      } else {
+        res
+          .status(502)
+          .json(
+            arrivedThroughTunnel(res.req)
+              ? { error: describeNoCandidates(model, pin) }
+              : { error: describeNoCandidates(model, pin, localProbes), localBackends: localProbes },
+          );
+      }
       return;
     }
 
@@ -4166,7 +4210,30 @@ export class PoolProxyService {
     if (extra.length > 0) {
       this.logger.debug(`[PoolProxy] ${path} merged ${extra.length} peer-only model(s) from ${peers.length} peer(s)`);
     }
-    this.respondUncommitted(res, 200, mergeModelListing(path, local, extra));
+    const modelCaps: Array<{ modelId: string; maxNumCtx: number }> = [];
+    const localCap = clampContextCap(this.configuration.getInferencePreferences()?.maxNumCtx);
+    if (localCap !== null) {
+      for (const modelId of listedModelIds(path, local)) modelCaps.push({ modelId, maxNumCtx: localCap });
+    }
+    for (const peer of peers) {
+      const capabilities = peer.lastCapabilities as unknown as PoolPeerCapabilities | null;
+      const peerCap = clampContextCap(capabilities?.maxNumCtx);
+      if (peerCap === null) continue;
+      for (const backend of this.peerServableInventory(peer).backends) {
+        for (const modelId of backend.models) modelCaps.push({ modelId, maxNumCtx: peerCap });
+      }
+    }
+    const contextCapOf = (modelId: string) => {
+      const matching = modelCaps.filter((entry) => sameModelId(entry.modelId, modelId)).map((entry) => entry.maxNumCtx);
+      return matching.length > 0 ? Math.max(...matching) : null;
+    };
+    const catalog = this.modelRegistry?.getCatalog() ?? [];
+    const contextWindowOf = (modelId: string) => {
+      const model = this.modelRegistry?.getCuratedModel(modelId) ?? catalog.find((candidate) => candidate.backendModelId === modelId);
+      return model?.modality === 'llm' ? model.runtime.contextWindow : null;
+    };
+    const listing = mergeModelListing(path, local, extra);
+    this.respondUncommitted(res, 200, addContextTierModels(path, listing, contextWindowOf, contextCapOf));
   }
 
   /**

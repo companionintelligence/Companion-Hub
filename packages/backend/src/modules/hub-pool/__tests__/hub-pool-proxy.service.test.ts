@@ -4110,6 +4110,45 @@ describe('PoolProxyService', () => {
         });
       });
 
+      it('forwards a context-tier alias with its exact window only to a peer that advertises enough context', async () => {
+        ollama.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [] });
+        servePeers([node('core-17', { maxNumCtx: CORE17_CAP }), node('core-2', { maxNumCtx: 131_072, inFlightRequests: 2 })]);
+        answerWith200();
+        const tierModel = `${MODEL}@ctx-64k`;
+
+        await service.proxyRequest({
+          path: '/v1/chat/completions',
+          method: 'POST',
+          body: { model: tierModel, stream: true, messages: [{ role: 'user', content: 'hello' }] },
+          model: tierModel,
+          res: createMockResponse(),
+        });
+
+        const [url, init] = vi.mocked(global.fetch).mock.calls[0] ?? [];
+        expect(String(url)).toContain('core-2.tailxyz.ts.net');
+        expect(JSON.parse(String(init?.body))).toMatchObject({ model: MODEL, options: { num_ctx: 65_536 } });
+        expect(routingLog.list()[0]).toMatchObject({ node: 'core-2.tailxyz.ts.net' });
+      });
+
+      it('returns 503 instead of placing a context-tier alias when no candidate advertises a cap', async () => {
+        ollama.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [] });
+        servePeers([node('old-peer-build')]);
+        const res = createMockResponse();
+        const tierModel = `${MODEL}@ctx-64k`;
+
+        await service.proxyRequest({
+          path: '/v1/chat/completions',
+          method: 'POST',
+          body: { model: tierModel, stream: false, messages: [{ role: 'user', content: 'hello' }] },
+          model: tierModel,
+          res,
+        });
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(503);
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: expect.objectContaining({ code: 'context_tier_unavailable' }) }));
+      });
+
       it('ignores options.num_ctx on a /v1 request the pool leaves on /v1, as Ollama does', async () => {
         servePeers(core17AndCore2());
         answerWith200();
@@ -4242,6 +4281,22 @@ describe('PoolProxyService', () => {
 
       it('returns the ranked list, and no decision, when no candidate has a cap', () => {
         expect(applyContextCap([local, core2], () => null, request)).toEqual({ preferred: [local, core2], overCap: [], decision: null });
+      });
+
+      it('requires an advertised cap for a strict context tier and leaves no fallback', () => {
+        const result = applyContextCap([local, core2], () => null, request, true);
+
+        expect(result.preferred).toEqual([]);
+        expect(result.overCap).toEqual([local, core2]);
+        expect(result.decision).toEqual({
+          numCtx: 65_536,
+          source: 'request',
+          excluded: [
+            { node: LOCAL_CANDIDATE_KEY, maxNumCtx: null },
+            { node: 'core-2.tailxyz.ts.net', maxNumCtx: null },
+          ],
+          overridden: true,
+        });
       });
 
       it('keeps every over-cap candidate, in ranked order, for the failover tail', () => {

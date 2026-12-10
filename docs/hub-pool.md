@@ -1615,6 +1615,17 @@ Ranking is not consulted here. The listing answers "what may I ask for", not "wh
 questions about *this machine*, so another node's answer would not be an addition to them, and
 `/api/show` already falls back to a peer wholesale rather than blending.
 
+## Explicit context-tier model IDs
+
+Pool model listings add suffixed IDs such as `qwen4:35b-a3b@ctx-256k` for a pulled chat model when
+its model window and at least one serving node's advertised `maxNumCtx` support that tier. The
+supported suffixes are `@ctx-64k`, `@ctx-128k`, `@ctx-256k`, `@ctx-512k`, and `@ctx-1m`. A request
+using a tier ID is forwarded with the base model name and `options.num_ctx` set to the tier. The
+pool removes lower-cap candidates for these explicit IDs; if none remain, it returns `503` with code
+`context_tier_unavailable` instead of sending the request to a smaller-window node. These IDs are
+supported on `/v1/chat/completions`, `/api/chat`, and `/api/generate`; other endpoints reject them.
+Untiered model IDs keep their existing routing and failover behavior.
+
 ## Known limitations (v1)
 
 - Peer health is polled on an interval (`poolHealthPollSeconds`, 30s by default) rather than pushed, so a peer that just went down may still be offered as a candidate until the next poll — the per-request failover is what actually protects a live request in that gap.
