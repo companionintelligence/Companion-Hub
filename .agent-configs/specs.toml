@@ -49,3 +49,21 @@ requires = ["node"]
 check = ["pnpm", "--filter", "frontend", "exec", "vitest", "run", "src/modules/settings/components/pool-setup-wizard/poolSpec.node.test.ts"]
 properties = ["alwaysFailClosedWhenCloudOff", "alwaysUnverifiedExcluded", "alwaysUnservableExcluded", "sometimesServingLocally", "sometimesFailingClosed"]
 notes = "Public-safe Hub Pool fail-closed routing, readiness gating, and unverified peer exclusion specification and executable verification."
+
+[[spec]]
+id = "pool-fail-closed-quint"
+title = "Hub pool routing model: local when up, cloud only if allowed, otherwise closed"
+kind = "protocol"
+tool = "quint"
+status = "checked"
+gate = "advisory"
+artefacts = ["spec/quint/poolFailClosed.qnt", "spec/quint/check.mjs", "spec/quint/poolFailClosed.md"]
+covers = ["packages/backend/src/modules/hub-pool/**", "packages/frontend/src/modules/settings/components/pool-setup-wizard/pool-setup-model.ts"]
+docs = ["spec/pool/index.md"]
+requires = ["node", "quint"]
+check = ["node", "spec/quint/check.mjs", "poolFailClosed.qnt", "8"]
+timeout_seconds = 180
+max_steps = 8
+seed = "1"
+properties = ["localWhenUp", "cloudOnlyIfAllowed", "closedWhenBothDown"]
+notes = "Quint model of fail-closed ranking. The vitest check stays on pool-fail-closed."
