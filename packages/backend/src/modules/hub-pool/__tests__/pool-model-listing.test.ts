@@ -3,6 +3,8 @@ import {
   LOCAL_LISTING_DEADLINE_MS,
   MERGED_LISTING_PATHS,
   POOL_OWNED_BY,
+  addContextTierModels,
+  parseContextTierModelId,
   gatherListings,
   listedModelIds,
   mergeLocalListings,
@@ -76,6 +78,61 @@ describe('peerOnlyModels', () => {
 
   it('returns everything when this node listed nothing', () => {
     expect(peerOnlyModels([], ['a:1', 'b:2'])).toEqual(['a:1', 'b:2']);
+  });
+});
+
+describe('context-tier model IDs', () => {
+  it('parses a tier suffix into its base model and exact token window', () => {
+    expect(parseContextTierModelId('qwen4:35b-a3b@ctx-512k')).toEqual({ baseModelId: 'qwen4:35b-a3b', contextLength: 524_288 });
+    expect(parseContextTierModelId('auto@ctx-1m')).toBeNull();
+    expect(parseContextTierModelId('qwen4:35b-a3b@ctx-3m')).toBeNull();
+  });
+
+  it('lists only tiers supported by both the model window and the reachable-node cap', () => {
+    const response = addContextTierModels(
+      '/v1/models',
+      {
+        object: 'list',
+        data: [{ id: 'qwen4:35b-a3b', object: 'model', context_window: 524_288, modality: ['text'], state: 'loaded' }],
+      },
+      () => 524_288,
+      () => 1_048_576,
+    );
+    const rows = response.data as Array<Record<string, unknown>>;
+    expect(rows.map((row) => row.id)).toEqual([
+      'qwen4:35b-a3b',
+      'qwen4:35b-a3b@ctx-64k',
+      'qwen4:35b-a3b@ctx-128k',
+      'qwen4:35b-a3b@ctx-256k',
+      'qwen4:35b-a3b@ctx-512k',
+    ]);
+    expect(rows[4]).toMatchObject({ base_model_id: 'qwen4:35b-a3b', context_tier: 524_288, context_window: 524_288 });
+  });
+
+  it('uses catalog windows for Ollama tags while omitting unavailable, embedding, and unknown rows', () => {
+    const response = addContextTierModels(
+      '/api/tags',
+      {
+        models: [
+          { name: 'qwen4:35b-a3b', model: 'qwen4:35b-a3b' },
+          { name: 'not-pulled', model: 'not-pulled', state: 'available' },
+          { name: 'embed:latest', model: 'embed:latest', modality: ['embedding'] },
+          { name: 'unknown:latest', model: 'unknown:latest' },
+        ],
+      },
+      (id) => (id === 'qwen4:35b-a3b' ? 262_144 : null),
+      () => 1_048_576,
+    );
+    const rows = response.models as Array<Record<string, unknown>>;
+    expect(rows.map((row) => row.model)).toEqual([
+      'qwen4:35b-a3b',
+      'not-pulled',
+      'embed:latest',
+      'unknown:latest',
+      'qwen4:35b-a3b@ctx-64k',
+      'qwen4:35b-a3b@ctx-128k',
+      'qwen4:35b-a3b@ctx-256k',
+    ]);
   });
 });
 

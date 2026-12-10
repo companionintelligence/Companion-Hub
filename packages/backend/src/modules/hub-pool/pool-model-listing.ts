@@ -214,3 +214,72 @@ export function mergeModelListing(path: string, localBody: unknown, peerOnly: re
   const existing = isRecord(localBody) && Array.isArray(localBody.models) ? localBody.models : [];
   return { ...(isRecord(localBody) ? localBody : {}), models: [...existing, ...rows] };
 }
+
+/** Stable, explicit context choices exposed as model IDs to OpenAI-compatible clients. */
+export const CONTEXT_MODEL_TIERS = [
+  { label: '64k', tokens: 65_536 },
+  { label: '128k', tokens: 131_072 },
+  { label: '256k', tokens: 262_144 },
+  { label: '512k', tokens: 524_288 },
+  { label: '1m', tokens: 1_048_576 },
+] as const;
+
+export interface ContextTierModelId {
+  baseModelId: string;
+  contextLength: (typeof CONTEXT_MODEL_TIERS)[number]['tokens'];
+}
+
+/** `qwen4:35b-a3b@ctx-512k` → the engine id and window the alias requests. */
+export function parseContextTierModelId(modelId: string): ContextTierModelId | null {
+  const match = /^(.*)@ctx-(64k|128k|256k|512k|1m)$/i.exec(modelId);
+  if (!match?.[1] || match[1] === 'auto') return null;
+  const tier = CONTEXT_MODEL_TIERS.find((candidate) => candidate.label === match[2]?.toLowerCase());
+  return tier ? { baseModelId: match[1], contextLength: tier.tokens } : null;
+}
+
+/**
+ * Add one model ID per tier that both the model and at least one reachable Hub can support. Model
+ * windows for Ollama's terse listings come from the catalog callback; an unknown model gets no
+ * speculative context aliases.
+ */
+export function addContextTierModels(
+  path: string,
+  body: unknown,
+  contextWindowOf: (modelId: string) => number | null,
+  contextCapOf: (modelId: string, row: Record<string, unknown>) => number | null,
+): Record<string, unknown> {
+  if (!MERGED_LISTING_PATHS.has(path) || !isRecord(body)) {
+    return isRecord(body) ? body : {};
+  }
+  const key = path === '/v1/models' ? 'data' : 'models';
+  const sourceRows = Array.isArray(body[key]) ? (body[key] as unknown[]) : [];
+  const ids = new Set(listedModelIds(path, body));
+  const variants: Record<string, unknown>[] = [];
+
+  for (const source of sourceRows) {
+    const modelId = path === '/v1/models' ? stringField(source, 'id') : stringField(source, 'model', 'name');
+    if (!modelId || parseContextTierModelId(modelId) || !isRecord(source)) continue;
+    const modality = source.modality;
+    if (Array.isArray(modality) && !modality.includes('text')) continue;
+    if (source.state === 'available' || source.backend === 'cloud') continue;
+    const rowWindow = source.context_window;
+    const modelWindow = typeof rowWindow === 'number' && Number.isInteger(rowWindow) && rowWindow > 0 ? rowWindow : contextWindowOf(modelId);
+    if (modelWindow === null) continue;
+    const maxNumCtx = contextCapOf(modelId, source);
+    if (maxNumCtx === null) continue;
+
+    for (const tier of CONTEXT_MODEL_TIERS) {
+      if (tier.tokens > maxNumCtx || tier.tokens > modelWindow) continue;
+      const id = `${modelId}@ctx-${tier.label}`;
+      if (ids.has(id)) continue;
+      ids.add(id);
+      variants.push(
+        path === '/v1/models'
+          ? { ...source, id, base_model_id: modelId, context_tier: tier.tokens, context_window: tier.tokens }
+          : { ...source, model: id, name: id, base_model_id: modelId, context_tier: tier.tokens, context_window: tier.tokens },
+      );
+    }
+  }
+
+  return { ...body, [key]: [...sourceRows, ...variants] };
+}

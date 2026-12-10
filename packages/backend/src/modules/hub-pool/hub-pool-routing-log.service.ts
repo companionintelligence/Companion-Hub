@@ -390,7 +390,8 @@ export interface PoolRoutingContextCap {
 
 export interface PoolRoutingContextCapExclusion {
   node: string;
-  maxNumCtx: number;
+  /** `null` means this node did not advertise a context cap, which is ineligible for a strict tier. */
+  maxNumCtx: number | null;
 }
 
 /** The throughput half of a routing decision. Rates, sizes and node names only. */
