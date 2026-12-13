@@ -1043,7 +1043,7 @@ Per-peer disable keeps the pairing, both directional tokens and the health poll 
 
 **`HUB_POOL_USER_DISABLED` wins over `poolEnabled`.** The env flag is an operator-of-the-box decision that a UI toggle must not be able to undo, so the setting is deliberately *not* projected into `.env`: routing it through `HUB_POOL_USER_DISABLED` would put it behind `generateSystemEnvFile`'s env-first precedence, and pooling could never be turned back on from the UI once the flag had been written to disk. `GET /api/inference/pool/status` reports which switch is in force (`disabledBy: 'env' | 'setting' | null`) precisely so the UI can say "your `.env` overrides this" instead of showing a toggle that appears to do nothing.
 
-**On a desktop install the app rewrites the env file on every launch** and keeps the three `HUB_POOL_*_DISABLED` switches. It keeps two copies of the file, `.env` and `.env.dev` in the data folder, and a switch found in either is written back to both. To turn pooling on again, remove the line from both.
+**On a desktop install the app rewrites the env file on every launch** and keeps the three `HUB_POOL_*_DISABLED` switches. It keeps two copies of the file, `.env` and `.env.dev` in the data folder, and a switch found in either is written back to both. When the two disagree about a switch, the primary file decides: `.env.dev` on macOS and Linux, `.env` on Windows. A `HUB_POOL_USER_DISABLED=true` in the other file is dropped from both if the primary says `false`. To turn pooling on again, remove the line from both.
 
 ## Operator status and routing log
 

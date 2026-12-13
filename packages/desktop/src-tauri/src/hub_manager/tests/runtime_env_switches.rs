@@ -1,7 +1,11 @@
 //! Tests for which switch lines of the env file a launch reads and keeps.
 //! Kept apart from `runtime_env.rs`, which is already past the module size budget.
 
-use super::runtime_env::launch_twice_with;
+use super::runtime_env::{
+    both_env_paths, launch_twice_with, portal_test_data_dir, portal_test_env_lines,
+};
+use crate::hub_manager::ensure_runtime_env_state_for_portal;
+use crate::portal_url::resolve_portal_url_at;
 
 /// Each switch a launch keeps, with the value it writes back.
 const KEPT_SWITCHES: [(&str, &str); 17] = [
@@ -132,6 +136,51 @@ fn a_launch_writes_no_password_reset_line_when_the_operator_gave_no_answer() {
         assert!(
             lines_naming(&relaunched, "DISABLE_PASSWORD_RESET").is_empty(),
             "{setting}: {relaunched}"
+        );
+    }
+}
+
+#[test]
+fn when_the_two_env_files_disagree_the_primary_one_decides() {
+    // The desktop keeps a primary env file (the one Compose reads) and a copy. A switch in only one
+    // of them is written to both; when both name it, the primary's value counts.
+    let switch = "HUB_POOL_USER_DISABLED=true";
+    for (primary, compat, kept) in [
+        ("", "HUB_POOL_USER_DISABLED=true\n", true),
+        ("HUB_POOL_USER_DISABLED=true\n", "", true),
+        (
+            "HUB_POOL_USER_DISABLED=true      # leave the pool entirely\n",
+            "HUB_POOL_USER_DISABLED=false\n",
+            true,
+        ),
+        (
+            "HUB_POOL_USER_DISABLED=false\n",
+            "HUB_POOL_USER_DISABLED=true      # leave the pool entirely\n",
+            false,
+        ),
+    ] {
+        let (_tempdir, data_dir) = portal_test_data_dir();
+        let [primary_path, compat_path] = both_env_paths(&data_dir);
+        std::fs::write(
+            &primary_path,
+            format!("{}{primary}", portal_test_env_lines()),
+        )
+        .expect("write primary env");
+        std::fs::write(&compat_path, compat).expect("write compat env");
+
+        ensure_runtime_env_state_for_portal(&data_dir, &primary_path, &resolve_portal_url_at(None))
+            .expect("launch");
+
+        let written = std::fs::read_to_string(&primary_path).expect("read primary env");
+        assert_eq!(
+            std::fs::read_to_string(&compat_path).expect("read compat env"),
+            written,
+            "both env files must carry the same lines"
+        );
+        assert_eq!(
+            lines_naming(&written, "HUB_POOL_USER_DISABLED"),
+            if kept { vec![switch] } else { vec![] },
+            "primary {primary:?}, copy {compat:?}: {written}"
         );
     }
 }

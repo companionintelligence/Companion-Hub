@@ -252,7 +252,7 @@ const OTHER_PORTAL: &str = "https://portal.example.test";
 const ENV_FILE_OVERRIDE_KEY: &str = "CI_HUB_CLOUD_URL_OVERRIDE";
 
 /// Stable secrets, so two renders of the same data dir differ only where the Portal decision does.
-fn portal_test_env_lines() -> String {
+pub(super) fn portal_test_env_lines() -> String {
     "JWT_SECRET=jwt-test\nPOSTGRES_PASSWORD=postgres-test\nRABBITMQ_PASSWORD=rabbit-test\n"
         .to_string()
 }
@@ -265,7 +265,7 @@ fn portal_test_env_map() -> std::collections::HashMap<String, String> {
         .collect()
 }
 
-fn portal_test_data_dir() -> (tempfile::TempDir, std::path::PathBuf) {
+pub(super) fn portal_test_data_dir() -> (tempfile::TempDir, std::path::PathBuf) {
     let tempdir = tempfile::tempdir().expect("tempdir");
     let data_dir = tempdir.path().join("companion-hub");
     std::fs::create_dir_all(data_dir.join("state")).expect("mkdir state");
@@ -276,7 +276,7 @@ fn read_desktop_log(data_dir: &std::path::Path) -> String {
     std::fs::read_to_string(crate::hub_manager::desktop_log_path_for(data_dir)).unwrap_or_default()
 }
 
-fn both_env_paths(data_dir: &std::path::Path) -> [std::path::PathBuf; 2] {
+pub(super) fn both_env_paths(data_dir: &std::path::Path) -> [std::path::PathBuf; 2] {
     [
         crate::hub_manager::hub_env_path_for(data_dir),
         crate::hub_manager::compat_hub_env_path_for(data_dir),
