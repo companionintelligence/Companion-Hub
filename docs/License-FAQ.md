@@ -6,6 +6,10 @@ The license grants free rights to use, modify, and redistribute Companion Hub so
 
 Companion Hub uses the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0). The full text is in [`LICENSE.md`](../LICENSE.md).
 
+### Is the source public?
+
+Yes. The repository is public on GitHub at [companionintelligence/Companion-Hub](https://github.com/companionintelligence/Companion-Hub), under the PolyForm Noncommercial License 1.0.0 (SPDX identifier `PolyForm-Noncommercial-1.0.0`).
+
 ### What freedoms do you have as a Companion Hub user?
 
 If you use Companion Hub for personal or nonprofit purposes, you can view, modify, and redistribute the source under the same license terms, subject to the PolyForm Noncommercial restrictions.
