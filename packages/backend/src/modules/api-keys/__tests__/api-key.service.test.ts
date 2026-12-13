@@ -139,6 +139,12 @@ describe('ApiKeyService', () => {
       await expect(service.resolve('raw', 'mcp')).resolves.toBeNull();
     });
 
+    it('accepts a key carrying any of several accepted scopes, and none carrying none of them', async () => {
+      repo.findByHash.mockResolvedValue(storedRow({ scopes: ['pool'] }));
+      await expect(service.resolve('raw', ['inference', 'pool'])).resolves.not.toBeNull();
+      await expect(service.resolve('raw', ['inference', 'mcp'])).resolves.toBeNull();
+    });
+
     it('returns null for an expired key', async () => {
       repo.findByHash.mockResolvedValue(storedRow({ expiresAt: '2020-01-01T00:00:00Z' }));
       await expect(service.resolve('raw', 'mcp')).resolves.toBeNull();

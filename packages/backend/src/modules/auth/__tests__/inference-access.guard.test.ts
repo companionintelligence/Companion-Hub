@@ -44,6 +44,7 @@ vi.mock('@/common/helpers/ip-address', async (importOriginal) => {
 const INFERENCE_KEY = 'a'.repeat(64);
 const MCP_KEY = 'b'.repeat(64);
 const UNKNOWN_KEY = 'c'.repeat(64);
+const POOL_KEY = 'd'.repeat(64);
 
 const sha256 = (raw: string) => createHash('sha256').update(raw).digest('hex');
 const rows = new Map([
@@ -52,6 +53,7 @@ const rows = new Map([
     { id: 1, name: 'laptop-zed', scopes: ['inference'], capability: 'read', managed: false, ownerAppUrn: null, expiresAt: null },
   ],
   [sha256(MCP_KEY), { id: 2, name: 'laptop-cli', scopes: ['mcp'], capability: 'write', managed: false, ownerAppUrn: null, expiresAt: null }],
+  [sha256(POOL_KEY), { id: 3, name: 'Scan on studio-mac', scopes: ['pool'], capability: 'read', managed: false, ownerAppUrn: null, expiresAt: null }],
 ]);
 
 /** Enough of an Express `Response` to record what the guard wrote, and whether it wrote at all. */
@@ -80,9 +82,11 @@ function fakeResponse() {
 
 type FakeResponse = ReturnType<typeof fakeResponse>;
 
-const contextFor = (request: InferenceAuthenticatedRequest, response: FakeResponse) =>
+/** `controller` is the class Nest routed the request to; the default matches the default `originalUrl`. */
+const contextFor = (request: InferenceAuthenticatedRequest, response: FakeResponse, controller: object = InferenceController) =>
   ({
     switchToHttp: () => ({ getRequest: () => request, getResponse: () => response }),
+    getClass: () => controller,
   }) as unknown as ExecutionContext;
 
 /** A request as Express hands it over: `ip` resolved, headers lower-cased, the route on `originalUrl`. */
@@ -494,6 +498,34 @@ describe('InferenceAccessGuard', () => {
     expect(res.headersSent).toBe(false);
   });
 
+  describe('a `pool` key', () => {
+    const fromOutside = (token: string) => request('172.18.0.2', { 'cf-ray': '8f1a-LHR', ...bearer(token) });
+
+    it('opens the pool proxy, at one lookup', async () => {
+      const req = fromOutside(POOL_KEY);
+
+      await expect(guard.canActivate(contextFor(req, fakeResponse(), HubPoolController))).resolves.toBe(true);
+
+      expect(req.inferenceApiKey).toMatchObject({ id: 3 });
+      expect(repo.findByHash).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([InferenceController, HubPoolOllamaCompatController])('is refused on the routes of $name', async (controller) => {
+      const res = fakeResponse();
+
+      await expect(guard.canActivate(contextFor(fromOutside(POOL_KEY), res, controller))).rejects.toBeInstanceOf(UnauthorizedException);
+
+      expect((res.body as { error: { code: string } }).error.code).toBe('invalid_api_key');
+    });
+
+    it('does not stop an `inference` key opening the pool proxy, nor let an `mcp` key in', async () => {
+      await expect(guard.canActivate(contextFor(fromOutside(INFERENCE_KEY), fakeResponse(), HubPoolController))).resolves.toBe(true);
+      await expect(guard.canActivate(contextFor(fromOutside(MCP_KEY), fakeResponse(), HubPoolController))).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+    });
+  });
+
   it('logs the path and the reason, never the token', async () => {
     await refusalOf(request('172.18.0.2', { 'cf-ray': '8f1a-LHR', ...bearer(UNKNOWN_KEY) }));
     await refusalOf(request('172.18.0.2', { 'cf-ray': '8f1a-LHR', ...bearer('ollama') }));
@@ -637,6 +669,43 @@ describe('the inference route table', () => {
       'HubPoolOllamaCompatController.version': 'GET version → InferenceAccessGuard',
       'HubPoolOllamaCompatController.tags': 'GET tags → InferenceAccessGuard',
     });
+  });
+
+  it('opens to a `pool` key exactly the app-facing routes of the pool proxy', async () => {
+    const repo = { findByHash: async (hash: string) => rows.get(hash), touchLastUsed: async () => undefined };
+    const logger = { warn: vi.fn(), error: vi.fn(), info: vi.fn() };
+    const guard = new InferenceAccessGuard(logger as never, new ApiKeyService(repo as never, logger as never));
+    const opened: string[] = [];
+    for (const controller of [InferenceController, HubPoolController, HubPoolOllamaCompatController]) {
+      for (const name of Object.getOwnPropertyNames(controller.prototype)) {
+        const handler = (controller.prototype as unknown as Record<string, unknown>)[name];
+        const guards = typeof handler === 'function' ? ((Reflect.getMetadata(GUARDS_METADATA, handler) ?? []) as unknown[]) : [];
+        if (!guards.includes(InferenceAccessGuard)) {
+          continue;
+        }
+        const fromOutside = request('172.18.0.2', { 'cf-ray': '8f1a-LHR', ...bearer(POOL_KEY) });
+        if (await guard.canActivate(contextFor(fromOutside, fakeResponse(), controller)).catch(() => false)) {
+          opened.push(`${controller.name}.${name}`);
+        }
+      }
+    }
+
+    expect(opened).toEqual(
+      [
+        'proxyChatCompletions',
+        'proxyCompletions',
+        'proxyEmbeddings',
+        'proxyOllamaGenerate',
+        'proxyOllamaChat',
+        'proxyOllamaEmbeddings',
+        'proxyOllamaEmbed',
+        'proxyOpenAiModelsList',
+        'proxyOllamaTags',
+        'proxyOllamaPs',
+        'proxyOllamaVersion',
+        'proxyOllamaShow',
+      ].map((name) => `HubPoolController.${name}`),
+    );
   });
 
   // Cloudflare replaces a 502, 503 or 504 body, so a route that relays engine or pool errors needs the status rule (#2274).

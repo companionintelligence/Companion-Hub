@@ -116,6 +116,19 @@ describe('ApiKeysContainer', () => {
     expect(within(managedRow).getByText('API_KEYS_LAST_USED')).toBeTruthy();
   });
 
+  it('badges a pool key, with no capability to change since it reaches no tool', async () => {
+    const pool = { ...KEYS.keys[0], id: 5, name: 'Scan on studio-mac', scopes: ['pool'], capability: 'read' };
+    mockApiFetch.mockImplementation((url: string) =>
+      url === '/api/api-keys' ? Promise.resolve({ ok: true, json: async () => ({ keys: [pool] }) }) : mockGet(url),
+    );
+    render(<ApiKeysContainer />);
+    await waitFor(() => expect(screen.getByTestId('api-key-list')).toBeTruthy());
+
+    const row = screen.getByText('Scan on studio-mac').closest('li') as HTMLElement;
+    expect(within(row).getByText('API_KEYS_SCOPE_POOL')).toBeTruthy();
+    expect(within(row).queryByTestId('api-key-change-5')).toBeNull();
+  });
+
   it('names who created each operator key — the person it acts as — and says when nobody is recorded', async () => {
     const [operator, managed] = KEYS.keys;
     mockApiFetch.mockImplementation((url: string) =>

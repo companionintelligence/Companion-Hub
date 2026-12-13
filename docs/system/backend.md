@@ -396,6 +396,8 @@ is set, so the source-address check alone passed public tunnel traffic with no c
   On a GET this leg is the second lookup of the same token — `AuthMiddleware`'s `qa:read` arm ran
   first — accepted because the arm's own routes share the `/api/inference/pool/` prefix; it costs one
   indexed SELECT on the catalog reads and nothing on completions.
+  On the pool proxy (the `inference/pool` controller) a key with the `pool` scope is accepted too. The
+  only other route that takes one is `DELETE /api/pool-access/key`, where a key deletes itself.
 - **Refusals are OpenAI-shaped.** `{ error: { message, type: 'authentication_error', code } }` with
   `code` `missing_api_key` or `invalid_api_key` and a `WWW-Authenticate` header; a key-store outage
   answers 503 with `type: 'server_error'`. The guard writes the body and then throws, because
@@ -408,6 +410,14 @@ stored as `read`); Settings → Security lists it under the "Inference" badge bu
 `inference-access.guard.test.ts` pins the exact guard list of every handler on `InferenceController`,
 `HubPoolController` and `HubPoolOllamaCompatController`, so a new `/v1` route without a guard fails
 there. Operator-facing walkthrough: [`docs/editor-inference.md`](../editor-inference.md).
+
+**Organization access.** `/api/pool-access/key` (`modules/auth/pool-access.controller.ts`) exchanges a
+Portal token addressed to this Hub for a `pool` key, and deletes one. `PoolAccessService` checks the
+token with `verifyPortalIdToken` plus the exchange's own claims (`aud` exactly `urn:ci:device:<id>`,
+`azp` `companion-hub-client`, `ci_use` `hub-access`, `exp`, a verified email), requires the membership
+lookup to answer `member`, refuses a Hub with no operator, and admits the person through
+`AuthService.admitHubPerson`, so `reconcileOperatorMemberships` covers them and their keys. Behaviour,
+errors and `HUB_ORG_ACCESS`: [Hub Pool](../hub-pool.md#organization-access).
 
 ## Database
 

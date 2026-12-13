@@ -31,6 +31,8 @@ const SCOPES = {
   // does not verify is what a guess looks like, so only failures count there.
   didAuthChallenge: { mode: 'attempts', limit: 20, windowMs: 60_000 },
   didAuth: { mode: 'failures', limit: 10, windowMs: 60_000 },
+  // Exchanging a Portal token for a pool key: each request asks Portal about the person and may write a key.
+  poolAccessKey: { mode: 'attempts', limit: 10, windowMs: 60_000 },
   // A signed-in person confirming their own password or two-factor code. The only scope keyed by account: see the class note.
   accountRecheck: { mode: 'failures', limit: 10, windowMs: 60_000 },
 } as const;

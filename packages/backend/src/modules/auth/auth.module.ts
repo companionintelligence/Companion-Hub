@@ -9,6 +9,8 @@ import { UserModule } from '@/modules/user/user.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { AuthController } from './auth.controller';
 import { OobiController } from './oobi.controller';
+import { PoolAccessController } from './pool-access.controller';
+import { PoolAccessService } from './pool-access.service';
 import { AuthRateLimiter } from './auth-rate-limiter';
 import { AuthService } from './auth.service';
 import { DidAuthService } from './did-auth.service';
@@ -25,7 +27,7 @@ import { SessionManager } from './session.manager';
   // SessionUserCache is provided by the global CacheModule — declaring it here too would mint a
   // second instance, so writes invalidated on one would still be served stale by the other.
   imports: [UserModule, EncryptionModule, PasswordModule, RegistrationModule, forwardRef(() => PortalModule), AppsModule, EnvModule, ApiKeyModule],
-  controllers: [AuthController, OobiController],
+  controllers: [AuthController, OobiController, PoolAccessController],
   // MemoryProviderResolver is stateless (it reads the installed apps each call), so a second
   // instance here is safe, and it spares AuthModule importing MemoryConnectModule and its graph.
   providers: [
@@ -38,6 +40,7 @@ import { SessionManager } from './session.manager';
     MemoryProviderResolver,
     MemoryApiKeyCheck,
     DidAuthService,
+    PoolAccessService,
   ],
   exports: [AuthService, SessionManager, BearerOrgMembershipCache],
 })

@@ -130,6 +130,7 @@ The same key opens this base, and the same origin rule applies. A client that ca
 - On the LAN or tailnet the Hub admits your editor by network origin and never looks the key up, so a placeholder there costs nothing and proves nothing. From the public hostname the key is checked on every request.
 - It never opens MCP, the Hub dashboard, the operator API, or Portal. It carries no operator authority, which is why it may sit in an editor config that syncs to a cloud: a leaked key spends GPU time and nothing else.
 - Create and revoke it in **Settings → Security**, where it lists with the **Inference** badge. The CLI has `create` and `list` only.
+- A key with the **Pool** badge is different: a Companion app gets it when an organization member signs in ([organization access](hub-pool.md#organization-access)). It reaches models only under `/api/inference/pool/*`, so it does not work with the `/api/inference/v1` base URL above.
 
 ## Bringing your own engine
 
