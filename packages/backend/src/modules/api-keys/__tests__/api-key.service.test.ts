@@ -52,6 +52,12 @@ describe('ApiKeyService', () => {
       expect(repo.insert.mock.calls[0][0].scopes).toEqual(['mcp', 'app']);
     });
 
+    it('keeps the scope an organization member holds after every older scope, so no stored set is re-ordered by it', async () => {
+      await service.create('multi', { scopes: ['pool', 'inference', 'portal', 'qa:read', 'app', 'mcp'] });
+
+      expect(repo.insert.mock.calls[0]?.[0].scopes).toEqual(['mcp', 'app', 'qa:read', 'inference', 'portal', 'pool']);
+    });
+
     it("defaults capability to 'write' — what a key could always do before the column existed", async () => {
       // Not 'read' (which would break "create a key, connect an agent") and not 'full' (which would
       // reintroduce the leaked-key blast radius ISSUE-MCP-2 exists to prevent).

@@ -11,6 +11,7 @@ import { entitlementCache, whoisCache } from '@/core/database/drizzle/schema';
 import { LoggerService } from '@/core/logger/logger.service';
 import { CloudflareClientService } from '../../cloudflare/cloudflare-client.service';
 import { TunnelHealthService } from '../../cloudflare/tunnel-health.service';
+import { AuthService } from '../../auth/auth.service';
 import { TraefikConfigService } from '../../docker/traefik-config.service';
 import { DeviceRegistrationRepository } from '../device-registration.repository';
 import { RepoEventsQueue } from '../../queue/entities/repo-events';
@@ -2347,6 +2348,54 @@ describe('RegistrationService', () => {
         } finally {
           vi.useRealTimers();
         }
+      });
+    });
+
+    describe('the operator membership sweep', () => {
+      /** Hands the service an auth service the way the app does: through `ModuleRef`, not the constructor. */
+      const withAuth = (auth: { reconcileOperatorMemberships: () => Promise<void> }) => {
+        const moduleRef = (service as unknown as { moduleRef: { get: (token: unknown, options?: unknown) => unknown } }).moduleRef;
+        const get = moduleRef.get.bind(moduleRef);
+        moduleRef.get = (token, options) => (token === AuthService ? auth : get(token, options));
+      };
+
+      beforeEach(async () => {
+        await service.setPhase('paired');
+        await service.setPhase('provisioning');
+        await service.setPhase('locally_ready');
+        vi.spyOn(service as any, 'hasTunnelToken').mockReturnValue(true);
+      });
+
+      it('runs after Portal accepts a check-in, which is what ends the access of a member who left', async () => {
+        const reconcileOperatorMemberships = vi.fn(async () => undefined);
+        withAuth({ reconcileOperatorMemberships });
+        mockedAxios.post.mockResolvedValue({ status: 200 } as any);
+
+        await (service as any).validateRegistrationWithCloud();
+
+        expect(reconcileOperatorMemberships).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['a server error', { status: 500 }],
+        ['a refused device key', { status: 401, data: { error: 'Invalid Device Key', code: 'UNAUTHORIZED' } }],
+      ])('does not run after %s', async (_label, answer) => {
+        const reconcileOperatorMemberships = vi.fn(async () => undefined);
+        withAuth({ reconcileOperatorMemberships });
+        mockedAxios.post.mockResolvedValue(answer as any);
+
+        await (service as any).validateRegistrationWithCloud();
+
+        expect(reconcileOperatorMemberships).not.toHaveBeenCalled();
+      });
+
+      it('does not hold up or fail the check-in when the sweep fails', async () => {
+        withAuth({ reconcileOperatorMemberships: () => Promise.reject(new Error('portal unreachable')) });
+        mockedAxios.post.mockResolvedValue({ status: 200 } as any);
+
+        await expect((service as any).validateRegistrationWithCloud()).resolves.toBe('active');
+
+        expect(service.getRegistrationStatus().phase).toBe('locally_ready');
       });
     });
 
