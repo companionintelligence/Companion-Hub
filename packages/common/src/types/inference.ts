@@ -328,6 +328,26 @@ export interface CuratedModel {
      * a model a machine cannot hold.
      */
     preferredDefault?: boolean;
+    /**
+     * Set only on a build somebody changed after its vendor released it. A row that carries this is never a default:
+     * it is left out of the tier lists the pickers and the recommender read, and out of every automatic choice (the
+     * recommender, `auto`, an app's default model, a utility model). A person gets it by naming it, as a pull by catalog id.
+     */
+    provenance?: {
+      /** What was done to the weights. */
+      modification: 'refusal-ablated';
+      /** The Hugging Face repo the files come from. */
+      sourceRepo: string;
+      /** The commit of that repo the sizes and the card's facts were read at. */
+      revision: string;
+      license: string;
+      /** The vendor model it was made from, and the steps between. */
+      baseModel: string;
+      /** Who vouches for the build, and how far. */
+      review: string;
+      /** The weight files a download holds, with their sizes in bytes. */
+      files: ReadonlyArray<{ name: string; bytes: number }>;
+    };
   };
 }
 

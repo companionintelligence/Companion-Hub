@@ -457,6 +457,32 @@ import { GGUF_KV_GEOMETRY } from './kv-geometry.generated';
 //     Rows that hold an MTP head carry `runtime.speculativeDecoding`, and between two otherwise equal rows the recommender
 //     takes the one that does. The Qwen 4 rows have no Artificial Analysis score here, so without the preference every scored
 //     model outranked them.
+//
+// 2026-12-13, refusal-ablated Qwen 4 builds. The product owner asked for them, with safeguards; for these rows this replaces the
+// community-quant policy above ("Community derivatives stay out"). They are third-party edits of Qwen/Qwen4-35B-A3B that answer requests
+// the original declines, and neither uploader's card claims more than its own tests. Not evaluated by us: no weights were pulled, loaded or run.
+//   - Listed: `qwen4-35b-uncensored-mtp-mlx`, dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp at revision 2c74665d (Apache-2.0; seven shards,
+//     35,215,477,595 bytes; the vision tower and 76 `mtp.` tensors in its weight index). It is oMLX's oQ4e 4-bit of
+//     OpenUncensored/Qwen4-35B-A3B-Uncensored (revision 0b86787a, 2026-12-04, Apache-2.0), which its card calls a refusal-ablated edit
+//     of Qwen/Qwen4-35B-A3B. Its card says it was tested with oMLX 0.8.5 only, needs Trust Remote Code and MTP switched on in oMLX's model
+//     settings, and suggests 64 GB or more; its own tests (9 of 9 cases, 0 refusals, 2 Simplified-Chinese characters, 139 to 175 tok/s
+//     with MTP on one M5 Max) are the uploader's. The row carries `metadata.provenance` and is built on oMLX, which downloads any
+//     Hugging Face repo id through its admin API, so the third-party owner is no obstacle there (`omlxModelsMatch` compares owners).
+//   - The MTP head in it is the one from before Qwen's update of 2026-12-07 (e45bb952, c93e56b8): its weights were committed on
+//     2026-12-04 (a5bd4099), from a source of the same day. So the speed gain Qwen's card describes for the update is not in it
+//     until the build is redone or the new head is grafted. The AtomicChat build below is older in the same way: its card pins Qwen
+//     revision 849378c8 (2026-12-04).
+//   - Not listed: AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF (revision dbc6fe05, Apache-2.0, base Qwen/Qwen4-35B-A3B at 849378c8). It is llama.cpp
+//     GGUFs in eight quants, each in two shards with shard 2 holding only the per-layer n-gram table: AD-IQ2_XXS 23.14 GB, AD-IQ2_XS 24.23,
+//     AD-IQ3_S 31.09, AD-IQ4_XS 35.43, AD-Q4_K_M 38.58, AD-Q5_K_M 43.65, AD-Q6_K 54.14 and Q8_0 59.99, with the projector and an optional
+//     rank-8 adapter as separate files. A ranged read of the AD-IQ4_XS shard 1 header gives arch `qwen4exp`, 41 blocks, `nextn_predict_layers`
+//     1, so the head is there. Hugging Face's Ollama endpoint answers HTTP 400 ("sharded GGUF") for AD-IQ4_XS and AD-Q4_K_M (2026-12-13), so
+//     Ollama cannot pull it. The catalog has no row for a download the Hub cannot start: Lemonade's rows name keys in its own registry, which
+//     lists no entry for it, and LocalAI has no catalog rows. A "manual import" row would show a pull the Hub then fails, so it is left out.
+//   - Guards, in code and in `curated-models.test.ts` and `model-registry.service.test.ts`: the row is out of the tier lists the pickers and the
+//     recommender read (`getModelsForTier`), out of the recommender, the vision default, `auto`, an app's default model and a utility model
+//     (`isRefusalAblated`), and is downloaded only when a person names it as a pull by catalog id. It carries no leaderboard or speed
+//     columns and no preference, and its tier flags are never `recommended` (only `available` at the high tier).
 const CATALOG_TOON = `
 llms[150|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,ramGb}:
   gemma4-e2b|gemma4:e2b|Gemma 4 E2B|general|2|7.2|cpu-only|128|Google|7.8|1|1|1|1|||
@@ -707,6 +733,7 @@ const MOE_ACTIVE_PARAMS_B: Record<string, number> = {
   'qwen4-35b-vllm': 3,
   'qwen4-35b-mlx': 3,
   'qwen4-35b-mtp-mlx': 3,
+  'qwen4-35b-uncensored-mtp-mlx': 3, // the same 35B-A3B MoE as qwen4-35b-mtp-mlx, refusal-ablated (third-party)
   'medgemma2-26b': 4, // MedGemma 2 26B — 26B-A4B MoE (the library's 26b-a4b tag), the medgemma2:26b-q4_K_M build
   'gemma4-26b-think': 3.8, // Gemma 4 26B Think — 25.2B-A3.8B MoE, community thinking-mode variant
   'qwen3-coder-30b-lemonade': 3, // Qwen3-Coder-30B-A3B (Lemonade) — same 30B-A3B MoE arch as qwen3-30b above
@@ -1193,7 +1220,7 @@ const vllmLlms: CuratedModel[] = decodeToonTable(VLLM_LLM_TOON, 'llms').map((row
 // Mistral Medium 3.5, whose repo (2026-04-29) still carries the pre-fix rope config (`mscale_all_dim` 1.0; the
 // vendor set 0.0 on 2026-05-01 after long-context degradation) — the Ollama GGUF has the fixed value.
 const VLLM_MLX_LLM_TOON = `
-llms[78|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,quant}:
+llms[79|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,quant}:
   llama3-2-3b-mlx|mlx-community/Llama-3.2-3B-Instruct-4bit|Llama 3.2 3B (MLX)|general|3|1.8|low||Meta||0|0|1|0||||mlx-4bit
   qwen3-8b-mlx|mlx-community/Qwen3-8B-4bit|Qwen 3 8B (MLX)|general|8|4.6|low|40|Alibaba||1|0|1|0||||mlx-4bit
   gpt-oss-20b-mlx|mlx-community/gpt-oss-20b-MXFP4-Q8|GPT-OSS 20B (MLX)|general|20|12.1|medium|131|OpenAI||1|0|1|0||||mxfp4
@@ -1272,6 +1299,7 @@ llms[78|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reaso
   lfm3-vl-2b-mlx|mlx-community/LFM3-VL-2B-OptiQ-4bit|LFM3 VL 2B (MLX)|general|1.92|1.7|cpu-only|128|Liquid AI||1|1|1|0||||mlx-4bit
   lfm2-5-24b-mlx|mlx-community/LFM2.5-24B-A2B-OptiQ-4bit|LFM 2.5 24B (MLX)|reasoning|24|16.7|medium|128|Liquid AI||1|0|1|0||||mlx-4bit
   qwen3-8-flash-next-125b-mlx|mlx-community/Qwen3.8-Flash-Next-4bit|Qwen 3.8 Flash Next 125B A6B (MLX)|reasoning|125|111.5|high|256|Alibaba||1|1|1|0||||mlx-4bit
+  qwen4-35b-uncensored-mtp-mlx|dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp|Qwen 4 35B Uncensored (MTP, MLX, community)|general|35|35.2|high|1000|dsif2012 (community)||1|1|1|0||||mlx-4bit
 `;
 
 const omlxLlms: CuratedModel[] = decodeToonTable(VLLM_MLX_LLM_TOON, 'llms').map((row) =>
@@ -1402,6 +1430,7 @@ const MTP_HEAD_IDS: ReadonlySet<string> = new Set([
   'qwen3-6-35b-mtp-lemonade',
   'qwen4-35b',
   'qwen4-35b-mtp-mlx',
+  'qwen4-35b-uncensored-mtp-mlx',
 ]);
 
 /**
@@ -1411,6 +1440,53 @@ const MTP_HEAD_IDS: ReadonlySet<string> = new Set([
  * first: a machine that cannot hold the 37 GB build never gets it as its default.
  */
 const PREFERRED_DEFAULT_IDS: ReadonlySet<string> = new Set(['qwen4-35b', 'qwen4-35b-lemonade', 'qwen4-35b-mlx', 'qwen4-35b-mtp-mlx']);
+
+/**
+ * Where each refusal-ablated row's files come from (`metadata.provenance`). A row listed here is never chosen for anyone: see
+ * `isRefusalAblated` and the 2026-12-13 note above CATALOG_TOON. Shard names and byte sizes are the Hugging Face tree's at `revision`.
+ */
+const REFUSAL_ABLATED_PROVENANCE: Readonly<Record<string, NonNullable<CuratedModel['metadata']>['provenance']>> = {
+  'qwen4-35b-uncensored-mtp-mlx': {
+    modification: 'refusal-ablated',
+    sourceRepo: 'dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp',
+    revision: '2c74665d3081bfaff5ffab148e6cc79c4fde6376',
+    license: 'Apache-2.0',
+    baseModel: 'OpenUncensored/Qwen4-35B-A3B-Uncensored (revision 0b86787a), which its card calls a refusal-ablated edit of Qwen/Qwen4-35B-A3B',
+    review: 'third-party, refusal-ablated, not evaluated by us',
+    files: [
+      { name: 'model-00001-of-00007.safetensors', bytes: 5_000_135_794 },
+      { name: 'model-00002-of-00007.safetensors', bytes: 5_000_135_818 },
+      { name: 'model-00003-of-00007.safetensors', bytes: 5_014_005_667 },
+      { name: 'model-00004-of-00007.safetensors', bytes: 5_101_663_727 },
+      { name: 'model-00005-of-00007.safetensors', bytes: 5_133_842_479 },
+      { name: 'model-00006-of-00007.safetensors', bytes: 5_133_842_510 },
+      { name: 'model-00007-of-00007.safetensors', bytes: 4_831_851_600 },
+    ],
+  },
+};
+
+const downgraded = (rec: TierRecommendation): TierRecommendation => (rec === 'recommended' ? 'available' : rec);
+
+/** A row with provenance says so in its description, in the card's own terms: what it is, where it is from, and what it does. */
+function withProvenance(model: CuratedModel): CuratedModel {
+  const provenance = REFUSAL_ABLATED_PROVENANCE[model.id];
+  if (!provenance) return model;
+  return {
+    ...model,
+    description:
+      `${model.displayName}: ${provenance.review}. Weights from ${provenance.sourceRepo} at revision ${provenance.revision.slice(0, 8)} ` +
+      `(${provenance.license}), made from ${provenance.baseModel}. It answers requests the original model declines; ` +
+      'add your own safeguards before giving it to other people.',
+    metadata: { ...model.metadata, provenance },
+    // Never `recommended` for a tier: a row of this kind is available where it fits and is nobody's pick.
+    tiers: {
+      high: downgraded(model.tiers.high),
+      medium: downgraded(model.tiers.medium),
+      low: downgraded(model.tiers.low),
+      cpuOnly: downgraded(model.tiers.cpuOnly),
+    },
+  };
+}
 
 function withCurationMarks(model: CuratedModel): CuratedModel {
   const mtp = MTP_HEAD_IDS.has(model.id);
@@ -1482,4 +1558,5 @@ function withFileWindow(model: CuratedModel): CuratedModel {
 export const CURATED_MODELS: CuratedModel[] = [...generatedLlms, ...lemonadeLlms, ...vllmLlms, ...omlxLlms, ...extraModels]
   .map(withMeasuredKv)
   .map(withCurationMarks)
+  .map(withProvenance)
   .map(withFileFootprint);

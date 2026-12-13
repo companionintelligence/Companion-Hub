@@ -168,8 +168,9 @@ export class ModelPullerService {
       };
     }
 
-    // Read after the engine's answers above: the tier list leaves out a row its engine does not offer.
-    const tierModels = this.modelRegistry.getModelsForTier(effectiveTier);
+    // Read after the engine's answers above: the tier list leaves out a row its engine does not offer. A refusal-ablated build is
+    // left out of every picker and default, and is downloaded only when a person names it, which is this request.
+    const tierModels = this.modelRegistry.getModelsForTier(effectiveTier, { includeAblated: true });
     if (!tierModels.some((m) => m.id === catalogId)) {
       return {
         catalogId,

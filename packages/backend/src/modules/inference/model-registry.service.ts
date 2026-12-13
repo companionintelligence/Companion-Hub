@@ -13,6 +13,7 @@ import type {
 import { sameModelId } from '@/common/helpers/hub-pool';
 import { omlxModelsMatch } from '@/common/helpers/omlx-model-id';
 import { CURATED_MODELS } from './catalog/curated-models';
+import { isRefusalAblated } from './catalog/refusal-ablated';
 import { isServedModelForCatalog } from './model-availability.util';
 // Value imports: Nest reads the constructor's parameter types from emitted decorator metadata.
 import { LemonadeBackend } from './backends/lemonade.backend';
@@ -297,12 +298,16 @@ export class ModelRegistryService implements OnModuleInit {
    * Filter catalog by hardware tier. Platform-specific filtering is applied by getModelsForHardware.
    * Also drops a row its engine's server has said it cannot supply ({@link engineOffers}); every
    * browsing, recommendation and pull-evaluation path goes through here, so none of them offers it.
+   *
+   * Leaves out a refusal-ablated build (`isRefusalAblated`) unless `includeAblated` is set, so no picker, default or
+   * recommendation reads one. Only the pull check asks for it, when a person names the build.
    */
-  getModelsForTier(tier: HardwareTier): CuratedModel[] {
+  getModelsForTier(tier: HardwareTier, options?: { includeAblated?: boolean }): CuratedModel[] {
     const tierKey = tier === 'cpu-only' ? 'cpuOnly' : tier;
     if (tier === 'insufficient') return [];
     return CURATED_MODELS.filter((m) => {
       if (isCloudProxyModel(m)) return false;
+      if (options?.includeAblated !== true && isRefusalAblated(m)) return false;
       if (!this.engineOffers(m)) return false;
       const rec = m.tiers[tierKey as keyof typeof m.tiers];
       return rec === 'recommended' || rec === 'available';
@@ -333,8 +338,12 @@ export class ModelRegistryService implements OnModuleInit {
    * can optionally remain visible because their endpoint may be on another machine; they are never
    * included in automatic local recommendations unless the platform matches.
    */
-  getModelsForHardware(tier: HardwareTier, profile: HardwareProfile, options?: { includeRemoteHostBackends?: boolean }): CuratedModel[] {
-    const models = this.getModelsForTier(tier);
+  getModelsForHardware(
+    tier: HardwareTier,
+    profile: HardwareProfile,
+    options?: { includeRemoteHostBackends?: boolean; includeAblated?: boolean },
+  ): CuratedModel[] {
+    const models = this.getModelsForTier(tier, { includeAblated: options?.includeAblated });
     const platform = profile.os?.platform;
     if (!isHostPlatform(platform)) return models;
 
@@ -390,7 +399,8 @@ export class ModelRegistryService implements OnModuleInit {
   getRecommendedVisionModel(tier: HardwareTier, backend: InferenceBackendType = 'ollama', profile?: HardwareProfile): CuratedModel | null {
     if (tier === 'insufficient') return null;
     const candidates = (profile ? this.getModelsForHardware(tier, profile) : this.getModelsForTier(tier)).filter(
-      (m) => m.modality === 'llm' && m.backend === backend && m.metadata?.capabilities?.vision === true && !isCloudProxyModel(m),
+      (m) =>
+        m.modality === 'llm' && m.backend === backend && m.metadata?.capabilities?.vision === true && !isCloudProxyModel(m) && !isRefusalAblated(m),
     );
     if (candidates.length === 0) return null;
     candidates.sort(compareLlmCandidates);
@@ -480,6 +490,7 @@ export class ModelRegistryService implements OnModuleInit {
         m.backend === backend &&
         m.modality === 'llm' &&
         !isCloudProxyModel(m) &&
+        !isRefusalAblated(m) &&
         m.requirements.gpuVendors.includes(budget.vendor) &&
         m.runtime.memoryFootprintMb <= budget.budgetMb &&
         (!budget.cpuOnly || (m.parameterScale ?? Number.POSITIVE_INFINITY) <= CPU_ONLY_MAX_PARAMETER_SCALE) &&

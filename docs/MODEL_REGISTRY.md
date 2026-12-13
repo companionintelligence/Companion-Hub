@@ -98,6 +98,21 @@ when `draft_num_predict` is above 0), while oMLX has a per-model MTP switch, and
 that the Hub cannot set. On Ollama the base and `-mtp` tags of the qwen3.6, qwen3.8 and gemma4 rows now answer the same model
 layer, so for those pairs the MTP tie-break changes the tag a default names and not the bytes it downloads.
 
+**Refusal-ablated builds (2026-12-13).** The catalog lists one third-party build whose refusals were edited out,
+`qwen4-35b-uncensored-mtp-mlx` (oMLX; `dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp`). Its row says so in its name ("Uncensored",
+"community") and carries `metadata.provenance`: the source repo, the pinned revision, the license, the base model, the
+statement "third-party, refusal-ablated, not evaluated by us", and its files with their sizes. It has no Artificial Analysis
+or speed column, no preference, and no tier flag of `recommended`. The Hub never chooses it for anyone: `getModelsForTier()`
+leaves it out unless asked (so no picker, first-run list or recommendation reads it), and the recommender, the vision default,
+`auto` (`isAutoChatCandidate`), an app's default model (`selectPoolChatModel`) and a utility model (`pickUtilityModel`) each skip
+it (`isRefusalAblated`). It is downloaded only when a person names it: a pull by catalog id, which `evaluatePull` allows because
+it asks `getModelsForTier(tier, { includeAblated: true })`. The Hub has no screen that lists such builds yet. Both the
+uploader's card and ours say it answers what the original declines and needs its own safeguards before it reaches other people.
+`refusal-ablated-safeguards.test.ts` fails if any of those choices picks it, and runs the same checks on a clone that wins every
+ranking rule. Its MTP head is from before Qwen's 2026-12-07 update, so the update's speed gain is not in it. AtomicChat's GGUF
+build is not listed: it is two-shard GGUFs, which Ollama cannot pull (HTTP 400 from Hugging Face's registry endpoint), and the
+dated note in `curated-models.ts` records its files and why.
+
 What the Hub checks at each step, since the fractions above apply only to the recommendation:
 
 | Step | What is checked |
@@ -267,6 +282,10 @@ newmodel-72b|newmodel:72b|NewModel 72B|reasoning|72|43|high|128|SomeLab||1|0|1|0
 - If the build's files hold the model's trained MTP head (`nextn_predict_layers` of 1 in a GGUF header, `mtp.` tensors in an
   MLX weight index), add its id to `MTP_HEAD_IDS`. Add an id to `PREFERRED_DEFAULT_IDS` only on the product owner's say-so: it
   ranks the row before every other that fits (§2).
+- A build somebody edited after its vendor released it (refusals removed, say) is never an ordinary row. Give it a
+  `REFUSAL_ABLATED_PROVENANCE` entry (source repo, pinned commit, license, base model, the "not evaluated by us" statement, its
+  files and their sizes), name it "Uncensored" and "community", leave every leaderboard column blank, and do not add it to
+  `PREFERRED_DEFAULT_IDS`. `refusal-ablated-safeguards.test.ts` covers the rest.
 
 Also bump the row count in the table's header: `llms[N|]` is the number of rows the decoder reads. A count
 that is too high makes it throw, but one that is too low drops the last rows without a word, so the row

@@ -4,6 +4,7 @@ import { clampContextCap } from '@/common/helpers/inference-context-cap';
 import { checkModelRequirements, describeRequirements, hasInferenceRequirements, type AppInferenceRequirements } from './app-inference-requirements';
 import { type FootprintSighting, recommendContextLength, VISION_ENCODER_RESERVE_MB } from './context-length.util';
 import { compareLlmCandidates } from './model-registry.service';
+import { isRefusalAblated } from './catalog/refusal-ablated';
 
 /**
  * Env key that carries an explicit "the Hub has no model it can hand you" message to an app.
@@ -193,7 +194,10 @@ export function selectPoolChatModel(input: {
     }
   }
 
-  const compliant = served.filter((m) => checkModelRequirements(m, requirements).verdict === 'meets').sort(compareLlmCandidates);
+  // A refusal-ablated build is handed out only when named (the preferred and kept choices above), never as the best of what is served.
+  const compliant = served
+    .filter((m) => !isRefusalAblated(m) && checkModelRequirements(m, requirements).verdict === 'meets')
+    .sort(compareLlmCandidates);
   const best = compliant[0];
   if (best) {
     return handout(best, best.backendModelId, 'best-compliant', preferredNote);

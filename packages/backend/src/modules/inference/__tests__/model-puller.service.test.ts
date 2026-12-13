@@ -342,6 +342,14 @@ describe('ModelPullerService.evaluatePull', () => {
     expect(result.reason).not.toMatch(/hardware tier/);
   });
 
+  // A refusal-ablated build is left out of every tier list a picker or default reads, and downloaded only when a person names it: the pull
+  // check is the one caller that asks the registry for those rows too.
+  it('asks the registry for refusal-ablated builds as well, because a pull names its model', async () => {
+    await service.evaluatePull('phi-4-mini');
+
+    expect(modelRegistry.getModelsForTier).toHaveBeenCalledWith('medium', { includeAblated: true });
+  });
+
   // Ollama 0.30.8 asked for gemma4:e2b got HTTP 412 from Ollama's registry, which a save then showed only in a toast.
   it('refuses an Ollama model this Ollama is too old to download, naming both versions', async () => {
     const gemma = {
