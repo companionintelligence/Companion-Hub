@@ -8,18 +8,19 @@
  * and an exchange never claims a Hub: it is refused until the Hub has an operator.
  */
 import { extractDeviceSlug } from '@ci-hub/common/types';
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { decodeJwt } from 'jose';
 import { TranslatableError } from '@/common/error/translatable-error';
 import { envSwitchValue } from '@/common/helpers/env-switch';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
+import { isDatabaseUnavailableError } from '@/modules/api-keys/api-key.errors';
 import { ApiKeyService, isHubApiKeyShaped } from '@/modules/api-keys/api-key.service';
 import { POOL_SCOPE } from '@/modules/api-keys/api-key.scopes';
 import { RegistrationService } from '@/modules/registration/registration.service';
 import { UserRepository } from '@/modules/user/user.repository';
 import { AuthService } from './auth.service';
-import { PoolAccessKeyBody, type PoolAccessKeyDto } from './dto/pool-access.dto';
+import { type POOL_ACCESS_ERROR_CODES, PoolAccessKeyBody, type PoolAccessKeyDto } from './dto/pool-access.dto';
 import { applianceAudienceFor, isIssuedToClient, verifyPortalIdToken } from './portal-token';
 
 /** The Portal app whose tokens are exchanged for a pool key. */
@@ -30,7 +31,10 @@ export const POOL_KEY_LIFETIME_DAYS = 180;
 /** Where on this Hub the key is used. */
 export const POOL_API_PATH = '/api/inference/pool';
 
-const REFUSAL_STATUS = {
+export type PoolAccessErrorCode = (typeof POOL_ACCESS_ERROR_CODES)[number];
+
+/** The status each code comes with. The DTO lists the same codes, so a new one has to be in both. */
+export const REFUSAL_STATUS: Record<PoolAccessErrorCode, HttpStatus> = {
   invalid_request: HttpStatus.BAD_REQUEST,
   invalid_token: HttpStatus.UNAUTHORIZED,
   org_access_disabled: HttpStatus.FORBIDDEN,
@@ -39,9 +43,8 @@ const REFUSAL_STATUS = {
   hub_not_ready: HttpStatus.CONFLICT,
   rate_limited: HttpStatus.TOO_MANY_REQUESTS,
   membership_unavailable: HttpStatus.SERVICE_UNAVAILABLE,
-} as const;
-
-export type PoolAccessErrorCode = keyof typeof REFUSAL_STATUS;
+  key_store_unavailable: HttpStatus.SERVICE_UNAVAILABLE,
+};
 
 /** A refusal the route answers as `{ error: { code, message } }` with the status of its code. */
 export class PoolAccessRefusal extends Error {
@@ -90,7 +93,16 @@ export class PoolAccessService {
   ) {}
 
   /** Exchange a Portal token for a pool key, replacing an earlier one this person made for the same client. */
-  async issueKey(token: string | null, body: unknown): Promise<PoolAccessKeyDto> {
+  issueKey(token: string | null, body: unknown): Promise<PoolAccessKeyDto> {
+    return this.answeringDatabaseOutage(() => this.exchange(token, body));
+  }
+
+  /** Delete the pool key that was presented. */
+  removeKey(token: string | null): Promise<void> {
+    return this.answeringDatabaseOutage(() => this.remove(token));
+  }
+
+  private async exchange(token: string | null, body: unknown): Promise<PoolAccessKeyDto> {
     if (!orgAccessEnabled()) {
       throw new PoolAccessRefusal('org_access_disabled', 'Organization access is turned off on this Hub.');
     }
@@ -121,13 +133,25 @@ export class PoolAccessService {
     };
   }
 
-  /** Delete the pool key that was presented. */
-  async removeKey(token: string | null): Promise<void> {
+  private async remove(token: string | null): Promise<void> {
     const key = token && isHubApiKeyShaped(token) ? await this.apiKeys.resolve(token, POOL_SCOPE) : null;
     if (!key) {
       throw new PoolAccessRefusal('invalid_token', 'Send a pool key of this Hub as `Authorization: Bearer <key>`.');
     }
     await this.apiKeys.revoke(key.id);
+  }
+
+  /** A database the Hub cannot use is a refusal in this route's shape, which the caller can retry. */
+  private async answeringDatabaseOutage<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (error instanceof PoolAccessRefusal || error instanceof HttpException || !isDatabaseUnavailableError(error)) {
+        throw error;
+      }
+      this.logger.warn('Organization access: the key store could not be reached');
+      throw new PoolAccessRefusal('key_store_unavailable', 'This Hub could not reach its key store. Try again in a moment.');
+    }
   }
 
   /** This Hub, when it is paired to an organization and has an operator; otherwise a refusal. */

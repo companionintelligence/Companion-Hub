@@ -38,8 +38,9 @@ import { AuthRateLimiter } from '../auth-rate-limiter';
 import { AuthService } from '../auth.service';
 import { BearerOrgMembershipCache } from '../bearer-org-membership.cache';
 import { InferenceAccessGuard } from '../inference-access.guard';
+import { POOL_ACCESS_ERROR_CODES, PoolAccessErrorDto } from '../dto/pool-access.dto';
 import { PoolAccessController } from '../pool-access.controller';
-import { PoolAccessService } from '../pool-access.service';
+import { PoolAccessService, REFUSAL_STATUS } from '../pool-access.service';
 import { resetPortalJwksCacheForTests } from '../portal-token';
 import { SessionManager } from '../session.manager';
 
@@ -409,6 +410,13 @@ describe('POST /api/pool-access/key', () => {
     expect(db.keys).toEqual([]);
   });
 
+  it('says what is wrong with a refused client name', async () => {
+    const reply = await call('POST', '/api/pool-access/key', { token: await hubToken(), body: { clientName: 'x'.repeat(65) } });
+
+    expect(reply.status).toBe(400);
+    expect(reply.body).toEqual({ error: { code: 'invalid_request', message: '`clientName` must be 1 to 64 printable characters.' } });
+  });
+
   it('takes a client name of 64 characters, counting characters and not UTF-16 units', async () => {
     expect((await exchange(await hubToken(), '📷'.repeat(64))).status).toBe(201);
   });
@@ -460,6 +468,164 @@ describe('POST /api/pool-access/key', () => {
     expect(reply.body.error.code).toBe('rate_limited');
     expect(Number(reply.headers.get('retry-after'))).toBeGreaterThan(0);
     expect(db.keys).toEqual([]);
+  });
+});
+
+/** What a driver says when it cannot reach Postgres. */
+const databaseDown = () => Object.assign(new Error('connect ECONNREFUSED 192.0.2.5:5432'), { code: 'ECONNREFUSED' });
+
+describe('when the Hub cannot reach its database', () => {
+  const outage = { error: { code: 'key_store_unavailable', message: expect.any(String) } };
+
+  /** Breaks one step of the exchange, and returns what puts it right. */
+  const breaking = (method: 'insert' | 'list', error: Error = databaseDown()) => {
+    const spy = vi.spyOn(keyStore, method).mockRejectedValue(error);
+    return () => spy.mockRestore();
+  };
+
+  it.each<[string, () => () => void]>([
+    ['making the key', () => breaking('insert')],
+    ["listing the person's earlier keys", () => breaking('list')],
+    [
+      'a login Postgres refuses',
+      () => breaking('insert', Object.assign(new Error('password authentication failed for user "x"'), { code: '28P01' })),
+    ],
+    [
+      'reading the operators',
+      () => {
+        userRepository.getOperators.mockRejectedValue(databaseDown() as never);
+        return () => userRepository.getOperators.mockImplementation((async () => db.users) as never);
+      },
+    ],
+  ])("answers an exchange in the route's shape with a code of its own when %s fails", async (_label, breakStore) => {
+    const repair = breakStore();
+    try {
+      const reply = await exchange(await hubToken());
+
+      expect(reply.status).toBe(503);
+      expect(reply.body).toEqual(outage);
+      expect(PoolAccessErrorDto.schema.safeParse(reply.body).success).toBe(true);
+      expect(reply.headers.get('cache-control')).toBe('no-store');
+      expect(JSON.stringify(reply.body)).not.toMatch(/ECONNREFUSED|192\.0\.2\.5|password/);
+      expect(db.keys).toEqual([]);
+    } finally {
+      repair();
+    }
+  });
+
+  it('lets the same person exchange again once the database is back', async () => {
+    const repair = breaking('insert');
+    try {
+      expect((await exchange(await hubToken())).status).toBe(503);
+    } finally {
+      repair();
+    }
+
+    expect((await exchange(await hubToken())).status).toBe(201);
+    expect(db.keys).toHaveLength(1);
+  });
+
+  it('answers a delete in the same shape, whether the lookup or the delete fails', async () => {
+    const { apiKey } = (await exchange(await hubToken())).body;
+
+    const lookup = vi.spyOn(keyStore, 'findByHash').mockRejectedValue(databaseDown());
+    try {
+      const reply = await call('DELETE', '/api/pool-access/key', { token: apiKey });
+      expect(reply.status).toBe(503);
+      expect(reply.body).toEqual(outage);
+    } finally {
+      lookup.mockRestore();
+    }
+
+    const removal = vi.spyOn(keyStore, 'deleteById').mockRejectedValue(databaseDown());
+    try {
+      const reply = await call('DELETE', '/api/pool-access/key', { token: apiKey });
+      expect(reply.status).toBe(503);
+      expect(reply.body).toEqual(outage);
+    } finally {
+      removal.mockRestore();
+    }
+    expect(db.keys).toHaveLength(1);
+  });
+
+  it("leaves any other failure to the Hub's generic answer", async () => {
+    const broken = vi.spyOn(keyStore, 'insert').mockRejectedValue(new Error('relation "api_keys" does not exist'));
+    try {
+      const reply = await exchange(await hubToken());
+
+      expect(reply.status).toBe(500);
+      expect(reply.body).toMatchObject({ statusCode: 500, message: 'INTERNAL_SERVER_ERROR' });
+      expect(reply.body.error).toBeUndefined();
+    } finally {
+      broken.mockRestore();
+    }
+  });
+});
+
+describe('the errors of /api/pool-access/key', () => {
+  it('lists each code once, with the status the contract gives it', () => {
+    expect(Object.keys(REFUSAL_STATUS).sort()).toEqual([...POOL_ACCESS_ERROR_CODES].sort());
+    expect(REFUSAL_STATUS).toEqual({
+      invalid_request: 400,
+      invalid_token: 401,
+      org_access_disabled: 403,
+      email_not_verified: 403,
+      not_org_member: 403,
+      hub_not_ready: 409,
+      rate_limited: 429,
+      membership_unavailable: 503,
+      key_store_unavailable: 503,
+    });
+  });
+
+  it.each<[string, () => Promise<{ status: number; body: { error?: { code: string; message: string } } }>]>([
+    ['a bad client name', async () => call('POST', '/api/pool-access/key', { token: await hubToken(), body: { clientName: '' } })],
+    ['no token', () => exchange(undefined)],
+    [
+      'the feature turned off',
+      async () => {
+        vi.stubEnv('HUB_ORG_ACCESS', 'off');
+        try {
+          return await exchange(await hubToken());
+        } finally {
+          vi.stubEnv('HUB_ORG_ACCESS', '');
+        }
+      },
+    ],
+    ['an unverified email', async () => exchange(await hubToken('ada', { claims: { email_verified: false } }))],
+    ['someone outside the organization', async () => exchange(await hubToken('mallory'))],
+    [
+      'a Hub that is not paired',
+      async () => {
+        registration = undefined;
+        return exchange(await hubToken());
+      },
+    ],
+    [
+      'Portal not answering',
+      async () => {
+        portalState.down = true;
+        return exchange(await hubToken());
+      },
+    ],
+    [
+      'the database not answering',
+      async () => {
+        const broken = vi.spyOn(keyStore, 'insert').mockRejectedValue(databaseDown());
+        try {
+          return await exchange(await hubToken());
+        } finally {
+          broken.mockRestore();
+        }
+      },
+    ],
+  ])('answers %s as {"error":{"code","message"}} with a code the DTO lists and the status of that code', async (_label, refuse) => {
+    const reply = await refuse();
+
+    const parsed = PoolAccessErrorDto.schema.safeParse(reply.body);
+    expect(parsed.success).toBe(true);
+    expect(reply.status).toBe(REFUSAL_STATUS[reply.body.error?.code as keyof typeof REFUSAL_STATUS]);
+    expect(Object.keys(reply.body)).toEqual(['error']);
   });
 });
 

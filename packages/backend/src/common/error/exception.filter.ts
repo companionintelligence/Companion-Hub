@@ -4,7 +4,7 @@ import { SentryExceptionCaptured } from '@sentry/nestjs';
 import type { Request, Response } from 'express';
 import { ZodError } from 'zod';
 import { buildPortalSsoErrorRedirectUrl, resolveRequestOriginFallback } from '@/modules/auth/portal-sso';
-import { ApiKeyStoreUnavailableError, isDatabaseCredentialError, isTransientDbError } from '@/modules/api-keys/api-key.errors';
+import { isDatabaseUnavailableError } from '@/modules/api-keys/api-key.errors';
 import type { ErrorReportingService } from '@/core/error-reporting/error-reporting.service';
 import { PORTAL_TIMEOUT_CODE } from '@/core/portal/portal.constants';
 import { PortalUnreachableError } from '@/core/portal/portal-unreachable.error';
@@ -76,9 +76,7 @@ export class MainExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<Request>();
     // A database the Hub cannot reach, or a login Postgres refuses, is a 503 the client can retry
     // (#933), not a 500 that reads as a Hub defect. Its raw message stays out of the body.
-    const databaseUnavailable =
-      !(exception instanceof HttpException) &&
-      (exception instanceof ApiKeyStoreUnavailableError || isTransientDbError(exception) || isDatabaseCredentialError(exception));
+    const databaseUnavailable = !(exception instanceof HttpException) && isDatabaseUnavailableError(exception);
     const status =
       exception instanceof HttpException
         ? exception.getStatus()

@@ -104,3 +104,13 @@ export class ApiKeyStoreUnavailableError extends Error {
     this.cause = cause;
   }
 }
+
+/**
+ * Whether an error means the database cannot be used right now: unreachable (see
+ * {@link isTransientDbError}), a login Postgres refuses (see {@link isDatabaseCredentialError}), or
+ * the key store's own {@link ApiKeyStoreUnavailableError}. Callers that answer an `HttpException`
+ * of their own leave it out of this.
+ */
+export function isDatabaseUnavailableError(err: unknown): boolean {
+  return err instanceof ApiKeyStoreUnavailableError || isTransientDbError(err) || isDatabaseCredentialError(err);
+}
