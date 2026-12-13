@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { parseEnvFile, removeEnvVar, restrictEnvFileMode, upsertEnvVar } from '../env-file';
+import { envSwitchValue, parseEnvFile, removeEnvVar, restrictEnvFileMode, upsertEnvVar } from '../env-file';
 
 let dir: string;
 
@@ -20,6 +20,22 @@ describe('parseEnvFile', () => {
     const missing = path.join(dir, '.env.prod');
     expect(existsSync(missing)).toBe(false);
     expect(parseEnvFile(missing)).toEqual({});
+  });
+});
+
+describe('envSwitchValue', () => {
+  it.each([
+    ['true', 'true'],
+    ['true      # leave the pool entirely', 'true'],
+    ['"false"  # off for now', 'false'],
+    ["'true'", 'true'],
+    ['# only a comment', ''],
+  ])('reads %j as %j', (raw, expected) => {
+    expect(envSwitchValue(raw)).toBe(expected);
+  });
+
+  it('leaves an unset switch unset', () => {
+    expect(envSwitchValue(undefined)).toBeUndefined();
   });
 });
 

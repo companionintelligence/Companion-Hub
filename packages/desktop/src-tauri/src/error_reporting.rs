@@ -4,6 +4,8 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::hub_env::env_switch_value;
+
 static SENTRY_GUARD: OnceLock<sentry::ClientInitGuard> = OnceLock::new();
 static CAPTURED_LOG_EVENTS: OnceLock<Mutex<std::collections::HashMap<String, CaptureRecord>>> =
     OnceLock::new();
@@ -222,13 +224,13 @@ fn reporting_allowed() -> bool {
 /// all rather than gating each event.
 fn env_telemetry_block(env_path: &Path) -> Option<&'static str> {
     if let Some(value) = read_first_env_value(env_path, &["CI_LOCAL_ONLY"]) {
-        if TRUTHY.contains(&value.trim().to_ascii_lowercase().as_str()) {
+        if TRUTHY.contains(&env_switch_value(&value).to_ascii_lowercase().as_str()) {
             return Some("local-only");
         }
     }
 
     if let Some(value) = read_first_env_value(env_path, &["CI_TELEMETRY"]) {
-        if FALSEY.contains(&value.trim().to_ascii_lowercase().as_str()) {
+        if FALSEY.contains(&env_switch_value(&value).to_ascii_lowercase().as_str()) {
             return Some("opt-out");
         }
     }
@@ -738,6 +740,18 @@ mod tests {
         let empty = tempdir.path().join("empty.env");
         std::fs::write(&empty, "SENTRY_DSN=https://public@example.invalid/1\n").expect("write env");
         assert_eq!(env_telemetry_block(&empty), None);
+
+        // A comment after the value is not part of it.
+        for (line, expected) in [
+            ("CI_LOCAL_ONLY=true  # keep it here", Some("local-only")),
+            ("CI_LOCAL_ONLY=\"1\"  # keep it here", Some("local-only")),
+            ("CI_TELEMETRY=off  # no reports", Some("opt-out")),
+            ("CI_TELEMETRY=on  # set off to opt out", None),
+        ] {
+            let commented = tempdir.path().join("commented.env");
+            std::fs::write(&commented, format!("{line}\n")).expect("write env");
+            assert_eq!(env_telemetry_block(&commented), expected, "{line}");
+        }
     }
 
     #[test]

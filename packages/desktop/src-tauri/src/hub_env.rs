@@ -208,6 +208,15 @@ pub(crate) fn unquote_env_value(value: &str) -> &str {
         .unwrap_or(trimmed)
 }
 
+/// An on/off switch's value without quotes or a trailing comment, as `cihub` reads it too.
+///
+/// `.env.example` puts a comment after its switch lines, and the line readers keep it. Only for
+/// switches: passwords and URLs may contain `#`.
+pub(crate) fn env_switch_value(value: &str) -> String {
+    let value = value.split('#').next().unwrap_or_default();
+    value.replace(['"', '\''], "").trim().to_string()
+}
+
 pub(crate) fn runtime_hub_version_for_image(hub_image: &str) -> String {
     if let Some(tag) = image_tag(hub_image).filter(|tag| !is_floating_image_tag(tag)) {
         if is_version_image_tag(tag) {

@@ -808,7 +808,12 @@ fn runtime_env_keeps_the_legacy_headscale_preauth_key() {
 fn runtime_env_keeps_an_operators_tailscale_serve_opt_out() {
     // The backend's only switch for "never write Tailscale Serve config". The render never writes
     // it, but must not drop one an operator set either.
-    for value in ["true", "\"true\""] {
+    for value in [
+        "true",
+        "\"true\"",
+        "true   # never write Tailscale Serve config",
+        "\"true\"  # keep off",
+    ] {
         let (_tempdir, _first, relaunched) =
             launch_twice_with(&format!("TAILSCALE_SERVE_USER_DISABLED={value}\n"));
         assert!(
@@ -819,18 +824,26 @@ fn runtime_env_keeps_an_operators_tailscale_serve_opt_out() {
         );
     }
 
-    let (_tempdir, _first, relaunched) = launch_twice_with("TAILSCALE_SERVE_USER_DISABLED=false\n");
-    assert!(
-        !relaunched.contains("TAILSCALE_SERVE_USER_DISABLED"),
-        "{relaunched}"
-    );
+    for value in ["false", "false  # set true to leave Serve alone"] {
+        let (_tempdir, _first, relaunched) =
+            launch_twice_with(&format!("TAILSCALE_SERVE_USER_DISABLED={value}\n"));
+        assert!(
+            !relaunched.contains("TAILSCALE_SERVE_USER_DISABLED"),
+            "{value}: {relaunched}"
+        );
+    }
 }
 
 #[test]
 fn runtime_env_keeps_mcp_switched_off() {
     // `cihub mcp shutdown` writes this and the Hub reads it at boot. A launch that dropped it turned
     // MCP back on by itself.
-    for value in ["false", "\"false\""] {
+    for value in [
+        "false",
+        "\"false\"",
+        "false  # off for now",
+        "\"false\"  # off",
+    ] {
         let (_tempdir, _first, relaunched) = launch_twice_with(&format!("MCP_ENABLED={value}\n"));
         assert!(
             relaunched.lines().any(|line| line == "MCP_ENABLED=false"),

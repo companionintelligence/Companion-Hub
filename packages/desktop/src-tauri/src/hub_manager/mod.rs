@@ -13,7 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::windows::process::CommandExt;
 
 use crate::hub_env::{
-    compiled_public_domain, default_hub_image, resolve_runtime_hub_image,
+    compiled_public_domain, default_hub_image, env_switch_value, resolve_runtime_hub_image,
     runtime_hub_version_for_image, unquote_env_value,
 };
 use crate::hub_names::*;

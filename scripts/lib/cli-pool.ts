@@ -5,7 +5,7 @@
  * two can be tested apart from each other.
  */
 import { existsSync } from 'node:fs';
-import { parseEnvFile, upsertEnvVar } from '../env-file.js';
+import { envSwitchValue, parseEnvFile, upsertEnvVar } from '../env-file.js';
 import { discoverComposeIdentity } from './compose-discovery.js';
 import {
   approvePoolPeer,
@@ -805,7 +805,7 @@ async function runPoolEnableCommand(ctx: HubContext, parsed: ParsedPoolArgs) {
   // wrong line of the wrong file.
   const blockedBy = status.disabledBy === 'env' ? POOL_AXES.both : axis.describe(status).disabledBy === 'env' ? axis : null;
   if (blockedBy) {
-    const envFileHasFlag = parseEnvFile(ctx.envFile)[blockedBy.envVar] === 'true';
+    const envFileHasFlag = envSwitchValue(parseEnvFile(ctx.envFile)[blockedBy.envVar]) === 'true';
     lines.push(
       '',
       `${STEP_ICONS.fail} ${blockedBy === axis ? axis.label : 'Pooling'} is still off — this changed nothing in effect.`,

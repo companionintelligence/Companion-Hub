@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path, { join } from 'node:path';
-import { parseEnvFile } from '../env-file.js';
+import { envSwitchValue, parseEnvFile } from '../env-file.js';
 import { hostPathFromDockerPath, resolveRootFolderHost } from './paths.js';
 import { CI_CLOUD_DEFAULT, LOCAL_DEV_BACKEND_PORT, LOCAL_DEV_FRONTEND_PORT, type HubEnv } from './cli-types.js';
 import { bold } from './cli-ui.js';
@@ -208,7 +208,7 @@ function hasTailscalePersistedState(): boolean {
 }
 
 function privateVpnShouldRun(vars: Record<string, string>): boolean {
-  if (vars.PRIVATE_VPN_USER_DISABLED === 'true') return false;
+  if (envSwitchValue(vars.PRIVATE_VPN_USER_DISABLED) === 'true') return false;
   return hasTailscaleAuthKey(vars) || hasTailscalePersistedState();
 }
 
@@ -289,7 +289,7 @@ export function renderConfigLines({ env, envFile, dataDir }: Pick<HubContext, 'e
   // An installed Hub takes these from its env file alone (compose's `env_file` and the /data/.env
   // mount), so a value exported in this shell is not the Hub's and must not be printed as if it were.
   const shellVars: NodeJS.ProcessEnv = dataDir ? {} : process.env;
-  const mcpEnabled = (shellVars.MCP_ENABLED || fileVars.MCP_ENABLED || 'true') !== 'false';
+  const mcpEnabled = envSwitchValue(shellVars.MCP_ENABLED || fileVars.MCP_ENABLED || 'true') !== 'false';
   // Deliberately no `mcp api key` line. Nothing derives MCP_API_KEY any more (env-helpers deletes it
   // rather than minting one) and McpAuthGuard has no env fallback, so the variable authenticates
   // nothing. An appliance upgraded from an older build can still have the dead value sitting in its

@@ -507,7 +507,7 @@ pub(crate) fn render_runtime_env_content_for_portal(
     // backend). Nothing here writes it, so it is only ever carried forward.
     let tailscale_serve_user_disabled_line = if existing
         .get("TAILSCALE_SERVE_USER_DISABLED")
-        .is_some_and(|value| unquote_env_value(value) == "true")
+        .is_some_and(|value| env_switch_value(value) == "true")
     {
         "TAILSCALE_SERVE_USER_DISABLED=true\n"
     } else {
@@ -518,19 +518,19 @@ pub(crate) fn render_runtime_env_content_for_portal(
     // so only the off value is carried forward.
     let mcp_disabled_line = if existing
         .get("MCP_ENABLED")
-        .is_some_and(|value| unquote_env_value(value) == "false")
+        .is_some_and(|value| env_switch_value(value) == "false")
     {
         "MCP_ENABLED=false\n"
     } else {
         ""
     };
     // The operator's "issue no pool keys" switch (`orgAccessEnabled` in the backend). Unset means on,
-    // so only an off value is carried forward, read without the comment `.env.example` puts after it.
+    // so only an off value is carried forward.
     let org_access_disabled_line = if existing.get("HUB_ORG_ACCESS").is_some_and(|value| {
-        let value = value.split('#').next().unwrap_or_default();
+        let value = env_switch_value(value);
         ["off", "0", "false"]
             .iter()
-            .any(|off| unquote_env_value(value).trim().eq_ignore_ascii_case(off))
+            .any(|off| value.eq_ignore_ascii_case(off))
     }) {
         "HUB_ORG_ACCESS=off\n"
     } else {
