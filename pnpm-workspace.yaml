@@ -15,6 +15,10 @@ overrides:
   "@babel/core": 7.29.6
   "@grpc/grpc-js@<1.14.6": "^1.14.6"
   "@hono/node-server@<2.1.6": "^2.1.6"
+  # @modelcontextprotocol/client and server 2.5.0 ask for ~1.9.0, which kept a second copy of the
+  # API in the lockfile next to the 1.10.0 the Dockerfile installs at runtime and pins to it
+  # (scripts/__tests__/dockerfile-runtime-packages.test.ts wants exactly one version).
+  "@opentelemetry/api@<1.10.0": "^1.10.0"
   "@opentelemetry/core": 2.8.0
   "@protobufjs/utf8": 1.1.1
   "axios@<1.20.0": "^1.20.0"
