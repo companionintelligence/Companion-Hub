@@ -59,8 +59,10 @@ there is no separate hand-maintained ID→hardware-bracket table to keep in sync
    after the list.
 2. `pickBestFittingLlms()` filters the catalog to models whose `runtime.memoryFootprintMb` fits that
    budget (and, on bandwidth-constrained x86 APUs, whose *active* parameter count is small enough),
-   then ranks candidates with `compareLlmCandidates()` — highest Artificial Analysis Intelligence Index
-   first, then largest parameter count, then best quantization — and returns a size-spanning
+   then ranks candidates with `compareFitCandidates()` — a row the curators prefer
+   (`metadata.preferredDefault`) first, then `compareLlmCandidates()`: highest Artificial Analysis
+   Intelligence Index first, then largest parameter count, then best quantization, and last a row whose
+   files hold the model's MTP head (`runtime.speculativeDecoding`) before one that does not — and returns a size-spanning
    small/medium/large short list (`MAX_RECOMMENDED_LLMS`, currently 5), best first. Index 0 is the first
    recommendation. It is not necessarily what the Hub downloads for an app. From v0.3.16, for an app
    that fetches its credentials from the Hub, the Hub pre-pulls on Ollama and Lemonade only. If the
@@ -82,6 +84,19 @@ there is no separate hand-maintained ID→hardware-bracket table to keep in sync
    engine puts on the card. A model that only its footprint says will not fit still downloads, and
    the Hub logs a warning that a pin or load may refuse it. So a 10 GB card downloads gemma4-e4b and
    refuses gemma4-31b (at least 14,781 MB).
+
+**Preferred rows and MTP builds (2026-12-13).** The four Q4-class Qwen 4 rows (`qwen4-35b`, `qwen4-35b-lemonade`,
+`qwen4-35b-mlx`, `qwen4-35b-mtp-mlx`) carry `metadata.preferredDefault`: among the rows that fit, they lead their engine's
+list, scored or not. The preference orders only what already passed the filters above, so it never gives a machine a
+model it cannot hold: the 37 GB build is the default only where the engine's footprint fits, which is a discrete card of about
+40 GB or more, a Mac or an AMD APU with 64 GB or more, never a CPU-only box (the 14B cap), and never an Ollama older than the
+row's `minEngineVersion` (0.40.21), which hides the row. `getRecommendedVisionModel()` still sorts with `compareLlmCandidates()`:
+it has no fit check, so a preference there would reach a 16 GB card. The vLLM Qwen 4 row (BF16) carries no preference.
+`runtime.speculativeDecoding: 'mtp'` says a row's files hold the trained MTP head. It does not say the engine uses it: Ollama's
+`qwen4:35b-a3b` tag sets `draft_num_predict` 4 in its parameters and drafts unasked (Ollama drafts from an embedded head only
+when `draft_num_predict` is above 0), while oMLX has a per-model MTP switch, and Trust Remote Code for `qwen4-35b-mtp-mlx`,
+that the Hub cannot set. On Ollama the base and `-mtp` tags of the qwen3.6, qwen3.8 and gemma4 rows now answer the same model
+layer, so for those pairs the MTP tie-break changes the tag a default names and not the bytes it downloads.
 
 What the Hub checks at each step, since the fractions above apply only to the recommendation:
 
@@ -249,6 +264,9 @@ newmodel-72b|newmodel:72b|NewModel 72B|reasoning|72|43|high|128|SomeLab||1|0|1|0
 - If the model is a Mixture-of-Experts (MoE) model, also add its active-parameter count (billions) to
   the `MOE_ACTIVE_PARAMS_B` map just below the LLM table — this governs shared-memory/APU selection,
   which is bandwidth- (active-param-) bound rather than capacity-bound.
+- If the build's files hold the model's trained MTP head (`nextn_predict_layers` of 1 in a GGUF header, `mtp.` tensors in an
+  MLX weight index), add its id to `MTP_HEAD_IDS`. Add an id to `PREFERRED_DEFAULT_IDS` only on the product owner's say-so: it
+  ranks the row before every other that fits (§2).
 
 Also bump the row count in the table's header: `llms[N|]` is the number of rows the decoder reads. A count
 that is too high makes it throw, but one that is too low drops the last rows without a word, so the row

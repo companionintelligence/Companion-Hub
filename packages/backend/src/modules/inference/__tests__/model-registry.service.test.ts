@@ -239,13 +239,16 @@ describe('ModelRegistryService', () => {
           .getRecommendedModelsForHardware('high', profile({ vendor: 'amd', unifiedMemory: true, vramMb: 128 * GB, ramMb: 128 * GB, tier: 'high' }))
           .filter((m) => m.modality === 'llm');
 
-        // Discrete VRAM: no per-token bandwidth penalty, so the high-intelligence dense 27B is the default
-        // (Qwen 3.8 27B since the 2026-09-16 Intelligence Index v4.3 refresh; it was Qwen 3.6 27B before).
-        expect(topLlm(discrete)?.id).toBe('qwen3-8-27b');
+        // Discrete VRAM: no per-token bandwidth penalty, so the high-intelligence dense 27B is on the list
+        // (Qwen 3.8 27B since the 2026-09-16 Intelligence Index v4.3 refresh; it was Qwen 3.6 27B before). The
+        // default is Qwen 4 35B, the curators' preferred row, which fits 128 GB of VRAM (2026-12-13).
+        const discreteOllama = discrete.filter((m) => m.backend === 'ollama').map((m) => m.id);
+        expect(discreteOllama[0]).toBe('qwen4-35b');
+        expect(discreteOllama).toContain('qwen3-8-27b-mtp');
 
         // Shared-memory APU: the dense 27Bs "fit" the budget but are bandwidth-bound, so they are excluded…
         expect(apu.length).toBeGreaterThan(0);
-        expect(apu.some((m) => m.id === 'qwen3-8-27b' || m.id === 'qwen3-6-27b')).toBe(false);
+        expect(apu.some((m) => /^qwen3-(8|6)-27b/.test(m.id))).toBe(false);
         // …and every pick is within the shared-memory active-param cap (MoE like qwen3:30b-a3b qualify).
         for (const m of apu) {
           expect(activeOf(m)).toBeLessThanOrEqual(14);
@@ -254,18 +257,30 @@ describe('ModelRegistryService', () => {
 
       it('does NOT apply the cap to ARM unified memory (Apple Silicon / NVIDIA Grace are high-bandwidth)', () => {
         // Same shared-memory budget as the AMD APU above, but on an arm64 unified-memory part:
-        // the cap is x86-UMA-only (gated on cpu.arch), so the dense 27B remains a valid default.
-        const apple = service.getRecommendedModelsForHardware(
-          'high',
-          profile({ vendor: 'apple', unifiedMemory: true, arch: 'arm64', vramMb: 128 * GB, ramMb: 128 * GB, tier: 'high' }),
-        );
-        expect(topLlm(apple)?.id).toBe('qwen3-8-27b');
+        // the cap is x86-UMA-only (gated on cpu.arch), so the dense 27B remains a valid pick. The default is
+        // Qwen 4 35B, the curators' preferred row, which fits 128 GB (2026-12-13).
+        const apple = service
+          .getRecommendedModelsForHardware(
+            'high',
+            profile({ vendor: 'apple', unifiedMemory: true, arch: 'arm64', vramMb: 128 * GB, ramMb: 128 * GB, tier: 'high' }),
+          )
+          .filter((m) => m.backend === 'ollama')
+          .map((m) => m.id);
+        expect(apple[0]).toBe('qwen4-35b');
+        expect(apple).toContain('qwen3-8-27b-mtp');
       });
 
       it('never lowers the picked model intelligence as the budget grows', () => {
-        const gpu16 = topLlm(service.getRecommendedModelsForHardware('high', profile({ vramMb: 16 * GB, ramMb: 32 * GB, tier: 'high' })));
-        const gpu24 = topLlm(service.getRecommendedModelsForHardware('high', profile({ vramMb: 24 * GB, ramMb: 32 * GB, tier: 'high' })));
-        const gpu48 = topLlm(service.getRecommendedModelsForHardware('high', profile({ vramMb: 48 * GB, ramMb: 128 * GB, tier: 'high' })));
+        // Not counting a row the curators prefer (`metadata.preferredDefault`): it leads wherever it fits, scored or not.
+        const best = (vramGb: number, ramGb: number) =>
+          topLlm(
+            service
+              .getRecommendedModelsForHardware('high', profile({ vramMb: vramGb * GB, ramMb: ramGb * GB, tier: 'high' }))
+              .filter((m) => !m.metadata?.preferredDefault),
+          );
+        const gpu16 = best(16, 32);
+        const gpu24 = best(24, 32);
+        const gpu48 = best(48, 128);
         // A larger budget only adds candidates, so the best-fit's intelligence is non-decreasing.
         expect(intel(gpu24)).toBeGreaterThanOrEqual(intel(gpu16));
         expect(intel(gpu48)).toBeGreaterThanOrEqual(intel(gpu24));
@@ -273,7 +288,9 @@ describe('ModelRegistryService', () => {
 
       it('picks the highest-intelligence catalog model for datacenter-class VRAM', () => {
         const recs = service.getRecommendedModelsForHardware('high', profile({ vramMb: 2097152, ramMb: 10000000, tier: 'high' }));
-        const top = topLlm(recs);
+        // The curators' preferred row (Qwen 4 35B) leads wherever it fits; the best of the rest is the most capable model.
+        expect(topLlm(recs)?.metadata?.preferredDefault).toBe(true);
+        const top = topLlm(recs.filter((m) => !m.metadata?.preferredDefault));
         const maxCatalogIntel = Math.max(
           ...service
             .getCatalog()
@@ -413,6 +430,95 @@ describe('ModelRegistryService', () => {
         }
       });
 
+      // 2026-12-13: Qwen 4 35B is the curators' preferred default (`metadata.preferredDefault`), and a build that holds an MTP head
+      // beats an otherwise equal one that does not. Both only order the rows that already fit the machine: the weights are 37 GB,
+      // so a 16 GB or 24 GB card, a 48 GB Mac or a CPU-only box never gets it, whatever tier it is in.
+      describe('prefers Qwen 4 and MTP builds among the rows that fit', () => {
+        const defaultOf = (
+          backend: 'ollama' | 'lemonade' | 'omlx',
+          hw: HardwareProfile,
+          tier: HardwareTier = 'high',
+          registry: ModelRegistryService = service,
+        ) =>
+          registry
+            .getRecommendedModelsForHardware(tier, hw)
+            .filter((m) => m.backend === backend)
+            .map((m) => m.id);
+        const nvidia = (vramGb: number) => profile({ vramMb: vramGb * GB, ramMb: 128 * GB, platform: 'linux', tier: 'high' });
+        const mac = (ramGb: number) =>
+          profile({ vendor: 'apple', unifiedMemory: true, arch: 'arm64', vramMb: ramGb * GB, ramMb: ramGb * GB, platform: 'darwin', tier: 'high' });
+
+        it.each([
+          [16, 'gemma4-12b'],
+          [24, 'qwen3-8-27b-mtp'],
+          [32, 'qwen3-8-27b-mtp'],
+        ])('a %i GB card keeps %s as its Ollama default: Qwen 4 does not fit', (vramGb, expected) => {
+          const ids = defaultOf('ollama', nvidia(vramGb));
+          expect(ids[0]).toBe(expected);
+          expect(ids).not.toContain('qwen4-35b');
+        });
+
+        it.each([40, 48, 80])('a %i GB card defaults to Qwen 4 on Ollama and Lemonade', (vramGb) => {
+          expect(defaultOf('ollama', nvidia(vramGb))[0]).toBe('qwen4-35b');
+          expect(defaultOf('lemonade', nvidia(vramGb))[0]).toBe('qwen4-35b-lemonade');
+        });
+
+        it('keeps Qwen 4 off a 48 GB Mac and gives a 64 GB Mac Qwen 4 on every Apple engine, the MTP build first on oMLX', () => {
+          expect(defaultOf('ollama', mac(48))).not.toContain('qwen4-35b');
+          expect(defaultOf('omlx', mac(48))).not.toContain('qwen4-35b-mlx');
+          expect(defaultOf('omlx', mac(48))).not.toContain('qwen4-35b-mtp-mlx');
+
+          expect(defaultOf('ollama', mac(64))[0]).toBe('qwen4-35b');
+          expect(defaultOf('lemonade', mac(64))[0]).toBe('qwen4-35b-lemonade');
+          expect(defaultOf('omlx', mac(64)).slice(0, 2)).toEqual(['qwen4-35b-mtp-mlx', 'qwen4-35b-mlx']);
+        });
+
+        it('never offers Qwen 4 below the high tier or to a CPU-only machine, however much RAM it has', () => {
+          const cpuOnly = profile({ available: false, vendor: 'none', ramMb: 256 * GB, platform: 'linux', tier: 'cpu-only' });
+          expect(defaultOf('ollama', cpuOnly, 'cpu-only')).not.toContain('qwen4-35b');
+          const medium = profile({ vramMb: 12 * GB, ramMb: 128 * GB, platform: 'linux', tier: 'medium' });
+          expect(defaultOf('ollama', medium, 'medium')).not.toContain('qwen4-35b');
+          const low = profile({ vramMb: 6 * GB, ramMb: 128 * GB, platform: 'linux', tier: 'low' });
+          expect(defaultOf('ollama', low, 'low')).not.toContain('qwen4-35b');
+        });
+
+        it('leaves the vLLM default alone: its Qwen 4 row is BF16, not Q4-class, and carries no preference', () => {
+          const recs = service.getRecommendedModelsForHardware(
+            'high',
+            profile({ vramMb: 192 * GB, ramMb: 256 * GB, platform: 'linux', tier: 'high' }),
+          );
+          expect(recs.filter((m) => m.backend === 'vllm').map((m) => m.id)[0]).not.toBe('qwen4-35b-vllm');
+          for (const m of recs.filter((m) => m.metadata?.preferredDefault)) {
+            expect(m.runtime.quantization, m.id).toMatch(/^(q4_K_M|ud-q4_K_XL|mlx-4bit)$/);
+          }
+        });
+
+        it('does not recommend Qwen 4 to an Ollama too old to download it, and does once it is new enough', () => {
+          // What `OllamaBackend.offersModel` answers for the row's tag from its `minEngineVersion` (0.40.21): the fleet's 0.40.19 says no.
+          const ollamaThatOffersQwen4 = (offers: boolean) => ({ offersModel: (id: string) => (id === 'qwen4:35b-a3b' ? offers : null) }) as never;
+          const old = new ModelRegistryService(loggerService, undefined, ollamaThatOffersQwen4(false));
+          const current = new ModelRegistryService(loggerService, undefined, ollamaThatOffersQwen4(true));
+          const ids = defaultOf('ollama', nvidia(48), 'high', old);
+          expect(ids[0]).toBe('qwen3-8-27b-mtp');
+          expect(ids).not.toContain('qwen4-35b');
+          expect(defaultOf('ollama', nvidia(48), 'high', current)[0]).toBe('qwen4-35b');
+        });
+
+        it('does not move the vision default: it is sorted without a fit check, so a preference there would reach a 16 GB card', () => {
+          expect(service.getRecommendedVisionModel('high')?.id).not.toBe('qwen4-35b');
+          expect(service.getRecommendedVisionModel('high', 'ollama', nvidia(16))?.id).not.toBe('qwen4-35b');
+        });
+
+        it('puts the MTP build first between two otherwise equal rows, and never above a higher-scoring model', () => {
+          const ollama24 = defaultOf('ollama', nvidia(24));
+          expect(ollama24.indexOf('qwen3-8-27b-mtp')).toBeLessThan(ollama24.indexOf('qwen3-8-27b'));
+          const lemonade24 = defaultOf('lemonade', nvidia(24));
+          expect(lemonade24.indexOf('qwen3-6-27b-mtp-lemonade')).toBeLessThan(lemonade24.indexOf('qwen3-6-27b-lemonade'));
+          // Qwen 3.6 27B (MTP) scores 21.4 against 33.7 for Qwen 3.8 27B, which stays ahead of it.
+          expect(ollama24.indexOf('qwen3-8-27b')).toBeLessThan(ollama24.indexOf('qwen3-6-27b-mtp'));
+        });
+      });
+
       // Index 0 is what app bootstrap auto-installs, and on the smallest profiles one catalog footprint
       // decides it. A figure for gemma4-e2b derived from e4b's measurement (2,925 MB, not measured) made
       // it index 0 on every 4 GB card: a 7.2 GB download in place of nemotron-3-nano-4b's 2.8 GB, which
@@ -480,9 +586,12 @@ describe('ModelRegistryService', () => {
       ];
 
       it('leads with the highest-intelligence pick and still spans multiple size classes', () => {
-        const recs = service
+        const all = service
           .getRecommendedModelsForHardware('high', profile({ vramMb: 96 * GB, ramMb: 192 * GB, tier: 'high' }))
           .filter((m) => m.modality === 'llm');
+        // The curators' preferred row (Qwen 4 35B) leads its engine's list; the rest is ranked by intelligence.
+        expect(all[0]?.metadata?.preferredDefault).toBe(true);
+        const recs = all.filter((m) => !m.metadata?.preferredDefault);
         const classOf = (p?: number) => ((p ?? 0) > 70 ? 'large' : (p ?? 0) > 14 ? 'medium' : 'small');
         const classes = new Set(recs.map((m) => classOf(m.parameterScale)));
         // index 0 is the most capable (highest Intelligence Index) model that fits — the auto-install default.

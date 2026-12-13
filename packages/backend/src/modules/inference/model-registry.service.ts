@@ -115,6 +115,22 @@ export function compareLlmCandidates(a: CuratedModel, b: CuratedModel): number {
   return (QUANT_QUALITY_RANK[b.runtime.quantization ?? ''] ?? 0) - (QUANT_QUALITY_RANK[a.runtime.quantization ?? ''] ?? 0);
 }
 
+/**
+ * The order among rows that already FIT a machine, which is where `pickBestFittingLlms` uses it: a row the curators prefer
+ * (`metadata.preferredDefault`) before any other, then {@link compareLlmCandidates}, and a tie that survives that goes to the
+ * row whose files hold the model's MTP head (`runtime.speculativeDecoding`), so a build that can draft beats one that cannot.
+ * It is a separate function on purpose. `getRecommendedVisionModel` sorts with `compareLlmCandidates` and no fit check of its
+ * own, so a preference put there would hand a 37 GB model to a 16 GB card, and the MTP tie-break would move the vision model
+ * to a tag the node may not hold.
+ */
+function compareFitCandidates(a: CuratedModel, b: CuratedModel): number {
+  return (
+    Number(b.metadata?.preferredDefault === true) - Number(a.metadata?.preferredDefault === true) ||
+    compareLlmCandidates(a, b) ||
+    Number(b.runtime.speculativeDecoding === 'mtp') - Number(a.runtime.speculativeDecoding === 'mtp')
+  );
+}
+
 /** Usable memory budget for inference, derived from the hardware profile. */
 interface InferenceBudget {
   /** Memory a model may occupy (MB): discrete VRAM, usable unified RAM, or usable system RAM. */
@@ -451,8 +467,9 @@ export class ModelRegistryService implements OnModuleInit {
 
   /**
    * Rank a given backend's catalog LLMs that fit a budget and return a short, best-first list that
-   * spans small/medium/large size classes. Index 0 is always that backend's single best model (biggest
-   * at q4+). App bootstrap downloads it only for an app that has no suitable model on this node and
+   * spans small/medium/large size classes. Index 0 is always that backend's single best model: a row the
+   * curators prefer (`metadata.preferredDefault`) if one fits, else the highest-scoring (see
+   * {@link compareFitCandidates}). App bootstrap downloads it only for an app that has no suitable model on this node and
    * nothing suitable already downloading (`decideModelPrePull`). The remaining slots cover a useful
    * range of smaller options.
    */
@@ -471,7 +488,7 @@ export class ModelRegistryService implements OnModuleInit {
         // MoE / smaller-dense by active size.
         (!budget.bandwidthConstrained || activeParamsOf(m) <= APU_MAX_ACTIVE_PARAMS_B),
     );
-    fitting.sort(compareLlmCandidates);
+    fitting.sort(compareFitCandidates);
 
     // Collapse quant variants of the same model down to one best entry per model, best first.
     const distinct: CuratedModel[] = [];
@@ -506,7 +523,7 @@ export class ModelRegistryService implements OnModuleInit {
       add(model);
     }
 
-    selected.sort(compareLlmCandidates);
+    selected.sort(compareFitCandidates);
     return selected;
   }
 

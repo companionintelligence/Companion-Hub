@@ -35,12 +35,12 @@ describe('curated-models (TOON catalog)', () => {
   const byId = new Map(CURATED_MODELS.map((m) => [m.id, m]));
   const llms = CURATED_MODELS.filter((m) => m.modality === 'llm');
 
-  it('decodes the full catalog (150 Ollama LLMs + 42 Lemonade LLMs + 14 vLLM LLMs + 77 oMLX LLMs + voice + embeddings) with unique ids', () => {
+  it('decodes the full catalog (150 Ollama LLMs + 42 Lemonade LLMs + 14 vLLM LLMs + 78 oMLX LLMs + voice + embeddings) with unique ids', () => {
     expect(llms.filter((m) => m.backend === 'ollama').length).toBe(150);
     expect(llms.filter((m) => m.backend === 'lemonade').length).toBe(42);
     expect(llms.filter((m) => m.backend === 'vllm').length).toBe(14);
-    expect(llms.filter((m) => m.backend === 'omlx').length).toBe(77);
-    expect(llms.length).toBe(283);
+    expect(llms.filter((m) => m.backend === 'omlx').length).toBe(78);
+    expect(llms.length).toBe(284);
     // 4 Ollama embeddings + 2 Lemonade embeddings (v1.5, recommended; v1, kept for existing indexes).
     expect(CURATED_MODELS.filter((m) => m.modality === 'embedding').length).toBe(6);
     expect(CURATED_MODELS.filter((m) => m.modality === 'tts' || m.modality === 'stt').length).toBe(3);
@@ -165,6 +165,67 @@ describe('curated-models (TOON catalog)', () => {
     expect(flashNext?.backendModelId).not.toMatch(/mlx|nvfp4/i);
     expect(GGUF_KV_GEOMETRY['qwen3-8-flash-next-125b']?.architecture).toBe('qwen4exp');
     expect(flashNext?.requirements.gpuVendors).toEqual(['nvidia', 'amd', 'apple', 'cpu']);
+  });
+
+  // The 2026-12-13 note above CATALOG_TOON: `qwen4:35b-a3b` is the explicit q4_K_M build and carries the MTP head, the Apple route is
+  // oMLX, and the four Q4-class rows are the curators' preferred defaults. Sizes, the window, `requires` and the head were read from the
+  // registry's manifest and a ranged read of the GGUF header; the oMLX repo's size and tensors from the Hugging Face API.
+  it('lists Qwen 4 once on Ollama (the q4_K_M build, which holds the MTP head) and its MLX builds on oMLX', () => {
+    const ollama = byId.get('qwen4-35b');
+    expect(ollama).toMatchObject({
+      backend: 'ollama',
+      backendModelId: 'qwen4:35b-a3b',
+      parameterScale: 35,
+      activeParameterScale: 3,
+      runtime: { quantization: 'q4_K_M', contextWindow: 1_000_000, speculativeDecoding: 'mtp' },
+      requirements: { minEngineVersion: '0.40.21' },
+      metadata: { creator: 'Alibaba', preferredDefault: true, capabilities: { reasoning: true, vision: true, tools: true } },
+    });
+    // The manifest's model layer (36,078,191,648) plus its projector (902,822,112); the same bytes answer `:latest` and `:35b-a3b-q4_K_M`,
+    // which is why there is no second Ollama row.
+    expect(GGUF_KV_GEOMETRY['qwen4-35b']).toMatchObject({ architecture: 'qwen4exp', fileBytes: 36_981_025_185, contextLength: 1_048_576 });
+    expect(llms.filter((m) => m.backend === 'ollama' && /^qwen4:/.test(m.backendModelId)).map((m) => m.backendModelId)).toEqual(['qwen4:35b-a3b']);
+
+    const mtp = byId.get('qwen4-35b-mtp-mlx');
+    expect(mtp).toMatchObject({
+      backend: 'omlx',
+      backendModelId: 'mlx-community/Qwen4-35B-A3B-oQ4e-mtp',
+      displayName: 'Qwen 4 35B (MTP, MLX)',
+      parameterScale: 35,
+      activeParameterScale: 3,
+      runtime: { quantization: 'mlx-4bit', contextWindow: 1_000_000, speculativeDecoding: 'mtp' },
+      requirements: { gpuVendors: ['apple'], supportedPlatforms: ['darwin'], minTier: 'high' },
+      metadata: { creator: 'Alibaba', preferredDefault: true, capabilities: { reasoning: true, vision: true, tools: true } },
+    });
+    // Its seven shards sum to 35.215 GB; the repo is Apache-2.0 at revision b2ba2a33 (see the note).
+    expect(mtp?.requirements.diskMb).toBe(Math.round(35.2 * 1024));
+    // The plain mlx-community 4-bit has no `mtp.` tensors, so it is not marked, and it stays a preferred row of its own.
+    expect(byId.get('qwen4-35b-mlx')?.runtime.speculativeDecoding).toBeUndefined();
+    expect(byId.get('qwen4-35b-mlx')?.metadata?.preferredDefault).toBe(true);
+    // Lemonade lists no `mtp` label for its Qwen 4 entry, so that row is preferred but not an MTP row.
+    expect(byId.get('qwen4-35b-lemonade')?.runtime.speculativeDecoding).toBeUndefined();
+    expect(byId.get('qwen4-35b-lemonade')?.metadata?.preferredDefault).toBe(true);
+  });
+
+  // `preferredDefault` is the owner's choice for Qwen 4 and for nothing else, and only for its Q4-class builds: the BF16 vLLM row, which the
+  // Hub cannot download, and Qwen 3.8 Flash-Next (a `qwen4exp` file, but a different model) do not carry it.
+  it('marks only the four Q4-class Qwen 4 rows as preferred defaults', () => {
+    const preferred = CURATED_MODELS.filter((m) => m.metadata?.preferredDefault).map((m) => m.id);
+    expect(preferred.sort()).toEqual(['qwen4-35b', 'qwen4-35b-lemonade', 'qwen4-35b-mlx', 'qwen4-35b-mtp-mlx']);
+    for (const id of preferred) {
+      expect(byId.get(id)?.runtime.quantization, id).toMatch(/^(q4_K_M|ud-q4_K_XL|mlx-4bit)$/);
+      expect(byId.get(id)?.parameterScale, id).toBe(35);
+    }
+    expect(byId.get('qwen4-35b-vllm')?.metadata?.preferredDefault).toBeUndefined();
+    expect(byId.get('qwen3-8-flash-next-125b')?.metadata?.preferredDefault).toBeUndefined();
+  });
+
+  // The head is in the files of every row the catalog calls `(MTP)` and of the two Qwen 4 rows whose header or weight index was read.
+  it('marks the MTP head on the rows named for it and on nothing that was not read', () => {
+    const marked = CURATED_MODELS.filter((m) => m.runtime.speculativeDecoding === 'mtp').map((m) => m.id);
+    const named = CURATED_MODELS.filter((m) => /\(MTP/.test(m.displayName)).map((m) => m.id);
+    expect(marked.sort()).toEqual([...named, 'qwen4-35b'].sort());
+    for (const id of marked) expect(byId.get(id)?.modality, id).toBe('llm');
   });
 
   // 2026-11-15, second pass (the '2026-11-15, second pass' note above CATALOG_TOON): the older local models the first pass checked
@@ -549,7 +610,7 @@ describe('curated-models (TOON catalog)', () => {
 
   it('gates oMLX rows to Apple Silicon only, never an NVIDIA VRAM budget', () => {
     const mlxRows = llms.filter((m) => m.backend === 'omlx');
-    expect(mlxRows.length).toBe(77);
+    expect(mlxRows.length).toBe(78);
     for (const m of mlxRows) {
       expect(m.backendModelId, `${m.id} tag`).toMatch(/^mlx-community\//);
       expect(m.requirements.gpuVendors, `${m.id} gpuVendors`).toEqual(['apple']);
