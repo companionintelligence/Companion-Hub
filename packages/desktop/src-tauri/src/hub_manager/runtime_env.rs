@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::error_reporting::{FALSEY, TRUTHY};
+use crate::hub_env::strip_export_keyword;
 
 /// Parse a .env file into a HashMap of key-value pairs.
 pub(crate) fn parse_env_file(path: &Path) -> std::collections::HashMap<String, String> {
@@ -12,7 +13,7 @@ pub(crate) fn parse_env_file(path: &Path) -> std::collections::HashMap<String, S
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            if let Some((key, value)) = line.split_once('=') {
+            if let Some((key, value)) = strip_export_keyword(line).split_once('=') {
                 map.insert(key.trim().to_string(), value.trim().to_string());
             }
         }
@@ -472,7 +473,8 @@ fn learned_public_domain(existing: &std::collections::HashMap<String, String>) -
 type OffSwitch = (&'static str, &'static str, fn(&str) -> bool);
 
 /// The operator's switches that turn something off or restrict the Hub. A value that turns something
-/// on is never written back.
+/// on is never written back, except where leaving the line out already means the restriction (see
+/// `DISABLE_PASSWORD_RESET` below).
 ///
 /// The env file is rendered from scratch, so a switch missing here is gone after one launch. Left
 /// out on purpose: `GUEST_DASHBOARD`, which the settings screen saves and a kept line would override
@@ -509,6 +511,11 @@ const OPERATOR_OFF_SWITCHES: &[OffSwitch] = &[
     ("DEMO_MODE", "true", |v| v.eq_ignore_ascii_case("true")),
     ("DISABLE_PASSWORD_RESET", "true", |v| {
         v.eq_ignore_ascii_case("true")
+    }),
+    // Unset reads as true here, so a `false` is the operator's own choice and a launch that dropped
+    // it would put the restriction back.
+    ("DISABLE_PASSWORD_RESET", "false", |v| {
+        FALSEY.contains(&v.to_ascii_lowercase().as_str())
     }),
 ];
 

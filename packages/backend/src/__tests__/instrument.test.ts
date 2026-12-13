@@ -91,6 +91,34 @@ describe('backend instrument', () => {
     },
   );
 
+  it.each([
+    ['0', 0],
+    ['0  # no traces', 0],
+    ['0 # no traces', 0],
+    ['"0"', 0],
+    ["'0'", 0],
+    ['"0" # no traces', 0],
+    ['0.25', 0.25],
+    ['0.25  # a quarter', 0.25],
+    ['"0.5"', 0.5],
+  ])('reads the trace sample rate %j as %j', async (value, rate) => {
+    process.env.SENTRY_DSN = 'https://examplePublicKey@o0.ingest.sentry.io/0';
+    process.env.SENTRY_TRACES_SAMPLE_RATE = value;
+
+    await import('../instrument');
+
+    expect(init).toHaveBeenCalledWith(expect.objectContaining({ tracesSampleRate: rate }));
+  });
+
+  it.each(['lots', '2', '-1', '0.5x'])('keeps the default trace sample rate for %j', async (value) => {
+    process.env.SENTRY_DSN = 'https://examplePublicKey@o0.ingest.sentry.io/0';
+    process.env.SENTRY_TRACES_SAMPLE_RATE = value;
+
+    await import('../instrument');
+
+    expect(init).toHaveBeenCalledWith(expect.objectContaining({ tracesSampleRate: 0.1 }));
+  });
+
   it('does not initialize sentry without a DSN', async () => {
     await import('../instrument');
 

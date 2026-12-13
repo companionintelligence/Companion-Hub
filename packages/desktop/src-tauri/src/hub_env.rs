@@ -208,6 +208,17 @@ pub(crate) fn unquote_env_value(value: &str) -> &str {
         .unwrap_or(trimmed)
 }
 
+/// A `.env` line without the `export` keyword that Compose and dotenv accept before the name.
+///
+/// The keyword counts only when whitespace follows it, so a variable called `export` or
+/// `exportKEY` is left as it is.
+pub(crate) fn strip_export_keyword(line: &str) -> &str {
+    match line.strip_prefix("export") {
+        Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim_start(),
+        _ => line,
+    }
+}
+
 /// An on/off switch's value without quotes or a trailing comment, as `cihub` reads it too.
 ///
 /// `.env.example` puts a comment after its switch lines, and the line readers keep it. Only for
@@ -433,6 +444,24 @@ mod tests {
     use super::*;
 
     const PROD: Option<&str> = Some("production");
+
+    #[test]
+    fn strips_the_export_keyword_only_when_whitespace_follows_it() {
+        for (line, expected) in [
+            ("export KEY=value", "KEY=value"),
+            ("export   KEY=value", "KEY=value"),
+            ("export\tKEY=value", "KEY=value"),
+            ("export KEY = value", "KEY = value"),
+            ("KEY=value", "KEY=value"),
+            ("exportKEY=value", "exportKEY=value"),
+            ("export=value", "export=value"),
+            ("exported_at=value", "exported_at=value"),
+            ("export", "export"),
+        ] {
+            assert_eq!(strip_export_keyword(line), expected, "{line:?}");
+        }
+        assert_eq!(strip_export_keyword("export export=value"), "export=value");
+    }
 
     #[test]
     fn default_public_domain_is_non_empty() {

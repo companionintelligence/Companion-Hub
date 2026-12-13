@@ -900,4 +900,4 @@ See [`e2e/README.md`](../e2e/README.md) for full lane documentation.
 | `DEMO_MODE` | `false` | Read-only demo mode |
 | `GUEST_DASHBOARD` | `false` | Allow unauthenticated dashboard access |
 | `ADVANCED_SETTINGS` | `false` | Show advanced settings in UI |
-| `DISABLE_PASSWORD_RESET` | `false` | Disable password reset flow |
+| `DISABLE_PASSWORD_RESET` | `true` | Disable password reset flow; `false` allows it |

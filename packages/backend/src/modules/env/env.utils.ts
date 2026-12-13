@@ -138,7 +138,8 @@ export class EnvUtils {
       const trimmed = env.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
 
-      const [key, ...rest] = trimmed.split('=');
+      // Compose and dotenv accept `export KEY=value`: the keyword is not part of the name.
+      const [key, ...rest] = trimmed.replace(/^export\s+/, '').split('=');
 
       // Trim the key to handle any whitespace, and only set if we have both key and value
       if (key && rest.length) {

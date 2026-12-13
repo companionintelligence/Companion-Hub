@@ -193,5 +193,56 @@ describe('EnvUtils', () => {
       expect(map.get('KEY2')).toBe('VALUE2');
       expect(map.size).toBe(2);
     });
+
+    it.each([
+      ['export KEY=VALUE', 'KEY', 'VALUE'],
+      ['export   KEY=VALUE', 'KEY', 'VALUE'],
+      ['export\tKEY=VALUE', 'KEY', 'VALUE'],
+      ['  export KEY=VALUE  ', 'KEY', 'VALUE'],
+      ['export KEY = VALUE', 'KEY', 'VALUE'],
+      ['export KEY=true      # leave the pool entirely', 'KEY', 'true      # leave the pool entirely'],
+      ['export KEY="VALUE"', 'KEY', '"VALUE"'],
+      ['export KEY=VALUE\r', 'KEY', 'VALUE'],
+    ])('reads %j as Compose does, with the name and no keyword', (line, key, value) => {
+      const map = service.envStringToMap(`${line}\n`);
+      expect([...map]).toEqual([[key, value]]);
+    });
+
+    it('takes a name that only starts with the word export, or is that word, as it is', () => {
+      const map = service.envStringToMap('exportKEY=one\nexport=two\nexport export=three\nexported_at=four');
+      expect(Object.fromEntries(map)).toEqual({ exportKEY: 'one', export: 'three', exported_at: 'four' });
+    });
+
+    it('ignores an export line that is commented out or has no value', () => {
+      const map = service.envStringToMap('# export KEY=VALUE\nexport KEY2\nexport KEY3=\nexport');
+      expect(map.size).toBe(0);
+    });
+
+    it('reads every off switch the same with and without the keyword', () => {
+      const lines = [
+        'HUB_POOL_USER_DISABLED=true  # leave the pool entirely',
+        'HUB_POOL_OUTBOUND_DISABLED=true',
+        'HUB_POOL_INBOUND_DISABLED=true',
+        'HUB_POOL_THROUGHPUT_PLACEMENT=off',
+        'HUB_POOL_CONTENTION_PLACEMENT=off',
+        'HUB_ORG_ACCESS="off"',
+        'CI_LOCAL_ONLY=true',
+        'CI_TELEMETRY=off # no reports',
+        'SENTRY_ENABLE_METRICS=false',
+        'SENTRY_ENABLE_LOGS=false',
+        'SENTRY_TRACES_SAMPLE_RATE=0',
+        'TAILSCALE_SERVE_USER_DISABLED=true',
+        'CI_HUB_INFERENCE_SUPERVISION_DISABLED=true',
+        'AGENT_WEBHOOK_ENABLED=false',
+        'DEMO_MODE=true',
+        'DISABLE_PASSWORD_RESET=true',
+        'MCP_ENABLED=false',
+      ];
+      expect(service.envStringToMap(lines.map((line) => `export ${line}`).join('\n'))).toEqual(service.envStringToMap(lines.join('\n')));
+    });
+
+    it('rewrites an exported line without the keyword', () => {
+      expect(service.envMapToString(service.envStringToMap('export KEY=VALUE'))).toBe('KEY=VALUE');
+    });
   });
 });

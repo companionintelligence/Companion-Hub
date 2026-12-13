@@ -10,10 +10,12 @@ export function parseEnvFile(envFileName: string): Record<string, string> {
     for (const line of fileContent.split('\n')) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
-      const eq = trimmed.indexOf('=');
+      // Compose and dotenv accept `export KEY=value`: the keyword is not part of the name.
+      const assignment = trimmed.replace(/^export\s+/, '');
+      const eq = assignment.indexOf('=');
       if (eq === -1) continue;
-      const key = trimmed.slice(0, eq).trim();
-      let value = trimmed.slice(eq + 1).trim();
+      const key = assignment.slice(0, eq).trim();
+      let value = assignment.slice(eq + 1).trim();
       if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
         value = value.slice(1, -1);
       }

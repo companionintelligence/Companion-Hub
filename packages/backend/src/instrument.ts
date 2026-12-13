@@ -10,8 +10,9 @@ const portalUrl = normalizePortalUrl(process.env.CI_CLOUD_URL);
 const deploymentVersion = process.env.CI_HUB_VERSION?.trim();
 const hubImage = process.env.CI_HUB_IMAGE?.trim();
 
+// SENTRY_TRACES_SAMPLE_RATE=0 is an off switch, so it is read like one: quotes and a trailing comment are ignored.
 function sampleRate(name: string, fallback: number): number {
-  const value = Number(process.env[name] ?? fallback);
+  const value = Number(envSwitchValue(process.env[name]) ?? fallback);
   return Number.isFinite(value) && value >= 0 && value <= 1 ? value : fallback;
 }
 
