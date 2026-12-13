@@ -1,10 +1,11 @@
 import { type CanActivate, type ExecutionContext, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { PATH_METADATA } from '@nestjs/common/constants';
 import type { Response } from 'express';
 import { type InternalOriginRefusal, type OriginCheckedRequest, internalOriginRefusal } from '@/common/helpers/request-origin';
 import { LoggerService } from '@/core/logger/logger.service';
 import { ApiKeyStoreUnavailableError } from '@/modules/api-keys/api-key.errors';
 import { type ApiKeyContext, ApiKeyService, isHubApiKeyShaped } from '@/modules/api-keys/api-key.service';
-import { INFERENCE_SCOPE } from '@/modules/api-keys/api-key.scopes';
+import { INFERENCE_SCOPE, POOL_SCOPE } from '@/modules/api-keys/api-key.scopes';
 
 /**
  * Where the guard leaves the authenticated key for a handler to pick up, on the key leg only. Typed
@@ -37,6 +38,9 @@ const GATEWAY_KEY_MESSAGE =
   "This Hub requires an API key from callers it reaches through Docker's gateway: a program on the Hub's own machine using the published API port, or a tailnet device whose connection Tailscale forwarded there. Mint one on the Hub with `cihub api-key create --scope inference` and send it as `Authorization: Bearer <key>`. Apps on the Hub need none.";
 const INVALID_KEY_MESSAGE = "Invalid API key: it is not in this Hub's key store, has expired, or does not carry the inference scope.";
 const STORE_UNAVAILABLE_MESSAGE = 'Authentication temporarily unavailable — API key store unreachable';
+
+/** The controller path of the pool proxy, `/api/inference/pool/*`: the only routes a `pool` key opens. */
+const POOL_PROXY_PATH = 'inference/pool';
 
 /**
  * Whether a caller on the tailnet needs an `inference` key, from `HUB_INFERENCE_TAILNET_AUTH`.
@@ -118,6 +122,9 @@ export function inferenceTailnetAuth(env: Record<string, string | undefined> = p
  * store outage answers 503 (`type: 'server_error'`), never 401: "could not check your key" is not
  * "your key is wrong" (#933), and a 401 would have an operator rotating a good key.
  *
+ * A `pool` key, issued by `POST /api/pool-access/key`, is taken as well on the pool proxy's routes and
+ * on no other route this guard covers.
+ *
  * The log names the path and the reason, never the token.
  */
 @Injectable()
@@ -162,9 +169,11 @@ export class InferenceAccessGuard implements CanActivate {
       this.refuseUnauthorized(request, response, origin, 'invalid_api_key', 'token is not shaped like a Hub API key');
     }
 
+    const scopes = Reflect.getMetadata(PATH_METADATA, context.getClass()) === POOL_PROXY_PATH ? [INFERENCE_SCOPE, POOL_SCOPE] : INFERENCE_SCOPE;
+
     let resolved: ApiKeyContext | null;
     try {
-      resolved = await this.apiKeys.resolve(token, INFERENCE_SCOPE);
+      resolved = await this.apiKeys.resolve(token, scopes);
     } catch (err) {
       if (err instanceof ApiKeyStoreUnavailableError) {
         this.logger.error(

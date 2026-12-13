@@ -2538,6 +2538,49 @@
         ]
       }
     },
+    "/api/pool-access/key": {
+      "post": {
+        "operationId": "createPoolAccessKey",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoolAccessKeyBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolAccessKeyDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "PoolAccess"
+        ]
+      },
+      "delete": {
+        "operationId": "deletePoolAccessKey",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "PoolAccess"
+        ]
+      }
+    },
     "/api/apps/installed": {
       "get": {
         "operationId": "getInstalledApps",
@@ -9705,6 +9748,64 @@
         "required": [
           "success",
           "message"
+        ],
+        "additionalProperties": false
+      },
+      "PoolAccessKeyBody": {
+        "type": "object",
+        "properties": {
+          "clientName": {
+            "type": "string",
+            "pattern": "^[^\\p{C}\\p{Zl}\\p{Zp}]{1,64}$"
+          }
+        },
+        "required": [
+          "clientName"
+        ],
+        "additionalProperties": false
+      },
+      "PoolAccessKeyDto": {
+        "type": "object",
+        "properties": {
+          "apiKey": {
+            "type": "string"
+          },
+          "keyId": {
+            "type": "number"
+          },
+          "keyPrefix": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "poolPath": {
+            "type": "string"
+          },
+          "hub": {
+            "type": "object",
+            "properties": {
+              "deviceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deviceId",
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiKey",
+          "keyId",
+          "keyPrefix",
+          "expiresAt",
+          "poolPath",
+          "hub"
         ],
         "additionalProperties": false
       },

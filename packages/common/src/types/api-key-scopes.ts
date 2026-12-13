@@ -8,7 +8,7 @@
  * the route would refuse is the failure this placement prevents. The full scope list — including
  * the two nobody mints by hand — stays in the backend, since nothing outside it may use those.
  *
- * Narrower than the backend's `API_KEY_SCOPES` by exactly two:
+ * Narrower than the backend's `API_KEY_SCOPES`. 'portal' and 'pool' are issued by the Hub itself, and:
  * - 'app' needs an owning app URN to satisfy the callback guard's identity check, so an
  *   operator-minted one would list as a credential and authenticate nothing.
  * - 'qa:read' is minted over ssh on the node under test, and putting it beside 'mcp' in a browser

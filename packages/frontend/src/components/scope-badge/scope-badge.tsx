@@ -12,6 +12,8 @@ const SCOPE_BADGE_KEYS: Record<string, string> = {
   'qa:read': 'API_KEYS_SCOPE_QA_READ',
   // Minted by the Hub for Companion Portal's pushes (PortalPushKeyService); revocable here.
   portal: 'API_KEYS_SCOPE_PORTAL',
+  // Issued to an organization member signing in from a Companion app (PoolAccessService); revocable here.
+  pool: 'API_KEYS_SCOPE_POOL',
 };
 
 /** A small pill labelling one scope a key carries (e.g. "MCP", "App"). */

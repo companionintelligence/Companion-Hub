@@ -547,6 +547,22 @@ export type PasswordResetCompleteDto = {
     message: string;
 };
 
+export type PoolAccessKeyBody = {
+    clientName: string;
+};
+
+export type PoolAccessKeyDto = {
+    apiKey: string;
+    keyId: number;
+    keyPrefix: string;
+    expiresAt: string;
+    poolPath: string;
+    hub: {
+        deviceId: string;
+        name: string;
+    };
+};
+
 export type MyAppsDto = {
     installed: Array<{
         app: {
@@ -4189,6 +4205,32 @@ export type GetOobiForAidErrors = {
      */
     503: unknown;
 };
+
+export type DeletePoolAccessKeyData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/pool-access/key';
+};
+
+export type DeletePoolAccessKeyResponses = {
+    204: void;
+};
+
+export type DeletePoolAccessKeyResponse = DeletePoolAccessKeyResponses[keyof DeletePoolAccessKeyResponses];
+
+export type CreatePoolAccessKeyData = {
+    body: PoolAccessKeyBody;
+    path?: never;
+    query?: never;
+    url: '/api/pool-access/key';
+};
+
+export type CreatePoolAccessKeyResponses = {
+    201: PoolAccessKeyDto;
+};
+
+export type CreatePoolAccessKeyResponse = CreatePoolAccessKeyResponses[keyof CreatePoolAccessKeyResponses];
 
 export type GetInstalledAppsData = {
     body?: never;

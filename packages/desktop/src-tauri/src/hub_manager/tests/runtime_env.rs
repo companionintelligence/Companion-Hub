@@ -842,6 +842,32 @@ fn runtime_env_keeps_mcp_switched_off() {
     assert!(!relaunched.contains("MCP_ENABLED"), "{relaunched}");
 }
 
+#[test]
+fn runtime_env_keeps_organization_access_switched_off() {
+    // `HUB_ORG_ACCESS=off` stops the Hub issuing pool keys. A launch that dropped it would turn that
+    // back on by itself. `.env.example` carries a comment on the line, so the comment form counts.
+    for setting in [
+        "HUB_ORG_ACCESS=off",
+        "HUB_ORG_ACCESS=\"false\"",
+        "HUB_ORG_ACCESS=0",
+        "HUB_ORG_ACCESS=OFF   # issue no new keys",
+    ] {
+        let (_tempdir, _first, relaunched) = launch_twice_with(&format!("{setting}\n"));
+        assert!(
+            relaunched.lines().any(|line| line == "HUB_ORG_ACCESS=off"),
+            "{setting}: {relaunched}"
+        );
+    }
+
+    for setting in ["HUB_ORG_ACCESS=on", "HUB_ORG_ACCESS="] {
+        let (_tempdir, _first, relaunched) = launch_twice_with(&format!("{setting}\n"));
+        assert!(
+            !relaunched.contains("HUB_ORG_ACCESS"),
+            "{setting}: {relaunched}"
+        );
+    }
+}
+
 // --- DEVICE_ID (Companion-Hub#1953) ---
 
 /// The ID a Windows Hub paired with while `wmic` was still installed: its SMBIOS UUID.

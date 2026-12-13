@@ -368,11 +368,12 @@ export class AuthService {
    * this appliance is paired to, the first operator included. A Hub paired to no organization admits
    * its first operator without one, since there is nobody to check against. On a paired Hub the only
    * first operator admitted with no subject is the device-key claim (`hostLocalClaim`), which proves
-   * access to the box rather than to a CI Account.
+   * access to the box rather than to a CI Account. With `neverClaim`, nobody is admitted as the first
+   * operator.
    */
   public async admitHubPerson(
     params: { issuer: string; subject: string | null; email: string; emailVerified: boolean },
-    options: { hostLocalClaim?: boolean } = {},
+    options: { hostLocalClaim?: boolean; neverClaim?: boolean } = {},
   ) {
     const issuer = (params.issuer || this.getPublicPortalBaseUrl()).trim();
     const subject = params.subject?.trim() || '';
@@ -385,6 +386,7 @@ export class AuthService {
           subject,
           email: params.email,
           emailVerified: params.emailVerified,
+          neverClaim: options.neverClaim,
         });
         return this.applyOnlineMembership(linkedUser, subject);
       }
@@ -404,7 +406,7 @@ export class AuthService {
       if (!options.hostLocalClaim && (await this.isPairedToAnOrganization())) {
         throw new TranslatableError('AUTH_ERROR_ORG_CHECK_UNAVAILABLE', {}, HttpStatus.SERVICE_UNAVAILABLE);
       }
-      return this.ensureLocalCompanionUser(params.email);
+      return this.ensureLocalCompanionUser(params.email, { neverClaim: options.neverClaim });
     }
 
     /*
@@ -434,6 +436,7 @@ export class AuthService {
       email: params.email,
       emailVerified: params.emailVerified,
       allowCreateAdditionalOperator: !isFirstOperator,
+      neverClaim: options.neverClaim,
     });
     if (detail.membership === 'member') {
       return this.markOperatorActive(admitted.id, detail.role, admitted);
@@ -695,7 +698,7 @@ export class AuthService {
     return { sessionId };
   }
 
-  private async ensureLocalCompanionUser(rawEmail: string, options?: { allowCreateAdditionalOperator?: boolean }) {
+  private async ensureLocalCompanionUser(rawEmail: string, options?: { allowCreateAdditionalOperator?: boolean; neverClaim?: boolean }) {
     // Normalize before the INSERT, not just before the lookup: `getUserByUsername` lowercases what
     // it is given and compares it to the stored value, so a row created from a mixed-case Portal
     // address (`Owner@Example.com`) is never found again — that operator can never use the password
@@ -708,6 +711,11 @@ export class AuthService {
     }
 
     const operators = await this.userRepository.getOperators();
+
+    // Checked where the claim would be made, so a reset that lands after the caller last looked is refused too.
+    if (operators.length === 0 && options?.neverClaim) {
+      throw new TranslatableError('AUTH_ERROR_HUB_NOT_CLAIMED', {}, HttpStatus.CONFLICT);
+    }
 
     if (operators.length > 0 && !options?.allowCreateAdditionalOperator) {
       throw new TranslatableError('AUTH_ERROR_USER_NOT_FOUND', {}, HttpStatus.BAD_REQUEST);
@@ -775,6 +783,8 @@ export class AuthService {
     allowUnverifiedEmailForMigration?: boolean;
     /** Create another Hub operator when this Portal subject is a first login for an org member. */
     allowCreateAdditionalOperator?: boolean;
+    /** Refuse rather than create the Hub's first operator. */
+    neverClaim?: boolean;
   }) {
     const issuer = params.issuer.trim();
     const subject = params.subject.trim();
@@ -810,6 +820,7 @@ export class AuthService {
     // then bind (iss, sub) so subsequent logins are email-independent.
     const localUser = await this.ensureLocalCompanionUser(email, {
       allowCreateAdditionalOperator: params.allowCreateAdditionalOperator,
+      neverClaim: params.neverClaim,
     });
 
     try {

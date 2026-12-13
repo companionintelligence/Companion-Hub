@@ -18,11 +18,14 @@ import { OPERATOR_MINTABLE_SCOPES as SHARED_OPERATOR_MINTABLE_SCOPES, type Opera
  *   `/api/inference/v1/*` routes and the app-facing pool proxy under `/api/inference/pool/*`, and
  *   only when the request did not originate inside the appliance (an internal caller is admitted by
  *   origin and its key is never read). Every other route refuses it. See {@link INFERENCE_SCOPE}.
+ * - 'pool': accepted by `InferenceAccessGuard` on the pool proxy under `/api/inference/pool/*` only,
+ *   and by `DELETE /api/pool-access/key`, where a key deletes itself. Issued by
+ *   `POST /api/pool-access/key`. See {@link POOL_SCOPE}.
  *
  * Append new scopes LAST: `normalizeScopes` orders a stored set by this list, so inserting one in
  * the middle would re-order every existing row's scopes the next time it is reconciled.
  */
-export const API_KEY_SCOPES = ['mcp', 'app', 'qa:read', 'inference', 'portal'] as const;
+export const API_KEY_SCOPES = ['mcp', 'app', 'qa:read', 'inference', 'portal', 'pool'] as const;
 
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 
@@ -76,6 +79,15 @@ export const INFERENCE_SCOPE: ApiKeyScope = 'inference';
  * also lives in first-party Memory's container, so accepting it here made Memory a Hub operator.
  */
 export const PORTAL_SCOPE: ApiKeyScope = 'portal';
+
+/**
+ * The key a Companion app holds after its person signs in with their organization account
+ * (`POST /api/pool-access/key`). Narrower than {@link INFERENCE_SCOPE}: it opens the pool proxy under
+ * `/api/inference/pool/*` and not the `/api/inference/v1/*` routes. It belongs to the person who
+ * signed in, so it is deleted with their access, and no operator mints one by hand. Its
+ * `capability` is inert, stored as `read`.
+ */
+export const POOL_SCOPE: ApiKeyScope = 'pool';
 
 /**
  * Scopes an operator may mint for themselves, re-exported from `@ci-hub/common` — see the docblock

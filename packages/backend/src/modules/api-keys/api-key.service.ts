@@ -245,18 +245,20 @@ export class ApiKeyService {
 
   /**
    * Resolve a raw Bearer token to the identity behind it, or null when the key is absent, expired,
-   * or does not carry the required scope. Bumps last-used best-effort.
+   * or does not carry the required scope. A list of scopes accepts a key that carries any of them,
+   * for a route that takes more than one. Bumps last-used best-effort.
    *
    * The authenticating call: guards use this rather than {@link validate} when downstream code has
    * to consult the *calling key* — which, for the tool surface, is every call. A boolean answer to
    * "is this key valid" is not enough once authority is a property of the credential.
    */
-  async resolve(rawKey: string, requiredScope: ApiKeyScope): Promise<ApiKeyContext | null> {
+  async resolve(rawKey: string, requiredScope: ApiKeyScope | readonly ApiKeyScope[]): Promise<ApiKeyContext | null> {
     if (!rawKey) {
       return null;
     }
+    const accepted: readonly ApiKeyScope[] = typeof requiredScope === 'string' ? [requiredScope] : requiredScope;
     const row = await this.findByHashResilient(this.hash(rawKey));
-    if (!row || this.isExpired(row) || !row.scopes.includes(requiredScope)) {
+    if (!row || this.isExpired(row) || !accepted.some((scope) => row.scopes.includes(scope))) {
       return null;
     }
     // Fire-and-forget: never let a last-used write fail or slow an auth check.

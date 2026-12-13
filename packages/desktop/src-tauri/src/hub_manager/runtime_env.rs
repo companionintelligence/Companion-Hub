@@ -524,6 +524,18 @@ pub(crate) fn render_runtime_env_content_for_portal(
     } else {
         ""
     };
+    // The operator's "issue no pool keys" switch (`orgAccessEnabled` in the backend). Unset means on,
+    // so only an off value is carried forward, read without the comment `.env.example` puts after it.
+    let org_access_disabled_line = if existing.get("HUB_ORG_ACCESS").is_some_and(|value| {
+        let value = value.split('#').next().unwrap_or_default();
+        ["off", "0", "false"]
+            .iter()
+            .any(|off| unquote_env_value(value).trim().eq_ignore_ascii_case(off))
+    }) {
+        "HUB_ORG_ACCESS=off\n"
+    } else {
+        ""
+    };
     // The operator's "keep this machine-ID-shaped DEVICE_ID from another machine" switch (see
     // `device-id-host-check.ts` in the backend). A launch keeps such an ID now, so it keeps this too.
     let allow_foreign_device_id_line = if existing
@@ -653,6 +665,7 @@ pub(crate) fn render_runtime_env_content_for_portal(
          {tailscale_auth_key_lines}\
          {tailscale_serve_user_disabled_line}\
          {mcp_disabled_line}\
+         {org_access_disabled_line}\
          \n\
          # Derived (recomputed every launch from the current binary)\n\
          INTERNAL_IP=0.0.0.0\n\
@@ -677,6 +690,7 @@ pub(crate) fn render_runtime_env_content_for_portal(
         allow_foreign_device_id_line = allow_foreign_device_id_line,
         tailscale_serve_user_disabled_line = tailscale_serve_user_disabled_line,
         mcp_disabled_line = mcp_disabled_line,
+        org_access_disabled_line = org_access_disabled_line,
         cloud_url = cloud_url,
         hub_version = hub_version,
         hub_image = hub_image,
