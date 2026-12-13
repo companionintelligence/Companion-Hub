@@ -27,6 +27,14 @@ export function parseEnvFile(envFileName: string): Record<string, string> {
 }
 
 /**
+ * An on/off switch's value without quotes or a trailing comment, both of which {@link parseEnvFile}
+ * can leave in. Only for switches: passwords and URLs may contain `#`.
+ */
+export function envSwitchValue(raw: string | undefined): string | undefined {
+  return raw?.split('#')[0]?.replace(/["']/g, '').trim();
+}
+
+/**
  * Owner read and write only. A Hub env file holds JWT_SECRET, POSTGRES_PASSWORD and
  * RABBITMQ_PASSWORD; seed-appliance creates it at this mode and the container reads it as its owner.
  */

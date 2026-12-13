@@ -5,7 +5,7 @@
  * two can be tested apart from each other.
  */
 import { existsSync } from 'node:fs';
-import { parseEnvFile, upsertEnvVar } from '../env-file.js';
+import { envSwitchValue, parseEnvFile, upsertEnvVar } from '../env-file.js';
 import { discoverComposeIdentity } from './compose-discovery.js';
 import {
   approvePoolPeer,
@@ -805,14 +805,16 @@ async function runPoolEnableCommand(ctx: HubContext, parsed: ParsedPoolArgs) {
   // wrong line of the wrong file.
   const blockedBy = status.disabledBy === 'env' ? POOL_AXES.both : axis.describe(status).disabledBy === 'env' ? axis : null;
   if (blockedBy) {
-    const envFileHasFlag = parseEnvFile(ctx.envFile)[blockedBy.envVar] === 'true';
+    // The desktop app keeps two env files and copies a switch found in either one into both.
+    const envFiles = new Set([ctx.envFile, ...(ctx.appliance && ctx.dataDir ? applianceEnvFilePaths(ctx.dataDir) : [])]);
+    const [flagged, alsoFlagged] = [...envFiles].filter((file) => envSwitchValue(parseEnvFile(file)[blockedBy.envVar]) === 'true');
     lines.push(
       '',
       `${STEP_ICONS.fail} ${blockedBy === axis ? axis.label : 'Pooling'} is still off — this changed nothing in effect.`,
-      `${blockedBy.envVar}=true${envFileHasFlag ? ` in ${ctx.envFile}` : " in this Hub's environment"} forces it off,`,
+      `${blockedBy.envVar}=true${flagged ? ` in ${flagged}` : " in this Hub's environment"} forces it off,`,
       'and the .env override always wins over the stored setting.',
       '',
-      `Remove that line, then: ${BASE_COMMAND} restart ${ctx.env}`,
+      `Remove that line${alsoFlagged ? `, and the one in ${alsoFlagged}` : ''}, then: ${BASE_COMMAND} restart ${ctx.env}`,
     );
     printMessageBox(enable ? `${axis.label} setting saved (override in force)` : `${axis.label} disabled`, lines, 'yellow');
     return;

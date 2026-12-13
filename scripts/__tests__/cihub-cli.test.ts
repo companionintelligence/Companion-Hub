@@ -46,6 +46,7 @@ import {
   hasCloudflareTunnelToken,
   hasRegisteredCloudflareTunnel,
   hasRegisteredCloudflareTunnelAtDataDir,
+  renderConfigLines,
   setTailscalePersistedStateProbeForTests,
   tailscaledStateLooksLoggedIn,
   TUNNEL_REGISTRATION_MARKER,
@@ -596,6 +597,21 @@ describe('mergeComposeProfilesFromEnvFile', () => {
     upsertEnvVar(TMP, 'TAILSCALE_AUTHKEY', 'tskey-auth-test');
     upsertEnvVar(TMP, 'PRIVATE_VPN_USER_DISABLED', 'true');
     expect(mergeComposeProfilesFromEnvFile(TMP).split(',')).not.toContain('private-vpn');
+  });
+
+  it.each(['true  # keep the sidecar off', '"true"  # keep the sidecar off'])('removes private-vpn when the off switch reads %s', (value) => {
+    upsertEnvVar(TMP, 'TAILSCALE_AUTHKEY', 'tskey-auth-test');
+    upsertEnvVar(TMP, 'PRIVATE_VPN_USER_DISABLED', value);
+    expect(mergeComposeProfilesFromEnvFile(TMP).split(',')).not.toContain('private-vpn');
+  });
+
+  it('prints MCP as off when its off switch carries a trailing comment', () => {
+    vi.stubEnv('MCP_ENABLED', '');
+    upsertEnvVar(TMP, 'ROOT_FOLDER_HOST', '/tmp/x');
+    upsertEnvVar(TMP, 'MCP_ENABLED', 'false  # off for now');
+    const lines = renderConfigLines({ env: 'local', envFile: TMP, dataDir: undefined }).map(stripAnsi);
+    vi.unstubAllEnvs();
+    expect(lines.find((line) => line.startsWith('mcp enabled'))).toMatch(/\sfalse$/);
   });
 
   it('does not treat legacy PRIVATE_VPN_ENABLED=false as an enable signal', () => {
@@ -2044,6 +2060,42 @@ describe('runPoolCommand', () => {
     expect(text).toContain('this changed nothing in effect');
     expect(text).toContain('HUB_POOL_USER_DISABLED=true');
     expect(text).toContain('cihub restart local');
+  });
+
+  it.each([
+    ['the env file', ['.env']],
+    ['both env files of a desktop install', ['.env', '.env.dev']],
+  ])('points at %s when the line forcing pooling off carries a trailing comment', async (_label, names) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cihub-pool-env-'));
+    const previousCwd = process.cwd();
+    // Outside a checkout, so the env file is the one in this data dir and no real one is touched.
+    vi.stubEnv('CI_HUB_DATA_DIR', dir);
+    process.chdir(dir);
+    try {
+      for (const name of names) writeFileSync(join(dir, name), 'HUB_POOL_USER_DISABLED=true      # leave the pool entirely\n');
+      poolApi.fetchPoolStatus.mockResolvedValue({
+        enabled: false,
+        disabledBy: 'env',
+        reason: 'disabled_by_env',
+        routingActive: false,
+        directions: { outbound: { enabled: false, disabledBy: 'env' }, inbound: { enabled: false, disabledBy: 'env' } },
+        settings: { poolEnabled: false, poolOutboundEnabled: true, poolInboundEnabled: true, poolLocalAffinity: 1, poolHealthPollSeconds: 30 },
+        peerCounts: { total: 0, connected: 0, pending: 0, unreachable: 0, disabled: 0 },
+      });
+      poolApi.setPoolEnabledSetting.mockResolvedValue({ poolEnabled: true, poolOutboundEnabled: true, poolInboundEnabled: true });
+
+      await runPoolCommand(['enable', '--yes']);
+
+      const text = boxText().replace(/\s+/g, ' ');
+      expect(text).toContain('HUB_POOL_USER_DISABLED=true in ');
+      expect(text).not.toContain("in this Hub's environment");
+      // The desktop app copies the switch between its two files, so removing one line is not enough.
+      expect(text.includes('and the one in ')).toBe(names.length > 1);
+    } finally {
+      process.chdir(previousCwd);
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('sends only the named direction, so `pool disable --outbound` keeps this Hub serving', async () => {
