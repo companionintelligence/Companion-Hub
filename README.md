@@ -288,7 +288,7 @@ pnpm run local
 
 ## License
 
-Companion Hub uses the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0). You can use, modify, and redistribute it for personal and nonprofit purposes. For common questions, see the [License FAQ](docs/License-FAQ.md) or email support@companionintelligence.com.
+Companion Hub uses the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0). The repository is public on GitHub. You can use, modify, and redistribute it for personal and nonprofit purposes. For common questions, see the [License FAQ](docs/License-FAQ.md) or email support@companionintelligence.com.
 
 - License text: [`LICENSE.md`](LICENSE.md)
 - License FAQ: [`docs/License-FAQ.md`](docs/License-FAQ.md)
