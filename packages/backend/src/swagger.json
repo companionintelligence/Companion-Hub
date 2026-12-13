@@ -2562,6 +2562,66 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Refused: `invalid_request`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolAccessErrorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Refused: `invalid_token`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolAccessErrorDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused: `org_access_disabled`, `email_not_verified`, `not_org_member`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolAccessErrorDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused: `hub_not_ready`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolAccessErrorDto"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: `rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolAccessErrorDto"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: `membership_unavailable`, `key_store_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolAccessErrorDto"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -2574,6 +2634,26 @@
         "responses": {
           "204": {
             "description": ""
+          },
+          "401": {
+            "description": "Refused: `invalid_token`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolAccessErrorDto"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: `key_store_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolAccessErrorDto"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -9806,6 +9886,42 @@
           "expiresAt",
           "poolPath",
           "hub"
+        ],
+        "additionalProperties": false
+      },
+      "PoolAccessErrorDto": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "invalid_request",
+                  "invalid_token",
+                  "org_access_disabled",
+                  "email_not_verified",
+                  "not_org_member",
+                  "hub_not_ready",
+                  "rate_limited",
+                  "membership_unavailable",
+                  "key_store_unavailable"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "error"
         ],
         "additionalProperties": false
       },

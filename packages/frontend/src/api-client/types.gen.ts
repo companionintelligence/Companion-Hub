@@ -563,6 +563,13 @@ export type PoolAccessKeyDto = {
     };
 };
 
+export type PoolAccessErrorDto = {
+    error: {
+        code: 'invalid_request' | 'invalid_token' | 'org_access_disabled' | 'email_not_verified' | 'not_org_member' | 'hub_not_ready' | 'rate_limited' | 'membership_unavailable' | 'key_store_unavailable';
+        message: string;
+    };
+};
+
 export type MyAppsDto = {
     installed: Array<{
         app: {
@@ -4213,6 +4220,19 @@ export type DeletePoolAccessKeyData = {
     url: '/api/pool-access/key';
 };
 
+export type DeletePoolAccessKeyErrors = {
+    /**
+     * Refused: `invalid_token`
+     */
+    401: PoolAccessErrorDto;
+    /**
+     * Refused: `key_store_unavailable`
+     */
+    503: PoolAccessErrorDto;
+};
+
+export type DeletePoolAccessKeyError = DeletePoolAccessKeyErrors[keyof DeletePoolAccessKeyErrors];
+
 export type DeletePoolAccessKeyResponses = {
     204: void;
 };
@@ -4225,6 +4245,35 @@ export type CreatePoolAccessKeyData = {
     query?: never;
     url: '/api/pool-access/key';
 };
+
+export type CreatePoolAccessKeyErrors = {
+    /**
+     * Refused: `invalid_request`
+     */
+    400: PoolAccessErrorDto;
+    /**
+     * Refused: `invalid_token`
+     */
+    401: PoolAccessErrorDto;
+    /**
+     * Refused: `org_access_disabled`, `email_not_verified`, `not_org_member`
+     */
+    403: PoolAccessErrorDto;
+    /**
+     * Refused: `hub_not_ready`
+     */
+    409: PoolAccessErrorDto;
+    /**
+     * Refused: `rate_limited`
+     */
+    429: PoolAccessErrorDto;
+    /**
+     * Refused: `membership_unavailable`, `key_store_unavailable`
+     */
+    503: PoolAccessErrorDto;
+};
+
+export type CreatePoolAccessKeyError = CreatePoolAccessKeyErrors[keyof CreatePoolAccessKeyErrors];
 
 export type CreatePoolAccessKeyResponses = {
     201: PoolAccessKeyDto;

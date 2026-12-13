@@ -1300,7 +1300,7 @@ it"; the PIN-gated exchange answers "and this is who it is".
 A member of the organization a Hub is paired to can use its pool from a Companion app without anyone minting a key for them. Membership is the only rule: there are no per-role or per-device permissions. The person signs in to Companion Portal in the app, the app gets a token from Portal for one Hub, and exchanges it on that Hub.
 
 - **`POST /api/pool-access/key`** with `Authorization: Bearer <Portal token>` and the body `{"clientName":"Scan on studio-mac"}` (1 to 64 printable characters). The Hub takes only a token Portal signed for the `companion-hub-client` app, addressed to this Hub (`aud` = `urn:ci:device:<deviceId>`), marked `ci_use: hub-access`, unexpired, with a verified email, for a current member of the organization. It admits the person as an operator, as a Portal sign-in does, replaces an earlier key they made with the same client name, and answers 201 with `apiKey`, `keyId`, `keyPrefix`, `expiresAt`, `poolPath` and `hub`. The key has the `pool` scope only and expires after 180 days. The app then calls `<hub>/api/inference/pool` + `/api/…` or `/v1/…` with the key as the Bearer token.
-- **`DELETE /api/pool-access/key`** with the key as the Bearer token deletes it: 204, and 401 for anything else.
+- **`DELETE /api/pool-access/key`** with the key as the Bearer token deletes it: 204, and 401 for anything else. If the Hub cannot reach its database, 503 with `key_store_unavailable`.
 
 Errors from the exchange are `{"error":{"code":"…","message":"…"}}`:
 
@@ -1314,6 +1314,7 @@ Errors from the exchange are `{"error":{"code":"…","message":"…"}}`:
 | 409 | `hub_not_ready` | The Hub is not paired to an organization, or has no operator yet. An exchange never claims a Hub |
 | 429 | `rate_limited` | More than 10 requests in a minute from one address. `Retry-After` says when to try again |
 | 503 | `membership_unavailable` | Portal could not be asked. Through the public address Cloudflare replaces the body, so read the status |
+| 503 | `key_store_unavailable` | The Hub could not reach its database. No new key was issued. Try again in a moment. Through the public address Cloudflare replaces the body, so read the status |
 
 The keys are listed in **Settings → Security** with the **Pool** badge. The operator who claimed the Hub, or an organization owner or admin, can revoke them there. When a person leaves the organization, the check-in sweep (at least every 15 minutes) ends their access and deletes their keys.
 

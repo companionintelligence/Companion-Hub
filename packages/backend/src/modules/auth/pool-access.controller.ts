@@ -1,11 +1,24 @@
-import { Body, Controller, Delete, HttpCode, HttpStatus, Post, Req, Res } from '@nestjs/common';
+import { applyDecorators, Body, Controller, Delete, HttpCode, HttpStatus, Post, Req, Res } from '@nestjs/common';
 import { ApiBody, ApiResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { TranslatableError } from '@/common/error/translatable-error';
 import { AuthRateLimiter } from './auth-rate-limiter';
-import { PoolAccessKeyBody, PoolAccessKeyDto } from './dto/pool-access.dto';
-import { PoolAccessRefusal, PoolAccessService } from './pool-access.service';
+import { POOL_ACCESS_ERROR_CODES, PoolAccessErrorDto, PoolAccessKeyBody, PoolAccessKeyDto } from './dto/pool-access.dto';
+import { type PoolAccessErrorCode, PoolAccessRefusal, PoolAccessService, REFUSAL_STATUS } from './pool-access.service';
 import { extractBearerToken } from './portal-token';
+
+/** One documented response per status the given codes come with, each naming its codes. */
+function refusedWith(...codes: PoolAccessErrorCode[]) {
+  const byStatus = new Map<number, PoolAccessErrorCode[]>();
+  for (const code of codes) {
+    byStatus.set(REFUSAL_STATUS[code], [...(byStatus.get(REFUSAL_STATUS[code]) ?? []), code]);
+  }
+  return applyDecorators(
+    ...[...byStatus].map(([status, group]) =>
+      ApiResponse({ status, type: PoolAccessErrorDto, description: `Refused: ${group.map((code) => `\`${code}\``).join(', ')}` }),
+    ),
+  );
+}
 
 /**
  * `/api/pool-access/key`: issue and delete the pool key of an organization member. Neither route takes
@@ -22,6 +35,7 @@ export class PoolAccessController {
   @Post('key')
   @ApiBody({ type: PoolAccessKeyBody })
   @ApiResponse({ status: HttpStatus.CREATED, type: PoolAccessKeyDto })
+  @refusedWith(...POOL_ACCESS_ERROR_CODES)
   // The body is read by the service, so a bad one is answered in this route's shape, not the global pipe's.
   async createPoolAccessKey(@Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     // The answer holds a key.
@@ -37,6 +51,7 @@ export class PoolAccessController {
   @Delete('key')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiResponse({ status: HttpStatus.NO_CONTENT })
+  @refusedWith('invalid_token', 'key_store_unavailable')
   async deletePoolAccessKey(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     try {
       await this.poolAccess.removeKey(extractBearerToken(req.headers.authorization));

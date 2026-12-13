@@ -35,7 +35,7 @@ import {
   SetupTotpBody,
   VerifyTotpBody,
 } from './modules/auth/dto/auth.dto';
-import { PoolAccessKeyBody, PoolAccessKeyDto } from './modules/auth/dto/pool-access.dto';
+import { PoolAccessErrorDto, PoolAccessKeyBody, PoolAccessKeyDto } from './modules/auth/dto/pool-access.dto';
 import {
   AcknowledgeRestoreResponseDto,
   AppFormBody,
@@ -163,6 +163,7 @@ export const SWAGGER_ZOD_DTOS: ZodDto[] = [
   VerifyTotpBody,
   PoolAccessKeyBody,
   PoolAccessKeyDto,
+  PoolAccessErrorDto,
   AppFormBody,
   CancelOperationBody,
   CancelOperationResponseDto,
