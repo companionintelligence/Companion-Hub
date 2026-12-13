@@ -1101,6 +1101,11 @@ describe('api-key scope parsing', () => {
     expect(parseApiKeyScopes('inference')).toEqual({ scopes: ['inference'], invalid: [], managedOnly: [] });
   });
 
+  it("reports 'pool' and 'portal' as unknown: the Hub issues those itself and no operator mints them", () => {
+    expect(parseApiKeyScopes('pool')).toEqual({ scopes: ['pool'], invalid: ['pool'], managedOnly: [] });
+    expect(parseApiKeyScopes('mcp,portal,pool')).toEqual({ scopes: ['mcp', 'portal', 'pool'], invalid: ['portal', 'pool'], managedOnly: [] });
+  });
+
   it('dedupes and orders like ApiKeyService.normalizeScopes', () => {
     expect(parseApiKeyScopes('mcp,mcp').scopes).toEqual(['mcp']);
     // The backend list is ['mcp', 'app', 'qa:read', 'inference']; the operator subset must sort the
