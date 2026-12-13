@@ -422,6 +422,41 @@ import { GGUF_KV_GEOMETRY } from './kv-geometry.generated';
 //     above the 600 GB ceiling the 2026-11-15 pass used. freakyskittle/Ergo-Uncensored-EXL3-2.9bpw is an abliterated
 //     derivative in EXL3, which neither Ollama nor llama.cpp loads, and its repo is unfinished. Community derivatives
 //     stay out under the community-quant policy in the header.
+//
+// 2026-12-13: Qwen 4 follow-up, read from registry.ollama.ai (manifests, config and params blobs, one 16 MiB ranged GGUF
+// header), the Hugging Face API, and Ollama's v0.40.21 and v0.40.22 source and docs. No weights were pulled or loaded.
+//   - `qwen4:latest`, `qwen4:35b-a3b` and `qwen4:35b-a3b-q4_K_M` answer one manifest (sha256 2590105c1e3f, 36,981,025,185
+//     bytes: a 36,078,191,648-byte model layer and a 902,822,112-byte projector), so `qwen4-35b` already is the explicit
+//     q4_K_M build and no second row is added. A second would list the same bytes twice, and the recommender folds only
+//     ids that end in a quant suffix, so the copy would take one of its five slots. The geometry entry was re-read from the
+//     blob and did not change.
+//   - That blob carries the MTP head: its header says arch `qwen4exp`, 41 blocks (40 and the head), `nextn_predict_layers` 1,
+//     256 experts with 8 used, a 1,048,576 window, `file_type` 15 (Q4_K_M); its params layer sets `draft_num_predict` 4.
+//     Ollama drafts from an embedded head only when `draft_num_predict` is above 0 (`appendDraftArgs` in
+//     llm/llama_server.go, docs/modelfile.mdx), and this tag sets it, so MTP is on with no request option from the Hub, which
+//     passes none. Not verified: the draft path running on `qwen4exp` (no node has run it), and whether the head is the one
+//     Qwen updated on 2026-12-07 (e45bb952, c93e56b8). The registry shows no push date, and only the tensor bytes would tell.
+//   - It needs Ollama 0.40.21 (its config's `requires`; the release that added Qwen 4, on llama.cpp b12973). The fleet's pin
+//     (0.40.19) is below that, so `check-rows` warns and a pinned node hides the row until the pin moves. The draft path's own
+//     minimum (`OLLAMA_SPEC_MIN_VERSION`, 0.30.8) is lower, so `minEngineVersion` already gates MTP too, with no second gate.
+//   - Not rows: `35b-a3b-nvfp4` (35.9 GB), `35b-a3b-dflash2-nvfp4` (36.7 GB; it carries a DFlash2 draft model and requires
+//     0.40.22), `35b-a3b-mlx-bf16` and the 114 GB BF16 GGUF (this table is q4_K_M). The three MLX tags are safetensors that
+//     Ollama's MLX runner serves on Apple silicon. The Ollama table has no per-row Apple gate (see 2026-08-29), so they would
+//     need `gpuVendors` and platform gates and their own quant label, and no Mac was at hand to run one. oMLX is the Apple route.
+//   - `qwen4-35b-mlx` (mlx-community 4-bit) has no MTP head: its card says so, and its weight index lists no `mtp.` tensor.
+//     `qwen4-35b-mtp-mlx` is `mlx-community/Qwen4-35B-A3B-oQ4e-mtp` (revision b2ba2a33, 7 shards, 35.215 GB, Apache-2.0, 76
+//     `mtp.` tensors, the vision tower and the n-gram table included), which its card says was refreshed on 2026-12-07 with
+//     Qwen's new MTP weights. Its card also says oMLX 0.8.5 or later, Trust Remote Code on for the model (it runs the repo's
+//     tokenizer and chat code) and MTP on for speculative decoding. The Hub sets none of these, so the operator does, on oMLX's
+//     own page. Not run here. The oMLX row's 1,048,576 window is the repo's `max_position_embeddings`.
+//   - Lemonade's registry (v2026.50.10) lists `Qwen4-35B-A3B-GGUF` without an `mtp` label; its Qwen 4 entries that carry one are
+//     for engines the Hub does not drive. So the Lemonade row is not an MTP row.
+//   - Preferred default (the product owner's instruction): the four Q4-class Qwen 4 rows (`qwen4-35b`, `qwen4-35b-lemonade`,
+//     `qwen4-35b-mlx`, `qwen4-35b-mtp-mlx`) carry `metadata.preferredDefault`, and `pickBestFittingLlms` ranks such a row before
+//     the others that fit the same machine. The vLLM row (BF16, 113.6 GB, not Q4-class, and the Hub cannot download it) does not.
+//     Rows that hold an MTP head carry `runtime.speculativeDecoding`, and between two otherwise equal rows the recommender
+//     takes the one that does. The Qwen 4 rows have no Artificial Analysis score here, so without the preference every scored
+//     model outranked them.
 const CATALOG_TOON = `
 llms[150|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,ramGb}:
   gemma4-e2b|gemma4:e2b|Gemma 4 E2B|general|2|7.2|cpu-only|128|Google|7.8|1|1|1|1|||
@@ -671,6 +706,7 @@ const MOE_ACTIVE_PARAMS_B: Record<string, number> = {
   'qwen4-35b-lemonade': 3,
   'qwen4-35b-vllm': 3,
   'qwen4-35b-mlx': 3,
+  'qwen4-35b-mtp-mlx': 3,
   'medgemma2-26b': 4, // MedGemma 2 26B — 26B-A4B MoE (the library's 26b-a4b tag), the medgemma2:26b-q4_K_M build
   'gemma4-26b-think': 3.8, // Gemma 4 26B Think — 25.2B-A3.8B MoE, community thinking-mode variant
   'qwen3-coder-30b-lemonade': 3, // Qwen3-Coder-30B-A3B (Lemonade) — same 30B-A3B MoE arch as qwen3-30b above
@@ -1157,11 +1193,12 @@ const vllmLlms: CuratedModel[] = decodeToonTable(VLLM_LLM_TOON, 'llms').map((row
 // Mistral Medium 3.5, whose repo (2026-04-29) still carries the pre-fix rope config (`mscale_all_dim` 1.0; the
 // vendor set 0.0 on 2026-05-01 after long-context degradation) — the Ollama GGUF has the fixed value.
 const VLLM_MLX_LLM_TOON = `
-llms[77|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,quant}:
+llms[78|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,quant}:
   llama3-2-3b-mlx|mlx-community/Llama-3.2-3B-Instruct-4bit|Llama 3.2 3B (MLX)|general|3|1.8|low||Meta||0|0|1|0||||mlx-4bit
   qwen3-8b-mlx|mlx-community/Qwen3-8B-4bit|Qwen 3 8B (MLX)|general|8|4.6|low|40|Alibaba||1|0|1|0||||mlx-4bit
   gpt-oss-20b-mlx|mlx-community/gpt-oss-20b-MXFP4-Q8|GPT-OSS 20B (MLX)|general|20|12.1|medium|131|OpenAI||1|0|1|0||||mxfp4
   qwen4-35b-mlx|mlx-community/Qwen4-35B-A3B-4bit|Qwen 4 35B (MLX)|general|35|32.2|high|1000|Alibaba||1|1|1|0||||mlx-4bit
+  qwen4-35b-mtp-mlx|mlx-community/Qwen4-35B-A3B-oQ4e-mtp|Qwen 4 35B (MTP, MLX)|general|35|35.2|high|1000|Alibaba||1|1|1|0||||mlx-4bit
   qwen3-8-27b-mlx|mlx-community/Qwen3.8-27B-4bit|Qwen 3.8 27B (MLX)|reasoning|27|16.1|medium|256|Alibaba||1|1|1|0||||mlx-4bit
   qwen3-30b-a3b-mlx|mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit|Qwen 3 30B A3B (MLX)|general|30|17.2|medium|256|Alibaba||1|0|1|0||||mlx-4bit
   llama3-3-70b-mlx|mlx-community/Llama-3.3-70B-Instruct-4bit|Llama 3.3 70B (MLX)|general|70|39.7|high|128|Meta||0|0|1|0||||mlx-4bit
@@ -1349,6 +1386,43 @@ const MEASURED_KV_CACHE_TYPE: Record<string, NonNullable<CuratedModel['runtime']
   'qwen3-8-27b-lemonade': 'q8_0',
 };
 
+/**
+ * Rows whose files hold the model's trained multi-token-prediction head (`runtime.speculativeDecoding`): the four Ollama
+ * `(MTP)` tags and their three Lemonade partners, whose names say so, and the two Qwen 4 rows whose header or weight index was
+ * read (see the 2026-12-13 note above CATALOG_TOON). The head being in the files is all this says: whether the engine drafts
+ * from it unasked is the engine's own matter, and for an oMLX row it is the operator's switch.
+ */
+const MTP_HEAD_IDS: ReadonlySet<string> = new Set([
+  'gemma4-26b-mtp',
+  'qwen3-8-27b-mtp',
+  'qwen3-6-27b-mtp',
+  'qwen3-6-35b-mtp',
+  'gemma4-26b-mtp-lemonade',
+  'qwen3-6-27b-mtp-lemonade',
+  'qwen3-6-35b-mtp-lemonade',
+  'qwen4-35b',
+  'qwen4-35b-mtp-mlx',
+]);
+
+/**
+ * Rows the recommender ranks before any other that fits the same machine (`metadata.preferredDefault`): a product choice,
+ * made for Qwen 4 on 2026-12-13, and limited to its Q4-class builds. They carry no Artificial Analysis score (see the
+ * 2026-12-04 note), so on score alone every scored model outranked them. Fit, tier and the engine's own listing still apply
+ * first: a machine that cannot hold the 37 GB build never gets it as its default.
+ */
+const PREFERRED_DEFAULT_IDS: ReadonlySet<string> = new Set(['qwen4-35b', 'qwen4-35b-lemonade', 'qwen4-35b-mlx', 'qwen4-35b-mtp-mlx']);
+
+function withCurationMarks(model: CuratedModel): CuratedModel {
+  const mtp = MTP_HEAD_IDS.has(model.id);
+  const preferred = PREFERRED_DEFAULT_IDS.has(model.id);
+  if (!mtp && !preferred) return model;
+  return {
+    ...model,
+    ...(mtp && { runtime: { ...model.runtime, speculativeDecoding: 'mtp' as const } }),
+    ...(preferred && { metadata: { ...model.metadata, preferredDefault: true } }),
+  };
+}
+
 function withMeasuredKv(model: CuratedModel): CuratedModel {
   const kvMbPerToken = MEASURED_KV_MB_PER_TOKEN[model.id];
   const kvCacheType = MEASURED_KV_CACHE_TYPE[model.id];
@@ -1407,4 +1481,5 @@ function withFileWindow(model: CuratedModel): CuratedModel {
 
 export const CURATED_MODELS: CuratedModel[] = [...generatedLlms, ...lemonadeLlms, ...vllmLlms, ...omlxLlms, ...extraModels]
   .map(withMeasuredKv)
+  .map(withCurationMarks)
   .map(withFileFootprint);

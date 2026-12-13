@@ -280,6 +280,14 @@ export interface CuratedModel {
      * picker says which are measured. `kvMbPerToken` stays the 16-bit figure either way.
      */
     kvCacheType?: 'q8_0';
+    /**
+     * `mtp` when the build's files hold the model's trained multi-token-prediction head (`nextn_predict_layers`
+     * of 1 in a GGUF header, `mtp.*` tensors in MLX safetensors). The engine drafts from it and verifies, so the
+     * output is unchanged and decoding is faster. It says the head is there, not that the engine uses it:
+     * Ollama's Qwen 4 tag sets `draft_num_predict` in its parameters and drafts unasked, while oMLX has a
+     * per-model MTP switch that the Hub cannot set. The recommender prefers it between two otherwise equal rows.
+     */
+    speculativeDecoding?: 'mtp';
   };
   tiers: {
     high: TierRecommendation;
@@ -313,6 +321,13 @@ export interface CuratedModel {
       /** Median end-to-end response time, seconds (AA cloud reference). */
       totalResponseSeconds?: number;
     };
+    /**
+     * A product choice by the catalog's curators, not a measurement: among the rows that fit a machine, the
+     * recommender ranks a preferred one before the others, whatever their Intelligence Index. Fit, tier and the
+     * engine's own listing still decide first whether a row is a candidate at all, so this never recommends
+     * a model a machine cannot hold.
+     */
+    preferredDefault?: boolean;
   };
 }
 
