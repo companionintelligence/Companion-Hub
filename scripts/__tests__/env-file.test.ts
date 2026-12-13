@@ -21,6 +21,38 @@ describe('parseEnvFile', () => {
     expect(existsSync(missing)).toBe(false);
     expect(parseEnvFile(missing)).toEqual({});
   });
+
+  const read = (content: string) => {
+    const file = path.join(dir, '.env.read');
+    writeFileSync(file, content);
+    return parseEnvFile(file);
+  };
+
+  it.each([
+    ['export KEY=VALUE', { KEY: 'VALUE' }],
+    ['export   KEY=VALUE', { KEY: 'VALUE' }],
+    ['export\tKEY=VALUE', { KEY: 'VALUE' }],
+    ['  export KEY=VALUE  ', { KEY: 'VALUE' }],
+    ['export KEY = VALUE', { KEY: 'VALUE' }],
+    ['export KEY="VALUE"', { KEY: 'VALUE' }],
+    ["export KEY='VALUE'", { KEY: 'VALUE' }],
+    ['export KEY=true      # leave the pool entirely', { KEY: 'true      # leave the pool entirely' }],
+    ['export KEY=VALUE\r', { KEY: 'VALUE' }],
+  ])('reads %j as Compose does, with the name and no keyword', (line, expected) => {
+    expect(read(`${line}\n`)).toEqual(expected);
+  });
+
+  it('takes a name that only starts with the word export, or is that word, as it is', () => {
+    expect(read('exportKEY=one\nexport=two\nexport export=three\nexported_at=four')).toEqual({
+      exportKEY: 'one',
+      export: 'three',
+      exported_at: 'four',
+    });
+  });
+
+  it('ignores an export line that is commented out or has no value', () => {
+    expect(read('# export KEY=VALUE\nexport KEY2\nexport')).toEqual({});
+  });
 });
 
 describe('envSwitchValue', () => {

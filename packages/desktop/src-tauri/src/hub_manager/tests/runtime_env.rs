@@ -707,7 +707,7 @@ fn runtime_env_refuses_to_carry_forward_a_value_that_is_not_a_zone() {
 
 /// Launch twice over an env file holding `extra_lines`, the way two app starts would, and return
 /// the primary env file after each launch. Both env files must agree after every launch.
-fn launch_twice_with(extra_lines: &str) -> (tempfile::TempDir, String, String) {
+pub(super) fn launch_twice_with(extra_lines: &str) -> (tempfile::TempDir, String, String) {
     let (tempdir, data_dir) = portal_test_data_dir();
     let [env_path, compat_path] = both_env_paths(&data_dir);
     std::fs::write(

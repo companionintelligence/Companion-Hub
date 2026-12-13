@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::error_reporting::{FALSEY, TRUTHY};
+use crate::hub_env::strip_export_keyword;
 
 /// Parse a .env file into a HashMap of key-value pairs.
 pub(crate) fn parse_env_file(path: &Path) -> std::collections::HashMap<String, String> {
@@ -12,7 +13,7 @@ pub(crate) fn parse_env_file(path: &Path) -> std::collections::HashMap<String, S
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            if let Some((key, value)) = line.split_once('=') {
+            if let Some((key, value)) = strip_export_keyword(line).split_once('=') {
                 map.insert(key.trim().to_string(), value.trim().to_string());
             }
         }

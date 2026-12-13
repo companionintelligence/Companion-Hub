@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use crate::hub_env::env_switch_value;
+use crate::hub_env::{env_switch_value, strip_export_keyword};
 
 static SENTRY_GUARD: OnceLock<sentry::ClientInitGuard> = OnceLock::new();
 static CAPTURED_LOG_EVENTS: OnceLock<Mutex<std::collections::HashMap<String, CaptureRecord>>> =
@@ -35,7 +35,7 @@ fn read_env_value(env_path: &Path, key: &str) -> Option<String> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let Some((name, value)) = trimmed.split_once('=') else {
+        let Some((name, value)) = strip_export_keyword(trimmed).split_once('=') else {
             continue;
         };
         if name.trim() == key {
@@ -759,6 +759,28 @@ mod tests {
         let stray = tempdir.path().join("stray.env");
         std::fs::write(&stray, "not a setting\nCI_LOCAL_ONLY=true\n").expect("write env");
         assert_eq!(env_telemetry_block(&stray), Some("local-only"));
+    }
+
+    #[test]
+    fn env_kill_switches_may_be_written_with_export() {
+        // Compose and dotenv accept `export KEY=value`.
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        for (line, expected) in [
+            ("export CI_LOCAL_ONLY=true", Some("local-only")),
+            (
+                "export   CI_LOCAL_ONLY=\"1\"  # keep it here",
+                Some("local-only"),
+            ),
+            ("export CI_TELEMETRY=off", Some("opt-out")),
+            ("export CI_TELEMETRY=off  # no reports", Some("opt-out")),
+            ("export CI_TELEMETRY=on", None),
+            ("exportCI_LOCAL_ONLY=true", None),
+            ("# export CI_LOCAL_ONLY=true", None),
+        ] {
+            let exported = tempdir.path().join("exported.env");
+            std::fs::write(&exported, format!("{line}\n")).expect("write env");
+            assert_eq!(env_telemetry_block(&exported), expected, "{line}");
+        }
     }
 
     #[test]
