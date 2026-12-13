@@ -2062,14 +2062,17 @@ describe('runPoolCommand', () => {
     expect(text).toContain('cihub restart local');
   });
 
-  it('points at the env file when the line forcing pooling off carries a trailing comment', async () => {
+  it.each([
+    ['the env file', ['.env']],
+    ['both env files of a desktop install', ['.env', '.env.dev']],
+  ])('points at %s when the line forcing pooling off carries a trailing comment', async (_label, names) => {
     const dir = mkdtempSync(join(tmpdir(), 'cihub-pool-env-'));
     const previousCwd = process.cwd();
     // Outside a checkout, so the env file is the one in this data dir and no real one is touched.
     vi.stubEnv('CI_HUB_DATA_DIR', dir);
     process.chdir(dir);
     try {
-      writeFileSync(join(dir, '.env'), 'HUB_POOL_USER_DISABLED=true      # leave the pool entirely\n');
+      for (const name of names) writeFileSync(join(dir, name), 'HUB_POOL_USER_DISABLED=true      # leave the pool entirely\n');
       poolApi.fetchPoolStatus.mockResolvedValue({
         enabled: false,
         disabledBy: 'env',
@@ -2086,6 +2089,8 @@ describe('runPoolCommand', () => {
       const text = boxText().replace(/\s+/g, ' ');
       expect(text).toContain('HUB_POOL_USER_DISABLED=true in ');
       expect(text).not.toContain("in this Hub's environment");
+      // The desktop app copies the switch between its two files, so removing one line is not enough.
+      expect(text.includes('and the one in ')).toBe(names.length > 1);
     } finally {
       process.chdir(previousCwd);
       vi.unstubAllEnvs();
