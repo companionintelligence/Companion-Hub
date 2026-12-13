@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { type FileOnlySettings, type PersistedSettings, type UserSettingsBody, parsePersistedSettings, settingsFileSchema } from '@/app.dto';
+import { envSwitchValue } from '@/common/helpers/env-switch';
 import { clampContextCap } from '@/common/helpers/inference-context-cap';
 import { clampOllamaSlots } from '@/common/helpers/inference-ollama-slots';
 import { clampOllamaKeepAliveSeconds } from '@/common/helpers/inference-ollama-keep-alive';
@@ -36,6 +37,9 @@ import dotenv from 'dotenv';
 import { z } from 'zod';
 import { LOG_LEVEL_ENUM, type LogLevel, LoggerService } from '../logger/logger.service';
 
+/** A restriction: it still applies when the env file reader hands its trailing comment over with it. */
+const restrictionSwitch = z.string().transform((val) => envSwitchValue(val)?.toLowerCase() === 'true');
+
 const envSchema = z
   .object({
     POSTGRES_HOST: z.string(),
@@ -65,11 +69,8 @@ const envSchema = z
     DNS_IP: z.string().default('9.9.9.9'),
     CI_HUB_APP_DATA_PATH: z.string(),
     CI_HUB_FORWARD_AUTH_URL: z.string(),
-    DEMO_MODE: z.string().transform((val) => val.toLowerCase() === 'true'),
-    DISABLE_PASSWORD_RESET: z
-      .string()
-      .transform((val) => val.toLowerCase() === 'true')
-      .default(true),
+    DEMO_MODE: restrictionSwitch,
+    DISABLE_PASSWORD_RESET: restrictionSwitch.default(true),
     GUEST_DASHBOARD: z.string().transform((val) => val.toLowerCase() === 'true'),
     ALLOW_ERROR_MONITORING: z.string().transform((val) => val.toLowerCase() === 'true'),
     PERSIST_TRAEFIK_CONFIG: z.string().transform((val) => val.toLowerCase() === 'true'),

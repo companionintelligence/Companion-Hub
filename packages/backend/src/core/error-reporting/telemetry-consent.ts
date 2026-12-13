@@ -37,6 +37,7 @@ import path from 'node:path';
 // which runs before anything else in the process and deliberately avoids the
 // alias-resolving import graph.
 import { DATA_DIR } from '../../common/constants';
+import { envSwitchValue } from '../../common/helpers/env-switch';
 
 /**
  * Wire-compatible with the fleet's `GET /api/config/telemetry` contract
@@ -65,7 +66,7 @@ const TRUTHY = new Set(['on', 'true', '1', 'yes', 'enabled']);
 export const CONSENT_CACHE_TTL_MS = 1_000;
 
 function read(env: NodeJS.ProcessEnv, key: string): string | null {
-  const value = env[key]?.trim();
+  const value = envSwitchValue(env[key]);
 
   return value ? value : null;
 }

@@ -87,8 +87,8 @@ describe('AgentNotifyService', () => {
       expect(fetch).not.toHaveBeenCalled();
     });
 
-    it('should be a no-op when AGENT_WEBHOOK_ENABLED is false', async () => {
-      process.env.AGENT_WEBHOOK_ENABLED = 'false';
+    it.each(['false', 'false  # no wake-ups'])('should be a no-op when AGENT_WEBHOOK_ENABLED is %j', async (value) => {
+      process.env.AGENT_WEBHOOK_ENABLED = value;
       await service.notify('test', {}, 'low');
       expect(fetch).not.toHaveBeenCalled();
     });
