@@ -823,6 +823,31 @@ describe('ConfigurationService — a restriction written with a trailing comment
     expect(config.demoMode).toBe(true);
     expect(config.userSettings.disablePasswordReset).toBe(true);
   });
+
+  it.each([
+    [undefined, true],
+    ['true', true],
+    ['false', false],
+    ['False  # let people reset their password', false],
+    ['"false"', false],
+  ])('reads a password reset block of %j as %j: unset is on, an explicit no is not', (value, expected) => {
+    const svc = Object.create(ConfigurationService.prototype) as unknown as {
+      getEnvMap: () => Map<string, string>;
+      readPersistedSettings: () => Record<string, unknown>;
+      configure: () => { userSettings: { disablePasswordReset: boolean } };
+    };
+    svc.getEnvMap = () =>
+      new Map(
+        Object.entries({
+          ...APPLIANCE_ENV,
+          ALLOW_ERROR_MONITORING: 'false',
+          ...(value === undefined ? {} : { DISABLE_PASSWORD_RESET: value }),
+        }),
+      );
+    svc.readPersistedSettings = () => ({});
+
+    expect(svc.configure().userSettings.disablePasswordReset).toBe(expected);
+  });
 });
 
 describe('ConfigurationService — the domain Portal assigned survives a restart (CI-Hub#1894)', () => {

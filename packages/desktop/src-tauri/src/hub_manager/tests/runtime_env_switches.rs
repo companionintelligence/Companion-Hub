@@ -94,3 +94,44 @@ fn a_launch_still_drops_an_exported_switch_that_turns_something_on() {
         );
     }
 }
+
+#[test]
+fn a_launch_keeps_an_explicit_no_for_the_password_reset_block() {
+    // The Hub reads an unset DISABLE_PASSWORD_RESET as true, so unlike the other switches the value
+    // that is not the restriction is the one that has to be written back to take effect.
+    for (setting, kept) in [
+        ("DISABLE_PASSWORD_RESET=false", "false"),
+        ("DISABLE_PASSWORD_RESET=False", "false"),
+        ("DISABLE_PASSWORD_RESET=0", "false"),
+        (
+            "DISABLE_PASSWORD_RESET=\"false\"  # let people reset their password",
+            "false",
+        ),
+        ("export DISABLE_PASSWORD_RESET=false", "false"),
+        ("DISABLE_PASSWORD_RESET=TRUE", "true"),
+    ] {
+        let (_tempdir, first, relaunched) = launch_twice_with(&format!("{setting}\n"));
+        for content in [&first, &relaunched] {
+            assert_eq!(
+                lines_naming(content, "DISABLE_PASSWORD_RESET"),
+                [format!("DISABLE_PASSWORD_RESET={kept}")],
+                "{setting}: {content}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_launch_writes_no_password_reset_line_when_the_operator_gave_no_answer() {
+    for setting in [
+        "DISABLE_PASSWORD_RESET=",
+        "DISABLE_PASSWORD_RESET=maybe",
+        "# DISABLE_PASSWORD_RESET=false",
+    ] {
+        let (_tempdir, _first, relaunched) = launch_twice_with(&format!("{setting}\n"));
+        assert!(
+            lines_naming(&relaunched, "DISABLE_PASSWORD_RESET").is_empty(),
+            "{setting}: {relaunched}"
+        );
+    }
+}

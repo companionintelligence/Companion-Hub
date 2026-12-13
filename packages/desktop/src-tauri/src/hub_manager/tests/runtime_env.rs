@@ -941,7 +941,6 @@ fn runtime_env_never_carries_a_switch_that_turns_something_on() {
         "AGENT_WEBHOOK_ENABLED=true",
         "HUB_POOL_THROUGHPUT_PLACEMENT=on",
         "DEMO_MODE=false",
-        "DISABLE_PASSWORD_RESET=false",
         // The settings screen saves this one; a kept line would override its toggle for good.
         "GUEST_DASHBOARD=false",
         "CI_HUB_ALLOW_CLOUD_FALLBACK=true",
