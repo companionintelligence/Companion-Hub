@@ -1,4 +1,5 @@
 import type { CuratedModel, HardwareProfile } from '@ci-hub/common/types';
+import { isRefusalAblated } from './catalog/refusal-ablated';
 
 /**
  * Memory kept back from the chat + utility pair: KV cache for both, the display, the engine's own
@@ -67,7 +68,7 @@ export function pickUtilityModel(input: {
   // `modality === 'llm'` is the chat test: embedders, rerankers and speech models are other
   // modalities, and an LLM without tool calling still takes a schema-constrained chat call.
   const fits = installed
-    .filter((model) => model.id !== chat.id && model.backend === chat.backend && model.modality === 'llm')
+    .filter((model) => model.id !== chat.id && model.backend === chat.backend && model.modality === 'llm' && !isRefusalAblated(model))
     .filter((model) => (model.parameterScale ?? 0) >= UTILITY_MIN_PARAMETER_SCALE)
     .filter((model) => footprintMb(model) < chatMb && chatMb + footprintMb(model) <= budgetMb)
     .sort((a, b) => footprintMb(a) - footprintMb(b));

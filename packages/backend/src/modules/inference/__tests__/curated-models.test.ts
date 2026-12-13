@@ -35,12 +35,12 @@ describe('curated-models (TOON catalog)', () => {
   const byId = new Map(CURATED_MODELS.map((m) => [m.id, m]));
   const llms = CURATED_MODELS.filter((m) => m.modality === 'llm');
 
-  it('decodes the full catalog (150 Ollama LLMs + 42 Lemonade LLMs + 14 vLLM LLMs + 78 oMLX LLMs + voice + embeddings) with unique ids', () => {
+  it('decodes the full catalog (150 Ollama LLMs + 42 Lemonade LLMs + 14 vLLM LLMs + 79 oMLX LLMs + voice + embeddings) with unique ids', () => {
     expect(llms.filter((m) => m.backend === 'ollama').length).toBe(150);
     expect(llms.filter((m) => m.backend === 'lemonade').length).toBe(42);
     expect(llms.filter((m) => m.backend === 'vllm').length).toBe(14);
-    expect(llms.filter((m) => m.backend === 'omlx').length).toBe(78);
-    expect(llms.length).toBe(284);
+    expect(llms.filter((m) => m.backend === 'omlx').length).toBe(79);
+    expect(llms.length).toBe(285);
     // 4 Ollama embeddings + 2 Lemonade embeddings (v1.5, recommended; v1, kept for existing indexes).
     expect(CURATED_MODELS.filter((m) => m.modality === 'embedding').length).toBe(6);
     expect(CURATED_MODELS.filter((m) => m.modality === 'tts' || m.modality === 'stt').length).toBe(3);
@@ -205,6 +205,77 @@ describe('curated-models (TOON catalog)', () => {
     // Lemonade lists no `mtp` label for its Qwen 4 entry, so that row is preferred but not an MTP row.
     expect(byId.get('qwen4-35b-lemonade')?.runtime.speculativeDecoding).toBeUndefined();
     expect(byId.get('qwen4-35b-lemonade')?.metadata?.preferredDefault).toBe(true);
+  });
+
+  // The 2026-12-13 refusal-ablated note above CATALOG_TOON: one third-party row, on oMLX, with its provenance and no claim of ours. The
+  // facts below were read from the Hugging Face API at the pinned revision; the build was not run.
+  describe('refusal-ablated builds (third-party, uncensored)', () => {
+    const ablated = CURATED_MODELS.filter((m) => m.metadata?.provenance);
+    const row = byId.get('qwen4-35b-uncensored-mtp-mlx');
+
+    it('lists exactly the oMLX build whose files and pinned revision were read, and nothing else', () => {
+      expect(ablated.map((m) => m.id)).toEqual(['qwen4-35b-uncensored-mtp-mlx']);
+      expect(row).toMatchObject({
+        backend: 'omlx',
+        backendModelId: 'dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp',
+        displayName: 'Qwen 4 35B Uncensored (MTP, MLX, community)',
+        parameterScale: 35,
+        activeParameterScale: 3,
+        runtime: { quantization: 'mlx-4bit', contextWindow: 1_000_000, speculativeDecoding: 'mtp' },
+        requirements: { gpuVendors: ['apple'], supportedPlatforms: ['darwin'], minTier: 'high' },
+        metadata: {
+          creator: 'dsif2012 (community)',
+          capabilities: { reasoning: true, vision: true, tools: true, audio: false },
+          provenance: {
+            modification: 'refusal-ablated',
+            sourceRepo: 'dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp',
+            revision: '2c74665d3081bfaff5ffab148e6cc79c4fde6376',
+            license: 'Apache-2.0',
+            review: 'third-party, refusal-ablated, not evaluated by us',
+          },
+        },
+      });
+      expect(row?.metadata?.provenance?.baseModel).toContain('Qwen/Qwen4-35B-A3B');
+    });
+
+    it('records the files and their sizes, which sum to the row size and to the repo total', () => {
+      const files = row?.metadata?.provenance?.files ?? [];
+      expect(files).toHaveLength(7);
+      for (const f of files) expect(f.name).toMatch(/^model-0000[1-7]-of-00007\.safetensors$/);
+      const bytes = files.reduce((sum, f) => sum + f.bytes, 0);
+      expect(bytes).toBe(35_215_477_595);
+      // The TOON's `gb` is that sum in decimal GB to one decimal.
+      expect(row?.requirements.diskMb).toBe(Math.round((Math.round(bytes / 1e8) / 10) * 1024));
+    });
+
+    it('is named and described as uncensored and third-party on every row that carries provenance, and on no other', () => {
+      for (const m of CURATED_MODELS) {
+        const flagged = Boolean(m.metadata?.provenance);
+        expect(/uncensored/i.test(m.displayName), `${m.id} name`).toBe(flagged);
+        expect(/uncensored/i.test(m.id), `${m.id} id`).toBe(flagged);
+        if (!flagged) continue;
+        expect(m.displayName, m.id).toContain('community');
+        expect(m.description, m.id).toContain('third-party, refusal-ablated, not evaluated by us');
+        expect(m.description, m.id).toContain(m.metadata?.provenance?.sourceRepo ?? 'missing');
+        expect(m.description, m.id).toMatch(/add your own safeguards/);
+      }
+    });
+
+    it('keeps leaderboard and benchmark columns blank, like every other third-party row, and claims no preference', () => {
+      for (const m of ablated) {
+        expect(m.metadata?.intelligenceIndex, m.id).toBeUndefined();
+        expect(m.metadata?.perf, m.id).toBeUndefined();
+        expect(m.metadata?.preferredDefault, m.id).toBeUndefined();
+        expect(m.runtime.footprintMeasured, m.id).toBeUndefined();
+        expect(Object.values(m.tiers), `${m.id} tiers`).not.toContain('recommended');
+      }
+    });
+
+    it('is the only row whose repo is not an mlx-community one on oMLX, and a third-party owner does not collide with any model name', () => {
+      const others = llms.filter((m) => m.backend === 'omlx' && !m.metadata?.provenance);
+      expect(others.every((m) => /^mlx-community\//.test(m.backendModelId))).toBe(true);
+      expect(omlxModelKey(row?.backendModelId ?? '')).toBe('qwen4-35b-a3b-uncensored-oq4e-mtp');
+    });
   });
 
   // `preferredDefault` is the owner's choice for Qwen 4 and for nothing else, and only for its Q4-class builds: the BF16 vLLM row, which the
@@ -610,9 +681,11 @@ describe('curated-models (TOON catalog)', () => {
 
   it('gates oMLX rows to Apple Silicon only, never an NVIDIA VRAM budget', () => {
     const mlxRows = llms.filter((m) => m.backend === 'omlx');
-    expect(mlxRows.length).toBe(78);
+    expect(mlxRows.length).toBe(79);
     for (const m of mlxRows) {
-      expect(m.backendModelId, `${m.id} tag`).toMatch(/^mlx-community\//);
+      // Every oMLX row is an mlx-community repo but the refusal-ablated build, which names its own uploader (`metadata.provenance`).
+      if (m.metadata?.provenance) expect(m.backendModelId, `${m.id} tag`).toBe(m.metadata.provenance.sourceRepo);
+      else expect(m.backendModelId, `${m.id} tag`).toMatch(/^mlx-community\//);
       expect(m.requirements.gpuVendors, `${m.id} gpuVendors`).toEqual(['apple']);
     }
     // The plain (CUDA) vLLM rows are unaffected — still NVIDIA-only.

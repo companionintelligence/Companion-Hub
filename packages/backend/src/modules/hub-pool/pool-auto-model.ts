@@ -1,5 +1,6 @@
 import type { CuratedModel, InferenceBackendType } from '@ci-hub/common/types';
 import { sameModelId } from '@/common/helpers/hub-pool';
+import { isRefusalAblated } from '@/modules/inference/catalog/refusal-ablated';
 
 /**
  * What the `auto` alias stands for on a pooled route: the most capable chat model the POOL can serve.
@@ -201,9 +202,12 @@ function isChatModel(offer: PoolModelOffer, entry: CuratedModel | undefined): bo
   return !UNCATALOGUED_NON_CHAT.test(offer.model);
 }
 
-/** Whether the ranking may pick this offer for `auto` on its own: a chat model, and not one that runs off the appliance. */
+/**
+ * Whether the ranking may pick this offer for `auto` on its own: a chat model, not one that runs off the appliance, and not a
+ * refusal-ablated build, which an operator picks by naming it in Settings (key 1 above) and `auto` never reaches for.
+ */
 export function isAutoChatCandidate(offer: PoolModelOffer, entry: CuratedModel | undefined): boolean {
-  return !isCloudProxiedTag(offer.model) && isChatModel(offer, entry);
+  return !isCloudProxiedTag(offer.model) && isChatModel(offer, entry) && !isRefusalAblated(entry);
 }
 
 /**
