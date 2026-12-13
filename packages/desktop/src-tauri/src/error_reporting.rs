@@ -35,7 +35,9 @@ fn read_env_value(env_path: &Path, key: &str) -> Option<String> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let (name, value) = trimmed.split_once('=')?;
+        let Some((name, value)) = trimmed.split_once('=') else {
+            continue;
+        };
         if name.trim() == key {
             let value = value.trim().trim_matches('"').trim_matches('\'');
             if !value.is_empty() {
@@ -148,8 +150,8 @@ struct ConsentCache {
     read_at: Instant,
 }
 
-const FALSEY: [&str; 5] = ["off", "false", "0", "no", "disabled"];
-const TRUTHY: [&str; 5] = ["on", "true", "1", "yes", "enabled"];
+pub(crate) const FALSEY: [&str; 5] = ["off", "false", "0", "no", "disabled"];
+pub(crate) const TRUTHY: [&str; 5] = ["on", "true", "1", "yes", "enabled"];
 
 /// Settings file backing the consent switch, for a given Hub data directory.
 fn settings_path_for(data_dir: &Path) -> PathBuf {
@@ -752,6 +754,11 @@ mod tests {
             std::fs::write(&commented, format!("{line}\n")).expect("write env");
             assert_eq!(env_telemetry_block(&commented), expected, "{line}");
         }
+
+        // A line with no `=` does not hide the switches below it.
+        let stray = tempdir.path().join("stray.env");
+        std::fs::write(&stray, "not a setting\nCI_LOCAL_ONLY=true\n").expect("write env");
+        assert_eq!(env_telemetry_block(&stray), Some("local-only"));
     }
 
     #[test]

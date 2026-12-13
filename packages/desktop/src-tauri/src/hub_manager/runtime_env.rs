@@ -1,6 +1,7 @@
 //! Runtime .env rendering, compose profiles, VPN toggles and host device id.
 
 use super::*;
+use crate::error_reporting::{FALSEY, TRUTHY};
 
 /// Parse a .env file into a HashMap of key-value pairs.
 pub(crate) fn parse_env_file(path: &Path) -> std::collections::HashMap<String, String> {
@@ -467,6 +468,56 @@ fn learned_public_domain(existing: &std::collections::HashMap<String, String>) -
     Some(zone)
 }
 
+/// Key, the value a launch writes back, and whether the Hub reads a value that way.
+type OffSwitch = (&'static str, &'static str, fn(&str) -> bool);
+
+/// The operator's switches that turn something off or restrict the Hub. A value that turns something
+/// on is never written back.
+///
+/// The env file is rendered from scratch, so a switch missing here is gone after one launch. Left
+/// out on purpose: `GUEST_DASHBOARD`, which the settings screen saves and a kept line would override
+/// for good, and `PRIVATE_VPN_USER_DISABLED`, which earlier renders wrote by themselves (see
+/// [`private_vpn_enabled_from_map`]).
+const OPERATOR_OFF_SWITCHES: &[OffSwitch] = &[
+    // Never write Tailscale Serve config (`private-vpn.ts`).
+    ("TAILSCALE_SERVE_USER_DISABLED", "true", |v| v == "true"),
+    // `cihub mcp shutdown` writes this; unset means on.
+    ("MCP_ENABLED", "false", |v| v == "false"),
+    // Issue no pool keys; unset means on.
+    ("HUB_ORG_ACCESS", "off", reads_as_off),
+    ("HUB_POOL_USER_DISABLED", "true", |v| v == "true"),
+    ("HUB_POOL_OUTBOUND_DISABLED", "true", |v| v == "true"),
+    ("HUB_POOL_INBOUND_DISABLED", "true", |v| v == "true"),
+    ("HUB_POOL_THROUGHPUT_PLACEMENT", "off", reads_as_off),
+    ("HUB_POOL_CONTENTION_PLACEMENT", "off", reads_as_off),
+    ("CI_HUB_INFERENCE_SUPERVISION_DISABLED", "true", |v| {
+        v == "true"
+    }),
+    ("AGENT_WEBHOOK_ENABLED", "false", |v| v == "false"),
+    ("CI_LOCAL_ONLY", "true", |v| {
+        TRUTHY.contains(&v.to_ascii_lowercase().as_str())
+    }),
+    ("CI_TELEMETRY", "off", |v| {
+        FALSEY.contains(&v.to_ascii_lowercase().as_str())
+    }),
+    ("SENTRY_ENABLE_METRICS", "false", |v| v == "false"),
+    ("SENTRY_ENABLE_LOGS", "false", |v| v == "false"),
+    // No traces. Any other rate is tuning, not a switch.
+    ("SENTRY_TRACES_SAMPLE_RATE", "0", |v| {
+        v.parse() == Ok(0.0_f64)
+    }),
+    ("DEMO_MODE", "true", |v| v.eq_ignore_ascii_case("true")),
+    ("DISABLE_PASSWORD_RESET", "true", |v| {
+        v.eq_ignore_ascii_case("true")
+    }),
+];
+
+fn reads_as_off(value: &str) -> bool {
+    ["off", "0", "false"]
+        .iter()
+        .any(|off| value.eq_ignore_ascii_case(off))
+}
+
 pub(crate) fn render_runtime_env_content(
     data_dir: &Path,
     existing: &std::collections::HashMap<String, String>,
@@ -503,39 +554,16 @@ pub(crate) fn render_runtime_env_content_for_portal(
             get_non_empty_env_value(existing, key).map(|value| format!("{key}={value}\n"))
         })
         .collect();
-    // The operator's "never write Tailscale Serve config" switch (see `private-vpn.ts` in the
-    // backend). Nothing here writes it, so it is only ever carried forward.
-    let tailscale_serve_user_disabled_line = if existing
-        .get("TAILSCALE_SERVE_USER_DISABLED")
-        .is_some_and(|value| env_switch_value(value) == "true")
-    {
-        "TAILSCALE_SERVE_USER_DISABLED=true\n"
-    } else {
-        ""
-    };
-    // The operator's "MCP stays off" switch, set by `cihub mcp shutdown`. The Hub reads it at boot, so
-    // dropping it would turn MCP back on at the next launch with nothing to say so. Unset means on,
-    // so only the off value is carried forward.
-    let mcp_disabled_line = if existing
-        .get("MCP_ENABLED")
-        .is_some_and(|value| env_switch_value(value) == "false")
-    {
-        "MCP_ENABLED=false\n"
-    } else {
-        ""
-    };
-    // The operator's "issue no pool keys" switch (`orgAccessEnabled` in the backend). Unset means on,
-    // so only an off value is carried forward.
-    let org_access_disabled_line = if existing.get("HUB_ORG_ACCESS").is_some_and(|value| {
-        let value = env_switch_value(value);
-        ["off", "0", "false"]
-            .iter()
-            .any(|off| value.eq_ignore_ascii_case(off))
-    }) {
-        "HUB_ORG_ACCESS=off\n"
-    } else {
-        ""
-    };
+    // Nothing here sets these, so they are only ever carried forward (see OPERATOR_OFF_SWITCHES).
+    let operator_switch_lines: String = OPERATOR_OFF_SWITCHES
+        .iter()
+        .filter(|(key, _, applies)| {
+            existing
+                .get(*key)
+                .is_some_and(|value| applies(&env_switch_value(value)))
+        })
+        .map(|(key, off_value, _)| format!("{key}={off_value}\n"))
+        .collect();
     // The operator's "keep this machine-ID-shaped DEVICE_ID from another machine" switch (see
     // `device-id-host-check.ts` in the backend). A launch keeps such an ID now, so it keeps this too.
     let allow_foreign_device_id_line = if existing
@@ -663,9 +691,7 @@ pub(crate) fn render_runtime_env_content_for_portal(
          {device_id_line}\
          {allow_foreign_device_id_line}\
          {tailscale_auth_key_lines}\
-         {tailscale_serve_user_disabled_line}\
-         {mcp_disabled_line}\
-         {org_access_disabled_line}\
+         {operator_switch_lines}\
          \n\
          # Derived (recomputed every launch from the current binary)\n\
          INTERNAL_IP=0.0.0.0\n\
@@ -688,9 +714,7 @@ pub(crate) fn render_runtime_env_content_for_portal(
         domain = domain,
         tailscale_auth_key_lines = tailscale_auth_key_lines,
         allow_foreign_device_id_line = allow_foreign_device_id_line,
-        tailscale_serve_user_disabled_line = tailscale_serve_user_disabled_line,
-        mcp_disabled_line = mcp_disabled_line,
-        org_access_disabled_line = org_access_disabled_line,
+        operator_switch_lines = operator_switch_lines,
         cloud_url = cloud_url,
         hub_version = hub_version,
         hub_image = hub_image,

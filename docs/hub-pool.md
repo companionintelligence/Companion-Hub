@@ -20,7 +20,7 @@ Check these on every Hub in the pool:
 
 1. **Same tailnet.** Each Hub is signed in to the same Tailscale account. See [`private-vpn.md`](private-vpn.md). A Hub on another tailnet is never offered, and a Hub refuses a request from a name outside its own tailnet.
 2. **MagicDNS and HTTPS certificates.** Both are on for the tailnet (Tailscale admin console → DNS). Hubs reach each other at their tailnet names over HTTPS, and a Hub publishes itself at that name once Tailscale connects. To check certificates across many machines, see [The TLS certificate](fleet-setup.md#the-tls-certificate).
-3. **Hub Pool is on.** It is on by default. To check, open **Settings → Network → Hub Pool** or run `cihub pool status`. If it is off, turn it on there or run `cihub pool enable`. If `HUB_POOL_USER_DISABLED=true` is in the Hub's `.env`, the setting cannot override it: remove that line and restart the Hub.
+3. **Hub Pool is on.** It is on by default. To check, open **Settings → Network → Hub Pool** or run `cihub pool status`. If it is off, turn it on there or run `cihub pool enable`. If `HUB_POOL_USER_DISABLED=true` is in the Hub's `.env`, the setting cannot override it: remove that line and restart the Hub. A desktop install keeps two copies of the file; see [Kill switches](#kill-switches-three-levels-one-precedence).
 
 The guide's **Check** step tests items 2 and 3 for you. If a Hub fails any of these, run `cihub pool doctor` on it. Its C1, C2, and C3 checks name a missing tailnet name, a Hub that Tailscale does not publish, or a Hub that cannot see the host's tailscaled.
 
@@ -1042,6 +1042,8 @@ Two consequences worth knowing:
 Per-peer disable keeps the pairing, both directional tokens and the health poll intact — that is what makes it instantly reversible, and it means **disabled is not revocation**. An operator who wants the token gone must still Unpair.
 
 **`HUB_POOL_USER_DISABLED` wins over `poolEnabled`.** The env flag is an operator-of-the-box decision that a UI toggle must not be able to undo, so the setting is deliberately *not* projected into `.env`: routing it through `HUB_POOL_USER_DISABLED` would put it behind `generateSystemEnvFile`'s env-first precedence, and pooling could never be turned back on from the UI once the flag had been written to disk. `GET /api/inference/pool/status` reports which switch is in force (`disabledBy: 'env' | 'setting' | null`) precisely so the UI can say "your `.env` overrides this" instead of showing a toggle that appears to do nothing.
+
+**On a desktop install the app rewrites the env file on every launch** and keeps the three `HUB_POOL_*_DISABLED` switches. It keeps two copies of the file, `.env` and `.env.dev` in the data folder, and a switch found in either is written back to both. To turn pooling on again, remove the line from both.
 
 ## Operator status and routing log
 

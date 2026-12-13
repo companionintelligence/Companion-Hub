@@ -102,9 +102,8 @@ pub(crate) fn ensure_hub_compose_file(compose_path: &Path, data_dir: &Path) -> R
 /// - Preserved values (read from existing .env, generated if missing): ROOT_FOLDER_HOST, JWT_SECRET, POSTGRES_PASSWORD
 /// - Preserved value learned at pairing (kept, never re-derived once a Portal has answered): DOMAIN
 /// - Preserved device ID (the one the Hub registered as, else the one in .env, else read from the host): DEVICE_ID
-/// - Preserved operator opt-outs, kept only when set to true: TAILSCALE_SERVE_USER_DISABLED, HUB_ALLOW_FOREIGN_DEVICE_ID
-/// - Preserved operator opt-out, kept only when set to false: MCP_ENABLED
-/// - Preserved operator opt-out, kept only when set to off, 0 or false: HUB_ORG_ACCESS
+/// - Preserved operator off switches, kept only in the form that turns something off: see OPERATOR_OFF_SWITCHES
+/// - Preserved operator choice, kept only when set to true: HUB_ALLOW_FOREIGN_DEVICE_ID
 /// - Derived values (always recomputed from the current binary): INTERNAL_IP, CI_CLOUD_URL, CI_HUB_VERSION, CI_HUB_IMAGE, DOCKER_PLATFORM
 /// - CI_CLOUD_URL follows the desktop-only Portal URL override file when it holds a valid origin; see `portal_url`
 ///

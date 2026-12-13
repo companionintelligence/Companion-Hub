@@ -881,6 +881,82 @@ fn runtime_env_keeps_organization_access_switched_off() {
     }
 }
 
+#[test]
+fn runtime_env_keeps_the_operators_off_switches() {
+    // The render rewrites the env file from scratch, so a switch it does not carry forward is gone
+    // after one launch, and whatever the operator turned off comes back on.
+    for (setting, kept) in [
+        ("HUB_POOL_USER_DISABLED=true", "HUB_POOL_USER_DISABLED=true"),
+        (
+            "HUB_POOL_OUTBOUND_DISABLED=true  # stop SENDING work to peers",
+            "HUB_POOL_OUTBOUND_DISABLED=true",
+        ),
+        (
+            "HUB_POOL_INBOUND_DISABLED=\"true\"",
+            "HUB_POOL_INBOUND_DISABLED=true",
+        ),
+        ("CI_LOCAL_ONLY=1", "CI_LOCAL_ONLY=true"),
+        ("CI_TELEMETRY=Off", "CI_TELEMETRY=off"),
+        ("CI_TELEMETRY=disabled", "CI_TELEMETRY=off"),
+        ("SENTRY_ENABLE_METRICS=false", "SENTRY_ENABLE_METRICS=false"),
+        ("SENTRY_ENABLE_LOGS=false", "SENTRY_ENABLE_LOGS=false"),
+        (
+            "SENTRY_TRACES_SAMPLE_RATE=0.0",
+            "SENTRY_TRACES_SAMPLE_RATE=0",
+        ),
+        (
+            "CI_HUB_INFERENCE_SUPERVISION_DISABLED=true",
+            "CI_HUB_INFERENCE_SUPERVISION_DISABLED=true",
+        ),
+        ("AGENT_WEBHOOK_ENABLED=false", "AGENT_WEBHOOK_ENABLED=false"),
+        (
+            "HUB_POOL_THROUGHPUT_PLACEMENT=0",
+            "HUB_POOL_THROUGHPUT_PLACEMENT=off",
+        ),
+        (
+            "HUB_POOL_CONTENTION_PLACEMENT=False",
+            "HUB_POOL_CONTENTION_PLACEMENT=off",
+        ),
+        ("DEMO_MODE=TRUE", "DEMO_MODE=true"),
+        ("DISABLE_PASSWORD_RESET=true", "DISABLE_PASSWORD_RESET=true"),
+    ] {
+        let (_tempdir, _first, relaunched) = launch_twice_with(&format!("{setting}\n"));
+        assert!(
+            relaunched.lines().any(|line| line == kept),
+            "{setting}: {relaunched}"
+        );
+    }
+}
+
+#[test]
+fn runtime_env_never_carries_a_switch_that_turns_something_on() {
+    for setting in [
+        "HUB_POOL_USER_DISABLED=false",
+        // The Hub reads this one exactly, so it was never off.
+        "HUB_POOL_USER_DISABLED=TRUE",
+        "CI_LOCAL_ONLY=false",
+        "CI_TELEMETRY=on",
+        "SENTRY_ENABLE_LOGS=true",
+        "SENTRY_TRACES_SAMPLE_RATE=0.5",
+        "AGENT_WEBHOOK_ENABLED=true",
+        "HUB_POOL_THROUGHPUT_PLACEMENT=on",
+        "DEMO_MODE=false",
+        "DISABLE_PASSWORD_RESET=false",
+        // The settings screen saves this one; a kept line would override its toggle for good.
+        "GUEST_DASHBOARD=false",
+        "CI_HUB_ALLOW_CLOUD_FALLBACK=true",
+    ] {
+        let key = setting.split('=').next().unwrap_or_default();
+        let (_tempdir, _first, relaunched) = launch_twice_with(&format!("{setting}\n"));
+        assert!(
+            !relaunched
+                .lines()
+                .any(|line| line.starts_with(&format!("{key}="))),
+            "{setting}: {relaunched}"
+        );
+    }
+}
+
 // --- DEVICE_ID (Companion-Hub#1953) ---
 
 /// The ID a Windows Hub paired with while `wmic` was still installed: its SMBIOS UUID.
