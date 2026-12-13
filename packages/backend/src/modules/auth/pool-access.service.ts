@@ -11,6 +11,7 @@ import { extractDeviceSlug } from '@ci-hub/common/types';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { decodeJwt } from 'jose';
 import { TranslatableError } from '@/common/error/translatable-error';
+import { envSwitchValue } from '@/common/helpers/env-switch';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { ApiKeyService, isHubApiKeyShaped } from '@/modules/api-keys/api-key.service';
@@ -56,12 +57,9 @@ export class PoolAccessRefusal extends Error {
   }
 }
 
-/**
- * `HUB_ORG_ACCESS=off` (or `0`/`false`) stops this Hub issuing pool keys. Read per request. Quotes and
- * a trailing comment are dropped here: the Hub's own env-file reader hands both through.
- */
+/** `HUB_ORG_ACCESS=off` (or `0`/`false`) stops this Hub issuing pool keys. Read per request. */
 export function orgAccessEnabled(env: Record<string, string | undefined> = process.env): boolean {
-  const raw = env.HUB_ORG_ACCESS?.split('#')[0]?.replace(/["']/g, '').trim().toLowerCase();
+  const raw = envSwitchValue(env.HUB_ORG_ACCESS)?.toLowerCase();
   return !(raw === 'off' || raw === '0' || raw === 'false');
 }
 

@@ -48,7 +48,7 @@ afterEach(() => {
 });
 
 describe('env kill switches', () => {
-  it.each(['off', 'false', '0', 'no', 'disabled', 'OFF', ' Off '])('treats CI_TELEMETRY=%s as opted out', (value) => {
+  it.each(['off', 'false', '0', 'no', 'disabled', 'OFF', ' Off ', '"off"', 'off  # never report'])('treats CI_TELEMETRY=%s as opted out', (value) => {
     expect(isTelemetryOptedOut({ CI_TELEMETRY: value })).toBe(true);
   });
 
@@ -56,9 +56,12 @@ describe('env kill switches', () => {
     expect(isTelemetryOptedOut({ CI_TELEMETRY: value })).toBe(false);
   });
 
-  it.each(['true', '1', 'yes', 'on', 'enabled', 'TRUE'])('treats CI_LOCAL_ONLY=%s as local-only', (value) => {
-    expect(isLocalOnly({ CI_LOCAL_ONLY: value })).toBe(true);
-  });
+  it.each(['true', '1', 'yes', 'on', 'enabled', 'TRUE', '"true"', 'true  # nothing leaves this machine'])(
+    'treats CI_LOCAL_ONLY=%s as local-only',
+    (value) => {
+      expect(isLocalOnly({ CI_LOCAL_ONLY: value })).toBe(true);
+    },
+  );
 
   it.each(['false', '0', 'no', '', undefined])('does not treat CI_LOCAL_ONLY=%s as local-only', (value) => {
     expect(isLocalOnly({ CI_LOCAL_ONLY: value })).toBe(false);

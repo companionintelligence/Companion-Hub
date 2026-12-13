@@ -1,5 +1,6 @@
 import * as Sentry from '@sentry/nestjs';
 import { DEFAULT_DEV_CI_CLOUD_URL, DEFAULT_PROD_CI_CLOUD_URL } from './common/constants';
+import { envSwitchValue } from './common/helpers/env-switch';
 import { scrubEvent, scrubSpan } from './core/error-reporting/sentry-scrubber';
 import { envTelemetryBlock, isReportingAllowed } from './core/error-reporting/telemetry-consent';
 
@@ -107,9 +108,9 @@ if (dsn && !envTelemetryBlock(process.env)) {
     tracesSampleRate: sampleRate('SENTRY_TRACES_SAMPLE_RATE', 0.1),
     // Sentry 11 removed the `enableMetrics` option; dropping every metric here
     // keeps the `SENTRY_ENABLE_METRICS=false` opt-out working.
-    beforeSendMetric: (metric) => (process.env.SENTRY_ENABLE_METRICS === 'false' ? null : metric),
+    beforeSendMetric: (metric) => (envSwitchValue(process.env.SENTRY_ENABLE_METRICS) === 'false' ? null : metric),
     // Likewise `enableLogs` is gone in Sentry 11; keep `SENTRY_ENABLE_LOGS=false` working.
-    beforeSendLog: (log) => (process.env.SENTRY_ENABLE_LOGS === 'false' ? null : log),
+    beforeSendLog: (log) => (envSwitchValue(process.env.SENTRY_ENABLE_LOGS) === 'false' ? null : log),
     // The rest of the fleet sends no PII, and the Sentry org has
     // `scrubIPAddresses` disabled — leaving the SDK defaults on made the Hub the
     // one component storing users' real IP addresses. Sentry 11 replaced

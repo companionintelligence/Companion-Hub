@@ -36,6 +36,11 @@ describe('inference supervision mode', () => {
     expect(resolveInferenceSupervisionMode('observe')).toEqual({ mode: 'off', disabledBy: 'env' });
   });
 
+  it('honours the environment switch when the line keeps its comment', () => {
+    process.env[INFERENCE_SUPERVISION_DISABLED_ENV_VAR] = 'true  # no watching';
+    expect(resolveInferenceSupervisionMode('observe')).toEqual({ mode: 'off', disabledBy: 'env' });
+  });
+
   it('ignores a non-"true" env value rather than treating any value as set', () => {
     process.env[INFERENCE_SUPERVISION_DISABLED_ENV_VAR] = 'false';
     expect(resolveInferenceSupervisionMode('observe')).toEqual({ mode: 'observe', disabledBy: null });

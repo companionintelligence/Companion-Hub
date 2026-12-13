@@ -1,3 +1,5 @@
+import { envSwitchValue } from './env-switch';
+
 /**
  * The two Private VPN switches in the hub `.env`. They answer different questions, so they are
  * separate variables.
@@ -21,5 +23,5 @@ export const TAILSCALE_SERVE_DISABLED_ENV_VAR = 'TAILSCALE_SERVE_USER_DISABLED';
 
 /** Whether the Hub may write Tailscale Serve config; false only when an operator opted out. */
 export function isTailscaleServeEnabled(): boolean {
-  return process.env[TAILSCALE_SERVE_DISABLED_ENV_VAR] !== 'true';
+  return envSwitchValue(process.env[TAILSCALE_SERVE_DISABLED_ENV_VAR]) !== 'true';
 }

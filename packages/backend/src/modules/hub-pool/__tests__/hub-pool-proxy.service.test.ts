@@ -5330,10 +5330,10 @@ describe('PoolProxyService', () => {
         expect(ids(await service.buildCandidateList(MODEL))).toEqual(['fzzy', 'core-6']);
       });
 
-      it('keeps measuring but stops reordering under HUB_POOL_THROUGHPUT_PLACEMENT=off', async () => {
+      it.each(['off', 'off  # keep the order'])('keeps measuring but stops reordering under HUB_POOL_THROUGHPUT_PLACEMENT=%j', async (value) => {
         usePeers(fzzyAndCore6);
         recordFzzyOnTheFleet();
-        vi.stubEnv('HUB_POOL_THROUGHPUT_PLACEMENT', 'off');
+        vi.stubEnv('HUB_POOL_THROUGHPUT_PLACEMENT', value);
         try {
           expect(ids(await service.buildCandidateList(MODEL, LONG_PROMPT_BYTES))).toEqual(['fzzy', 'core-6']);
         } finally {
@@ -6948,9 +6948,9 @@ describe('PoolProxyService', () => {
         expect(ids(await service.buildCandidateList(MODEL))).toEqual([null, 'core-2']);
       });
 
-      it('stops reordering under HUB_POOL_CONTENTION_PLACEMENT=off', async () => {
+      it.each(['off', 'off  # keep the order'])('stops reordering under HUB_POOL_CONTENTION_PLACEMENT=%j', async (value) => {
         betaMaxMidPrefill();
-        vi.stubEnv('HUB_POOL_CONTENTION_PLACEMENT', 'off');
+        vi.stubEnv('HUB_POOL_CONTENTION_PLACEMENT', value);
 
         expect(ids(await hermesTurn())).toEqual([null, 'core-2']);
       });

@@ -3,6 +3,7 @@ import { ModuleRef } from '@nestjs/core';
 import { parseInstalledComposeJson } from '@ci-hub/common/schemas';
 import type { AppUrn } from '@ci-hub/common/types';
 import { createAppUrn, extractAppUrn } from '@/common/helpers/app-helpers';
+import { envSwitchValue } from '@/common/helpers/env-switch';
 import { LoggerService } from '@/core/logger/logger.service';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { AppsRepository } from '@/modules/apps/apps.repository';
@@ -243,7 +244,7 @@ export class AgentNotifyService implements OnApplicationBootstrap, OnModuleDestr
    * can try again later when nobody heard it.
    */
   async notify(event: string, data: Record<string, unknown>, urgency: Urgency): Promise<boolean> {
-    const enabled = process.env.AGENT_WEBHOOK_ENABLED !== 'false';
+    const enabled = envSwitchValue(process.env.AGENT_WEBHOOK_ENABLED) !== 'false';
     if (!enabled) {
       return false;
     }

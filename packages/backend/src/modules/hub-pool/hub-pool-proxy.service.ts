@@ -10,6 +10,7 @@ import { describeSystemMemoryRefusal, InferenceRouterService } from '@/modules/i
 import { RelayError, relayToResponse, watchResponseClose, type ResponseCloseWatch } from '@/modules/inference/upstream-stream';
 import { QUARANTINE_STRIKES, STRIKE_WINDOW_MS } from '@/modules/inference/backends/serving-quarantine';
 import { ConfigurationService } from '@/core/config/configuration.service';
+import { envSwitchValue } from '@/common/helpers/env-switch';
 import { clampContextCap } from '@/common/helpers/inference-context-cap';
 import {
   CAPABILITIES_FRESHNESS_POLLS,
@@ -190,7 +191,7 @@ export const HUB_POOL_CONTENTION_PLACEMENT_ENV_VAR = 'HUB_POOL_CONTENTION_PLACEM
 
 /** A placement step's env kill switch: on unless it says `off`, `0` or `false`. */
 function placementSwitchOn(envVar: string): boolean {
-  const raw = process.env[envVar]?.trim().toLowerCase();
+  const raw = envSwitchValue(process.env[envVar])?.toLowerCase();
   return !(raw === 'off' || raw === '0' || raw === 'false');
 }
 

@@ -68,25 +68,28 @@ describe('backend instrument', () => {
     expect(setUser).not.toHaveBeenCalled();
   });
 
-  it('keeps the metrics and logs opt-outs working through the before-send hooks', async () => {
-    process.env.SENTRY_DSN = 'https://examplePublicKey@o0.ingest.sentry.io/0';
-    process.env.SENTRY_ENABLE_METRICS = 'false';
-    process.env.SENTRY_ENABLE_LOGS = 'false';
+  it.each(['false', 'false  # keep these here'])(
+    'keeps the metrics and logs opt-outs working through the before-send hooks for %j',
+    async (value) => {
+      process.env.SENTRY_DSN = 'https://examplePublicKey@o0.ingest.sentry.io/0';
+      process.env.SENTRY_ENABLE_METRICS = value;
+      process.env.SENTRY_ENABLE_LOGS = value;
 
-    await import('../instrument');
+      await import('../instrument');
 
-    const options = init.mock.calls[0]?.[0] as {
-      beforeSendMetric: (m: object) => object | null;
-      beforeSendLog: (l: object) => object | null;
-    };
-    expect(options.beforeSendMetric({})).toBeNull();
-    expect(options.beforeSendLog({})).toBeNull();
+      const options = init.mock.calls[0]?.[0] as {
+        beforeSendMetric: (m: object) => object | null;
+        beforeSendLog: (l: object) => object | null;
+      };
+      expect(options.beforeSendMetric({})).toBeNull();
+      expect(options.beforeSendLog({})).toBeNull();
 
-    delete process.env.SENTRY_ENABLE_METRICS;
-    delete process.env.SENTRY_ENABLE_LOGS;
-    const metric = {};
-    expect(options.beforeSendMetric(metric)).toBe(metric);
-  });
+      delete process.env.SENTRY_ENABLE_METRICS;
+      delete process.env.SENTRY_ENABLE_LOGS;
+      const metric = {};
+      expect(options.beforeSendMetric(metric)).toBe(metric);
+    },
+  );
 
   it('does not initialize sentry without a DSN', async () => {
     await import('../instrument');

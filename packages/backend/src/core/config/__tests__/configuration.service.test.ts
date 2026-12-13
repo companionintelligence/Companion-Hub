@@ -785,6 +785,46 @@ describe('ConfigurationService — error-monitoring consent', () => {
   });
 });
 
+describe('ConfigurationService — a restriction written with a trailing comment still applies', () => {
+  // The env file reader keeps the comment, so this is what configure() is handed.
+  const KEYS = ['DEMO_MODE', 'DISABLE_PASSWORD_RESET'];
+  const saved = new Map(KEYS.map((key) => [key, process.env[key]]));
+
+  beforeEach(() => {
+    for (const key of KEYS) delete process.env[key];
+  });
+
+  afterEach(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  it('keeps demo mode and the password reset block on', () => {
+    const svc = Object.create(ConfigurationService.prototype) as unknown as {
+      getEnvMap: () => Map<string, string>;
+      readPersistedSettings: () => Record<string, unknown>;
+      configure: () => { demoMode: boolean; userSettings: { disablePasswordReset: boolean } };
+    };
+    svc.getEnvMap = () =>
+      new Map(
+        Object.entries({
+          ...APPLIANCE_ENV,
+          ALLOW_ERROR_MONITORING: 'false',
+          DEMO_MODE: 'true  # no changes',
+          DISABLE_PASSWORD_RESET: 'true  # ask the operator',
+        }),
+      );
+    svc.readPersistedSettings = () => ({});
+
+    const config = svc.configure();
+
+    expect(config.demoMode).toBe(true);
+    expect(config.userSettings.disablePasswordReset).toBe(true);
+  });
+});
+
 describe('ConfigurationService — the domain Portal assigned survives a restart (CI-Hub#1894)', () => {
   // The configure() half of resolveHubDomain; env-helpers.test.ts pins the boot half. The container's
   // environment is the data env file as it was when the container was created, before pairing.

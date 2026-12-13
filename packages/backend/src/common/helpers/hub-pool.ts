@@ -1,4 +1,5 @@
 import { parseDbTimestampMs } from './db-timestamp';
+import { envSwitchValue } from './env-switch';
 
 /** Which of the two kill switches turned Hub pooling off. `null` when it is on. */
 export type HubPoolDisabledBy = 'env' | 'setting';
@@ -26,7 +27,7 @@ export interface HubPoolDirectionalState {
 }
 
 /**
- * Environment overrides, one per switch. Read straight from `process.env` like
+ * Environment overrides, one per switch. Read from `process.env` through `envSwitchValue` like
  * `HUB_POOL_USER_DISABLED`: the hub `.env` is loaded wholesale into the backend container
  * (`env_file` in docker-compose.prod.yml), so no compose change is needed to add one.
  *
@@ -59,7 +60,7 @@ export const HUB_POOL_INBOUND_DISABLED_ENV_VAR = 'HUB_POOL_INBOUND_DISABLED';
  * the UI once the flag had been written to disk.
  */
 export function resolveHubPoolEnabled(persistedEnabled: boolean | undefined): HubPoolEnabledState {
-  if (process.env[HUB_POOL_DISABLED_ENV_VAR] === 'true') {
+  if (envSwitchValue(process.env[HUB_POOL_DISABLED_ENV_VAR]) === 'true') {
     return { enabled: false, disabledBy: 'env' };
   }
   if (persistedEnabled === false) {
@@ -106,7 +107,7 @@ export function resolveHubPoolDirections(
 }
 
 function resolveDirection(envVar: string, persisted: boolean | undefined): HubPoolEnabledState {
-  if (process.env[envVar] === 'true') {
+  if (envSwitchValue(process.env[envVar]) === 'true') {
     return { enabled: false, disabledBy: 'env' };
   }
   if (persisted === false) {

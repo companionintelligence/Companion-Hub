@@ -1,3 +1,5 @@
+import { envSwitchValue } from './env-switch';
+
 /**
  * Constants and pure resolution for inference-backend *observation*.
  *
@@ -95,7 +97,7 @@ export interface InferenceSupervisionState {
  * showing a setting that silently does nothing.
  */
 export function resolveInferenceSupervisionMode(persistedMode: InferenceSupervisionMode | undefined): InferenceSupervisionState {
-  if (process.env[INFERENCE_SUPERVISION_DISABLED_ENV_VAR] === 'true') {
+  if (envSwitchValue(process.env[INFERENCE_SUPERVISION_DISABLED_ENV_VAR]) === 'true') {
     return { mode: 'off', disabledBy: 'env' };
   }
   const mode = persistedMode ?? DEFAULT_INFERENCE_SUPERVISION_MODE;
