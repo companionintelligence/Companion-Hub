@@ -1395,7 +1395,7 @@ indistinguishable from a failed one. Only what escapes into `listPortalCandidate
 reaches debug.
 
 **What the Portal leg asks.** `fetchDispatchDevices` calls `GET <portal>/api/devices/pool-peers`
-with this Hub's device key. Hub v0.3.16, the latest release, makes that call. Portal answers with the other
+with this Hub's device key. Releases from v0.2.65 on make that call. Portal answers with the other
 devices in the calling device's own organization, read from its own registration row and never from
 a caller-supplied id, and each row carries the MagicDNS name that device reported at its last
 check-in (`tailscaleDns`). A device that has reported none is left out, and a device registered to no
