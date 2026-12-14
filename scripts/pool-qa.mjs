@@ -354,8 +354,8 @@ let runAbort = null;
  * One request, with the two rules every app-facing call on this runner must obey:
  * no tunnel-marker header and no `X-Forwarded-For` (common/helpers/request-origin.ts — either one
  * moves the request outside the appliance and InferenceAccessGuard then wants an `inference` key
- * this runner does not carry). Nothing here ever sets them except the steps in 9.1 that are
- * deliberately testing the refusal.
+ * this runner does not carry). Nothing here ever sets them except the steps in 9.1, and 9.2e on
+ * the peer-facing routes, that are deliberately testing the refusal.
  */
 async function rawFetch(url, options = {}) {
   const { method = 'GET', body, headers = {}, timeoutMs = TIMEOUT_MS } = options;
@@ -494,7 +494,7 @@ async function until(probe, { budgetMs, intervalMs = 1000 }) {
 
 /** `GET /status` (hub-pool.controller.ts:111-115). The one call that answers most of the plan. */
 const getStatus = (node) => call(node, `${POOL}/status`);
-/** `GET /peers` (hub-pool.controller.ts:173-177). Raw rows — no `authMode`, no `peerKeyFingerprint`. */
+/** `GET /peers` (hub-pool.controller.ts:173-177). Raw rows plus `peerKeyFingerprint`; no `authMode`. */
 const getPeers = (node) => call(node, `${POOL}/peers`);
 /** `GET /settings` (hub-pool.controller.ts:117-121). */
 const getSettings = (node) => call(node, `${POOL}/settings`);
@@ -1762,14 +1762,15 @@ const SECTION_2 = [
   },
   {
     id: '2.8f',
-    title: 'PIN pairing 6/6: both sides connected and SIGNED immediately, with no upgrade poll',
+    title: 'PIN pairing 6/6: both sides connected with pinned keys at once, and signed within one health poll',
     on: 'both',
-    wire: `GET ${POOL}/status (peers[].authMode on the FIRST read)`,
+    wire: `GET ${POOL}/status (peers[].status and peerKeyFingerprint on the FIRST read, then peers[].authMode)`,
     tier: 'readonly',
     async run(ctx) {
       const stop = gate(poolGate(ctx.core, ctx.beta), tokenGate(ctx.core, ctx.beta));
       if (stop) return stop;
-      // Asserting immediacy IS the test — no polling for authMode here.
+      // The first read is the PIN path's promise, so it is not polled: both rows connected, each
+      // already holding the other's key, pinned during the PIN exchange with no /pair/upgrade.
       const [core, beta] = await Promise.all([getStatus(ctx.core), getStatus(ctx.beta)]);
       if (!core.ok || !beta.ok) return fail(`core ${httpSummary(core)} / beta ${httpSummary(beta)}`);
       const rows = [
@@ -1777,11 +1778,36 @@ const SECTION_2 = [
         ['beta', beta.json.peers?.[0]],
       ];
       if (rows.some(([, row]) => !row)) return blocked('a peer row is missing');
-      const bearer = rows.filter(([, row]) => row.authMode !== 'signed').map(([label, row]) => `${label} authMode=${row.authMode ?? 'absent'}`);
-      if (bearer.length) return fail(`${bearer.join(', ')} on the first read — the whole point of the PIN path is that it skips the bearer window`);
       const notConnected = rows.filter(([, row]) => row.status !== 'connected').map(([label, row]) => `${label} status=${row.status}`);
       if (notConnected.length) return fail(notConnected.join(', '));
-      return pass('both rows connected AND authMode=signed on the first read — the identity was pinned during the PIN exchange');
+      const unpinned = rows.filter(([, row]) => !row.peerKeyFingerprint).map(([label]) => label);
+      if (unpinned.length)
+        return fail(`${unpinned.join(' and ')}: no pinned key on the first read — the PIN exchange should have pinned both identities`);
+      // `authMode: 'signed'` is evidence, not the pinned key: it waits until each side has seen the
+      // other sign a request, and each side's health probe sends one within a poll.
+      const seconds = Math.max(pollSeconds(core.json), pollSeconds(beta.json)) + 15;
+      const waitStarted = Date.now();
+      const signed = await until(
+        async () => {
+          const [coreNow, betaNow] = await Promise.all([getStatus(ctx.core), getStatus(ctx.beta)]);
+          if (!coreNow.ok || !betaNow.ok) return null;
+          const both = [coreNow.json.peers?.[0], betaNow.json.peers?.[0]];
+          return both.every((row) => row?.authMode === 'signed') ? both : null;
+        },
+        { budgetMs: seconds * 1000, intervalMs: 2000 },
+      );
+      if (!signed) {
+        const [coreNow, betaNow] = await Promise.all([getStatus(ctx.core), getStatus(ctx.beta)]);
+        const modes = [
+          ['core', coreNow.json?.peers?.[0]],
+          ['beta', betaNow.json?.peers?.[0]],
+        ].map(([label, row]) => `${label} authMode=${row?.authMode ?? 'absent'}`);
+        return fail(`not seen signing within one health poll (${seconds}s): ${modes.join(', ')}`);
+      }
+      const waited = Math.round((Date.now() - waitStarted) / 1000);
+      return pass(
+        `both rows connected with pinned keys on the first read (core sees ${rows[0][1].peerKeyFingerprint}, beta sees ${rows[1][1].peerKeyFingerprint}), and authMode=signed on both after ${waited}s (budget ${seconds}s)`,
+      );
     },
   },
   {
@@ -4597,8 +4623,8 @@ const SECTION_9 = [
         { 'x-hub-pool-peer': peerName, authorization: 'Bearer not-the-real-token' },
         undefined,
       );
-      // Any of `Invalid pool peer token`, `Unknown pool peer` or `Invalid pool peer credentials` is
-      // a legitimate 401 here, so the status is asserted and the message only reported.
+      // PoolPeerGuard answers every credential refusal with `Invalid pool peer credentials`, so the
+      // status is asserted and the message only reported.
       return probe.status === 401
         ? pass(`401 "${probe.message}" (the row exists, the name is right, only the secret is wrong)`)
         : fail(`HTTP ${probe.status} "${probe.message}"`);
@@ -4661,6 +4687,43 @@ const SECTION_9 = [
       return inbound.length === 0
         ? pass('no inbound row since the refused forward')
         : fail(`${inbound.length} inbound row(s) appeared — the forward was recorded, so it was admitted`);
+    },
+  },
+  {
+    id: '9.2e',
+    title: 'A peer-facing route refuses a Cloudflare tunnel marker',
+    on: 'core',
+    wire: `GET ${POOL}/capabilities + a bearer pair + cf-ray (and each other marker); POST ${POOL}/pair/request + cf-ray`,
+    // Peers arrive over the tailnet or the LAN, never through the tunnel, so both pool guards refuse
+    // a marker with a 403 before any lookup: no row, no PIN attempt. The pair/request body is empty,
+    // so a Hub without that guard answers 400 from validation and still creates nothing.
+    tier: 'readonly',
+    async run(ctx) {
+      const stop = gate(poolGate(ctx.core));
+      if (stop) return stop;
+      const peerName = ctx.beta.fqdn ?? 'unknown.example-tailnet.ts.net';
+      const results = [];
+      for (const header of TUNNEL_MARKER_HEADERS) {
+        // The values 9.1a sends.
+        const value = header === 'cf-ray' ? '0000000000000000-TEST' : header === 'cf-visitor' ? '{"scheme":"https"}' : '203.0.113.10';
+        const probe = await peerFacing401(
+          ctx,
+          '/capabilities',
+          'GET',
+          { 'x-hub-pool-peer': peerName, authorization: 'Bearer not-the-real-token', [header]: value },
+          undefined,
+        );
+        results.push({ route: `GET /capabilities + ${header}`, ...probe });
+      }
+      const pairRequest = await peerFacing401(ctx, '/pair/request', 'POST', { 'cf-ray': '0000000000000000-TEST' }, {});
+      results.push({ route: 'POST /pair/request + cf-ray', ...pairRequest });
+      const wrong = results.filter((row) => row.status !== 403);
+      if (wrong.length === 0) return pass(`all ${results.length} requests refused with 403 before any credential check`);
+      const rendered = wrong.map((row) => `${row.route}: HTTP ${row.status} "${row.message}"`).join(' | ');
+      // A 401 is the credential check answering, so the transport was not refused first.
+      return fail(
+        `${rendered}${wrong.some((row) => row.status === 401) ? ' — a 401 means the request reached the credential check, so the tunnel marker was not refused first' : ''}`,
+      );
     },
   },
 ];
@@ -5174,7 +5237,7 @@ const DOC_ROWS = [
   ['8.1-8.8', 'Routed endpoints, streaming and not', ['8.1', '8.2', '8.3', '8.4', '8.5', '8.6', '8.7', '8.8', '8.14']],
   ['8.9-8.13', 'Local-only endpoints and the 400', ['8.9', '8.10', '8.11a', '8.11b', '8.12', '8.13']],
   ['9.1', 'Tunnel headers refused', ['9.0', '9.1a', '9.1b', '9.1c']],
-  ['9.2', 'Unpaired device refused', ['9.2a', '9.2b', '9.2c', '9.2d']],
+  ['9.2', 'Unpaired device refused', ['9.2a', '9.2b', '9.2c', '9.2d', '9.2e']],
   ['10', 'Teardown clean', ['10.1', '10.2', '10.3', '10.3b', '10.4', '10.5', '10.6', '10.7']],
 ];
 

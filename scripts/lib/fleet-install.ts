@@ -352,6 +352,19 @@ export function joinPoolScript(peerFqdn: string, pin?: string): string {
 }
 
 /**
+ * What the receiving Hub's operator runs to approve a join. A request sent with a PIN carries this
+ * node's key, so approving it with `--yes` also needs `--fingerprint` on a cihub that has the flag.
+ * The receiving Hub is often older than the node being installed, and a cihub from before the flag
+ * refuses it as unknown and approves with plain `--yes`. One sent without a PIN carries no key, and
+ * `cihub pool approve` refuses `--fingerprint` on it.
+ */
+export function joinPoolApprovalHint(pin?: string): string {
+  return pin
+    ? "cihub pool peers, then cihub pool approve <id> (with --yes, also --fingerprint <this node's fingerprint from cihub pool status>; a receiving Hub whose cihub has no --fingerprint takes plain --yes)"
+    : 'cihub pool peers, then cihub pool approve <id> --yes (the request carried no pairing PIN, so it has no key fingerprint to compare)';
+}
+
+/**
  * Update the Hub image on a node. Uses the pool-update path, which needs no build toolchain.
  *
  * `image`, when given, is an exact reference (`repo@sha256:…`) and reaches `cihub pool update` as
@@ -873,7 +886,7 @@ export async function installNode(
   if (opts.joinPool) {
     const join = await step('join pool', target, joinPoolScript(opts.joinPool, opts.poolPin), 'pool-join-attempted', 3 * 60_000);
     // A pair lands PENDING and needs approval on the receiving Hub — reported, not treated as done.
-    join.detail = `${join.detail} — the receiving Hub must approve: cihub pool peers && cihub pool approve <id> --yes`;
+    join.detail = `${join.detail} — the receiving Hub must approve: ${joinPoolApprovalHint(opts.poolPin)}`;
     steps.push(join);
   }
 

@@ -791,8 +791,11 @@ export class PortalClientService {
   }
 
   /**
-   * Fetches peer Hub devices registered to the same user or organization from CI Portal
-   * for peer pool discovery and dispatch over the internet.
+   * Fetches the other devices in this device's own organization that reported a MagicDNS name at
+   * check-in, for Hub Pool discovery only (CI-Portal ListPoolPeers). Returns nothing for a device
+   * registered to no organization or to more than one, and nothing on any failure (the catch
+   * below). Portal relays each device's self-report; HubPoolDiscoveryService.listPortalCandidates
+   * checks the name and probes it.
    *
    * `/devices/pool-peers`, not `/devices` — that route is session-authenticated (a browser's own
    * organization membership), and a device key is not a session; every call there 401ed and was

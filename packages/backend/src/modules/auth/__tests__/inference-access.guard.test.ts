@@ -637,7 +637,7 @@ describe('the inference route table', () => {
       'HubPoolController.enablePeer': 'POST peers/:id/enable → AuthGuard, HubManagerGuard',
       'HubPoolController.disablePeer': 'POST peers/:id/disable → AuthGuard, HubManagerGuard',
       'HubPoolController.removePeer': 'DELETE peers/:id → AuthGuard, HubManagerGuard',
-      'HubPoolController.handlePairingRequest': 'POST pair/request → (none)',
+      'HubPoolController.handlePairingRequest': 'POST pair/request → PoolPeerTransportGuard',
       'HubPoolController.handlePairingConfirm': 'POST pair/confirm → PoolPeerGuard',
       'HubPoolController.handlePairingUpgrade': 'POST pair/upgrade → PoolPeerGuard',
       'HubPoolController.handlePairingReject': 'POST pair/reject → PoolPeerGuard',

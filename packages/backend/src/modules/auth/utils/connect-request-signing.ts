@@ -5,10 +5,14 @@ import crypto from 'node:crypto';
  * `/connect/revoke`, `/connect/rotate`).
  *
  * Binds the signature to the specific request (method + path + body hash) plus a
- * per-request nonce and timestamp, so a captured header set can't be replayed,
- * redirected to another endpoint, or have its body swapped. Keyed on the
- * dedicated forward-auth shared secret. Kept in lock-step with the verifier in
- * CI-Server at `backend/apps/api/src/common/crypto/connect-request-auth.ts`.
+ * per-request nonce and timestamp, so a captured header set can't be redirected
+ * to another endpoint or have its body swapped. It can't be replayed either,
+ * because each verifier's caller records the nonce: Memory's
+ * `ConnectRequestAuthGuard` for the Hub-to-Memory calls, and
+ * `AgentNotifyController` for Memory's wake. The Hub keeps its record in process
+ * memory for the 60 s window, so a restart clears it. Keyed on the dedicated
+ * forward-auth shared secret. Kept in lock-step with the verifier in CI-Server at
+ * `backend/apps/api/src/common/crypto/connect-request-auth.ts`.
  */
 
 export const CONNECT_TIMESTAMP_HEADER = 'X-CI-Connect-Timestamp';
@@ -119,9 +123,13 @@ export function buildSignedConnectHeaders(
 
 export type ConnectVerifyResult = { ok: true } | { ok: false; reason: 'missing_headers' | 'bad_timestamp' | 'expired' | 'bad_signature' };
 
-const DEFAULT_MAX_SKEW_MS = 60_000;
+export const CONNECT_MAX_SKEW_MS = 60_000;
 
-/** Verify a Memory → Hub signed request. Same message as {@link buildSignedConnectHeaders}. */
+/**
+ * Verify a Memory → Hub signed request. Same message as {@link buildSignedConnectHeaders}.
+ *
+ * Checks the HMAC and the timestamp window only. The caller must record the nonce after this returns ok.
+ */
 export function verifyConnectRequest(
   secret: string,
   parts: { method: string; path: string; timestamp?: string | null; nonce?: string | null; signature?: string | null; body: unknown },
@@ -138,7 +146,7 @@ export function verifyConnectRequest(
   }
 
   const now = opts.now ?? Date.now();
-  const maxSkewMs = opts.maxSkewMs ?? DEFAULT_MAX_SKEW_MS;
+  const maxSkewMs = opts.maxSkewMs ?? CONNECT_MAX_SKEW_MS;
   if (Math.abs(now - timestampMs) > maxSkewMs) {
     return { ok: false, reason: 'expired' };
   }

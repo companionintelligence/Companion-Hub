@@ -1,12 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { type ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import { type ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { mock, type MockProxy } from 'vitest-mock-extended';
 import type { Request } from 'express';
 import type { HubPoolPeer } from '@/core/database/drizzle/types';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
-import { DEFAULT_POOL_HEALTH_POLL_SECONDS, DEFAULT_POOL_LOCAL_AFFINITY, type HubPoolPreferences } from '@/common/helpers/hub-pool';
+import {
+  DEFAULT_POOL_HEALTH_POLL_SECONDS,
+  DEFAULT_POOL_LOCAL_AFFINITY,
+  POOL_PEER_TRANSPORT_REFUSAL,
+  TUNNEL_MARKER_HEADERS,
+  type HubPoolPreferences,
+} from '@/common/helpers/hub-pool';
 import { HubPoolPeerRepository } from '../hub-pool-peer.repository';
 import { HubPoolIdentityService } from '../hub-pool-identity.service';
 import { PoolPeerGuard } from '../guards/pool-peer.guard';
@@ -154,6 +160,43 @@ describe('PoolPeerGuard', () => {
     });
   });
 
+  describe('a request that came through the Cloudflare tunnel', () => {
+    // Peers reach this Hub over the tailnet or the LAN API port, and neither adds these headers. The
+    // tunnel publishes the whole Hub API, so the refusal comes before any lookup on both branches.
+    it.each(TUNNEL_MARKER_HEADERS.map((header) => [header]))('refuses a signed request carrying %s before any lookup', async (header) => {
+      repo.findByNodeUuid.mockResolvedValue(signedPeer());
+
+      const attempt = guard.canActivate(createContext({ ...signedHeaders(), [header]: 'edge-value' }).context);
+
+      await expect(attempt).rejects.toThrow(ForbiddenException);
+      await expect(attempt).rejects.toThrow(POOL_PEER_TRANSPORT_REFUSAL);
+      expect(identity.get).not.toHaveBeenCalled();
+      expect(repo.findByNodeUuid).not.toHaveBeenCalled();
+      expect(repo.findByNodeFqdn).not.toHaveBeenCalled();
+    });
+
+    it.each(TUNNEL_MARKER_HEADERS.map((header) => [header]))('refuses a bearer request carrying %s before any lookup', async (header) => {
+      repo.findByNodeFqdn.mockResolvedValue(mockPeer());
+
+      const attempt = guard.canActivate(
+        createContext({ ...peerHeaders('hub-b.example-tailnet.ts.net', PAIRED_TOKEN), [header]: 'edge-value' }).context,
+      );
+
+      await expect(attempt).rejects.toThrow(ForbiddenException);
+      await expect(attempt).rejects.toThrow(POOL_PEER_TRANSPORT_REFUSAL);
+      expect(identity.get).not.toHaveBeenCalled();
+      expect(repo.findByNodeUuid).not.toHaveBeenCalled();
+      expect(repo.findByNodeFqdn).not.toHaveBeenCalled();
+    });
+
+    it('still admits a peer whose request carries only x-forwarded-for, as one through tailscale serve can', async () => {
+      repo.findByNodeFqdn.mockResolvedValue(mockPeer());
+
+      const headers = { ...peerHeaders('hub-b.example-tailnet.ts.net', PAIRED_TOKEN), 'x-forwarded-for': '100.64.0.7' };
+      await expect(guard.canActivate(createContext(headers).context)).resolves.toBe(true);
+    });
+  });
+
   describe('bearer branch (legacy — must stay byte-identical for an un-upgraded peer)', () => {
     it('admits a paired peer presenting the token this Hub issued it, and hands the row to the handler', async () => {
       const peer = mockPeer();
@@ -262,6 +305,31 @@ describe('PoolPeerGuard', () => {
       );
       expect(repo.findByNodeFqdn).not.toHaveBeenCalled();
     });
+
+    it('answers an unknown name, a wrong token and a missing token with the same message', async () => {
+      // A different message per case would tell any caller which names hold a pairing here.
+      repo.findByNodeFqdn.mockImplementation(async (nodeFqdn) => (nodeFqdn === 'hub-b.example-tailnet.ts.net' ? mockPeer() : undefined));
+      const refusals = [
+        peerHeaders('laptop.example-tailnet.ts.net', PAIRED_TOKEN),
+        peerHeaders('hub-b.example-tailnet.ts.net', 'b'.repeat(64)),
+        { 'x-hub-pool-peer': 'hub-b.example-tailnet.ts.net' },
+      ];
+
+      for (const headers of refusals) {
+        const attempt = guard.canActivate(createContext(headers).context);
+        await expect(attempt).rejects.toThrow(UnauthorizedException);
+        await expect(attempt).rejects.toThrow('Invalid pool peer credentials');
+      }
+    });
+
+    it('records that the bearer branch admitted the caller', async () => {
+      repo.findByNodeFqdn.mockResolvedValue(mockPeer());
+      const { context, request } = createContext(peerHeaders('hub-b.example-tailnet.ts.net', PAIRED_TOKEN));
+
+      await guard.canActivate(context);
+
+      expect(request.poolPeerAuth).toBe('bearer');
+    });
   });
 
   describe('signed branch', () => {
@@ -274,6 +342,15 @@ describe('PoolPeerGuard', () => {
 
       expect(repo.findByNodeUuid).toHaveBeenCalledWith(PEER_UUID);
       expect(request.poolPeer?.id).toBe(peer.id);
+    });
+
+    it('records that the signed branch admitted the caller', async () => {
+      repo.findByNodeUuid.mockResolvedValue(signedPeer());
+      const { context, request } = createContext(signedHeaders());
+
+      await guard.canActivate(context);
+
+      expect(request.poolPeerAuth).toBe('signed');
     });
 
     it('records that the peer signed, so the health tick can retire both bearer tokens', async () => {

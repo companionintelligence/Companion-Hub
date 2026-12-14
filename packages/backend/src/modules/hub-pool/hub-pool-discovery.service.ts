@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { BadRequestException, forwardRef, Inject, Injectable, Optional } from '@nestjs/common';
 import { LoggerService } from '@/core/logger/logger.service';
-import { normalizePeerFqdn } from '@/common/helpers/hub-pool';
+import { isNameOnTailnet, normalizePeerFqdn } from '@/common/helpers/hub-pool';
 import { isPoolProbeTarget } from '@/common/helpers/ip-address';
 import { describeNetworkError } from '@/common/helpers/network-error';
 import { formatProbeAuthority, parseProbeTarget, poolProbePortCandidates, type PoolProbeTarget } from '@/common/helpers/hub-pool-probe';
@@ -33,12 +33,14 @@ const PROBE_TIMEOUT_MS = 5_000;
  * **What an address is, and is not.** It is a way to reach the pairing handshake, and nothing more.
  * The probe cannot name the node — `GET /identify` is unauthenticated and published through the
  * Cloudflare tunnel, so it answers `{ isCiHub, poolProtocol }` and deliberately not this Hub's
- * MagicDNS name. The name is disclosed in the reply to a PIN-authenticated `pair/request`, and from
- * that moment on the address is discarded: pairing callbacks, health polling and every proxied
- * request go to `https://<fqdn>`, with the same TLS check and the same credentials on the same
- * WireGuard transport. That is why `normalizePeerFqdn` can go on refusing IP literals for anything
- * that gets stored, and why an address appears in {@link DiscoverablePoolPeer} only on an unverified
- * mDNS row, for the operator to read.
+ * MagicDNS name. The name is disclosed in the reply to a PIN-authenticated `pair/request`. That one
+ * request goes to whichever origin answered `/identify`, plain HTTP first, so on the LAN API port
+ * the PIN and the pairing token travel unencrypted. From the reply on, the address is discarded:
+ * pairing callbacks, health polling and every proxied request go to `https://<fqdn>`, with the same
+ * TLS check and the same credentials on the same WireGuard transport. That is why
+ * `normalizePeerFqdn` can go on refusing IP literals for anything that gets stored, and why an
+ * address appears in {@link DiscoverablePoolPeer} only on an unverified mDNS row, for the operator
+ * to read.
  *
  * A third, unauthenticated source — LAN mDNS — contributes rows only when the operator has turned it
  * on, and only as `verified: false` rows nobody can pair from; see {@link mergePoolCandidates}.
@@ -175,17 +177,20 @@ export class HubPoolDiscoveryService {
   }
 
   /**
-   * Discovery candidates from the CI Portal dispatch API: Hub devices registered to the same user or
-   * organization.
+   * Discovery candidates from the CI Portal dispatch API: the other devices in this Hub's own
+   * organization that reported a MagicDNS name at check-in (CI-Portal `GET /api/devices/pool-peers`;
+   * nothing when this device is registered to no organization or to more than one).
    *
    * Portal is a directory, not a transport, and it **does not extend reachability**. It contributes a
    * second *name* source for nodes that must still be reachable over this node's own tailnet, because
    * the name it supplies is a MagicDNS name and everything downstream dials it: the `/identify` below,
-   * and then `initiatePairing`'s `https://<fqdn>`. A device registered to the same account on a
-   * *different* tailnet is therefore dropped at the probe rather than offered — listing it would only
-   * move the failure to the pairing call. Pooling across networks would be a transport change (probe
-   * and pair over `hubUrl`), not a discovery one, which is why `hubUrl` and `lanUrl` are read from
-   * neither this method nor the row it builds.
+   * and then `initiatePairing`'s `https://<fqdn>`. While this node knows its tailnet, a name that is
+   * not on it is dropped before the probe, so a self-reported name, which Portal does not verify, is
+   * not dialled — listing it would only move the failure to the pairing call. With no tailnet to
+   * compare against, every name is probed, the same degrade {@link isNameOnTailnet} gives pairing.
+   * Pooling across networks would be a transport change (probe and pair over `hubUrl`), not a
+   * discovery one, which is why `hubUrl` and `lanUrl` are read from neither this method nor the row
+   * it builds.
    *
    * What that leaves Portal genuinely adding is a tailnet node the local daemon peer map does not
    * name — the two sources overlap heavily by design, and {@link mergePoolCandidates} keeps the
@@ -218,12 +223,17 @@ export class HubPoolDiscoveryService {
 
       const selfStatus = await this.tailscaleService?.getStatusCached();
       const selfFqdn = selfStatus?.nodeFqdn ? normalizePeerFqdn(selfStatus.nodeFqdn) : null;
+      const tailnet = selfStatus?.tailnet;
       const known = new Set((await this.peerService.listPeers()).map((peer) => candidateKey(peer.nodeFqdn)));
 
       const probed = await Promise.all(
         devices.map(async (device): Promise<DiscoverablePoolPeer | null> => {
           const nodeFqdn = device.tailscaleDns ? normalizePeerFqdn(device.tailscaleDns) : null;
           if (!nodeFqdn || nodeFqdn === selfFqdn || known.has(nodeFqdn)) return null;
+          if (!isNameOnTailnet(nodeFqdn, tailnet)) {
+            this.logger.debug(`[HubPool] dropping Portal candidate ${nodeFqdn}: not a name on this tailnet`);
+            return null;
+          }
 
           const answer = await this.tryIdentify(nodeFqdn, true);
           if (!answer?.isCiHub) return null;

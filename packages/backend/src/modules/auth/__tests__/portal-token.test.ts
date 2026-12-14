@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applianceAudienceRefusal,
+  applianceAudiencesOf,
   COMPANION_SCAN_DEVICE_CLIENT,
+  DEFAULT_PORTAL_BEARER_AUDIENCES,
   DEVICE_APP_BEARER_AUDIENCES,
   extractBearerToken,
   isAddressedToAppliance,
@@ -16,6 +18,19 @@ afterEach(() => {
   resetPortalJwksCacheForTests();
   vi.unstubAllEnvs();
 });
+
+/** Verify a token whose verified payload is `payload`, with jose and the JWKS stubbed out and no `PORTAL_OIDC_AUDIENCE` override. */
+async function verifyPayload(payload: Record<string, unknown>, audiences?: string[]) {
+  vi.stubEnv('PORTAL_OIDC_AUDIENCE', '');
+  const verify = vi.fn().mockResolvedValue({ payload: { sub: 'user-1', iss: 'https://hub.ci.computer', ...payload } });
+  const claims = await verifyPortalIdToken('tok', {
+    publicCiCloudUrl: 'https://hub.ci.computer',
+    audiences,
+    verify: verify as never,
+    createJwks: vi.fn().mockReturnValue({}) as never,
+  });
+  return { claims, verify };
+}
 
 describe('extractBearerToken', () => {
   it('reads a Bearer token', () => {
@@ -92,7 +107,7 @@ describe('verifyPortalIdToken', () => {
 
   it('returns claims when jose verifies the token', async () => {
     const verify = vi.fn().mockResolvedValue({
-      payload: { sub: 'user-1', iss: 'https://hub.ci.computer', email: 'op@example.com', email_verified: true, name: 'Op' },
+      payload: { sub: 'user-1', iss: 'https://hub.ci.computer', aud: 'ci-applet', email: 'op@example.com', email_verified: true, name: 'Op' },
     });
     const createJwks = vi.fn().mockReturnValue({});
 
@@ -108,7 +123,8 @@ describe('verifyPortalIdToken', () => {
       name: 'Op',
       emailVerified: true,
       issuer: 'https://hub.ci.computer',
-      audiences: [],
+      audiences: ['ci-applet'],
+      client: 'ci-applet',
       applianceBinding: null,
       authorizedParty: null,
     });
@@ -135,6 +151,63 @@ describe('verifyPortalIdToken', () => {
   it('returns null when CI_CLOUD_URL is empty', async () => {
     const claims = await verifyPortalIdToken('tok', { publicCiCloudUrl: '' });
     expect(claims).toBeNull();
+  });
+
+  it('returns every aud value, for a string aud and for an array aud', async () => {
+    expect((await verifyPayload({ aud: 'ci-hub' })).claims?.audiences).toEqual(['ci-hub']);
+    expect((await verifyPayload({ aud: ['ci-server', 'urn:ci:device:box-1'] })).claims?.audiences).toEqual(['ci-server', 'urn:ci:device:box-1']);
+  });
+
+  it('takes the client from azp when the token names one', async () => {
+    const { claims } = await verifyPayload({ aud: ['ci-server', 'ci-hub'], azp: 'ci-server' });
+
+    expect(claims?.client).toBe('ci-server');
+  });
+
+  it('takes the client from the single accepted aud value when there is no azp', async () => {
+    // The appliance audience is not a client id, so only `ci-hub` is in the accepted list.
+    const { claims } = await verifyPayload({ aud: ['ci-hub', 'urn:ci:device:box-1'] });
+
+    expect(claims?.client).toBe('ci-hub');
+  });
+
+  it('names no client for two accepted audiences and no azp', async () => {
+    const { claims } = await verifyPayload({ aud: ['ci-hub', 'ci-server'] });
+
+    expect(claims?.client).toBeNull();
+  });
+
+  it('reports the appliance binding only when the token carries ci_appliance_binding as a number', async () => {
+    expect((await verifyPayload({ aud: 'ci-hub', ci_appliance_binding: 1 })).claims?.applianceBinding).toBe(1);
+    expect((await verifyPayload({ aud: 'ci-hub' })).claims?.applianceBinding).toBeNull();
+    expect((await verifyPayload({ aud: 'ci-hub', ci_appliance_binding: 'two' })).claims?.applianceBinding).toBeNull();
+  });
+
+  it('passes the audiences a caller names to jose, instead of the default list', async () => {
+    const { verify } = await verifyPayload({ aud: 'ci-hub' }, ['ci-hub']);
+
+    expect(verify).toHaveBeenCalledWith('tok', {}, expect.objectContaining({ audience: ['ci-hub'] }));
+  });
+
+  it('still accepts the ci-import-tools client by default', async () => {
+    // Kept until that Portal client is confirmed retired: dropping it would refuse its bearer tokens.
+    const { verify } = await verifyPayload({ aud: 'ci-hub' });
+
+    expect([...DEFAULT_PORTAL_BEARER_AUDIENCES]).toEqual(['ci-applet', 'ci-hub', 'ci-browser-extension', 'ci-server', 'ci-import-tools', 'ci-even']);
+    expect(verify).toHaveBeenCalledWith('tok', {}, expect.objectContaining({ audience: expect.arrayContaining(['ci-import-tools']) }));
+  });
+});
+
+describe('applianceAudiencesOf', () => {
+  it('keeps only the urn:ci:device: values', () => {
+    const claims = { sub: 's1', email: null, name: null };
+
+    expect(applianceAudiencesOf({ ...claims, audiences: ['ci-server', 'urn:ci:device:box-1', 'urn:ci:other:x', 'urn:ci:device:box-2'] })).toEqual([
+      'urn:ci:device:box-1',
+      'urn:ci:device:box-2',
+    ]);
+    expect(applianceAudiencesOf({ ...claims, audiences: ['ci-hub'] })).toEqual([]);
+    expect(applianceAudiencesOf(claims)).toEqual([]);
   });
 });
 

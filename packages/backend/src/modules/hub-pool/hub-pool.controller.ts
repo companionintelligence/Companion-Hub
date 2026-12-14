@@ -30,6 +30,7 @@ import { ConfigurationService } from '@/core/config/configuration.service';
 import { callerSourceIp, describeHubPoolDisabled, describeHubPoolInboundRefused } from '@/common/helpers/hub-pool';
 import { INFERENCE_ENV_REFRESHER, type InferenceEnvRefresher } from '@/common/helpers/inference-env-refresh';
 import { PoolPeerGuard } from './guards/pool-peer.guard';
+import { PoolPeerTransportGuard } from './guards/pool-peer-transport.guard';
 import { HubPoolPeerService } from './hub-pool-peer.service';
 import { HubPoolRoutingLogService } from './hub-pool-routing-log.service';
 import { POOL_MODEL_HEADER, POOL_REQUEST_ID_HEADER, PoolProxyService, forwardedModel, normalizePoolRequestId } from './hub-pool-proxy.service';
@@ -47,7 +48,7 @@ import {
   UpdateHubPoolPreferencesBody,
   UpsertPoolPinBody,
 } from './hub-pool.dto';
-import { POOL_PROTOCOL_VERSION } from './hub-pool-peer-auth';
+import { POOL_PROTOCOL_VERSION, publicKeyFingerprint } from './hub-pool-peer-auth';
 import { isPairingIncomplete, toPublicPeer } from './hub-pool.types';
 
 /**
@@ -91,8 +92,10 @@ export class HubPoolController {
   // ── Discovery / identification ──────────────────────────────────────────
 
   /**
-   * The only unauthenticated route in the module that is not a write, and the only one published
-   * through the Cloudflare tunnel.
+   * The only unauthenticated route in the module that is not a write. The tunnel publishes the whole
+   * Hub API (common/helpers/request-origin.ts), and this is the one peer-facing pool route that
+   * answers there: pair/request refuses a request carrying a Cloudflare edge header
+   * (PoolPeerTransportGuard), and PoolPeerGuard does the same on every other peer route.
    *
    * It answers exactly two things: that this is a CI-Hub, and which pool protocol it speaks.
    * `nodeFqdn` used to be here and has been removed: the MagicDNS name is not something an endpoint
@@ -230,6 +233,10 @@ export class HubPoolController {
    * placement (`applyContextCap`), and `cihub pool peers` is where an operator lists the fleet. A
    * cap nobody can see is one that silently drops a node out of eligibility for large windows.
    * `null` is "no cap advertised", which routing reads as "takes any window" — never as a default.
+   *
+   * `peerKeyFingerprint` is the value `/pool/status` already reports for each row, so `cihub pool
+   * peers` and `cihub pool approve` can print the fingerprint an operator compares before approving.
+   * `null` means no key is pinned, as on a request that carried no pairing PIN.
    */
   @UseGuards(AuthGuard)
   @Get('peers')
@@ -238,6 +245,7 @@ export class HubPoolController {
       ...toPublicPeer(peer),
       containers: this.peerService.peerContainers(peer),
       maxNumCtx: this.peerService.peerContextCap(peer),
+      peerKeyFingerprint: publicKeyFingerprint(peer.peerPublicKey),
     }));
   }
 
@@ -388,6 +396,7 @@ export class HubPoolController {
    * stand in for the operator seeing who is asking (see `receivePairingRequest`).
    * Without one: byte-for-byte today's behaviour, which is what keeps a mixed-version fleet pairing.
    */
+  @UseGuards(PoolPeerTransportGuard)
   @Post('pair/request')
   async handlePairingRequest(@Req() req: Request, @Body() body: IncomingPairingRequestBody) {
     const identity = await this.peerService.receivePairingRequest(body.fromNodeFqdn, body.fromDisplayName, body.token, {
@@ -404,16 +413,23 @@ export class HubPoolController {
     return { received: true, ...identity };
   }
 
+  /**
+   * The far side's approval callback. Which guard branch admitted it travels on to `confirmPairing`,
+   * because a pairing that already holds a pinned key completes only on a signed confirm. An unset
+   * branch counts as the bearer one, the stricter reading.
+   */
   @UseGuards(PoolPeerGuard)
   @Post('pair/confirm')
   async handlePairingConfirm(@Req() req: Request, @Body() body: PairingConfirmBody) {
     if (!req.poolPeer) {
       throw new ForbiddenException('Pool peer not resolved');
     }
-    const identity = await this.peerService.confirmPairing(req.poolPeer, body.token, {
-      fromNodeUuid: body.fromNodeUuid,
-      fromPublicKey: body.fromPublicKey,
-    });
+    const identity = await this.peerService.confirmPairing(
+      req.poolPeer,
+      body.token,
+      { fromNodeUuid: body.fromNodeUuid, fromPublicKey: body.fromPublicKey },
+      req.poolPeerAuth ?? 'bearer',
+    );
     return { confirmed: true, ...identity };
   }
 
@@ -422,6 +438,9 @@ export class HubPoolController {
    * credential it retires. This is a transfer of an existing trust relationship onto a stronger
    * carrier, not a fresh trust-on-first-use bootstrap: it is exactly as trustworthy as the pairing
    * it inherits, and no more.
+   *
+   * On a row that already holds a pinned key it accepts only that same identity and answers 409 to
+   * any other, so it cannot replace a pinned key.
    */
   @UseGuards(PoolPeerGuard)
   @Post('pair/upgrade')

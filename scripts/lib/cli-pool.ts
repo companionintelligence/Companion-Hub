@@ -31,6 +31,7 @@ import {
   isMdnsPeerName,
   mintPairingPin,
   pairPoolPeer,
+  poolIdentitySigningProblem,
   probePoolAddress,
   rejectPoolPeer,
   resolvePoolPeerTarget,
@@ -46,13 +47,14 @@ import {
   unpairPoolPeer,
   type InferencePreferencesResponse,
   type PoolEnableAxis,
+  type PoolPeerRow,
 } from '../hub-pool-cli.js';
 import { readRunningImageIdentity, runPoolDoctorSection } from '../pool-diagnostics-cli.js';
 import { cliUpdateInstructions, gatherSkew } from './cli-version-skew.js';
 import { decideImagePinWrite, HUB_IMAGE_VAR, readDeclaredHubImage, resolveComposeEnvFile, shortImageRef } from './cli-image-pin.js';
 import { readHubApiKeySource, resolveHubApiBase } from '../public-web-cli.js';
 import { resolveEnvFromArgs, usageAndExit } from './cli-args.js';
-import { confirmDestructiveAction } from './cli-prompt.js';
+import { assumeYesFromEnv, confirmDestructiveAction } from './cli-prompt.js';
 import { run, runCapture, runScript } from './cli-proc.js';
 import { applianceEnvFilePaths } from './paths.js';
 import { ensureStrongRabbitmqPassword } from './seed-appliance.js';
@@ -69,6 +71,7 @@ import {
 } from './cli-pool-update.js';
 import { BASE_COMMAND, type HubEnv } from './cli-types.js';
 import { cliFail, cliOk, cliWarn, colorize, dim, printMessageBox, sanitizeForBox, STEP_ICONS } from './cli-ui.js';
+import { isTailnetAddress } from './fleet-rdp.js';
 import { type HubContext, resolveHubContext } from './hub-context.js';
 
 export const POOL_SUBCOMMANDS = [
@@ -133,6 +136,12 @@ export interface ParsedPoolArgs {
   displayName?: string;
   /** `pair` only: the six digits minted on the OTHER Hub, and the only way to pair by address. */
   pin?: string;
+  /**
+   * `approve` only: the requester's key fingerprint, as that Hub's `cihub pool status` prints it next
+   * to Identity. The approval is refused when it differs, and it is required with `--yes` when the
+   * request carries a key.
+   */
+  fingerprint?: string;
   limit?: number;
   /** Which switch `enable`/`disable` writes. `both` (the default) is the master switch, i.e. today's behaviour. */
   axis: PoolEnableAxis;
@@ -152,6 +161,7 @@ export function parsePoolArgs(args: string[]): ParsedPoolArgs {
   let yes = false;
   let displayName: string | undefined;
   let pin: string | undefined;
+  let fingerprint: string | undefined;
   let limit: number | undefined;
   let axis: PoolEnableAxis = 'both';
   let model: string | undefined;
@@ -178,12 +188,13 @@ export function parsePoolArgs(args: string[]): ParsedPoolArgs {
       axis = next;
       continue;
     }
-    if (arg === '--name' || arg === '--limit' || arg === '--pin' || arg === '--model') {
+    if (arg === '--name' || arg === '--limit' || arg === '--pin' || arg === '--model' || arg === '--fingerprint') {
       const next = args[i + 1];
       if (!next || next.startsWith('--')) usageAndExit(`Missing value for ${arg}. ${POOL_USAGE}`);
       if (arg === '--name') displayName = next;
       else if (arg === '--pin') pin = parsePairingPin(next);
       else if (arg === '--model') model = parsePinnedModel(next);
+      else if (arg === '--fingerprint') fingerprint = parseKeyFingerprintArg(next);
       else limit = parsePoolLimit(next);
       i += 1;
       continue;
@@ -194,6 +205,10 @@ export function parsePoolArgs(args: string[]): ParsedPoolArgs {
     }
     if (arg.startsWith('--pin=')) {
       pin = parsePairingPin(arg.slice('--pin='.length));
+      continue;
+    }
+    if (arg.startsWith('--fingerprint=')) {
+      fingerprint = parseKeyFingerprintArg(arg.slice('--fingerprint='.length));
       continue;
     }
     if (arg.startsWith('--name=')) {
@@ -221,6 +236,10 @@ export function parsePoolArgs(args: string[]): ParsedPoolArgs {
     usageAndExit(`--pin only applies to \`${BASE_COMMAND} pool pair\`.`);
   }
 
+  if (fingerprint !== undefined && subcommand !== 'approve') {
+    usageAndExit(`--fingerprint only applies to \`${BASE_COMMAND} pool approve\`.`);
+  }
+
   if (model !== undefined && subcommand !== 'pin' && subcommand !== 'unpin') {
     usageAndExit(`--model only applies to \`${BASE_COMMAND} pool pin\` and \`${BASE_COMMAND} pool unpin\`.`);
   }
@@ -236,6 +255,7 @@ export function parsePoolArgs(args: string[]): ParsedPoolArgs {
     target,
     displayName,
     pin,
+    fingerprint,
     limit,
     axis,
     model,
@@ -329,6 +349,23 @@ function parsePairingPin(raw: string): string {
   return trimmed;
 }
 
+/** Kept as typed: `approve` compares it after normalizing both sides, so only an empty value is a usage error here. */
+function parseKeyFingerprintArg(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    usageAndExit("--fingerprint takes the requesting Hub's key fingerprint, as its `cihub pool status` prints it next to Identity.");
+  }
+  return trimmed;
+}
+
+/**
+ * The form two fingerprints are compared in: lower case, with the colons and any whitespace removed,
+ * so `AA:BB:…` copied from one screen and `aabb…` typed from another are the same value.
+ */
+function normalizeKeyFingerprint(value: string): string {
+  return value.toLowerCase().replace(/[:\s]/g, '');
+}
+
 /** Matches the backend's `RoutingLogQueryDto` bounds so a bad value fails here rather than as a 400. */
 function parsePoolLimit(raw: string): number {
   const value = Number(raw);
@@ -347,9 +384,32 @@ export function isPlausiblePeerFqdn(value: string): boolean {
   return /^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)*\.[a-z][a-z0-9-]*$/i.test(value.trim().replace(/\.$/, ''));
 }
 
-/** Peer rows for a confirmation prompt: identify by FQDN, never by the uuid the operator typed a prefix of. */
-function describePoolPeer(peer: { nodeFqdn: string; direction: string; status: string }): string {
-  return `${sanitizeForBox(peer.nodeFqdn)} (${peer.direction}, ${peer.status})`;
+/**
+ * The host part of an address `pool pair` was given, in the shapes the backend's probe parser takes:
+ * an optional scheme, `[v6]:port`, a bare IPv6 literal (more than one colon, so never split), or
+ * `host:port`.
+ */
+function addressHost(address: string): string {
+  const value = address
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/$/, '');
+  const bracketed = /^\[([^\]]+)\]/.exec(value);
+  if (bracketed) return bracketed[1] as string;
+  const colons = value.split(':').length - 1;
+  return colons === 1 ? value.slice(0, value.indexOf(':')) : value;
+}
+
+/**
+ * Peer rows for a confirmation prompt: identify by FQDN, never by the uuid the operator typed a prefix
+ * of. `withKey` adds the pinned key's fingerprint when the row carries one, for the `approve` label.
+ */
+function describePoolPeer(
+  peer: { nodeFqdn: string; direction: string; status: string; peerKeyFingerprint?: string | null },
+  options: { withKey?: boolean } = {},
+): string {
+  const key = options.withKey && peer.peerKeyFingerprint ? `, key ${sanitizeForBox(peer.peerKeyFingerprint)}` : '';
+  return `${sanitizeForBox(peer.nodeFqdn)} (${peer.direction}, ${peer.status}${key})`;
 }
 
 function poolErrorExit(error: unknown, envFileName: string): never {
@@ -866,19 +926,38 @@ async function runPoolPeerAuthCommand(ctx: HubContext, parsed: ParsedPoolArgs): 
     return;
   }
 
+  // `signed` is evidence: this Hub has seen the peer sign a request with its pinned key. A key pinned
+  // moments ago does not show the peer holds this node's key, so it does not count yet.
   const paired = status.peers.filter((peer) => peer.status !== 'pending');
   const bearer = paired.filter((peer) => peer.authMode !== 'signed');
   if (requireSigned && bearer.length > 0) {
     printMessageBox(
       'Signed peer rollout blocked',
       [
-        `No setting was changed: ${bearer.length} paired peer${bearer.length === 1 ? '' : 's'} still use the legacy bearer path.`,
+        `No setting was changed: ${bearer.length} paired peer${bearer.length === 1 ? '' : 's'} still not seen signing with a pinned key.`,
         `  ${bearer.map((peer) => sanitizeForBox(peer.nodeFqdn)).join(', ')}`,
         '',
         'Wait for those peers to upgrade and appear as signed in cihub pool status on this Hub.',
         `Then retry: ${BASE_COMMAND} pool require-signed --yes`,
       ],
       'yellow',
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  // The other half of the precondition is this node. With the bearer path off it signs every outbound
+  // pool call, so a Hub whose key cannot be loaded would fail all of them.
+  const cannotSign = requireSigned ? poolIdentitySigningProblem(status.localNode.identity) : null;
+  if (cannotSign) {
+    printMessageBox(
+      'Signed peer rollout blocked',
+      [
+        `No setting was changed. This Hub cannot sign pool requests: ${sanitizeForBox(cannotSign)}.`,
+        'Fix its identity first (docs/hub-pool.md, Failure modes).',
+        'With the bearer path off, every outbound pool call would fail.',
+      ],
+      'red',
     );
     process.exitCode = 1;
     return;
@@ -1190,6 +1269,96 @@ async function runPoolKvCacheCommand(ctx: HubContext, parsed: ParsedPoolArgs) {
   if (result.tone === 'red') process.exitCode = 1;
 }
 
+const NO_KEY_LINE = 'No key: this request carried no pairing PIN, so its name is only a claim.';
+
+/**
+ * What `approve` shows, and checks, before it asks: the pairing request's key fingerprint.
+ *
+ * Comparing it with the requesting Hub's own `cihub pool status` → Identity is the check that stops a
+ * PIN seen by someone else from pinning a key the operator did not mean to trust. So `--fingerprint`
+ * is compared here, and approving a request that carries a key without a prompt (`--yes`, or
+ * `CI_HUB_ASSUME_YES`) needs it: otherwise nobody compared the key. A request with no key cannot be
+ * checked, which is said rather than blocked. Exits 2 whenever the approval must not go ahead.
+ */
+function reviewPairingRequestKey(peer: PoolPeerRow, parsed: ParsedPoolArgs): void {
+  const title = `Pairing request from ${sanitizeForBox(peer.nodeFqdn)}`;
+  const given = parsed.fingerprint;
+
+  // An older Hub's `/peers` rows carry no fingerprint at all: today's behaviour, said out loud.
+  if (peer.peerKeyFingerprint === undefined) {
+    if (given !== undefined) {
+      printMessageBox(
+        'Key fingerprint not reported',
+        [
+          `${title}.`,
+          "This Hub does not report a request's key fingerprint here, so --fingerprint cannot be checked.",
+          'Nothing was approved. Compare the key in Settings → Network → Hub Pool, then approve without --fingerprint.',
+        ],
+        'red',
+      );
+      process.exit(2);
+    }
+    printMessageBox(
+      title,
+      ["This Hub does not report a request's key fingerprint here.", 'Compare it in Settings → Network → Hub Pool before you approve.'],
+      'yellow',
+    );
+    return;
+  }
+
+  if (peer.peerKeyFingerprint === null) {
+    if (given !== undefined) {
+      printMessageBox(
+        'No key to compare',
+        [`${title}.`, NO_KEY_LINE, '', 'Nothing was approved: there is no key to check --fingerprint against.'],
+        'red',
+      );
+      process.exit(2);
+    }
+    printMessageBox(title, [NO_KEY_LINE], 'yellow');
+    return;
+  }
+
+  const keyLines = [
+    `Key fingerprint  ${sanitizeForBox(peer.peerKeyFingerprint)}`,
+    'Compare it with `cihub pool status` → Identity on that Hub before you approve.',
+  ];
+  if (given !== undefined) {
+    if (normalizeKeyFingerprint(given) !== normalizeKeyFingerprint(peer.peerKeyFingerprint)) {
+      printMessageBox(
+        'Key fingerprint does not match',
+        [
+          `${title}.`,
+          `Key fingerprint  ${sanitizeForBox(peer.peerKeyFingerprint)}`,
+          `--fingerprint    ${sanitizeForBox(given)}`,
+          '',
+          'Nothing was approved. If the value is what that Hub shows, this request does not carry its key:',
+          `reject it with \`${BASE_COMMAND} pool reject <id>\`.`,
+        ],
+        'red',
+      );
+      process.exit(2);
+    }
+    printMessageBox(title, [...keyLines, '', `${STEP_ICONS.done} Matches --fingerprint.`], 'green');
+    return;
+  }
+  if (parsed.yes || assumeYesFromEnv()) {
+    printMessageBox(
+      'Approval needs the key fingerprint',
+      [
+        `${title}.`,
+        ...keyLines,
+        '',
+        'Nothing was approved. Without a prompt, pass the fingerprint you compared as `--fingerprint <value>`,',
+        'or approve interactively.',
+      ],
+      'red',
+    );
+    process.exit(2);
+  }
+  printMessageBox(title, keyLines, 'cyan');
+}
+
 async function runPoolPeerMutation(ctx: HubContext, parsed: ParsedPoolArgs) {
   const { env, envFile } = ctx;
   if (!parsed.target) {
@@ -1242,19 +1411,26 @@ async function runPoolPeerMutation(ctx: HubContext, parsed: ParsedPoolArgs) {
       return;
     }
     const peer = await pairPoolPeer(envFile, byName ? { nodeFqdn: parsed.target } : { address: parsed.target }, parsed.displayName, parsed.pin);
-    printMessageBox(
-      `Pairing requested  [${env}]`,
-      [
-        `Peer   ${sanitizeForBox(peer.nodeFqdn)}`,
-        `Id     ${sanitizeForBox(peer.id)}`,
-        `Status ${peer.status}`,
+    const lines = [
+      `Peer   ${sanitizeForBox(peer.nodeFqdn)}`,
+      `Id     ${sanitizeForBox(peer.id)}`,
+      `Status ${peer.status}`,
+      '',
+      'Nothing is pooled until the other Hub approves. The request appears there as an',
+      `inbound pending peer — on that Hub run \`${BASE_COMMAND} pool peers\` then`,
+      `\`${BASE_COMMAND} pool approve <id>\`, or approve it in Settings → Network → Hub Pool.`,
+    ];
+    // A tailnet address is carried by WireGuard. Any other address is reached across the LAN, where
+    // the Hub dials the API port over plain HTTP first (HubPoolDiscoveryService.fetchIdentify).
+    if (!byName && !isTailnetAddress(addressHost(parsed.target))) {
+      lines.push(
         '',
-        'Nothing is pooled until the other Hub approves. The request appears there as an',
-        `inbound pending peer — on that Hub run \`${BASE_COMMAND} pool peers\` then`,
-        `\`${BASE_COMMAND} pool approve <id>\`, or approve it in Settings → Network → Hub Pool.`,
-      ],
-      'green',
-    );
+        "This went to a LAN address. The PIN and a pairing token reach that Hub's API port over",
+        'plain HTTP, so on a network you do not control pair by its tailnet address (100.x.y.z)',
+        'instead. Check the peer name above is the Hub you meant.',
+      );
+    }
+    printMessageBox(`Pairing requested  [${env}]`, lines, 'green');
     return;
   }
 
@@ -1271,7 +1447,7 @@ async function runPoolPeerMutation(ctx: HubContext, parsed: ParsedPoolArgs) {
     { label: string; question: string; noun: string; done: string; lines: string[] }
   > = {
     approve: {
-      label: `Approving ${describePoolPeer(peer)}`,
+      label: `Approving ${describePoolPeer(peer, { withKey: true })}`,
       question: `Approve pairing with ${sanitizeForBox(peer.nodeFqdn)}? [y/N]: `,
       noun: 'a state change',
       done: 'Peer approved',
@@ -1314,6 +1490,12 @@ async function runPoolPeerMutation(ctx: HubContext, parsed: ParsedPoolArgs) {
     },
   };
   const plan = prompts[parsed.subcommand as 'approve' | 'reject' | 'unpair' | 'peer-enable' | 'peer-disable'];
+
+  // Before the question, so the key is on screen while the operator decides. Only an inbound pending
+  // row can be approved; on any other row the Hub refuses the approval itself.
+  if (parsed.subcommand === 'approve' && peer.direction === 'inbound' && peer.status === 'pending') {
+    reviewPairingRequestKey(peer, parsed);
+  }
 
   if (!(await confirmDestructiveAction(plan.label, parsed.yes, plan.question, plan.noun))) {
     printMessageBox('Cancelled', ['Left the pairing untouched.'], 'yellow');

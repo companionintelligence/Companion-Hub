@@ -556,16 +556,22 @@ export const hubPoolPeer = pgTable(
     lastCapabilities: poolPeerCapabilities('last_capabilities'),
     verifyTokenHash: varchar('verify_token_hash'),
     presentTokenEncrypted: text('present_token_encrypted'),
-    // ── Peer identity (written by HubPoolPeerService and PoolPeerGuard) ──
-    // The service pins the peer's UUID and key when the two Hubs exchange keys, during pairing or in
-    // the later upgrade of a token-only pairing; the guard records that it has seen the peer sign.
+    // ── Peer identity ──
+    // Pinned by `HubPoolPeerService.pinPeerIdentity` at pairing (a PIN-carrying pair/request, the
+    // pair/confirm request and its reply, and the reply to this Hub's own pair/request) and at
+    // pair/upgrade on both sides. The health tick nulls the token columns once `signed_seen_at` is
+    // set, and rolls the pin back when the grace window lapses without it. `PoolPeerGuard` sets
+    // `signed_seen_at` and clears `bearer_grace_until`.
     // Landed here rather than in a later migration because four separate features want columns on
     // this one table, and four hand-written ALTERs racing for the same journal tail is the silent
     // no-op the migration notes warn about. Every column is nullable, so a row with no pinned key
     // carries nulls in all of them, as a row 0058 created does.
     /**
      * The peer's stable pool node UUID, pinned at pairing. Survives a rename, which is what makes
-     * it the durable correlator `node_fqdn` cannot be. Learned only from an authenticated exchange.
+     * it the durable correlator `node_fqdn` cannot be. Learned at pairing or upgrade, and vouched
+     * for by the PIN, the bearer token or TLS to the MagicDNS name. The exception is pairing by
+     * address over plain HTTP, where it comes from a reply nothing authenticated; that row then
+     * accepts only a `/pair/confirm` signed with the key the reply carried.
      */
     peerNodeUuid: text('peer_node_uuid'),
     /** The peer's Ed25519 public key (SPKI DER, base64). Public data, so unlike the token columns it is stored in the clear. */
@@ -576,9 +582,9 @@ export const hubPoolPeer = pgTable(
      */
     bearerGraceUntil: timestamp('bearer_grace_until', { withTimezone: true, mode: 'string' }),
     /**
-     * When `PoolPeerGuard` *observed* a correctly signed request from this peer. Not a last-seen
-     * time: once set, a later request rewrites it only if `bearerGraceUntil` has been set again. The
-     * grace window above is closed by this, not by a clock: the point is evidence that the peer
+     * When `PoolPeerGuard` first *observed* a correctly signed request from this peer. Not a last-seen
+     * time: once set, a later request rewrites it only when it closes a reopened `bearerGraceUntil`.
+     * The grace window above is closed by this, not by a clock: the point is evidence that the peer
      * really did upgrade.
      */
     signedSeenAt: timestamp('signed_seen_at', { withTimezone: true, mode: 'string' }),
@@ -593,7 +599,8 @@ export const hubPoolPeer = pgTable(
 );
 
 /**
- * This node's own pool identity: one row, id `'self'`.
+ * This node's own pool identity: one row, id `'self'`, minted on first use and rotated (UUID kept)
+ * by `HubPoolIdentityService`.
  *
  * Read and written through `HubPoolIdentityRepository`, owned by `HubPoolIdentityService`. The row
  * is minted on first use, not at boot. Building the pool status (`GET /inference/pool/status`) is a
@@ -603,8 +610,10 @@ export const hubPoolPeer = pgTable(
  * it.
  *
  * `privateKeyEncrypted` is the one secret in this table; of a peer's key pair this Hub holds only
- * the public key. It is encrypted at rest through `EncryptionService` (salt = `nodeUuid`), matching
- * the `presentTokenEncrypted` pattern on `hub_pool_peer`.
+ * the public key. It is the only pool secret once every pairing is signed. Until then, each bearer
+ * pairing's `present_token_encrypted` on `hub_pool_peer` is one too. Encrypted at rest through
+ * `EncryptionService` (salt = `nodeUuid`), matching the `presentTokenEncrypted` pattern on
+ * `hub_pool_peer`.
  */
 export const hubPoolIdentity = pgTable(
   'hub_pool_identity',

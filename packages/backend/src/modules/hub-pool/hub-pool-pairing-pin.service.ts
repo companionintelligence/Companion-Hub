@@ -43,10 +43,12 @@ export interface PinAttemptSource {
  * check has already run and it is the membership half alone that is skipped. With a PIN, a wrong
  * guess creates *nothing*: no pending slot, no planted outbound token, and no identity claim pinned.
  *
- * WHAT IT DOES NOT BUY: confidentiality (WireGuard and TLS already cover that), and it is not a
- * credential. 20 bits is only safe because of expiry, single use, a hard attempt ceiling and a
- * per-source cooldown — so it authenticates the pairing REQUEST and nothing that outlives it. The
- * pinned key does everything after.
+ * WHAT IT DOES NOT BUY: confidentiality. Pairing by tailnet name runs over TLS and pairing by
+ * tailnet address over WireGuard, but pairing by a LAN address sends the PIN, and the pairing token
+ * with it, over plain HTTP when the API port answers that way. Nor is it a credential. 20 bits is
+ * only safe because of expiry, single use, a hard attempt ceiling and a per-source cooldown — so it
+ * authenticates the pairing REQUEST and nothing that outlives it. The pinned key does everything
+ * after.
  *
  * RATE LIMITING reuses `ServingQuarantine` — the module's existing strike-then-exponential-backoff
  * limiter, with its own constants (2 strikes, 60s doubling to 15 min) — rather than adding another
@@ -61,7 +63,9 @@ export interface PinAttemptSource {
  * which would let anyone who can reach the tunnel stop the operator pairing at all — precisely the
  * failure this class's "no separate global rate limit" note exists to avoid. In that configuration
  * the cooldown therefore runs on the claimed FQDN alone, and the per-PIN attempt ceiling above —
- * which is source-independent by construction — remains the real bound on exposure.
+ * which is source-independent by construction — remains the real bound on exposure. The route
+ * refuses tunnel traffic (`PoolPeerTransportGuard`), so the callers this reasoning covers are on the
+ * LAN or the tailnet.
  */
 @Injectable()
 export class HubPoolPairingPinService {

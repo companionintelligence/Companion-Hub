@@ -70,8 +70,11 @@ export class DidAuthJsonGuard implements CanActivate {
  *
  * A request with neither header (`curl`, the `cihub` CLI, a script) passes both: there is no browser
  * to be abused. So does a request whose `Origin` is this Hub's own, which is what its pages send.
- * The desktop shell's own origin (`tauri://localhost`) is another origin and is refused here until a
- * screen for these routes exists to be tested against it.
+ * The phone app's origin (`tauri://localhost` on iOS, `http://tauri.localhost` on Android) is another
+ * origin, and its native HTTP client sends it, so in the phone app the Settings → Security card (#2460)
+ * lists links but its link and unlink are refused here. The desktop app shows the Hub's own pages at
+ * `http://127.0.0.1:<port>`, so the card's calls there are same-origin. No test covers the card in
+ * either app.
  */
 @Injectable()
 export class DidAuthSameOriginGuard implements CanActivate {

@@ -6,6 +6,11 @@
  * Browser edge-SSO stays on cookies + tickets. This path is for API clients
  * whose Portal login already produced an id_token (`aud` = client_id, e.g.
  * `ci-applet`) that CI-Server's PortalTokenService also accepts.
+ *
+ * A token Portal addresses to an appliance also carries
+ * `urn:ci:device:<id>` in `aud`, beside the client id. This module reports the
+ * audiences, the client and the binding stamp of a verified token, and each
+ * caller decides what an unaddressed token may do.
  */
 
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
@@ -14,6 +19,9 @@ import { readPortalInternalUrlOverride, resolveOutboundPortalBaseUrl } from '@/c
 
 /** First-party Portal client audiences that may pass Traefik with a Bearer JWT. */
 export const DEFAULT_PORTAL_BEARER_AUDIENCES = ['ci-applet', 'ci-hub', 'ci-browser-extension', 'ci-server', 'ci-import-tools', 'ci-even'] as const;
+
+/** The Portal client id the Hub's own sign-ins use: browser SSO and the mobile app. */
+export const HUB_PORTAL_CLIENT_ID = 'ci-hub';
 
 /**
  * The Portal client Companion Scan's apps sign in as: Unity Scan on a headset or a phone, Scan for
@@ -49,6 +57,11 @@ export type PortalIdTokenClaims = {
   issuer?: string;
   /** Every `aud` value, the client id first and any appliance (`urn:ci:device:<id>`) after it. */
   audiences?: string[];
+  /**
+   * The client the token was issued to: `azp` when present, otherwise the single `aud` value in
+   * the accepted list, otherwise `null` (for example two accepted audiences and no `azp`).
+   */
+  client?: string | null;
   /** `ci_appliance_binding`: the version of Portal's addressing contract the token was minted under, or null. */
   applianceBinding?: number | null;
   /**
@@ -89,7 +102,7 @@ export function applianceAudienceFor(deviceId: string): string {
  * and is taken as before.
  */
 export function applianceAudienceRefusal(claims: PortalIdTokenClaims, deviceId: string): 'addressed-elsewhere' | 'unaddressed' | null {
-  const appliances = (claims.audiences ?? []).filter((aud) => aud.startsWith(APPLIANCE_AUDIENCE_PREFIX));
+  const appliances = applianceAudiencesOf(claims);
   if (deviceId && appliances.includes(applianceAudienceFor(deviceId))) {
     return null;
   }
@@ -217,16 +230,42 @@ export async function verifyPortalIdToken(token: string, options: PortalTokenVer
     const email = typeof payload.email === 'string' && payload.email.trim() ? payload.email.trim() : null;
     const name = typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : null;
     const tokenIssuer = typeof payload.iss === 'string' && payload.iss.trim() ? payload.iss.trim() : issuer;
+    const audiences = audienceList(payload.aud);
+    const accepted = audiences.filter((aud) => audience.includes(aud));
+    const client = typeof payload.azp === 'string' && payload.azp ? payload.azp : accepted.length === 1 ? (accepted[0] ?? null) : null;
 
-    const audiences = (Array.isArray(payload.aud) ? payload.aud : [payload.aud]).filter((aud): aud is string => typeof aud === 'string');
     const binding = payload[APPLIANCE_BINDING_CLAIM];
     const applianceBinding = typeof binding === 'number' && Number.isFinite(binding) ? binding : null;
     // Kept exactly as signed, not trimmed: a client id decides which app a token may reach.
     const authorizedParty = typeof payload.azp === 'string' && payload.azp ? payload.azp : null;
-    return { sub, email, name, emailVerified: payload.email_verified === true, issuer: tokenIssuer, audiences, applianceBinding, authorizedParty };
+
+    return {
+      sub,
+      email,
+      name,
+      emailVerified: payload.email_verified === true,
+      issuer: tokenIssuer,
+      audiences,
+      client,
+      applianceBinding,
+      authorizedParty,
+    };
   } catch {
     return null;
   }
+}
+
+/** `aud` as a list: a single string becomes one entry, and anything that is not a string is dropped. */
+function audienceList(aud: JWTPayload['aud']): string[] {
+  if (typeof aud === 'string') {
+    return [aud];
+  }
+  return Array.isArray(aud) ? aud.filter((value): value is string => typeof value === 'string') : [];
+}
+
+/** The `aud` values that name an appliance (`urn:ci:device:<id>`), in token order. Empty for an unaddressed token. */
+export function applianceAudiencesOf(claims: PortalIdTokenClaims): string[] {
+  return (claims.audiences ?? []).filter((aud) => aud.startsWith(APPLIANCE_AUDIENCE_PREFIX));
 }
 
 /** Identity string for X-CI-Hub-User — prefer email, then sub. */

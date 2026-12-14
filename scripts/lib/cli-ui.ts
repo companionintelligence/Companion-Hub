@@ -193,7 +193,11 @@ const commandSections: { title: string; entries: CommandEntry[] }[] = [
       { command: `${BASE_COMMAND} pool cancel-pin [env]`, description: 'Revoke the outstanding pairing PIN before it expires' },
       { command: `${BASE_COMMAND} pool pair <node> [--name <label>] [--yes]`, description: 'Send a pairing request to a peer (it must approve)' },
       { command: `${BASE_COMMAND} pool pair <address> --pin <digits>`, description: '...or pair by LAN address, using the PIN minted on that Hub' },
-      { command: `${BASE_COMMAND} pool approve|reject <id> [--yes]`, description: 'Act on a pending inbound pairing request' },
+      {
+        command: `${BASE_COMMAND} pool approve <id> [--yes] [--fingerprint <fp>]`,
+        description: 'Accept a pending inbound pairing request; with --yes, a request that carries a key also needs --fingerprint',
+      },
+      { command: `${BASE_COMMAND} pool reject <id> [--yes]`, description: 'Refuse a pending inbound pairing request' },
       { command: `${BASE_COMMAND} pool unpair <id> [--yes]`, description: 'Remove a peer and revoke both tokens' },
       {
         command: `${BASE_COMMAND} pool peer-enable|peer-disable <id> [--yes]`,

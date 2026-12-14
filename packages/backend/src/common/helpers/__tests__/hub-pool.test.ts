@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   arrivedThroughTunnel,
   callerSourceIp,
+  carriesTunnelMarker,
   DEFAULT_POOL_PRESSURE_WEIGHT,
   MAX_POOL_PRESSURE_WEIGHT,
   MAX_PRESSURE_BAND,
@@ -20,8 +21,10 @@ import {
   inventoryListsModel,
   isHubPoolEnabled,
   isMdnsPeerName,
+  isNameOnTailnet,
   normalizePeerFqdn,
   sameModelId,
+  TUNNEL_MARKER_HEADERS,
   resolveHubPoolDirections,
   resolveHubPoolEnabled,
   resolvePoolMaxPromptTokens,
@@ -75,6 +78,42 @@ describe('isMdnsPeerName', () => {
       expect(isMdnsPeerName(name)).toBe(false);
     },
   );
+});
+
+describe('isNameOnTailnet', () => {
+  it.each(['tailxyz.ts.net', '.TailXYZ.ts.net.'])('accepts a name under the suffix when the tailnet reads %j', (tailnet) => {
+    expect(isNameOnTailnet('peer.tailxyz.ts.net', tailnet)).toBe(true);
+  });
+
+  // Another tailnet, the suffix followed by more labels, and a label that only ends in the suffix's text.
+  it.each(['peer.other.ts.net', 'tailxyz.ts.net.evil.com', 'evil-tailxyz.ts.net'])('refuses %j', (name) => {
+    expect(isNameOnTailnet(name, 'tailxyz.ts.net')).toBe(false);
+  });
+
+  it.each([null, undefined, '', '  ', '.'])('accepts any name when this Hub has no tailnet (%j), as the inbound check does', (tailnet) => {
+    expect(isNameOnTailnet('hub.example.com', tailnet)).toBe(true);
+    expect(isNameOnTailnet('peer.other.ts.net', tailnet)).toBe(true);
+  });
+});
+
+describe('carriesTunnelMarker', () => {
+  function lookup(headers: Record<string, string | string[]>): (name: string) => string | string[] | undefined {
+    return (name) => headers[name.toLowerCase()];
+  }
+
+  it.each(TUNNEL_MARKER_HEADERS.map((header) => [header]))('is true for a request carrying %s', (header) => {
+    expect(carriesTunnelMarker(lookup({ [header]: 'edge-value' }))).toBe(true);
+    expect(carriesTunnelMarker(lookup({ [header]: ['edge-value'] }))).toBe(true);
+  });
+
+  it('is false for x-forwarded-for alone, which any caller can send', () => {
+    expect(carriesTunnelMarker(lookup({ 'x-forwarded-for': '203.0.113.9' }))).toBe(false);
+  });
+
+  it('is false for a request with no headers, and for an empty marker value', () => {
+    expect(carriesTunnelMarker(lookup({}))).toBe(false);
+    expect(carriesTunnelMarker(lookup({ 'cf-ray': '', 'cf-connecting-ip': [] }))).toBe(false);
+  });
 });
 
 describe('resolveHubPoolEnabled', () => {

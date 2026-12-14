@@ -1,8 +1,13 @@
 import { UnauthorizedException } from '@nestjs/common';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { AppsReadService } from '@/modules/apps/apps-read.service';
-import { buildSignedConnectHeaders } from '@/modules/auth/utils/connect-request-signing';
+import {
+  buildSignedConnectHeaders,
+  CONNECT_MAX_SKEW_MS,
+  CONNECT_SIGNATURE_HEADER,
+  type SignedConnectHeaders,
+} from '@/modules/auth/utils/connect-request-signing';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { AgentNotifyController } from '../agent-notify.controller';
 
@@ -16,6 +21,8 @@ const HUB_WIDE = 'hub-wide-secret';
 const WAKE_PATH = '/api/agent-notify/wake';
 const BODY = { appUrn: 'ci-openclaw:ci-marketplace', jobId: 'job-1' };
 
+const controllers: AgentNotifyController[] = [];
+
 function makeController(memoryKey: string | null, installed = [{ appName: 'ci-memory', appStoreSlug: 'ci-marketplace' }]) {
   const agentNotifyService = { wakeApp: vi.fn().mockResolvedValue(true) };
   const config = { get: vi.fn((key: string) => (key === 'forwardAuthSecret' ? HUB_WIDE : undefined)) };
@@ -26,17 +33,34 @@ function makeController(memoryKey: string | null, installed = [{ appName: 'ci-me
   ]);
   const moduleRef = { get: vi.fn((token: unknown) => services.get(token)) };
   const controller = new AgentNotifyController(agentNotifyService as never, config as never, moduleRef as never);
+  controllers.push(controller);
 
   return { controller, agentNotifyService };
 }
 
+/** The signed headers of a wake, signed with `secret`. */
+function wakeHeadersSignedWith(secret: string): SignedConnectHeaders {
+  return buildSignedConnectHeaders(secret, 'POST', WAKE_PATH, BODY);
+}
+
+/** A wake as Express hands it over: `req.get()` is case-insensitive. */
+function wakeRequest(headers: SignedConnectHeaders | Record<string, string>) {
+  const byName = new Map(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
+
+  return { get: (name: string) => byName.get(name.toLowerCase()) } as never;
+}
+
 /** A wake request signed with `secret`. */
 function wakeSignedWith(secret: string) {
-  const headers = buildSignedConnectHeaders(secret, 'POST', WAKE_PATH, BODY) as unknown as Record<string, string>;
-  const req = { get: (name: string) => headers[name] ?? headers[name.toLowerCase()] };
-
-  return req as never;
+  return wakeRequest(wakeHeadersSignedWith(secret));
 }
+
+afterEach(() => {
+  for (const controller of controllers.splice(0)) {
+    controller.onModuleDestroy();
+  }
+  vi.useRealTimers();
+});
 
 describe('AgentNotifyController.wake', () => {
   it('rings the app when the installed Memory signed with its own key', async () => {
@@ -68,5 +92,46 @@ describe('AgentNotifyController.wake', () => {
 
     await expect(controller.wake(wakeSignedWith('its-key'), BODY)).rejects.toThrow(UnauthorizedException);
     expect(agentNotifyService.wakeApp).not.toHaveBeenCalled();
+  });
+
+  it('accepts a signed wake once and refuses the same headers the second time', async () => {
+    const { controller, agentNotifyService } = makeController('memory-own-key');
+    const headers = wakeHeadersSignedWith('memory-own-key');
+
+    await expect(controller.wake(wakeRequest(headers), BODY)).resolves.toEqual({ ok: true });
+    const replay = controller.wake(wakeRequest(headers), BODY);
+    await expect(replay).rejects.toThrow(UnauthorizedException);
+    await expect(replay).rejects.toThrow('replayed');
+
+    // A captured wake must not ring the app again with the same job id.
+    expect(agentNotifyService.wakeApp).toHaveBeenCalledTimes(1);
+  });
+
+  it('records nothing for a wake whose signature does not verify, so the real wake with that nonce still lands', async () => {
+    // An HMAC names no sender, so a nonce recorded before verification could be used up by anyone.
+    const { controller, agentNotifyService } = makeController('memory-own-key');
+    const headers = wakeHeadersSignedWith('memory-own-key');
+    const forged = { ...headers, [CONNECT_SIGNATURE_HEADER]: 'f'.repeat(64) };
+
+    await expect(controller.wake(wakeRequest(forged), BODY)).rejects.toThrow(UnauthorizedException);
+    await expect(controller.wake(wakeRequest(headers), BODY)).resolves.toEqual({ ok: true });
+
+    expect(agentNotifyService.wakeApp).toHaveBeenCalledTimes(1);
+  });
+
+  it('still refuses the same wake as replayed at the last instant the signing window accepts it', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-08T12:00:00.000Z'));
+    const { controller, agentNotifyService } = makeController('memory-own-key');
+    const headers = wakeHeadersSignedWith('memory-own-key');
+    await expect(controller.wake(wakeRequest(headers), BODY)).resolves.toEqual({ ok: true });
+
+    // Runs the cache's sweep too, so an entry kept only until the timestamp plus the window would be gone.
+    vi.advanceTimersByTime(CONNECT_MAX_SKEW_MS);
+
+    const replay = controller.wake(wakeRequest(headers), BODY);
+    await expect(replay).rejects.toThrow(UnauthorizedException);
+    await expect(replay).rejects.toThrow('replayed');
+    expect(agentNotifyService.wakeApp).toHaveBeenCalledTimes(1);
   });
 });

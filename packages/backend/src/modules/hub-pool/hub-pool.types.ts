@@ -428,7 +428,12 @@ export interface PoolStatusPeer extends PublicHubPoolPeer {
   probeFailure?: PoolPeerProbeFailure | null;
   /** Requests this node has forwarded to the peer and not yet finished reading. A live gauge reset by a restart, never a total. */
   inFlightRequests: number;
-  /** How this peer authenticates to us today. */
+  /**
+   * How this peer authenticates to us today: `signed` once this node has seen it sign a request with
+   * its pinned key and no bearer grace window is open, `bearer` otherwise, including a key pinned
+   * moments ago that has not been used yet. `cihub pool require-signed` changes nothing until every
+   * paired peer reads `signed`.
+   */
   authMode?: PoolPeerAuthMode;
   /** A short hash of the peer's pinned public key, for the operator to compare across two screens. Never the key. */
   peerKeyFingerprint?: string | null;

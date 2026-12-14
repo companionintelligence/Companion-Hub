@@ -29,7 +29,7 @@ import {
   portalBindingCookie,
   portalBindingCookieName,
 } from '../portal-sso';
-import { verifyPortalIdToken } from '../portal-token';
+import { type PortalIdTokenClaims, verifyPortalIdToken } from '../portal-token';
 import { SessionManager } from '../session.manager';
 import { signForwardAuthAssertion, signForwardAuthUser, signForwardAuthUserId } from '../utils/forward-auth-signing';
 import { tailscaleServicesStore } from '@/modules/tailscale/tailscale-services.store';
@@ -146,6 +146,8 @@ describe('AuthController', () => {
     memoryApiKeys = moduleRef.get(MemoryApiKeyCheck);
     memoryApiKeys.check.mockResolvedValue('valid');
     cache.getByPrefix.mockReturnValue([]);
+    // This Hub's appliance id, which a Portal token addressed to it names as urn:ci:device:hub-device.
+    registration.getDeviceId.mockResolvedValue('hub-device');
   });
 
   it('should be defined', () => {
@@ -283,6 +285,7 @@ describe('AuthController', () => {
         sub: 'portal-sub',
         email: 'support@example.com',
         name: 'Support',
+        emailVerified: true,
       });
       authService.resolvePairedOrgMembership.mockResolvedValue('member');
       forwardAuthSecrets.resolveForHost.mockResolvedValue({
@@ -373,7 +376,7 @@ describe('AuthController', () => {
 
     it('names a Portal Bearer caller no Hub person is bound to by their claims, with no stable id', async () => {
       config.get.mockImplementation((key: string) => (key === 'ciCloudUrl' ? 'https://hub.ci.computer' : (undefined as never)));
-      vi.mocked(verifyPortalIdToken).mockResolvedValue({ sub: 'portal-sub', email: 'Member@Example.com', name: null });
+      vi.mocked(verifyPortalIdToken).mockResolvedValue({ sub: 'portal-sub', email: 'Member@Example.com', name: null, emailVerified: true });
       authService.resolvePairedOrgMembership.mockResolvedValue('member');
       forwardAuthSecrets.resolveForHost.mockResolvedValue({
         secret: 'per-app-secret',
@@ -394,6 +397,123 @@ describe('AuthController', () => {
       expect(headers['X-CI-Hub-User']).toBe('member@example.com');
       expect(headers).not.toHaveProperty('X-CI-Hub-User-Id');
       expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    describe('a Portal Bearer token and the appliance it is addressed to', () => {
+      const bearerReq = () =>
+        ({ user: undefined, headers: { authorization: 'Bearer portal.id.token', 'x-forwarded-host': 'ci-memory.ci.lan' } }) as unknown as Request;
+      const bearerRes = () => ({ status: vi.fn().mockReturnThis(), send: vi.fn(), setHeader: vi.fn(), redirect: vi.fn() }) as unknown as Response;
+      const signedUser = (res: Response) => Object.fromEntries(vi.mocked(res.setHeader).mock.calls)['X-CI-Hub-User'];
+      const claims = (overrides: Partial<PortalIdTokenClaims>): PortalIdTokenClaims => ({
+        sub: 'portal-sub',
+        email: 'member@example.com',
+        name: null,
+        emailVerified: true,
+        ...overrides,
+      });
+
+      beforeEach(() => {
+        config.get.mockImplementation((key: string) => (key === 'ciCloudUrl' ? 'https://hub.ci.computer' : (undefined as never)));
+        authService.resolvePairedOrgMembership.mockResolvedValue('member');
+        forwardAuthIdentities.personForPortalSubject.mockResolvedValue(null);
+        forwardAuthSecrets.resolveForHost.mockResolvedValue({
+          secret: 'per-app-secret',
+          appUrn: 'ci-memory:ci-marketplace' as never,
+          source: 'app-env',
+        });
+      });
+
+      // An unaddressed ci-hub or ci-server token is what an appliance receives when a person signs in
+      // to it, so any appliance holds one: the rule Companion-Memory applies to the same tokens.
+      it.each([
+        ['a stamped ci-hub token addressed to no appliance', { audiences: ['ci-hub'], client: 'ci-hub', applianceBinding: 2 }],
+        ['a stamped ci-server token addressed to no appliance', { audiences: ['ci-server'], client: 'ci-server', applianceBinding: 2 }],
+        [
+          'a stamped token whose client cannot be told, addressed to no appliance',
+          { audiences: ['ci-hub', 'ci-server'], client: null, applianceBinding: 2 },
+        ],
+        ['a token addressed to another device', { audiences: ['ci-server', 'urn:ci:device:other-device'], client: 'ci-server', applianceBinding: 2 }],
+      ])('refuses %s with 401 and signs no identity', async (_label, addressing) => {
+        vi.mocked(verifyPortalIdToken).mockResolvedValue(claims(addressing));
+        const res = bearerRes();
+
+        await authController.traefik(bearerReq(), res);
+
+        expect(res.status).toHaveBeenCalledWith(401);
+        expect(signedUser(res)).toBeUndefined();
+        expect(res.setHeader).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['a stamped ci-applet token, which a capture client holds by design', { audiences: ['ci-applet'], client: 'ci-applet', applianceBinding: 2 }],
+        [
+          'a ci-server token addressed to this Hub',
+          { audiences: ['ci-server', 'urn:ci:device:hub-device'], client: 'ci-server', applianceBinding: 2 },
+        ],
+        ['an unstamped ci-server token, from a Portal that predates addressing', { audiences: ['ci-server'], client: 'ci-server' }],
+      ])('accepts %s', async (_label, addressing) => {
+        vi.mocked(verifyPortalIdToken).mockResolvedValue(claims(addressing));
+        const res = bearerRes();
+
+        await authController.traefik(bearerReq(), res);
+
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(signedUser(res)).toBe('member@example.com');
+      });
+
+      it('refuses a token addressed to an appliance when this Hub cannot read its own device id', async () => {
+        registration.getDeviceId.mockRejectedValue(new Error('no device id'));
+        vi.mocked(verifyPortalIdToken).mockResolvedValue(
+          claims({ audiences: ['ci-server', 'urn:ci:device:hub-device'], client: 'ci-server', applianceBinding: 2 }),
+        );
+        const res = bearerRes();
+
+        await authController.traefik(bearerReq(), res);
+
+        expect(res.status).toHaveBeenCalledWith(401);
+        expect(res.setHeader).not.toHaveBeenCalled();
+      });
+
+      it('answers 403 for an unverified email that no Hub person is bound to, and signs nothing', async () => {
+        vi.mocked(verifyPortalIdToken).mockResolvedValue(claims({ emailVerified: false, audiences: ['ci-applet'], client: 'ci-applet' }));
+        const res = bearerRes();
+
+        await authController.traefik(bearerReq(), res);
+
+        expect(res.status).toHaveBeenCalledWith(403);
+        expect(res.setHeader).not.toHaveBeenCalled();
+      });
+
+      it('signs the Portal subject for a token with no email that no Hub person is bound to', async () => {
+        // A capture client whose sign-in did not ask for the email scope. Its `sub` is an opaque id,
+        // not an address, so nothing unproven is signed.
+        vi.mocked(verifyPortalIdToken).mockResolvedValue(
+          claims({ email: null, emailVerified: false, audiences: ['ci-applet'], client: 'ci-applet' }),
+        );
+        const res = bearerRes();
+
+        await authController.traefik(bearerReq(), res);
+
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(signedUser(res)).toBe('portal-sub');
+      });
+
+      it('still signs a bound person’s username when the token’s email is unverified', async () => {
+        // The name comes from the Hub's own binding for this subject, never from the unproven address.
+        vi.mocked(verifyPortalIdToken).mockResolvedValue(
+          claims({ email: 'claimed@example.com', emailVerified: false, audiences: ['ci-applet'], client: 'ci-applet' }),
+        );
+        forwardAuthIdentities.personForPortalSubject.mockResolvedValue({
+          username: 'owner@example.com',
+          stableId: { issuer: STABLE_ISSUER, userId: PUBLIC_ID },
+        });
+        const res = bearerRes();
+
+        await authController.traefik(bearerReq(), res);
+
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(signedUser(res)).toBe('owner@example.com');
+      });
     });
 
     it("CI-Hub#1333: rejects a valid Portal Bearer whose subject is not a member of this Hub's paired org", async () => {
@@ -492,7 +612,8 @@ describe('AuthController', () => {
 
       beforeEach(() => {
         config.get.mockImplementation((key: string) => (key === 'ciCloudUrl' ? 'https://hub.ci.computer' : (undefined as never)));
-        vi.mocked(verifyPortalIdToken).mockResolvedValue({ sub: 'portal-sub', email: 'support@example.com', name: 'Support' });
+        // Verified, so the no-bound-person rule for unproven addresses stays out of the caching cases.
+        vi.mocked(verifyPortalIdToken).mockResolvedValue({ sub: 'portal-sub', email: 'support@example.com', name: 'Support', emailVerified: true });
         forwardAuthSecrets.resolveForHost.mockResolvedValue({
           secret: 'per-app-secret',
           appUrn: 'ci-memory:ci-marketplace' as never,
@@ -2560,6 +2681,8 @@ describe('AuthController', () => {
         name: 'Demo',
         emailVerified: true,
         issuer: 'https://hub.ci.computer',
+        audiences: ['ci-hub'],
+        client: 'ci-hub',
       });
       authService.admitHubPerson.mockResolvedValue({ id: 7 } as never);
       sessionManager.createSession.mockResolvedValue('sid-mobile' as never);
@@ -2569,9 +2692,11 @@ describe('AuthController', () => {
         sessionId: tokenFor('sid-mobile'),
         redirectPath: '/home',
       });
-      // Only a token Portal minted for the Hub's own client: one for the extension, the applet or
-      // Capture is not a Hub sign-in.
-      expect(verifyPortalIdToken).toHaveBeenCalledWith('portal.id.token', expect.objectContaining({ audiences: ['ci-hub'] }));
+      // The mobile app signs in as ci-hub, so that is the only audience the verifier is given.
+      expect(verifyPortalIdToken).toHaveBeenLastCalledWith(
+        'portal.id.token',
+        expect.objectContaining({ publicCiCloudUrl: 'https://hub.ci.computer', audiences: ['ci-hub'] }),
+      );
       expect(authService.admitHubPerson).toHaveBeenCalledWith({
         issuer: 'https://hub.ci.computer',
         subject: 'portal-sub',
@@ -2595,6 +2720,43 @@ describe('AuthController', () => {
       expect(authService.admitHubPerson).not.toHaveBeenCalled();
     });
 
+    it.each([
+      // Another appliance's sign-in token: a Memory receives a ci-server id_token when a person signs in to it.
+      ['an id_token issued to another client', { audiences: ['ci-hub', 'ci-server'], client: 'ci-server' }],
+      ['an id_token addressed to another appliance', { audiences: ['ci-hub', 'urn:ci:device:other-device'], client: 'ci-hub' }],
+    ])('refuses %s', async (_label, addressing) => {
+      vi.mocked(verifyPortalIdToken).mockResolvedValue({
+        sub: 'portal-sub',
+        email: 'demo-1@lifescope.io',
+        name: null,
+        emailVerified: true,
+        ...addressing,
+      });
+      const res = { cookie: vi.fn() } as unknown as Response;
+
+      await expect(authController.establishPortalMobileSession(req, res)).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(authService.admitHubPerson).not.toHaveBeenCalled();
+    });
+
+    it('accepts a ci-hub id_token addressed to this Hub', async () => {
+      vi.mocked(verifyPortalIdToken).mockResolvedValue({
+        sub: 'portal-sub',
+        email: 'demo-1@lifescope.io',
+        name: null,
+        emailVerified: true,
+        audiences: ['ci-hub', 'urn:ci:device:hub-device'],
+        client: 'ci-hub',
+      });
+      authService.admitHubPerson.mockResolvedValue({ id: 7 } as never);
+      sessionManager.createSession.mockResolvedValue('sid-mobile' as never);
+      const res = { cookie: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
+
+      await expect(authController.establishPortalMobileSession(req, res)).resolves.toEqual({
+        sessionId: tokenFor('sid-mobile'),
+        redirectPath: '/home',
+      });
+    });
+
     // Every Hub signs people in as `ci-hub`, and a Hub's own browser sign-in receives the person's id_token:
     // unless Portal addressed it to this Hub, another Hub could turn it into a session here.
     describe("Portal's address on the id_token", () => {
@@ -2605,6 +2767,7 @@ describe('AuthController', () => {
         emailVerified: true,
         issuer: 'https://hub.ci.computer',
         audiences,
+        client: 'ci-hub',
         applianceBinding,
       });
       beforeEach(() => {
@@ -2616,6 +2779,7 @@ describe('AuthController', () => {
       it.each([
         ['addressed to this Hub', ['ci-hub', 'urn:ci:device:this-hub'], 2],
         ['from a Portal older than addressing (no stamp)', ['ci-hub'], null],
+        ['from a Portal at version 1, which addresses only Memory', ['ci-hub'], 1],
       ])('takes one %s', async (_label, audiences, binding) => {
         vi.mocked(verifyPortalIdToken).mockResolvedValue(claimsWith(audiences, binding));
         const res = { cookie: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
@@ -2634,6 +2798,15 @@ describe('AuthController', () => {
         expect(authService.admitHubPerson).not.toHaveBeenCalled();
         expect(JSON.stringify(logger.warn.mock.calls)).toContain(reason);
       });
+
+      it('refuses one addressed to a Hub when this Hub cannot read its own device id, instead of failing with a 500', async () => {
+        registration.getDeviceId.mockRejectedValue(new Error('no device id'));
+        vi.mocked(verifyPortalIdToken).mockResolvedValue(claimsWith(['ci-hub', 'urn:ci:device:this-hub'], 2));
+        const res = { cookie: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
+
+        await expect(authController.establishPortalMobileSession(req, res)).rejects.toBeInstanceOf(UnauthorizedException);
+        expect(authService.admitHubPerson).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -2650,7 +2823,9 @@ describe('AuthController', () => {
       cookies: {},
     } as unknown as Request;
     const signedInAs = (sub: string | null) =>
-      vi.mocked(verifyPortalIdToken).mockResolvedValue(sub === null ? null : { sub, email: 'demo-1@lifescope.io', name: null, emailVerified: true });
+      vi
+        .mocked(verifyPortalIdToken)
+        .mockResolvedValue(sub === null ? null : { sub, email: 'demo-1@lifescope.io', name: null, emailVerified: true, client: 'ci-hub' });
     const userinfoFor = (subject: string) =>
       vi
         .mocked(fetchPortalUserinfo)
@@ -2728,6 +2903,7 @@ describe('AuthController', () => {
         name: null,
         emailVerified: true,
         audiences,
+        client: 'ci-hub',
         applianceBinding,
       });
       authService.admitHubPerson.mockResolvedValue({ id: 7 } as never);
@@ -2741,6 +2917,38 @@ describe('AuthController', () => {
         await expect(outcome).rejects.toBeInstanceOf(UnauthorizedException);
         expect(sessionManager.createSession).not.toHaveBeenCalled();
       }
+    });
+
+    it.each([
+      ['issued to another client, with `ci-hub` among its audiences', { client: 'ci-server', emailVerified: true }],
+      ['issued to no client that can be named', { client: null, emailVerified: true }],
+      ['carrying an address Portal did not verify', { client: 'ci-hub', emailVerified: false }],
+    ])('refuses an id_token %s, even when userinfo names the same person', async (_label, claims) => {
+      userinfoFor('portal-sub');
+      vi.mocked(verifyPortalIdToken).mockResolvedValue({ sub: 'portal-sub', email: 'demo-1@lifescope.io', name: null, ...claims });
+      const res = { cookie: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
+
+      await expect(authController.establishPortalDesktopSession(req, res)).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(authService.admitHubPerson).not.toHaveBeenCalled();
+      expect(sessionManager.createSession).not.toHaveBeenCalled();
+    });
+
+    it('refuses an id_token addressed to a Hub when this Hub cannot read its own device id, instead of failing with a 500', async () => {
+      userinfoFor('portal-sub');
+      registration.getDeviceId.mockRejectedValue(new Error('no device id'));
+      vi.mocked(verifyPortalIdToken).mockResolvedValue({
+        sub: 'portal-sub',
+        email: 'demo-1@lifescope.io',
+        name: null,
+        emailVerified: true,
+        audiences: ['ci-hub', 'urn:ci:device:this-hub'],
+        client: 'ci-hub',
+        applianceBinding: 2,
+      });
+      const res = { cookie: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
+
+      await expect(authController.establishPortalDesktopSession(req, res)).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(sessionManager.createSession).not.toHaveBeenCalled();
     });
 
     it('refuses a request with no Bearer token, without asking Portal', async () => {

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, sign } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   buildPoolMessage,
@@ -7,6 +7,8 @@ import {
   normalizePath,
   PeerNonceCache,
   PEER_NONCE_CACHE_MAX,
+  PEER_NONCE_PER_SENDER_MAX,
+  PEER_NONCE_SWEEP_MS,
   PEER_SIGNATURE_SKEW_MS,
   POOL_NODE_HEADER,
   POOL_NONCE_HEADER,
@@ -17,6 +19,7 @@ import {
   privateKeyFromBase64,
   publicKeyFingerprint,
   verifyPoolSignature,
+  type PoolKeyPairMaterial,
   type PoolMessageParts,
 } from '../hub-pool-peer-auth';
 
@@ -26,7 +29,6 @@ const CONTROL_PATH = '/api/inference/pool/pair/upgrade';
 const FORWARD_PATH = '/api/inference/pool/local/v1/chat/completions';
 
 const keys = generatePoolKeyPair();
-const privateKey = privateKeyFromBase64(keys.privateKey);
 
 function parts(overrides: Partial<PoolMessageParts> = {}): Omit<PoolMessageParts, 'timestampMs' | 'nonce'> {
   return {
@@ -40,9 +42,9 @@ function parts(overrides: Partial<PoolMessageParts> = {}): Omit<PoolMessageParts
   };
 }
 
-/** Sign, then hand the pieces back in the shape the verifier takes them. */
-function signed(overrides: Partial<PoolMessageParts> = {}, now = Date.now()) {
-  const built = buildSignedPoolHeaders(privateKey, parts(overrides), now);
+/** Sign (by default as PEER_UUID's key), then hand the pieces back in the shape the verifier takes them. */
+function signed(overrides: Partial<PoolMessageParts> = {}, now = Date.now(), signer: PoolKeyPairMaterial = keys) {
+  const built = buildSignedPoolHeaders(privateKeyFromBase64(signer.privateKey), parts(overrides), now);
   const source = parts(overrides);
   return {
     method: source.method,
@@ -54,10 +56,20 @@ function signed(overrides: Partial<PoolMessageParts> = {}, now = Date.now()) {
     timestamp: built[POOL_TIMESTAMP_HEADER] as string,
     nonce: built[POOL_NONCE_HEADER] as string,
     signature: built[POOL_SIGNATURE_HEADER] as string,
-    peerPublicKey: keys.publicKey,
+    peerPublicKey: signer.publicKey,
     headers: built,
   };
 }
+
+/** {@link signed}, but with a nonce of the caller's choosing, which `buildSignedPoolHeaders` never takes. */
+function signedWithNonce(nonce: string, now = Date.now()) {
+  const message = buildPoolMessage({ ...parts(), timestampMs: now, nonce });
+  const signature = sign(null, Buffer.from(message, 'utf8'), privateKeyFromBase64(keys.privateKey)).toString('base64url');
+  return { ...signed({}, now), timestamp: String(now), nonce, signature: `${POOL_SIGNATURE_PREFIX}${signature}` };
+}
+
+/** A signature header in the versioned form that no key produced. */
+const JUNK_SIGNATURE = `${POOL_SIGNATURE_PREFIX}AAAA`;
 
 describe('hub pool peer signing', () => {
   describe('the canonical message', () => {
@@ -139,6 +151,24 @@ describe('hub pool peer signing', () => {
       expect(verifyPoolSignature({ ...signed(), ...override }, new PeerNonceCache())).toEqual({ ok: false, reason: 'missing_headers' });
     });
 
+    it('refuses a nonce that is not 16 to 64 base64url characters, even under a valid signature, and records nothing', () => {
+      const nonces = new PeerNonceCache();
+      // What every sender emits: 16 random bytes, base64url.
+      const ordinary = signed();
+      expect(ordinary.nonce).toHaveLength(22);
+      expect(verifyPoolSignature(ordinary, nonces)).toEqual({ ok: true });
+
+      for (const nonce of ['a'.repeat(65), 'a'.repeat(15), `${'a'.repeat(21)}=`, `${'a'.repeat(21)}+`, `${'a'.repeat(21)}.`]) {
+        expect(verifyPoolSignature(signedWithNonce(nonce), nonces)).toEqual({ ok: false, reason: 'bad_nonce' });
+      }
+      expect(nonces.size()).toBe(1);
+
+      // Both ends of the range verify, so the refusals above are the nonce's and not the signature's.
+      expect(verifyPoolSignature(signedWithNonce('a'.repeat(16)), nonces)).toEqual({ ok: true });
+      expect(verifyPoolSignature(signedWithNonce('b'.repeat(64)), nonces)).toEqual({ ok: true });
+      nonces.stopSweeper();
+    });
+
     it('rejects a signature that is not the versioned form, and a non-integer timestamp', () => {
       expect(verifyPoolSignature({ ...signed(), signature: 'deadbeef' }, new PeerNonceCache())).toEqual({
         ok: false,
@@ -160,8 +190,8 @@ describe('hub pool peer signing', () => {
       const request = signed();
       expect(verifyPoolSignature(request, nonces)).toEqual({ ok: true });
 
-      // Same nonce string, different sender: a global keyspace would let a hostile peer burn a
-      // legitimate one's nonce before its request arrived.
+      // Same nonce string, different sender. Keyed per sender, so the lookup does not call it a
+      // replay: it gets as far as the signature, which covers the sender's own nonce, not this one.
       const other = generatePoolKeyPair();
       const otherUuid = randomUUID();
       const otherHeaders = buildSignedPoolHeaders(privateKeyFromBase64(other.privateKey), parts({ senderNodeUuid: otherUuid }));
@@ -175,9 +205,66 @@ describe('hub pool peer signing', () => {
             peerPublicKey: other.publicKey,
           },
           nonces,
-        ).ok,
-      ).toBe(false); // the signature is over its own nonce, not this one — but it is not a REPLAY
-      expect(nonces.size()).toBe(2);
+        ),
+      ).toEqual({ ok: false, reason: 'bad_signature' });
+      // A request that fails verification records nothing: only the first request's nonce is held.
+      expect(nonces.size()).toBe(1);
+    });
+
+    it('records nothing for a request whose signature does not verify', () => {
+      // Smaller than the run of forgeries, so a forgery that took a slot would turn up below as
+      // nonce_cache_full instead of bad_signature.
+      const nonces = new PeerNonceCache(3);
+      const now = Date.now();
+
+      for (let i = 0; i < 5; i += 1) {
+        const forged = { ...signed({}, now), timestamp: String(now + 299_000), nonce: `forged-request-nonce-${i}`, signature: JUNK_SIGNATURE };
+        expect(verifyPoolSignature(forged, nonces, now)).toEqual({ ok: false, reason: 'bad_signature' });
+      }
+
+      expect(nonces.size()).toBe(0);
+      expect(nonces.isSweeping()).toBe(false);
+      expect(verifyPoolSignature(signed({ senderNodeUuid: randomUUID() }, now, generatePoolKeyPair()), nonces, now)).toEqual({ ok: true });
+      nonces.stopSweeper();
+    });
+
+    it('a forged request carrying a real peer’s unseen nonce does not spend it', () => {
+      const nonces = new PeerNonceCache();
+      const real = signed();
+
+      // The forgery arrives first, under the real sender's UUID and with its nonce, but with a
+      // signature that sender never made.
+      expect(verifyPoolSignature({ ...real, signature: JUNK_SIGNATURE }, nonces)).toEqual({ ok: false, reason: 'bad_signature' });
+
+      expect(verifyPoolSignature(real, nonces)).toEqual({ ok: true });
+      nonces.stopSweeper();
+    });
+
+    it('a sender over its share is refused while another sender is not', () => {
+      const nonces = new PeerNonceCache(10, PEER_NONCE_SWEEP_MS, 2);
+
+      expect(verifyPoolSignature(signed(), nonces)).toEqual({ ok: true });
+      expect(verifyPoolSignature(signed(), nonces)).toEqual({ ok: true });
+      expect(verifyPoolSignature(signed(), nonces)).toEqual({ ok: false, reason: 'nonce_cache_full' });
+
+      expect(verifyPoolSignature(signed({ senderNodeUuid: randomUUID() }, Date.now(), generatePoolKeyPair()), nonces)).toEqual({ ok: true });
+      expect(nonces.size()).toBe(3);
+      // The default share is a quarter of the whole cache.
+      expect(PEER_NONCE_PER_SENDER_MAX * 4).toBe(PEER_NONCE_CACHE_MAX);
+      nonces.stopSweeper();
+    });
+
+    it('still refuses a replay at the last instant the skew check accepts, even after a sweep at that instant', () => {
+      const nonces = new PeerNonceCache();
+      const timestampMs = Date.now();
+      const request = signed({}, timestampMs);
+      const edge = timestampMs + PEER_SIGNATURE_SKEW_MS;
+
+      expect(verifyPoolSignature(request, nonces, edge)).toEqual({ ok: true });
+      // The entry expires one millisecond after `edge`, so a sweep at `edge` keeps it.
+      nonces.prune(edge);
+      expect(verifyPoolSignature(request, nonces, edge)).toEqual({ ok: false, reason: 'replayed' });
+      nonces.stopSweeper();
     });
 
     it('emits the headers under their documented names, with the versioned signature prefix', () => {
@@ -218,6 +305,32 @@ describe('hub pool peer signing', () => {
       const cache = new PeerNonceCache(0);
 
       expect(verifyPoolSignature(signed(), cache)).toEqual({ ok: false, reason: 'nonce_cache_full' });
+    });
+
+    it('answers has() without recording anything', () => {
+      const cache = new PeerNonceCache();
+
+      expect(cache.has('a')).toBe(false);
+      expect(cache.size()).toBe(0);
+      expect(cache.isSweeping()).toBe(false);
+      expect(cache.remember('a', 10_000, 0)).toBe('ok');
+      expect(cache.has('a')).toBe(true);
+      cache.stopSweeper();
+    });
+
+    it('refuses only the scope at its share, and gives the share back when prune drops its entries', () => {
+      const cache = new PeerNonceCache(10, PEER_NONCE_SWEEP_MS, 2);
+      expect(cache.remember('a', 100, 0, 'peer-b')).toBe('ok');
+      expect(cache.remember('b', 100, 0, 'peer-b')).toBe('ok');
+      expect(cache.remember('c', 10_000, 0, 'peer-b')).toBe('full');
+      expect(cache.remember('d', 10_000, 0, 'peer-c')).toBe('ok');
+
+      cache.prune(200);
+
+      // At now = 50 a prune inside remember() frees nothing, so this passes only because the prune
+      // above gave peer-b's share back.
+      expect(cache.remember('c', 10_000, 50, 'peer-b')).toBe('ok');
+      cache.stopSweeper();
     });
   });
 

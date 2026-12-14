@@ -12,6 +12,7 @@ import {
   OnModuleInit,
   Optional,
   ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { InferenceBackendType } from '@ci-hub/common/types';
@@ -28,6 +29,7 @@ import {
   effectivePeerPressureBand,
   isCapabilitiesSnapshotFresh,
   isMdnsPeerName,
+  isNameOnTailnet,
   MDNS_PEER_NAME_PAIRING_REFUSAL,
   normalizePeerFqdn,
   POOL_CONTAINER_SAMPLER,
@@ -42,6 +44,7 @@ import {
 } from '@/common/helpers/hub-pool';
 import { clampContextCap } from '@/common/helpers/inference-context-cap';
 import { clampOllamaSlots } from '@/common/helpers/inference-ollama-slots';
+import { isTailnetIp } from '@/common/helpers/ip-address';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import type { HubPoolPeer } from '@/core/database/drizzle/types';
 import { TailscaleService } from '@/modules/tailscale/tailscale.service';
@@ -95,6 +98,25 @@ export async function peerRefusalDetail(response: Response): Promise<string | nu
   } catch {
     return null;
   }
+}
+
+/** The host of an `http(s)://host[:port]` origin with IPv6 brackets removed, or `''` when it does not parse. */
+function originHost(origin: string): string {
+  try {
+    return new URL(origin).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * A claimed pool identity worth acting on: both halves present and a key that parses, the same test
+ * `pinPeerIdentity` applies before it writes. `null` otherwise.
+ */
+function usableIdentityClaim(claim: { nodeUuid?: string; publicKey?: string }): { nodeUuid: string; publicKey: string } | null {
+  return claim.nodeUuid && claim.publicKey && publicKeyFingerprint(claim.publicKey) !== null
+    ? { nodeUuid: claim.nodeUuid, publicKey: claim.publicKey }
+    : null;
 }
 
 /**
@@ -407,9 +429,16 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
     return { [POOL_PEER_HEADER]: selfStatus.nodeFqdn ?? '', Authorization: `Bearer ${token}` };
   }
 
-  /** How a peer authenticates to this node today, for the operator surfaces. */
+  /**
+   * How a peer authenticates to this node today, for the operator surfaces.
+   *
+   * `signed` needs evidence, not only a pinned key: a key pinned moments ago does not show that the
+   * peer holds this node's key. `signedSeenAt` does, because a peer signs only after it has pinned
+   * this node's key (see {@link peerAuthHeaders}), and it is the evidence the guard's no-downgrade
+   * rule already uses (`bearerStillAccepted`). An open grace window still reads `bearer`.
+   */
   private authModeOf(peer: HubPoolPeer): PoolStatusPeer['authMode'] {
-    return peer.peerNodeUuid && peer.peerPublicKey ? 'signed' : 'bearer';
+    return peer.peerNodeUuid && peer.peerPublicKey && peer.signedSeenAt && !peer.bearerGraceUntil ? 'signed' : 'bearer';
   }
 
   /**
@@ -707,6 +736,12 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
     if (isMdnsPeerName(nodeFqdn)) {
       throw new BadRequestException(MDNS_PEER_NAME_PAIRING_REFUSAL);
     }
+    // Before any row or token exists. The receiving Hub refuses a name off its tailnet; this is the
+    // same rule for the name this Hub is about to send a fresh token (and the PIN) to.
+    const tailnet = await this.tailnetSuffix();
+    if (!isNameOnTailnet(nodeFqdn, tailnet)) {
+      throw new BadRequestException(`${nodeFqdn} is not a name on this Hub's tailnet (${tailnet}). Pool peers are paired by their tailnet name.`);
+    }
     const existing = await this.repo.findByNodeFqdn(nodeFqdn);
     if (existing) {
       throw new ConflictException(`Already paired or pairing with ${nodeFqdn}`);
@@ -751,6 +786,11 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
    * until the answer lands there is no name to key it on. `address` is used once, to reach the
    * handshake, and is never stored — pairing callbacks, the health poll and every proxied request go
    * to `https://<fqdn>` as they always have.
+   *
+   * That one request goes to the origin `/identify` answered on, plain HTTP first. On the LAN API
+   * port the PIN and the token therefore travel unencrypted, and nothing but the transport vouches
+   * for the reply. That is why the name it carries must be on this tailnet, and why the row then
+   * accepts only a `/pair/confirm` signed with the key the reply carried (see {@link confirmPairing}).
    */
   async initiatePairingAtAddress(origin: string, displayName: string | undefined, pin: string): Promise<HubPoolPeer> {
     const selfFqdn = await this.selfNodeFqdn();
@@ -760,6 +800,11 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException(
         'This Hub has not joined a tailnet yet, so a peer would have no name to answer on. Run `cihub tailscale up` here first.',
       );
+    }
+
+    // A tailnet address is covered by WireGuard; any other address over plain HTTP is not.
+    if (origin.startsWith('http://') && !isTailnetIp(originHost(origin))) {
+      this.logger.warn(`[HubPool] pairing with ${origin} over plain HTTP: the PIN and the pairing token cross the LAN unencrypted on this request`);
     }
 
     const rawToken = randomBytes(32).toString('hex');
@@ -776,6 +821,14 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
     }
     if (nodeFqdn === selfFqdn) {
       throw new ConflictException(`${origin} is this Hub`);
+    }
+    // Whatever answered at the address chose this name, so it has to be one this Hub could have
+    // dialled by name before any row is keyed on it.
+    if (!isNameOnTailnet(nodeFqdn, await this.tailnetSuffix())) {
+      this.logger.warn(`[HubPool] the Hub at ${origin} answered with ${nodeFqdn}, which is not a name on this tailnet; not pairing`);
+      throw new BadRequestException(
+        `The Hub at ${origin} answered with ${nodeFqdn}, which is not a name on this Hub's tailnet. Pair by its tailnet name or its tailnet address instead.`,
+      );
     }
     const existing = await this.repo.findByNodeFqdn(nodeFqdn);
     if (existing) {
@@ -1066,7 +1119,8 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
    */
   private async assertTailnetMember(nodeFqdn: string): Promise<void> {
     const selfTailnet = await this.tailnetSuffix();
-    if (selfTailnet && !nodeFqdn.endsWith(`.${selfTailnet}`)) {
+    // The same rule the initiating side applies to every name it dials (`isNameOnTailnet`).
+    if (!isNameOnTailnet(nodeFqdn, selfTailnet)) {
       this.logger.warn(`[HubPool] rejecting pairing request from ${nodeFqdn}: not a name on this tailnet (${selfTailnet})`);
       throw new ForbiddenException('Pairing requests are only accepted from devices on this tailnet');
     }
@@ -1225,19 +1279,44 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Inbound `POST /inference/pool/pair/confirm` — `guardedRow` is `request.poolPeer` from
-   * {@link PoolPeerGuard}, so the caller has already proved it holds the token this node issued.
+   * {@link PoolPeerGuard}, and `admittedBy` is the guard branch that admitted the caller: the token
+   * this node issued, or a signature with the key pinned on the row.
    *
-   * That is what makes this the right place for the legacy flow's identity exchange: the claim
-   * arrives authenticated, and the answer carries this node's own identity back over the same
-   * authenticated call. A pairing that never uses a PIN still ends up with both sides pinned.
+   * On a row with no pinned key this is the right place for the legacy flow's identity exchange:
+   * the claim arrives authenticated by the token, and the answer carries this node's own identity
+   * back over the same call. A pairing that never uses a PIN still ends up with both sides pinned.
+   *
+   * A row that already holds a pinned key (a pairing started with a PIN pins it from the far side's
+   * reply) completes only on a confirm signed with that key, and the confirm cannot carry a
+   * different identity. That reply, and the token with it, can cross plain HTTP when pairing by
+   * address, so the token is not enough on its own here. Nothing is re-pinned: the identity is
+   * unchanged, and re-pinning would reopen the grace window the guard has just closed.
    */
   async confirmPairing(
     guardedRow: HubPoolPeer,
     rawToken: string,
-    claim: { fromNodeUuid?: string; fromPublicKey?: string } = {},
+    claim: { fromNodeUuid?: string; fromPublicKey?: string },
+    admittedBy: 'signed' | 'bearer',
   ): Promise<{ nodeUuid: string; publicKey: string } | Record<string, never>> {
     if (guardedRow.direction !== 'outbound' || guardedRow.status !== 'pending') {
       throw new ConflictException('No pending outbound pairing awaiting confirmation for this peer');
+    }
+    if (guardedRow.peerPublicKey) {
+      if (admittedBy !== 'signed') {
+        this.logger.warn(
+          `[HubPool] refusing an unsigned pair/confirm for ${guardedRow.nodeFqdn}: this pairing holds a pinned key, so the confirm has to be signed with it`,
+        );
+        throw new UnauthorizedException('Invalid pool peer credentials');
+      }
+      const claimed = usableIdentityClaim({ nodeUuid: claim.fromNodeUuid, publicKey: claim.fromPublicKey });
+      if (claimed && (claimed.nodeUuid !== guardedRow.peerNodeUuid || claimed.publicKey !== guardedRow.peerPublicKey)) {
+        throw new ConflictException('This pairing already holds a different pool identity for that peer');
+      }
+      await this.repo.update(guardedRow.id, {
+        status: 'connected',
+        presentTokenEncrypted: this.encryption.encrypt(rawToken, guardedRow.nodeFqdn),
+      });
+      return this.ownIdentityClaim();
     }
     const updated = await this.repo.update(guardedRow.id, {
       status: 'connected',
@@ -1537,11 +1616,25 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
    * trust relationship onto a stronger carrier, not a fresh trust-on-first-use bootstrap. It is
    * precisely as trustworthy as the pairing it inherits, and it does not launder a pairing that was
    * bad to begin with.
+   *
+   * On a row that already holds a pinned key this is not a rotation path, which matches
+   * {@link rotateIdentity}: there is no signed-rotation message. A claim of a different identity
+   * gets a 409. The same identity is answered without a write once the peer has been seen signing,
+   * and re-pinned with a fresh grace window while it has not.
    */
   async handleUpgradeRequest(
     guardedRow: HubPoolPeer,
     claim: { nodeUuid?: string; publicKey?: string },
   ): Promise<{ nodeUuid: string; publicKey: string } | Record<string, never>> {
+    const claimed = usableIdentityClaim(claim);
+    if (guardedRow.peerPublicKey && claimed) {
+      if (claimed.nodeUuid !== guardedRow.peerNodeUuid || claimed.publicKey !== guardedRow.peerPublicKey) {
+        throw new ConflictException('This pairing already holds a pinned identity. Unpair and pair again to change it.');
+      }
+      if (guardedRow.signedSeenAt) {
+        return this.ownIdentityClaim();
+      }
+    }
     // Learned from a REQUEST, so grace: if the reply below is lost the caller retries next tick and
     // is still accepted, because its bearer token is still honoured inside the window.
     await this.pinPeerIdentity(guardedRow, claim, { setGrace: true });
@@ -1648,10 +1741,19 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
    * because `node_fqdn` is the unique key and the poll simply starts failing with no way back.
    *
    * Wrapped, because `node_fqdn` is UNIQUE and the new name may already belong to another row.
+   *
+   * A move is followed only to a name on this tailnet, the rule pairing applies to the first name,
+   * so a signed rename cannot point this Hub's pool traffic anywhere it would not have paired with.
    */
   private async applyObservedFqdn(peer: HubPoolPeer): Promise<HubPoolPeer | null> {
     const observed = this.identity.takeObservedPeerFqdn(peer.id);
     if (!observed || observed === peer.nodeFqdn) {
+      return null;
+    }
+    if (!isNameOnTailnet(observed, await this.tailnetSuffix())) {
+      this.logger.warn(
+        `[HubPool] ${peer.nodeFqdn} signed a request under ${observed}, which is not a name on this tailnet; keeping its current name`,
+      );
       return null;
     }
     try {

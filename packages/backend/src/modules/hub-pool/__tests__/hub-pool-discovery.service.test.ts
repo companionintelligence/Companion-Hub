@@ -429,6 +429,37 @@ describe('HubPoolDiscoveryService', () => {
       expect(vi.mocked(global.fetch).mock.calls[0]?.[0]).toBe('https://cloud-hub.tailxyz.ts.net/api/inference/pool/identify');
     });
 
+    it('drops a Portal name that is not on this node’s tailnet before probing it', async () => {
+      // `tailscaleDns` is the device's own check-in report, and Portal does not verify it. A name off
+      // this tailnet is never dialled, so it is neither probed nor offered.
+      portalClient.fetchDispatchDevices.mockResolvedValue([
+        { id: 'portal-public', name: 'public-host', tailscaleDns: 'cloud-hub.example.com' },
+        { id: 'portal-other', name: 'other-tailnet', tailscaleDns: 'peer.other-tailnet.ts.net' },
+        { id: 'portal-dev-1', name: 'cloud-hub', tailscaleDns: 'cloud-hub.tailxyz.ts.net' },
+      ]);
+      vi.mocked(global.fetch).mockResolvedValue(jsonResponse(await realIdentifyBody()));
+
+      const candidates = await service.listDiscoverableNodes();
+
+      expect(vi.mocked(global.fetch).mock.calls.map((call) => call[0])).toEqual(['https://cloud-hub.tailxyz.ts.net/api/inference/pool/identify']);
+      expect(candidates).toEqual([
+        { tailscaleDeviceId: 'portal-dev-1', nodeFqdn: 'cloud-hub.tailxyz.ts.net', hostname: 'cloud-hub', source: 'portal' },
+      ]);
+    });
+
+    it('probes a Portal name as before when this node has no tailnet to compare it with', async () => {
+      tailscaleService.getStatusCached.mockResolvedValue(selfStatus({ tailnet: null }));
+      portalClient.fetchDispatchDevices.mockResolvedValue([{ id: 'portal-public', name: 'public-host', tailscaleDns: 'cloud-hub.example.com' }]);
+      vi.mocked(global.fetch).mockResolvedValue(jsonResponse(await realIdentifyBody()));
+
+      const candidates = await service.listDiscoverableNodes();
+
+      expect(vi.mocked(global.fetch).mock.calls.map((call) => call[0])).toEqual(['https://cloud-hub.example.com/api/inference/pool/identify']);
+      expect(candidates).toEqual([
+        { tailscaleDeviceId: 'portal-public', nodeFqdn: 'cloud-hub.example.com', hostname: 'public-host', source: 'portal' },
+      ]);
+    });
+
     it('offers a node both directories know exactly once, keeping the tailnet entry', async () => {
       peerService.listDiscoverableDevices.mockResolvedValue([
         { tailscaleDeviceId: 'ts-1', nodeFqdn: 'peer-hub.tailxyz.ts.net', hostname: 'peer-hub' },

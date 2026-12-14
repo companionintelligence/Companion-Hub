@@ -15,6 +15,7 @@ import {
   bringUpScript,
   claimHubScript,
   describeStepFailure,
+  joinPoolApprovalHint,
   joinPoolScript,
   nodePortalUrlScript,
   portalOriginMismatch,
@@ -473,6 +474,18 @@ describe('joinPoolScript', () => {
   it('includes a PIN only when one is supplied', () => {
     expect(joinPoolScript('10.0.0.5', '123456')).toContain("--pin '123456'");
     expect(joinPoolScript('hub-b.tail.ts.net')).not.toContain('--pin');
+  });
+});
+
+describe('joinPoolApprovalHint', () => {
+  it('asks for --fingerprint only when the join sent a PIN', () => {
+    // A request sent with a PIN carries this node's key. One sent without a PIN carries none, and
+    // `cihub pool approve --fingerprint` is refused on it.
+    expect(joinPoolApprovalHint('123456')).toContain('--fingerprint');
+    // A receiving Hub on a cihub from before the flag refuses it as unknown.
+    expect(joinPoolApprovalHint('123456')).toContain('takes plain --yes');
+    expect(joinPoolApprovalHint()).not.toContain('--fingerprint');
+    expect(joinPoolApprovalHint()).toContain('cihub pool approve <id> --yes');
   });
 });
 

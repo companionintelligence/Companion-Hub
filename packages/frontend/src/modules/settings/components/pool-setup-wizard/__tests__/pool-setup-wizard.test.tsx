@@ -1938,6 +1938,18 @@ describe('Hub cards in the steps', () => {
       expect(screen.getByTestId('pool-setup-connected-p-bare')).not.toHaveTextContent(/Signed identity|Token pairing/);
     });
 
+    it('shows Signed identity for a pinned key that the Hub has not yet seen signing', async () => {
+      // `authMode` reads `bearer` until the peer's first signed request, which can be one health poll
+      // after a PIN pairing pinned its key.
+      fixtures.pool = poolWith([studio({ authMode: 'bearer', peerKeyFingerprint: 'aa:bb:cc:dd:ee:ff:00:11' })]);
+      renderWizard();
+
+      const row = await screen.findByTestId('pool-setup-connected-p-studio');
+
+      expect(within(row).getByText('Signed identity')).toBeInTheDocument();
+      expect(within(row).queryByText('Token pairing')).not.toBeInTheDocument();
+    });
+
     it('shows Reading… and none of the Hub’s own report while its models have not been read yet', async () => {
       fixtures.pool = poolWith([studio({ lastSeenAt: null })]);
       renderWizard();

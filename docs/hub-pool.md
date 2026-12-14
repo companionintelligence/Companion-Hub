@@ -105,7 +105,7 @@ on hub-a:  cihub pool pair hub-b.example-tailnet.ts.net --pin 123456
 on hub-b:  cihub pool peers, then cihub pool approve <id>
 ```
 
-`cihub pool peers` does not print a request's key fingerprint. To compare it before you approve, use the guide's **Approve** step or **Settings → Network → Hub Pool → Pending requests** on `hub-b`.
+`cihub pool peers` and `cihub pool approve` print a request's key fingerprint. Compare it with `cihub pool status` → **Identity** on `hub-a` before you approve. With `--yes`, pass it as `--fingerprint <value>`; the approval is refused if it differs.
 
 **By address.** If no directory names `hub-b`, pair by its address. This is command line only, because an address cannot name a Hub and the PIN exchange is what returns the name:
 
@@ -142,7 +142,7 @@ Both Hubs still need to be on the same tailnet, because a peer is stored under i
 ## How it fits together
 
 - **Discovery**: `GET /api/inference/pool/peers/discoverable` lists every unpaired node this Hub can *name*, from up to three directories — the local Tailscale daemon's peer map, the Tailscale Admin API when `TAILSCALE_OAUTH_CLIENT_ID` / `TAILSCALE_OAUTH_CLIENT_SECRET` are configured, and, on a registered Hub, the CI Portal's list of the other Hubs in the same organization that have reported a tailnet name (a Hub reports it at its check-in, which runs about every 15 minutes, so a Hub that just joined the tailnet can take up to 30 minutes to appear there) — and probes each unpaired candidate's `GET /api/inference/pool/identify` (reachable over the tailnet the same way the Hub's own dashboard is) to confirm it is a CI-Hub node. Each candidate also carries the OS and online state the tailnet reports, when it reports them. They are display only: the setup guide shows them as chips. None of the three is required, and a node two of them both name is offered once. A fourth, opt-in source, LAN announcements over multicast DNS (`poolMdnsEnabled`, off by default), adds rows marked **Unverified**. Those rows are not probed and cannot be paired from the UI. A Hub with no directory at all is found by address instead. See [Where pairing candidates come from](#where-pairing-candidates-come-from).
-- **Pairing**: a two-way handshake — the requesting Hub sends a token to the candidate; the candidate's operator approves or rejects in **Settings → Network → Hub Pool**; on approval, the candidate issues its own token back. Each side starts out trusting the other with one bearer token per direction (see `hub_pool_peer` in `schema.ts` for the exact model). Each Hub also has an Ed25519 identity key. A request that carries a PIN also carries the sender's key, and the answer carries the receiver's, so both are pinned at once. A pairing made without a PIN starts on bearer tokens and moves to a pinned key at a later health check. After a peer has been seen signing its requests, this Hub stops accepting its bearer token. See [Peer identity: PIN pairing and signed requests](#peer-identity-pin-pairing-and-signed-requests). Rejecting, or never approving, leaves nothing paired. Rejecting and unpairing both send a best-effort *authenticated* notification — the caller signs the request, or presents the token the other side issued it — so the other Hub drops its half immediately instead of forwarding work to a node that will now reject it.
+- **Pairing**: a two-way handshake — the requesting Hub sends a token to the candidate; the candidate's operator approves or rejects in **Settings → Network → Hub Pool**; on approval, the candidate issues its own token back. Each side starts out trusting the other with one bearer token per direction (see `hub_pool_peer` in `schema.ts` for the exact model), and every pairing still exchanges one per direction, because a protocol-1 peer has nothing else and the approver's confirm callback falls back to its token when the requester holds no key for it. Each Hub also has a pool node UUID and an Ed25519 identity key, and pairing pins the other side's key: from the PIN exchange (a request that carries a PIN also carries the sender's key, and the answer carries the receiver's, so both are pinned at once), from the authenticated `/pair/confirm`, or, for a pairing made before keys existed, from `/pair/upgrade` on a later health poll. A pairing made without a PIN starts on bearer tokens and moves to a pinned key at a later health check. Requests are then signed (see [Peer identity: PIN pairing and signed requests](#peer-identity-pin-pairing-and-signed-requests)). A side that learned the peer's key from a request keeps presenting its token for a grace window (ten minutes or four health polls, whichever is longer). Once the guard has seen a peer sign, this Hub refuses that peer's bearer token, and both token columns are deleted on the next successful health probe of that peer. Rejecting, or never approving, leaves nothing paired. Rejecting and unpairing both send a best-effort *authenticated* notification, so the other Hub drops its half at once instead of forwarding work to a node that will now refuse it. The notification is signed when this Hub can sign, holds the peer's key and has no grace window open for it; otherwise it carries the token the other side issued.
 - **Routing**: every app using `hub_integration.inference` is routed through this Hub's own pool proxy (`/api/inference/pool/*`) instead of a directly-resolved backend URL — this is a global switch, not a per-app setting. By default (`poolRouteAppsAlways`, on) that holds with no peer at all: on a single-node Hub the proxy serves each request from this node's own engines, so one place sees all of the node's inference. With `poolRouteAppsAlways` off, apps keep the direct URL until at least one peer is `connected`. The URL is written when an app's environment is generated, so a change to `poolRouteAppsAlways` reaches an app the next time its environment is regenerated. While a peer is connected, a routed app is also handed its chat model from what the *pool* serves — this node's healthy backends plus every usable peer's inventory — filtered by the app's requirements (tool calling, minimum context), and AI apps whose env would change are regenerated and restarted when pool membership changes. See [App inference handout](system/backend.md#app-inference-handout).
 - **Ranking**: local backends and connected peers go into a **single** list ordered by queue depth — in-flight inference requests — so a saturated Hub hands work to an idle peer instead of queueing behind itself. The local node gets a deliberate head start of `poolLocalAffinity` queued requests (default 1): a follow-up turn served here reuses the prompt prefix and KV cache the previous turn left resident, while the same turn sent to a peer re-processes the prompt cold — so, on queue depth alone, work moves from this node to a peer only once the peer has more than that many fewer requests in flight (with the default of 1, at least two fewer). A model this node cannot serve goes to a peer regardless, and the later steps in [Placement order, step by step](#placement-order-step-by-step) can reorder the list. In the sort a peer's score is its queue depth plus the head start, this node's score is its own queue depth, and an exact tie stays here. All of this node's healthy engines that list the model share one node-wide queue depth, so they tie with each other. A peer's queue depth is what this Hub has forwarded it and not finished reading back, counted live, plus what the `inFlightRequests` figure the peer published at its last health poll counted beyond this Hub's own forwards of that moment — its apps' work and other nodes', which only the snapshot sees. It is not the larger of the two: the snapshot counts this Hub's forwards too and is up to a poll old, so a node that served this Hub a request seconds ago read as busy until the next poll, and the nodes in use looked busier than an idle slow one (in a fleet retest on 2026-10-01, a 37,571-token turn went to a node predicted at 187 s over one predicted at 6 s whose last request had ended two seconds before). A snapshot older than three health polls (90 seconds at the default cadence) is discarded and the peer ranks as if one request were in flight, or its forwarded count if that is higher: an unmeasured node must never be mistaken for an idle one. Peers that tie on queue depth are ordered by the hardware tier they report, unless `poolPressureWeight` is non-zero, in which case a [GPU-pressure band](#gpu-pressure-a-second-load-signal-amd-only-and-off-by-default) is consulted first — an unmeasured node ranking mid-band, never idle. With `poolPrefixAffinityMaxInFlight` above zero, the node and engine that last served a session are moved to the front of that list while their queue is under the limit — a session being what the app names with `X-Hub-Pool-Session`, else what a digest of its system prompt and first turn, in full, names — see [Prefix affinity](#prefix-affinity). With `poolSlotAwareness` on, an Ollama candidate whose queue already fills the slots its node stated is placed behind every candidate that still has one free — see [Slot-aware placement](#slot-aware-placement). For a chat or completion, a local engine that is generating for work the request cannot join — another model, or the same model at another window — gives up its head start to peers — see [Local engine contention](#local-engine-contention).
 
@@ -233,7 +233,7 @@ Persisted in `settings.json` and editable over `GET`/`PATCH /api/inference/pool/
 | `poolLocalAffinity` | `1` | 0–20 | Queued-request head start the local node gets over a peer. `0` ranks purely by queue depth — with local still taking an *exact* tie, since serving here costs no hop and reuses a warm cache; higher values make handoff rarer (stickier to local). |
 | `poolHealthPollSeconds` | `30` | 10–300 | Seconds between peer capability probes. Also sets how long a peer's snapshot stays trusted — three polls — so slowing the cadence does not silently mark every peer stale. |
 | `poolPins` | `[]` | — | Operator routing pins — see [Manual routing pins](#manual-routing-pins). Written through `POST`/`DELETE /api/inference/pool/pins`, not through this PATCH. Empty means the ranker alone decides. |
-| `poolRequireSignedPeers` | `false` | — | Refuse the legacy bearer-token path outright, on the inbound guard **and** the outbound client. **Default false on purpose:** setting it while any peer has not finished the bearer→signed upgrade takes both directions of that pairing down. Flip it only once every peer reports `authMode: signed` — `cihub pool status` names the ones that do not, and says when the switch has become safe. `cihub pool require-signed` sets it and refuses while a paired peer is still on the bearer path. `cihub pool allow-bearer` clears it. The Settings page has no switch for it. |
+| `poolRequireSignedPeers` | `false` | — | Refuse the legacy bearer-token path outright, on the inbound guard **and** the outbound client. **Default false on purpose:** setting it while any peer has not finished the bearer→signed upgrade takes both directions of that pairing down. Flip it only once every peer reports `authMode: signed` — `cihub pool status` names the ones that do not, and says when the switch has become safe. A peer reports `signed` only after this Hub has seen it sign a request with its pinned key. `cihub pool require-signed` sets it and refuses while a paired peer is still on the bearer path, and also while this Hub's own identity cannot sign. `cihub pool allow-bearer` clears it. The Settings page has no switch for it. |
 | `poolShareContainerStats` | `true` | — | Publish this node's aggregate container counts and resource totals to paired peers — counts and totals only, never a container name. **Default on**, so an upgraded Hub starts reporting to the peers its operator already approved; off omits the key entirely, which reads on the far side as "not reported" and never as an idle machine. See [Container counts](#container-counts-what-the-rest-of-the-fleet-is-running). |
 | `poolPressureWeight` | `0` | 0–3 | How heavily the 0–3 GPU-pressure band counts in ranking. `0` (the default) removes it from the comparator entirely, so ranking is byte-identical to the build before pressure existed; `1` is `pending + pressure`, which is what lets the pool move work off a node whose queue is empty but whose GPU is busy. See [GPU pressure](#gpu-pressure-a-second-load-signal-amd-only-and-off-by-default). |
 | `poolMaxPromptTokens` | `null` | 1024–1048576, or `null` | The largest estimated prompt this node should serve for the pool while another node can take it. `null` (the default) is no ceiling. `HUB_POOL_MAX_PROMPT_TOKENS` in the environment overrides it. See [Prompt ceilings](#prompt-ceilings). |
@@ -1078,10 +1078,12 @@ Two credentials read pool status and the routing log without being operator cred
 
 Each Hub has a stable **pool node UUID** and an **Ed25519 keypair**, minted once and kept in
 `hub_pool_identity` (one row, id `self`). The UUID never changes — not on a rename, a tailnet move
-or a re-registration — and the private key is the only pool secret this Hub holds: for every peer it
-stores a *public* key and nothing else. That is the substantive improvement over the original
-directional bearer tokens, where every Hub held, for every peer, an encrypted copy of a secret that
-authenticated it to that peer.
+or a re-registration — and once every pairing has moved to signatures, the private key is the only
+pool secret this Hub holds, and for each such peer it stores a public key. Until then a pairing also
+holds the encrypted token this Hub presents to that peer (`present_token_encrypted`) and a hash of
+the one it accepts (`verify_token_hash`). Holding only public keys is the substantive improvement
+over the original directional bearer tokens, where every Hub held, for every peer, an encrypted copy
+of a secret that authenticated it to that peer.
 
 **Pairing pins the peer's UUID to its public key (trust on first use, pinned thereafter).** Once
 pinned, requests carry a signature instead of a token:
@@ -1096,9 +1098,12 @@ X-Hub-Pool-Signature: v1.ed25519.<base64url>
 
 The signature covers a fixed preamble, the method, the path, the sender's UUID, the sender's claimed
 FQDN, **this node's UUID as the sender has it pinned**, the timestamp and the nonce — plus a
-canonical hash of the body on the control routes (`/pair/*`). The recipient line is what makes a
-captured signature non-transferable to another peer; the nonce, kept in a bounded single-use cache
-inside a ±300s skew window, is what makes it non-replayable. The body hash is deliberately **not**
+canonical hash of the body on every route except `/local/*` (in practice the `/pair/*` bodies, since
+`GET /capabilities` has none). The recipient line is what makes a captured signature
+non-transferable to another peer; the nonce is recorded, once the signature verifies, in a bounded
+single-use cache in this process's memory for the ±300 s skew window, so a replay is refused within
+one process. A restart empties the cache, and a full cache refuses every signed request until
+entries expire; one sender can hold at most a quarter of it. The body hash is deliberately **not**
 included on `/local/*`: the recipient UUID, nonce and timestamp already make a captured forwarding
 request unusable, and canonicalizing a megabyte embeddings batch on every hop is not affordable on
 the streaming path.
@@ -1133,7 +1138,11 @@ is set or the request carries no reverse-proxy provenance (the LAN and tailnet c
 peers actually arrive). Otherwise the cooldown runs on the claimed FQDN alone, which is why it
 is the second layer. **The real bound on a PIN's exposure
 is the per-PIN ceiling: five wrong guesses destroy it, whoever makes them, so total exposure is
-5/10⁶ regardless of how many sources try.**
+5/10⁶ regardless of how many sources try.** That ceiling also lets anyone who can reach
+`pair/request` destroy an outstanding PIN with five wrong guesses; mint a fresh one if pairing
+reports the PIN refused. `pair/request` and every route behind `PoolPeerGuard` refuse a request that
+carries a Cloudflare edge header (`cf-ray` and the others in `TUNNEL_MARKER_HEADERS`), so that caller
+has to be on the LAN or the tailnet.
 
 A PIN authenticates the *request*, not the operator's decision. The row still lands **pending** and
 still needs a confirm, which now renders the requester's FQDN *and* its key fingerprint side by side.
@@ -1154,7 +1163,10 @@ and the poller calls `POST /pair/upgrade` with the bearer token it is about to r
 
 This is a **transfer of an existing trust relationship onto a stronger carrier**, not a fresh
 trust-on-first-use bootstrap. It is exactly as trustworthy as the pairing it inherits, and it does not
-launder a pairing that was bad to begin with.
+launder a pairing that was bad to begin with. `/pair/upgrade` never replaces a pinned key. On a row
+that already holds one, it accepts only that same UUID and key and answers 409 to any other. While
+this Hub has not yet seen that peer sign, it pins the same key again with a fresh grace window.
+Changing a pinned identity still means unpairing and pairing again.
 
 The crossover is bounded and self-healing:
 
@@ -1163,9 +1175,10 @@ The crossover is bounded and self-healing:
 - The side that learns it from a **request** cannot know its own reply arrived, so it keeps
   presenting its bearer token and opens `bearer_grace_until` — by default ten minutes, or four health
   polls, whichever is longer.
-- The moment a correctly signed request from that peer is *observed*, `signed_seen_at` is stamped,
-  both token columns are nulled and the grace window is cleared. An old database backup then holds
-  tokens that authenticate nowhere.
+- The moment a correctly signed request from that peer is *observed*, `signed_seen_at` is stamped
+  and the grace window is cleared, and from then on that peer's bearer token is refused. Both token
+  columns are nulled on the next successful health probe of that peer. An old database backup then
+  holds tokens that authenticate nowhere.
 - If the window closes with no signed request ever seen, the pinned key is **rolled back** rather
   than enforced, and the exchange is retried on a later tick. Enforcing it would lock out a peer that
   is behaving correctly.
@@ -1176,13 +1189,18 @@ for a row whose key is pinned **and** which has been seen signing. `poolRequireS
 only once `GET /pool/status` shows every peer with `authMode: 'signed'`, because on a mixed fleet it
 is an outage. The dashboard has no switch for it. `cihub pool require-signed` sets it and refuses
 while any paired peer is still on the bearer path, and `cihub pool allow-bearer` turns it back off.
-`PATCH /api/inference/pool/settings` takes the same field.
+`PATCH /api/inference/pool/settings` takes the same field. `authMode` reads `signed` only once this
+Hub has seen that peer sign a request with its pinned key and no grace window is open, which is the
+evidence both directions need. Check `localNode.identity` as well: a Hub whose private key cannot be
+decrypted cannot sign at all, and `cihub pool require-signed` refuses on it.
 
 ### Identity, addresses and rotation
 
 Identity beats address. A signed peer that turns up under a new MagicDNS name has *moved*: the name
-change is authenticated by the signature that carried it, recorded, and applied by the health tick —
-never written from inside the guard, because `node_fqdn` is UNIQUE and a collision there would turn an
+change is authenticated by the signature that carried it, recorded, and applied by the health tick
+when the new name is on this Hub's tailnet (a name off it is logged and the old name kept; while
+this Hub cannot read its own tailnet, the check is skipped, as it is for pairing) — never
+written from inside the guard, because `node_fqdn` is UNIQUE and a collision there would turn an
 authenticated request into a 500 and permanently redirect this Hub's outbound pool traffic. This fixes
 a live defect: a rename used to break a pairing permanently, with the poll simply failing forever.
 
@@ -1260,8 +1278,8 @@ If `cihub pool status` shows **identity changed** for a peer, re-pair in this or
 3. On this Hub, run `cihub pool pair <peer name> --pin <digits>`.
 4. On the peer, open **Settings → Network → Hub Pool → Pending requests** and compare the request's
    key fingerprint with the `Identity` line of this Hub's `cihub pool status`. Then approve it there,
-   or run `cihub pool approve <this Hub's name>`. The CLI does not print a requester's fingerprint,
-   so the comparison happens in the UI.
+   or run `cihub pool approve <this Hub's name>`, which prints the request's fingerprint too and
+   checks it for you when you pass `--fingerprint`.
 
 If it shows **credentials refused** instead, the far end runs a build without the refusal header or
 refused for another reason. Run `cihub pool status` on the peer. If this Hub is not listed there,
@@ -1272,7 +1290,9 @@ The classification is process-local and rebuilt by the next failed probe after a
 ### What `/identify` no longer says, and where the name went instead
 
 `GET /api/inference/pool/identify` is unauthenticated and reachable through the Cloudflare tunnel. It
-now answers `{ isCiHub: true, poolProtocol: 2 }` and nothing else. The node UUID and public key live
+is the one peer-facing pool route that answers there: `pair/request`, the other `pair/*` routes,
+`capabilities` and `local/*` refuse a request that carries a Cloudflare edge header. It now answers
+`{ isCiHub: true, poolProtocol: 2 }` and nothing else. The node UUID and public key live
 on the guard-protected `capabilities` route instead — a UUID whose whole purpose is surviving renames
 is a durable correlator, which is the last thing to publish on an open endpoint.
 
@@ -1289,8 +1309,8 @@ it"; the PIN-gated exchange answers "and this is who it is".
 ## What guards what
 
 - **`GET /identify`** needs no credential. It only reads, and what it answers is under [What `/identify` no longer says](#what-identify-no-longer-says-and-where-the-name-went-instead).
-- **`POST /pair/request`** is the one unauthenticated write — a would-be peer has no credential yet by definition. It is therefore the most constrained: the kill switch blocks it outright; `fromNodeFqdn` must be a bare hostname (a scheme, credentials, port, path or IP literal is refused, because that value is interpolated into every later `https://<fqdn>/api/...` call this Hub makes to the peer, including the one that carries a freshly issued token); the name must belong to this tailnet, checked in two layers — the MagicDNS suffix always, with no credential needed, and Admin API device membership on top when `TAILSCALE_OAUTH_CLIENT_ID`/`SECRET` are set (an Admin API that is unreachable degrades to a warning rather than blocking a legitimate request, and a Hub that has joined no tailnet has nothing to compare against and accepts); at most 20 inbound requests may await approval at once; and an unanswered request expires after 24 hours, so a squatted name cannot block pairing with the real device indefinitely.
-- **`/pair/confirm`, `/pair/reject`, `/pair/unpair`, `/pair/upgrade`, `/capabilities`, `/local/*`** require `PoolPeerGuard`, which admits a caller two ways: an Ed25519 signature over the request, resolved by the caller's pinned pool UUID (preferred — see [Peer identity](#peer-identity-pin-pairing-and-signed-requests)), or the legacy `X-Hub-Pool-Peer: <caller's own FQDN>` plus the bearer token *this* Hub issued that peer. The bearer branch is refused for a row that has been observed signing, and refused outright when `poolRequireSignedPeers` is on.
+- **`POST /pair/request`** is the one unauthenticated write — a would-be peer has no credential yet by definition. It is therefore the most constrained: the kill switch blocks it outright; `fromNodeFqdn` must be a bare hostname (a scheme, credentials, port, path or IP literal is refused, because that value is interpolated into every later `https://<fqdn>/api/...` call this Hub makes to the peer, including the one that carries a freshly issued token); the name must belong to this tailnet, checked in two layers — the MagicDNS suffix always, with no credential needed, and Admin API device membership on top when `TAILSCALE_OAUTH_CLIENT_ID`/`SECRET` are set (an Admin API that is unreachable degrades to a warning rather than blocking a legitimate request, and a Hub that has joined no tailnet has nothing to compare against and accepts); at most 20 inbound requests may await approval at once; and an unanswered request expires after 24 hours. A caller that keeps re-sending can hold a name pending, or fill the 20 slots, for as long as it keeps doing so; **Reject** clears one request at a time. The route refuses a request that carries a Cloudflare edge header, so only callers on the LAN or the tailnet can do that.
+- **`/pair/confirm`, `/pair/reject`, `/pair/unpair`, `/pair/upgrade`, `/capabilities`, `/local/*`** require `PoolPeerGuard`, which admits a caller two ways: an Ed25519 signature over the request, resolved by the caller's pinned pool UUID (preferred — see [Peer identity](#peer-identity-pin-pairing-and-signed-requests)), or the legacy `X-Hub-Pool-Peer: <caller's own FQDN>` plus the bearer token *this* Hub issued that peer. The bearer branch is refused for a row that has been observed signing, and refused outright when `poolRequireSignedPeers` is on. It refuses a request that carries a Cloudflare edge header before any lookup, and answers every other refusal with one message.
 - **What an approved peer can do.** Through `/local/*` it can run chat, completion and embedding requests, model-listing and `show` lookups on this node's engines, and through `/capabilities` it reads this node's model names, hardware tier, queue depth and container counts, among other figures. It gets the full body of every request the pool forwards to it, prompts included. Approve only Hubs you operate.
 - **The operator routes** — `/peers/*`, `/pairing-pin`, `/identity/rotate`, `/pins` and `/settings` — need a signed-in caller (`AuthGuard`). The reads (`GET /peers`, `GET /peers/discoverable`, `GET /settings`) stop there. Every route that changes something (probe, pair, approve, reject, enable, disable, unpair, upgrade, mint or cancel a PIN, rotate the identity, set or remove a pin, `PATCH /settings`) also needs `HubManagerGuard`. That guard admits the operator who claimed the Hub, whatever their organization role, an organization owner or admin, and the CLI and the host-local key. A member gets 403, and a role Portal could not confirm gets 503. `GET /status` and `GET /routing-log` use `ObservabilityReadGuard` instead, described under [Reading these without an operator credential](#reading-these-without-an-operator-credential).
 - **The app-facing `/v1/*` and `/api/*` proxy routes** admit a caller two ways, through `InferenceAccessGuard` (the same guard as the OpenAI-compatible `/api/inference/v1` routes on `InferenceController`). **By origin:** the request came from inside the appliance — a source address on one of the Hub's own networks (loopback, its Docker networks, the app networks it joins), no reverse-proxy provenance (`cf-ray` and friends), and no `X-Forwarded-For` hop that is not private. A LAN device needs a key unless `HUB_INFERENCE_LAN_AUTH=trust`. Behind the Cloudflare tunnel `request.ip` is the proxy's own private address unless `HUB_TRUST_PROXY` is set, and these routes spend GPU time on every paired node, so a source-IP check alone would pass public tunnel traffic; the provenance headers are what tell the two apart. Apps reach the proxy container-to-container, carry none of those headers, and are admitted without the guard reading `Authorization` at all — an app sending `Bearer ollama` costs no key lookup. This leg is an origin check, not caller authentication: an app that only declares `hub_integration.inference` is issued no Hub-managed key, so there is no per-app credential to bind to, and any app container can use the pool (the Hub joins each app's own Docker network). **By `inference` API key:** a request the origin check refused is admitted if it carries `Authorization: Bearer <key>` for a key minted with `cihub api-key create --scope inference`. That is how an editor reaches the pool from the public hostname; see [Use your Hub from your editor](editor-inference.md). Refusals are OpenAI-shaped (`{ error: { message, type, code } }`) with `code` `missing_api_key` or `invalid_api_key`, so an OpenAI client shows the reason verbatim. **The tailnet needs a key by default.** A caller on the tailnet — a source address in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, directly or as a hop behind `tailscale serve` — needs an `inference` key unless `HUB_INFERENCE_TAILNET_AUTH=trust` is set in the Hub's environment (read per request; no dashboard setting or compose entry exists for it). Before 2026-11-25 the default was `trust`, so an upgrade changes what tailnet devices can do. Set `trust` only if every device on the tailnet should spend this Hub's GPUs for free: with it, anyone who can reach the Hub over the tailnet can list models and spend the capacity of every paired node. Limit who can reach the Hub with your Tailscale access controls either way. Any other value keeps the key requirement, and the refusal says so. Containers on the host, loopback, the app subnets and Hub-to-Hub forwarding (`/api/inference/pool/local/*`, signed) are unaffected. Editors and scripts on a laptop need `cihub api-key create --scope inference` first. A `pool` key from [organization access](#organization-access) is accepted on these proxy routes as well, and on none of `/api/inference/v1/*` (audio and images included), `/api/inference/media/*`, or the root-level `/api/version` and `/api/tags`.
@@ -1348,7 +1368,7 @@ directories can supply one, and `HubPoolDiscoveryService` merges them:
 |---|---|---|
 | The local Tailscale daemon's peer map | Tailscale connected on this node | Every tailnet peer this node can see, with no credential at all |
 | The Tailscale Admin API | `TAILSCALE_OAUTH_CLIENT_ID` / `TAILSCALE_OAUTH_CLIENT_SECRET` (`devices:core:read`) | Every device on the tailnet, including ones the local daemon does not list |
-| The CI Portal device registry | A registered Hub (`cihub register`, so a Portal device key is on disk) | The other devices in this Hub's own Portal organization that have reported a tailnet name at a check-in |
+| The CI Portal device registry | A registered Hub (`cihub register`, so a Portal device key is on disk) | The other devices in this Hub's own Portal organization that have reported a tailnet name at a check-in. Nothing when this device is registered to no organization or to more than one |
 
 Every candidate is then probed at `https://<name>/api/inference/pool/identify`, and only a node that
 answers `isCiHub` is offered. Already-paired names are excluded before probing, and so is this node
@@ -1378,10 +1398,12 @@ reaches debug.
 with this Hub's device key. Hub v0.3.16, the latest release, makes that call. Portal answers with the other
 devices in the calling device's own organization, read from its own registration row and never from
 a caller-supplied id, and each row carries the MagicDNS name that device reported at its last
-check-in (`tailscaleDns`). A device that has reported none is left out. A Hub checks in about every
+check-in (`tailscaleDns`). A device that has reported none is left out, and a device registered to no
+organization or to more than one gets an empty list. A Hub checks in about every
 15 to 30 minutes, so a sibling can take that long to appear after it joins the tailnet. Portal is a
-directory here, not an authority: the Hub still probes `/identify` at that name before it offers
-the row.
+directory here, not an authority: it does not verify the name, which is the other device's own report.
+When this Hub has joined a tailnet it drops a name that is not on it, and it probes `/identify` at
+the remaining names before it offers the row.
 
 Older builds called `GET <portal>/api/devices` instead. That route answers a browser session and
 refuses a device key, and the failure was swallowed by the silent `catch`, so a Hub on such a build
@@ -1405,10 +1427,10 @@ consequences are worth knowing before you expect a device to appear:
   refusing an IP literal should Portal ever put one in that field, because such a name could not
   survive the `peers/pair` the row exists to feed. That Hub is paired with by address and a PIN
   instead, which is the route that does learn a name.
-- **A device registered to the same account on a *different* tailnet is dropped at the probe**, not
-  offered. Listing it would only move the failure to the pairing call. Pooling across networks would
-  be a transport change — probing and pairing over Portal's `hubUrl` — not a discovery one, which is
-  why neither `hubUrl` nor `lanUrl` is read here.
+- **A Portal name that is not on this Hub's tailnet is dropped before the probe** (when this Hub has
+  joined one), not offered. Listing it would only move the failure to the pairing call. Pooling
+  across networks would be a transport change — probing and pairing over Portal's `hubUrl` — not a
+  discovery one, which is why neither `hubUrl` nor `lanUrl` is read here.
 
 A Portal-sourced entry carries `source: 'portal'`; a tailnet entry carries no `source` at all, and
 absence is the only encoding of "the tailnet named this". The UI and the CLI read only `mdns` (and
@@ -1470,9 +1492,16 @@ so the probe is a *diagnostic*, not a directory lookup.
 (`cihub pool pairing-pin`, ten minutes, single-use) and pairs by address with it. The PIN
 authenticates the request, and the answer carries that Hub's tailnet FQDN along with its node UUID
 and public key. The row is keyed on the FQDN, and from that moment the address is discarded:
-pairing callbacks, the health poll and every proxied request go to `https://<fqdn>` — same real TLS,
-same credentials, same WireGuard transport. There is no LAN peer transport and no second trust model.
-This is why `normalizePeerFqdn` still refuses IP literals for anything that gets *stored*.
+pairing callbacks, the health poll and every proxied request go to `https://<fqdn>` over the
+tailnet, with the same TLS check as a pairing by name. The `pair/request` itself is the exception.
+It goes to whichever origin answered the probe, plain HTTP first. On the LAN API port that means the
+PIN, the fresh pairing token and both Hubs' node UUIDs and public keys cross the LAN unencrypted, and
+nothing but the transport vouches for the reply. Pairing by the other Hub's tailnet address
+(100.x.y.z) puts WireGuard around that leg, and pairing by its tailnet name puts TLS around it. The
+name in the reply has to be on this Hub's tailnet, a row that holds the key from that reply accepts
+`/pair/confirm` only when it is signed with that key, and `cihub pool pair` prints the name it got,
+so check it is the Hub you meant. Because the row is keyed on the FQDN, `normalizePeerFqdn` still
+refuses IP literals for anything that gets *stored*.
 
 **What the pairing request carries.** `cihub pool pair <address>` sends it to the address you typed.
 It carries the PIN, a token this Hub minted for the pairing, this Hub's tailnet name and display name,
@@ -1528,11 +1557,15 @@ not have separate answers to "who is this node": a second, differently-derived U
 "renamed" and "different machine" indistinguishable again, which is the exact problem the column
 exists to solve.
 
-The rule that keeps that true is simply that **nothing unauthenticated ever supplies a UUID**.
-`/identify` reports none, so there is no such thing as a "claimed" node UUID for the Hub to carry
-around and be careful with — the type that used to exist for one was removed rather than left as a
-field nothing could ever fill. Every value that reaches `peer_node_uuid` came from a route
-`PoolPeerGuard` authenticated, or from a `pair/request` that carried a valid PIN.
+The rule that keeps that true is that **nothing unauthenticated supplies a UUID on the by-name
+path**. On the by-address path, the UUID in the reply to `pair/request` is only as trustworthy as the
+transport that carried it (plain HTTP on the LAN API port). That is why that row needs a
+`/pair/confirm` signed with the matching key, and why the other Hub's operator compares fingerprints
+before approving. `/identify` reports no UUID, so there is no such thing as a "claimed" node UUID for
+the Hub to carry around and be careful with — the type that used to exist for one was removed rather
+than left as a field nothing could ever fill. Every value that reaches `peer_node_uuid` came from a
+route `PoolPeerGuard` authenticated, from a `pair/request` that carried a valid PIN, or from the
+reply to this Hub's own `pair/request`.
 
 The same asymmetry runs the other way: `peer_node_uuid` is only ever written together with the public
 key that makes it verifiable. A UUID with no key beside it would be a lookup key the guard could

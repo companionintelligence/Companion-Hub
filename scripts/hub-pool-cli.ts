@@ -85,11 +85,17 @@ export interface PoolPeerRow {
   /** Present on `/status` rows only: what this node currently has forwarded to the peer. */
   inFlightRequests?: number;
   /**
-   * How this peer authenticates to us today. Absent on a Hub predating pinned identities, which is
-   * read the same way as `'bearer'`: not yet upgraded.
+   * How this peer authenticates to us today. `signed` means this Hub has seen the peer sign a request
+   * with its pinned key, so a key pinned moments ago still reads `bearer` until that first signed
+   * request. Absent on a Hub predating pinned identities, which is read the same way as `'bearer'`:
+   * not yet upgraded.
    */
   authMode?: PoolPeerAuthMode;
-  /** A short hash of the peer's pinned public key, for an operator comparing two screens. Never the key. */
+  /**
+   * A short hash of the peer's pinned public key, for an operator comparing two screens. Never the key.
+   * On `/peers` rows as well as `/status` rows. `null` is no pinned key, which on an inbound pending
+   * row means the request carried no pairing PIN. Absent from the `/peers` rows of an older Hub.
+   */
   peerKeyFingerprint?: string | null;
   /**
    * Present on `/status` rows only: the prompt ceiling the peer advertised, as this Hub's routing reads
@@ -963,8 +969,31 @@ const PENDING_INBOUND_HINT = 'Pending inbound requests: approve with `cihub pool
 const DISABLED_PEER_HINT =
   'Peers marked `/off` exchange no work with this node. The pairing and both tokens are kept — put one back with `cihub pool peer-enable <id>`.';
 
+/**
+ * `cihub pool peers` detail: each pinned key's fingerprint, the value `cihub pool approve` asks the
+ * operator to compare with the other Hub's `cihub pool status` → Identity. An inbound request with no
+ * key is listed too, because that absence is the finding. Rows without the field (an older Hub's
+ * `/peers`) are left out rather than shown as having no key.
+ */
+export function formatPeerKeyFingerprintLines(peers: PoolPeerRow[]): string[] {
+  const lines: string[] = [];
+  for (const peer of peers) {
+    if (peer.peerKeyFingerprint) {
+      lines.push(`  ${shortId(peer.id)}  ${sanitizeForBox(peer.peerKeyFingerprint)}`);
+    } else if (peer.peerKeyFingerprint === null && peer.direction === 'inbound' && peer.status === 'pending') {
+      lines.push(`  ${shortId(peer.id)}  none: the request carried no pairing PIN, so its name is only a claim`);
+    }
+  }
+  return lines.length === 0 ? [] : ['', 'Key fingerprints', ...lines];
+}
+
 export function formatPoolPeersLines(peers: PoolPeerRow[]): string[] {
-  const lines = [...formatPoolPeerTable(peers), ...formatPeerContextCapLines(peers), ...formatPoolPeerModelLines(peers)];
+  const lines = [
+    ...formatPoolPeerTable(peers),
+    ...formatPeerKeyFingerprintLines(peers),
+    ...formatPeerContextCapLines(peers),
+    ...formatPoolPeerModelLines(peers),
+  ];
   if (peers.some((peer) => peer.direction === 'inbound' && peer.status === 'pending')) {
     lines.push('', PENDING_INBOUND_HINT);
   }
@@ -1076,9 +1105,9 @@ export function formatPoolStatusLines(status: PoolStatusResponse): string[] {
     // below and `localNode.tailnet` are as close as it gets — preconditions, not its result) — so
     // this line must not read as "discovery is on" or "discovery is off".
     //
-    // It deliberately no longer mentions CI account Hubs: the Portal directory is wired in but
-    // returns nothing (see `listPortalCandidates`), and promising it here sends an operator to look
-    // for candidates that cannot arrive.
+    // Nor does it mention CI account Hubs: `GET status` reports nothing about the Portal directory
+    // either, which names the other devices in this Hub's organization that reported a tailnet name
+    // at check-in (see `listPortalCandidates`). `cihub pool discover` is where those show up.
     `Discovery    ${
       status.tailscaleAdminApiConfigured
         ? 'Tailscale Admin API configured — cihub pool discover can enumerate the whole tailnet'
@@ -1127,7 +1156,7 @@ export function formatPoolStatusLines(status: PoolStatusResponse): string[] {
     lines.push('', PENDING_INBOUND_HINT);
   }
 
-  lines.push(...formatPeerAuthModeLines(status.peers, status.settings.poolRequireSignedPeers));
+  lines.push(...formatPeerAuthModeLines(status.peers, status.settings.poolRequireSignedPeers, status.localNode.identity));
   lines.push(...formatPeerRefusalLines(status.peers));
 
   return lines;
@@ -1311,14 +1340,31 @@ export function formatPairingPinStateLines(pairingPin: PoolPairingPinState | und
 }
 
 /**
- * Which peers are still on the legacy bearer token.
+ * Why this node cannot sign pool requests, or `null` when it can. With `poolRequireSignedPeers` on
+ * there is no bearer token to fall back to, so a node in this state fails every outbound pool call.
+ * No identity at all, as on a Hub predating pinned identities, cannot sign either.
+ */
+export function poolIdentitySigningProblem(identity: PoolIdentitySummary | null | undefined): string | null {
+  if (identity?.identityError) return identity.identityError;
+  if (!identity?.publicKeyFingerprint) return 'no pool identity';
+  return null;
+}
+
+/**
+ * Which peers this Hub has not yet seen signing with a pinned key.
  *
  * This is the precondition for `poolRequireSignedPeers`, and turning that on across a fleet where a
- * peer has not upgraded takes both directions of that pairing down. The upgrade happens on a health
- * poll on its own, so the actionable output is the list of peers not there yet — and, when there are
- * none, that the switch is now safe to flip.
+ * peer is not signing yet takes both directions of that pairing down. A peer counts only once this
+ * Hub has seen it sign a request: a key pinned moments ago does not show that the peer holds this
+ * node's key. That happens on a health poll on its own, so the actionable output is the list of peers
+ * not there yet. When there are none, the switch is safe to flip only if this node can sign too,
+ * because with the bearer path off every outbound call it makes is signed.
  */
-export function formatPeerAuthModeLines(peers: PoolPeerRow[], requireSignedPeers: boolean | undefined): string[] {
+export function formatPeerAuthModeLines(
+  peers: PoolPeerRow[],
+  requireSignedPeers: boolean | undefined,
+  identity?: PoolIdentitySummary | null,
+): string[] {
   // Peers that never completed pairing have no auth mode to report yet, so they are not evidence
   // either way and must not hold back the "safe to flip" line.
   const paired = peers.filter((peer) => peer.status !== 'pending');
@@ -1326,18 +1372,26 @@ export function formatPeerAuthModeLines(peers: PoolPeerRow[], requireSignedPeers
 
   const bearer = paired.filter((peer) => peer.authMode !== 'signed');
   if (bearer.length === 0) {
-    return requireSignedPeers
-      ? ['', `Peer auth: ${OK} every peer is signed, and poolRequireSignedPeers is on.`]
-      : [
-          '',
-          `Peer auth: ${OK} every peer has upgraded to a pinned key.`,
-          '  Turning off the legacy bearer path is now safe: set poolRequireSignedPeers.',
-        ];
+    if (requireSignedPeers) return ['', `Peer auth: ${OK} every peer is signed, and poolRequireSignedPeers is on.`];
+    const cannotSign = poolIdentitySigningProblem(identity);
+    if (cannotSign) {
+      return [
+        '',
+        `Peer auth: ${OK} every peer has been seen signing with its pinned key.`,
+        `  ${FAIL} This Hub cannot sign pool requests: ${sanitizeForBox(cannotSign)}.`,
+        "  Setting poolRequireSignedPeers would stop every outbound pool call. Fix this Hub's identity first.",
+      ];
+    }
+    return [
+      '',
+      `Peer auth: ${OK} every peer has been seen signing with its pinned key.`,
+      '  Turning off the legacy bearer path is now safe: set poolRequireSignedPeers.',
+    ];
   }
 
   return [
     '',
-    `Peer auth: ${PENDING} still on the legacy bearer token — ${bearer.map((peer) => sanitizeForBox(peer.nodeFqdn)).join(', ')}`,
+    `Peer auth: ${PENDING} not yet seen signing with a pinned key (legacy bearer token) — ${bearer.map((peer) => sanitizeForBox(peer.nodeFqdn)).join(', ')}`,
     '  The upgrade runs on a health poll by itself; no action is needed unless it stays.',
     requireSignedPeers
       ? `  ${FAIL} poolRequireSignedPeers is ON, so these peers are being refused in both directions.`
@@ -1718,8 +1772,9 @@ const DISCOVER_WIDTHS = [34, 24] as const;
  * The candidate table, or an empty state that names the sources and what each one needs.
  *
  * The Admin API — reported by `tailscaleAdminApiConfigured`, the one directory `GET status` speaks
- * to — is one of three on paper: the local Tailscale daemon's peer map also names candidates and
- * needs no credential, and the CI Portal device registry is wired in but returns nothing today (see
+ * to — is one of three: the local Tailscale daemon's peer map also names candidates and needs no
+ * credential, and on a registered Hub the CI Portal device registry names the other devices in its
+ * organization that reported a tailnet name at check-in (see
  * `HubPoolDiscoveryService.listPortalCandidates`). So the flag only selects a hint here — it is not
  * the difference between discovery having run and not having run, and the copy must not imply that
  * it is. Nor may the empty state claim a directory was consulted: a Hub off the tailnet never reads
@@ -1750,8 +1805,9 @@ export function formatPoolDiscoverLines(allDevices: DiscoverablePoolPeer[], tail
       '',
       'Already-paired nodes are excluded — see: cihub pool peers',
       'A candidate only appears once its Hub is running and answers /api/inference/pool/identify.',
-      'Registering with CI Portal does not add candidates here: that directory names nodes by',
-      '  MagicDNS name, and Portal stores none.',
+      'On a registered Hub, CI Portal also names the other devices in its organization that',
+      '  reported a tailnet name at check-in. When this Hub knows its tailnet, names off it',
+      '  are not probed.',
       ...unverifiedLines,
     ];
   }

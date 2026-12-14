@@ -1,5 +1,5 @@
 import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
-import { PATH_METADATA } from '@nestjs/common/constants';
+import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock, type MockProxy } from 'vitest-mock-extended';
 import type { Request, Response } from 'express';
@@ -15,6 +15,10 @@ import { HubPoolController } from '../hub-pool.controller';
 import type { ModuleRef } from '@nestjs/core';
 import { INFERENCE_ENV_REFRESHER } from '@/common/helpers/inference-env-refresh';
 import type { PoolStatus } from '../hub-pool.types';
+import { InferenceAccessGuard } from '@/modules/auth/inference-access.guard';
+import { PoolPeerGuard } from '../guards/pool-peer.guard';
+import { PoolPeerTransportGuard } from '../guards/pool-peer-transport.guard';
+import { generatePoolKeyPair, publicKeyFingerprint } from '../hub-pool-peer-auth';
 
 function poolStatus(overrides: Partial<PoolStatus> = {}): PoolStatus {
   return {
@@ -158,6 +162,24 @@ describe('HubPoolController', () => {
 
       expect(status).toMatchObject({ reason: 'active', routingActive: true });
       expect(status.routing).toMatchObject({ recorded: 1, served: 1, failed: 0, failovers: 0 });
+    });
+  });
+
+  describe('GET peers', () => {
+    it('carries each row’s key fingerprint, so the CLI can show it before an approval', async () => {
+      const { publicKey } = generatePoolKeyPair();
+      peerService.listPeers.mockResolvedValue([
+        { id: 'unpinned', nodeFqdn: 'hub-b.example-tailnet.ts.net', peerPublicKey: null } as HubPoolPeer,
+        { id: 'pinned', nodeFqdn: 'hub-c.example-tailnet.ts.net', peerPublicKey: publicKey } as HubPoolPeer,
+      ]);
+
+      const rows = await controller.listPeers();
+
+      // No key pinned (a request that carried no PIN) reads as null, never as an empty string.
+      expect(rows[0]?.peerKeyFingerprint).toBeNull();
+      // The same value `/pool/status` reports, in the colon-separated form an operator compares.
+      expect(rows[1]?.peerKeyFingerprint).toBe(publicKeyFingerprint(publicKey));
+      expect(rows[1]?.peerKeyFingerprint).toMatch(/^[0-9a-f]{2}(:[0-9a-f]{2}){7}$/);
     });
   });
 
@@ -652,6 +674,42 @@ describe('HubPoolController', () => {
     });
   });
 
+  /**
+   * `PoolPeerGuard` and `PoolPeerTransportGuard` refuse a request carrying a Cloudflare edge header, because
+   * a peer arrives over the tailnet or the LAN. An editor, an app on a phone or a member's `pool` key
+   * (`POST /api/pool-access/key`) reaches the app-facing proxy routes through the public hostname, and
+   * must keep doing so: those routes sit behind `InferenceAccessGuard` alone, which decides by origin or by key.
+   */
+  describe('which guard each route family sits behind', () => {
+    const handlers = Object.getOwnPropertyNames(HubPoolController.prototype)
+      .filter((name) => name !== 'constructor')
+      .map((name) => ({
+        name,
+        path: Reflect.getMetadata(PATH_METADATA, HubPoolController.prototype[name as keyof HubPoolController]) as string | undefined,
+        guards: Reflect.getMetadata(GUARDS_METADATA, HubPoolController.prototype[name as keyof HubPoolController]) as unknown[] | undefined,
+      }))
+      .filter((handler) => typeof handler.path === 'string');
+    const appFacing = handlers.filter((handler) => /^(v1|api)\//.test(handler.path as string));
+    const peerForwarded = handlers.filter((handler) => (handler.path as string).startsWith('local/'));
+
+    it('finds both families, so the two checks below cannot pass on an empty list', () => {
+      expect(appFacing.map((handler) => handler.path)).toEqual(expect.arrayContaining(['v1/chat/completions', 'v1/models', 'api/chat', 'api/tags']));
+      expect(peerForwarded.map((handler) => handler.path)).toEqual(expect.arrayContaining(['local/v1/chat/completions', 'local/api/tags']));
+    });
+
+    it('puts every app-facing proxy route behind InferenceAccessGuard alone', () => {
+      for (const handler of appFacing) {
+        expect({ route: handler.path, guards: handler.guards }).toEqual({ route: handler.path, guards: [InferenceAccessGuard] });
+      }
+    });
+
+    it('puts every peer-forwarded route behind PoolPeerGuard alone', () => {
+      for (const handler of peerForwarded) {
+        expect({ route: handler.path, guards: handler.guards }).toEqual({ route: handler.path, guards: [PoolPeerGuard] });
+      }
+    });
+  });
+
   describe('peer identity routes', () => {
     it('answers identify with the protocol version and nothing else', async () => {
       // Published through the Cloudflare tunnel. It used to return this node's full MagicDNS name,
@@ -722,6 +780,38 @@ describe('HubPoolController', () => {
       );
 
       expect(answer).toEqual({ received: true, nodeUuid: 'self-uuid', publicKey: 'self-key' });
+    });
+
+    it('puts PoolPeerTransportGuard on pair/request', () => {
+      // The route takes no credential, so the transport guard is what keeps the public hostname away
+      // from the pairing PIN and the pending-request slots. The refusal itself is covered in
+      // pool-peer-transport.guard.test.ts. An exact match, because toContain on a missing list passes.
+      expect(Reflect.getMetadata(GUARDS_METADATA, HubPoolController.prototype.handlePairingRequest)).toEqual([PoolPeerTransportGuard]);
+    });
+
+    it.each([
+      ['signed', 'signed'],
+      ['bearer', 'bearer'],
+      // Unset is read as the stricter branch: a pinned pairing then refuses the confirm.
+      [undefined, 'bearer'],
+    ] as const)('hands confirmPairing the branch the guard admitted the confirm on (%s)', async (admittedBy, expected) => {
+      peerService.confirmPairing.mockResolvedValue({ nodeUuid: 'self-uuid', publicKey: 'self-key' });
+      const req = peerRequest({ id: 'peer-1', direction: 'outbound', status: 'pending' });
+      req.poolPeerAuth = admittedBy;
+
+      const answer = await controller.handlePairingConfirm(req, {
+        token: 'b'.repeat(64),
+        fromNodeUuid: 'peer-uuid',
+        fromPublicKey: 'peer-key',
+      } as never);
+
+      expect(answer).toEqual({ confirmed: true, nodeUuid: 'self-uuid', publicKey: 'self-key' });
+      expect(peerService.confirmPairing).toHaveBeenCalledWith(
+        req.poolPeer,
+        'b'.repeat(64),
+        { fromNodeUuid: 'peer-uuid', fromPublicKey: 'peer-key' },
+        expected,
+      );
     });
 
     it('refuses an upgrade the guard did not resolve a peer for', async () => {

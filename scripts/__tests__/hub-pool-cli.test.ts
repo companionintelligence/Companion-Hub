@@ -57,6 +57,9 @@ vi.mock('../public-web-cli', () => ({
 const PEER_A = 'hub-b.example-tailnet.ts.net';
 const PEER_B = 'hub-c.example-tailnet.ts.net';
 
+/** This node's identity as `/status` reports it when it can sign. */
+const SIGNING_IDENTITY = { nodeUuid: 'self-uuid', publicKeyFingerprint: 'aa:bb:cc:dd:ee:ff:00:11', identityError: null };
+
 function peer(overrides: Partial<PoolPeerRow> = {}): PoolPeerRow {
   return {
     id: '11111111-2222-3333-4444-555555555555',
@@ -195,12 +198,12 @@ describe('hub-pool-cli formatters', () => {
   });
 
   it('reports the signed-only rollout as safe only when every paired peer is signed', () => {
-    const signed = formatPeerAuthModeLines([peer({ authMode: 'signed' })], false).join('\n');
-    expect(signed).toContain('every peer has upgraded');
+    const signed = formatPeerAuthModeLines([peer({ authMode: 'signed' })], false, SIGNING_IDENTITY).join('\n');
+    expect(signed).toContain('every peer has been seen signing');
     expect(signed).toContain('poolRequireSignedPeers');
 
-    const bearer = formatPeerAuthModeLines([peer({ authMode: 'bearer' })], false).join('\n');
-    expect(bearer).toContain('legacy bearer token');
+    const bearer = formatPeerAuthModeLines([peer({ authMode: 'bearer' })], false, SIGNING_IDENTITY).join('\n');
+    expect(bearer).toContain('not yet seen signing');
     expect(bearer).toContain('Do not set poolRequireSignedPeers');
   });
 
@@ -283,6 +286,35 @@ describe('hub-pool-cli formatters', () => {
   it('lists each peer’s models under the table', () => {
     const text = formatPoolPeersLines([peer()]).join('\n');
     expect(text).toContain('ollama: llama3, qwen3');
+  });
+
+  it('lists the key fingerprint of every row that has one, the value approve asks to compare', () => {
+    const text = formatPoolPeersLines([peer({ peerKeyFingerprint: 'aa:bb:cc:dd:ee:ff:00:11' })]).join('\n');
+
+    expect(text).toContain('Key fingerprints');
+    expect(text).toContain('11111111  aa:bb:cc:dd:ee:ff:00:11');
+  });
+
+  it('names an inbound request with no key, because that absence is the finding', () => {
+    const text = formatPoolPeersLines([
+      peer({ id: '22222222-3333-4444-5555-666666666666', direction: 'inbound', status: 'pending', peerKeyFingerprint: null }),
+    ]).join('\n');
+
+    expect(text).toContain('Key fingerprints');
+    expect(text).toContain('22222222  none: the request carried no pairing PIN, so its name is only a claim');
+  });
+
+  it('leaves out rows from an older Hub with no fingerprint field, and connected rows with no key', () => {
+    // `peer()` carries no `peerKeyFingerprint`: an older Hub's `/peers` row. A connected bearer
+    // pairing with a null key is not a request awaiting a decision, so it is not listed either.
+    expect(formatPoolPeersLines([peer()]).join('\n')).not.toContain('Key fingerprints');
+    expect(formatPoolPeersLines([peer({ peerKeyFingerprint: null })]).join('\n')).not.toContain('Key fingerprints');
+  });
+
+  it('strips control characters from a server-supplied fingerprint', () => {
+    const esc = String.fromCharCode(27);
+    const text = formatPoolPeersLines([peer({ peerKeyFingerprint: `aa:bb${esc}[2J:cc` })]).join('\n');
+    expect(text).not.toContain(esc);
   });
 
   it('strips control characters from server-supplied values', () => {
@@ -2104,40 +2136,81 @@ describe('hub-pool-cli pairing PIN', () => {
 });
 
 describe('hub-pool-cli peer auth mode', () => {
-  it('names the peers still on a bearer token, because they are what blocks the switch', () => {
-    const text = formatPeerAuthModeLines([peer({ authMode: 'bearer' }), peer({ id: 'b', nodeFqdn: PEER_B, authMode: 'signed' })], false).join('\n');
+  it('names the peers not yet seen signing, because they are what blocks the switch', () => {
+    const text = formatPeerAuthModeLines(
+      [peer({ authMode: 'bearer' }), peer({ id: 'b', nodeFqdn: PEER_B, authMode: 'signed' })],
+      false,
+      SIGNING_IDENTITY,
+    ).join('\n');
 
+    expect(text).toContain('not yet seen signing with a pinned key (legacy bearer token)');
     expect(text).toContain(PEER_A);
     expect(text).not.toContain(PEER_B);
     expect(text).toContain('Do not set poolRequireSignedPeers');
   });
 
-  it('says the switch is safe once every peer has upgraded', () => {
-    const text = formatPeerAuthModeLines([peer({ authMode: 'signed' })], false).join('\n');
+  it('says the switch is safe once every peer has been seen signing and this Hub can sign', () => {
+    const text = formatPeerAuthModeLines([peer({ authMode: 'signed' })], false, SIGNING_IDENTITY).join('\n');
 
+    expect(text).toContain('every peer has been seen signing with its pinned key');
     expect(text).toContain('now safe');
   });
 
+  /**
+   * With the bearer path off this node signs every outbound call, so "every peer signs" is only half
+   * the precondition. A Hub whose own key cannot be loaded would stop every call it makes.
+   */
+  it.each([
+    [
+      'its key cannot be decrypted',
+      { ...SIGNING_IDENTITY, identityError: 'stored pool private key could not be decrypted' },
+      'stored pool private key could not be decrypted',
+    ],
+    ['it reports no key fingerprint', { nodeUuid: null, publicKeyFingerprint: null, identityError: null }, 'no pool identity'],
+    ['it reports no identity at all', undefined, 'no pool identity'],
+  ])('does not call the switch safe when this Hub cannot sign: %s', (_label, identity, reason) => {
+    const text = formatPeerAuthModeLines([peer({ authMode: 'signed' })], false, identity).join('\n');
+
+    expect(text).not.toContain('now safe');
+    expect(text).toContain(`This Hub cannot sign pool requests: ${reason}`);
+    expect(text).toContain('Setting poolRequireSignedPeers would stop every outbound pool call.');
+  });
+
+  it('reads this node’s identity from the status payload', () => {
+    const broken = status({
+      peers: [peer({ authMode: 'signed' })],
+      localNode: { ...status().localNode, identity: { ...SIGNING_IDENTITY, identityError: 'stored pool private key could not be decrypted' } },
+    });
+    const healthy = status({ peers: [peer({ authMode: 'signed' })], localNode: { ...status().localNode, identity: SIGNING_IDENTITY } });
+
+    expect(formatPoolStatusLines(broken).join('\n')).not.toContain('now safe');
+    expect(formatPoolStatusLines(healthy).join('\n')).toContain('now safe');
+  });
+
   it('calls out peers being refused when the switch is already on', () => {
-    const text = formatPeerAuthModeLines([peer({ authMode: 'bearer' })], true).join('\n');
+    const text = formatPeerAuthModeLines([peer({ authMode: 'bearer' })], true, SIGNING_IDENTITY).join('\n');
 
     expect(text).toContain('refused in both directions');
   });
 
   it('treats a peer that has not finished pairing as no evidence either way', () => {
     // A pending row has no auth mode yet, so it must neither be listed as a blocker nor counted as
-    // an upgraded peer.
-    expect(formatPeerAuthModeLines([peer({ status: 'pending' })], false)).toEqual([]);
+    // a peer seen signing.
+    expect(formatPeerAuthModeLines([peer({ status: 'pending' })], false, SIGNING_IDENTITY)).toEqual([]);
 
-    const text = formatPeerAuthModeLines([peer({ authMode: 'signed' }), peer({ id: 'b', nodeFqdn: PEER_B, status: 'pending' })], false).join('\n');
+    const text = formatPeerAuthModeLines(
+      [peer({ authMode: 'signed' }), peer({ id: 'b', nodeFqdn: PEER_B, status: 'pending' })],
+      false,
+      SIGNING_IDENTITY,
+    ).join('\n');
     expect(text).toContain('now safe');
     expect(text).not.toContain(PEER_B);
   });
 
-  it('reads a Hub predating pinned identities as not yet upgraded, never as signed', () => {
+  it('reads a Hub predating pinned identities as not yet seen signing, never as signed', () => {
     const text = formatPeerAuthModeLines([peer({ authMode: undefined })], false).join('\n');
 
-    expect(text).toContain('legacy bearer token');
+    expect(text).toContain('not yet seen signing');
   });
 });
 

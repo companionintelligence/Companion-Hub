@@ -94,10 +94,24 @@ export const MIN_PAIR_BY_ADDRESS_PROTOCOL = 2;
  * captured request unreplayable.
  */
 export const PEER_SIGNATURE_SKEW_MS = 300_000;
-/** Nonce cache ceiling. At the skew window above this is ~33 signed requests/second sustained, an order of magnitude above any real pool. */
-export const PEER_NONCE_CACHE_MAX = 10_000;
+/** Nonce cache ceiling across every sender. At the skew window above this is ~133 signed requests/second sustained. */
+export const PEER_NONCE_CACHE_MAX = 40_000;
+/**
+ * Live nonces one sender may hold in the cache: a quarter of {@link PEER_NONCE_CACHE_MAX}, so one
+ * peer can never fill the cache for the others. That is about 33 signed requests a second sustained
+ * from one peer over the skew window. It sits well above a busy pairing's load because a sender over
+ * its share is refused with the same 401 as a bad credential, and the sending Hub then stops routing
+ * to this one until a health probe succeeds again.
+ */
+export const PEER_NONCE_PER_SENDER_MAX = 10_000;
 /** How often the nonce cache drops expired entries on its own, independently of traffic. */
 export const PEER_NONCE_SWEEP_MS = 30_000;
+/**
+ * The nonce a receiver accepts: 16 to 64 base64url characters. {@link buildSignedPoolHeaders} sends
+ * 16 random bytes, which is 22 characters. The cache ceilings above count entries, so they bound its
+ * memory only while each nonce is short.
+ */
+const POOL_NONCE_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
 /**
  * Stand-in for the body hash on routes whose body is deliberately not signed. A literal that can
@@ -243,6 +257,7 @@ export function buildSignedPoolHeaders(
 
 export type PoolVerifyFailure =
   | 'missing_headers'
+  | 'bad_nonce'
   | 'bad_signature_encoding'
   | 'bad_timestamp'
   | 'expired'
@@ -267,14 +282,18 @@ export interface PoolVerifyInput {
 }
 
 /**
- * Verify a signed peer request, cheapest reject first so an unauthenticated flood never reaches the
- * ~50 µs curve operation. Every failure is reported as a reason for the log; the caller answers all
- * of them with the same 401, because telling a caller *which* check it failed is an oracle.
+ * Verify a signed peer request, cheapest reject first: malformed, stale and already-seen requests
+ * are refused before the ~50 µs curve operation, and nothing is recorded until the signature
+ * verifies. Every failure is reported as a reason for the log; the caller answers all of them with
+ * the same 401, because telling a caller *which* check it failed is an oracle.
  */
 export function verifyPoolSignature(input: PoolVerifyInput, nonces: PeerNonceCache, now: number = Date.now()): PoolVerifyResult {
   const { timestamp, nonce, signature } = input;
   if (!timestamp || !nonce || !signature) {
     return { ok: false, reason: 'missing_headers' };
+  }
+  if (!POOL_NONCE_PATTERN.test(nonce)) {
+    return { ok: false, reason: 'bad_nonce' };
   }
   if (!signature.startsWith(POOL_SIGNATURE_PREFIX)) {
     return { ok: false, reason: 'bad_signature_encoding' };
@@ -288,12 +307,11 @@ export function verifyPoolSignature(input: PoolVerifyInput, nonces: PeerNonceCac
     return { ok: false, reason: 'expired' };
   }
 
-  // Recorded before the curve operation and keyed on the sender, so a replay is rejected even if
-  // the signature would have verified — and so that a valid request can never be "spent" by an
-  // attacker replaying its nonce first, which a global keyspace would allow.
-  const remembered = nonces.remember(`${input.senderNodeUuid}:${nonce}`, timestampMs + PEER_SIGNATURE_SKEW_MS, now);
-  if (remembered !== 'ok') {
-    return { ok: false, reason: remembered === 'replay' ? 'replayed' : 'nonce_cache_full' };
+  // A lookup, not a write: until the signature verifies, the sender UUID is only a claim, so a
+  // request that fails must leave the cache as it found it.
+  const nonceKey = `${input.senderNodeUuid}:${nonce}`;
+  if (nonces.has(nonceKey)) {
+    return { ok: false, reason: 'replayed' };
   }
 
   let key: KeyObject;
@@ -323,41 +341,67 @@ export function verifyPoolSignature(input: PoolVerifyInput, nonces: PeerNonceCac
     // A key of the wrong curve, or a malformed signature that got past the base64url decode.
     return { ok: false, reason: 'bad_signature' };
   }
-  return verified ? { ok: true } : { ok: false, reason: 'bad_signature' };
+  if (!verified) {
+    return { ok: false, reason: 'bad_signature' };
+  }
+
+  // Recorded only now, under the sender the signature verified for. The function is synchronous,
+  // so nothing runs between the lookup above and this write, and two copies of one request cannot
+  // both pass. The +1 keeps the entry one millisecond past the last instant the skew check still
+  // accepts this timestamp.
+  const remembered = nonces.remember(nonceKey, timestampMs + PEER_SIGNATURE_SKEW_MS + 1, now, input.senderNodeUuid);
+  if (remembered !== 'ok') {
+    return { ok: false, reason: remembered === 'replay' ? 'replayed' : 'nonce_cache_full' };
+  }
+  return { ok: true };
 }
 
 /**
  * Bounded, single-use nonce memory.
  *
- * Fails CLOSED: once genuinely full of live entries it refuses rather than evicting a nonce that is
- * still inside its window, because evicting one is exactly what re-opens the replay it exists to
- * stop. Expired entries are dropped first, so "full" means real sustained load — at
- * {@link PEER_NONCE_CACHE_MAX} over the {@link PEER_SIGNATURE_SKEW_MS} window, an order of
- * magnitude more signed traffic than a pool of Hubs produces.
+ * Two ceilings, and both fail CLOSED: rather than evict a nonce that is still inside its window it
+ * refuses the new one, because evicting one is exactly what re-opens the replay it exists to stop.
+ * {@link PEER_NONCE_CACHE_MAX} bounds the whole cache. {@link PEER_NONCE_PER_SENDER_MAX} bounds
+ * each scope within it (the pool signer passes the sender UUID the signature verified for), so a
+ * sender at its share is refused while every other sender is not. An entry stored without a scope
+ * counts against the whole-cache ceiling only. Expired entries are dropped first, so "full" means
+ * real sustained load — at {@link PEER_NONCE_CACHE_MAX} over the {@link PEER_SIGNATURE_SKEW_MS}
+ * window, an order of magnitude more signed traffic than a pool of Hubs produces.
  *
  * Swept on its own short interval as well as on insert, so a burst followed by silence releases the
  * memory instead of holding it until the next request.
  */
 export class PeerNonceCache {
-  private readonly seen = new Map<string, number>();
+  private readonly seen = new Map<string, { expiresAt: number; scope: string | undefined }>();
+  /** Live entries per scope. A scope is deleted when its count reaches zero, so the map stays as small as `seen`. */
+  private readonly perScope = new Map<string, number>();
   private sweeper: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly max: number = PEER_NONCE_CACHE_MAX,
     private readonly sweepIntervalMs: number = PEER_NONCE_SWEEP_MS,
+    private readonly perScopeMax: number = PEER_NONCE_PER_SENDER_MAX,
   ) {}
 
-  remember(nonce: string, expiresAt: number, now: number = Date.now()): 'ok' | 'replay' | 'full' {
-    if (this.seen.has(nonce)) {
+  /** Whether `key` is held. A lookup only: it records nothing and prunes nothing. */
+  has(key: string): boolean {
+    return this.seen.has(key);
+  }
+
+  remember(key: string, expiresAt: number, now: number = Date.now(), scope?: string): 'ok' | 'replay' | 'full' {
+    if (this.seen.has(key)) {
       return 'replay';
     }
-    if (this.seen.size >= this.max) {
+    if (this.seen.size >= this.max || this.scopeIsFull(scope)) {
       this.prune(now);
-      if (this.seen.size >= this.max) {
+      if (this.seen.size >= this.max || this.scopeIsFull(scope)) {
         return 'full';
       }
     }
-    this.seen.set(nonce, expiresAt);
+    this.seen.set(key, { expiresAt, scope });
+    if (scope !== undefined) {
+      this.perScope.set(scope, (this.perScope.get(scope) ?? 0) + 1);
+    }
     // Armed by the first nonce, not by module init. The overwhelming majority of Hubs have no pool
     // peer and therefore never reach this line, and a timer that only ever sweeps an empty map is a
     // cost every one of them would otherwise pay forever for a feature they do not use.
@@ -366,16 +410,18 @@ export class PeerNonceCache {
   }
 
   /**
-   * Drop entries whose replay window has closed. Cheap, and the only thing the sweeper does.
+   * Drop entries whose replay window has closed, and release their scope's share. Cheap, and the
+   * only thing the sweeper does.
    *
    * Disarms itself once the map is empty: with no entries there is nothing to expire, and the next
    * {@link remember} re-arms it. That is what keeps a Hub whose peers went quiet from holding a
    * timer open for the rest of the process's life.
    */
   prune(now: number = Date.now()): void {
-    for (const [nonce, expiresAt] of this.seen) {
-      if (expiresAt <= now) {
-        this.seen.delete(nonce);
+    for (const [key, entry] of this.seen) {
+      if (entry.expiresAt <= now) {
+        this.seen.delete(key);
+        this.releaseScope(entry.scope);
       }
     }
     if (this.seen.size === 0) {
@@ -408,6 +454,22 @@ export class PeerNonceCache {
     if (this.sweeper) {
       clearInterval(this.sweeper);
       this.sweeper = null;
+    }
+  }
+
+  private scopeIsFull(scope: string | undefined): boolean {
+    return scope !== undefined && (this.perScope.get(scope) ?? 0) >= this.perScopeMax;
+  }
+
+  private releaseScope(scope: string | undefined): void {
+    if (scope === undefined) {
+      return;
+    }
+    const left = (this.perScope.get(scope) ?? 0) - 1;
+    if (left > 0) {
+      this.perScope.set(scope, left);
+    } else {
+      this.perScope.delete(scope);
     }
   }
 }

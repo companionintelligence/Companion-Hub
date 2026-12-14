@@ -656,7 +656,7 @@ cihub pool pairing-pin [env]                  # mint the six digits the other Hu
 cihub pool cancel-pin [env]                   # revoke the outstanding PIN before it expires
 cihub pool pair <node> [--name <label>]       # send a pairing request (the other Hub must approve)
 cihub pool pair <address> --pin <digits>      # ...or pair by LAN address, no OAuth credential needed
-cihub pool approve <id>                       # accept a pending inbound request
+cihub pool approve <id> [--fingerprint <fp>]  # accept a pending inbound request
 cihub pool reject <id>                        # refuse one
 cihub pool unpair <id>                        # remove a peer and revoke both tokens
 cihub pool pin <node|local> [--model <id>]    # prefer one node for a model, or for everything
@@ -679,13 +679,16 @@ cihub pool allow-bearer [env] [--yes]         # recovery switch: allow the legac
 | `--name <label>` | `pair` only: a display label for the peer |
 | `--model <id>` | `pin`/`unpin` only: which model the pin covers. Omit it for the pool-wide pin. `name` and `name:latest` are one model when routing, saving and removing; anything else is compared verbatim, so case matters. If both spellings are stored as separate pins, each is touched only when named exactly |
 | `--pin <digits>` | `pair` only: the six digits minted on the *other* Hub. Required when the target is an address |
+| `--fingerprint <fp>` | `approve` only: the requester's key fingerprint, as that Hub's `cihub pool status` prints it. The approval is refused when it differs. Required with `--yes` when the request carries a key |
 | `--limit N` | `log` only: how many decisions to show, 1–200 (default: all 200 retained) |
 | `--check-latency` | `doctor` only: also measure non-streaming first-byte latency. Spends GPU time, so it is skipped otherwise |
 
 **It runs on the Hub it manages.** Every call goes to `http://127.0.0.1:<API_PORT>` — `cihub pool` on
 machine A cannot manage machine B, which matters more than usual for a feature about several Hubs.
 Approving a pairing request means running `cihub pool approve` (or clicking Approve) **on the Hub that
-received it**.
+received it**. `cihub pool peers` and `cihub pool approve` print a pending request's key fingerprint.
+Compare it with the requesting Hub's `cihub pool status` (**Identity**) before you approve. A request
+that carried no PIN has no key, and its name is only a claim.
 
 **It needs the Portal device key**, the same credential the dashboard uses, read from
 `state/settings.json`. A Hub that has never run `cihub register` has none, and the command says so
@@ -734,7 +737,11 @@ check **F2**.
 The `Peer auth` block exists because turning on `poolRequireSignedPeers` while any peer is still on a
 bearer token takes **both** directions of that pairing down. The upgrade runs on a health poll by
 itself, so the block names the peers not there yet, and says plainly when the switch has become safe
-to set. Peers that have not finished pairing are not counted either way.
+to set. Peers that have not finished pairing are not counted either way. A peer counts as signed only
+once this Hub has seen it sign a request with its pinned key, so a pairing made a moment ago stays
+listed until its first signed request, normally one health poll. `cihub pool require-signed` also
+refuses while this Hub's own identity cannot sign (`cihub pool status` shows an error next to
+**Identity**).
 
 ### `cihub pool ceiling`
 
@@ -831,8 +838,9 @@ daemon's peer map, the Tailscale Admin API when a credential is configured, and 
 registry on a registered Hub. A node two of them both name is listed once.
 
 On a registered Hub, the Portal directory lists the other devices in the same Portal organization that
-have reported a tailnet name at a check-in, and your Hub probes each one before it offers it. A failed
-Portal call writes no log line, so an empty list is not evidence that your Hub is unregistered. See
+have reported a tailnet name at a check-in. When this Hub knows its own tailnet, only names on it are
+probed, and your Hub probes each one before it offers it. A failed Portal call writes no log line and
+reads as an empty list, so an empty list is not evidence that your Hub is unregistered. See
 [`hub-pool.md` → Where pairing candidates come from](hub-pool.md#where-pairing-candidates-come-from). A Hub found with
 `cihub pool probe` is **not** here and never will be: entries are paired with by handing their name
 to `pool pair`, and an address has no name until the PIN exchange produces one.

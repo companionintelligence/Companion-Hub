@@ -301,8 +301,9 @@ On **core**, type that PIN into the PIN field next to the address and pair.
 core's key fingerprint. Core's Hub Pool card shows beta's fingerprint on its outbound pending row.
 
 **PASS** the fingerprint beta renders for core matches the one core's own card reports for itself, and
-vice versa. Approve on beta; both sides go `connected` with `authMode: signed` immediately — no
-upgrade poll needed.
+vice versa. Approve on beta; both sides go `connected` at once, each already showing the other's key
+fingerprint with no upgrade poll, and report `authMode: signed` within one health poll, once each has
+seen the other sign a request.
 **FAIL** the row lands `connected` without an approval. A PIN authenticates the *request*; it must never
 stand in for the operator seeing who is asking.
 
@@ -821,6 +822,25 @@ without holding its token must still fail.
 **PASS** all three print `401`, and core's routing log gains no `DIR in` row.
 **FAIL** anything other than 401. Being on the tailnet must not by itself grant use of a peer-facing
 route; only a device this Hub has explicitly paired with can.
+
+Then send the second request again with `cf-ray`, the header Cloudflare's edge adds to a request that
+comes through the tunnel, and a pairing request with the same header:
+
+```bash
+$ curl -s -o /dev/null -w '%{http_code}\n' https://<core-node>/api/inference/pool/capabilities \
+  -H 'X-Hub-Pool-Peer: <beta-node>' -H 'Authorization: Bearer not-the-real-token' \
+  -H 'cf-ray: 0000000000000000-TEST'
+$ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://<core-node>/api/inference/pool/pair/request \
+  -H 'Content-Type: application/json' -H 'cf-ray: 0000000000000000-TEST' -d '{}'
+```
+
+**Expected** — `403` for both. Peers reach a Hub over the tailnet or the LAN, never through the tunnel,
+so both routes refuse that header before they check any credential or PIN. `pool-qa.mjs` 9.2e also
+sends each of the other `TUNNEL_MARKER_HEADERS` on the first route.
+
+**PASS** both print `403`.
+**FAIL** anything other than 403. A `401` on the first means the credential check ran before the
+header was refused.
 
 ### 9.3 A tailnet device needs a key
 

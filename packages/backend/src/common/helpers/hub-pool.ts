@@ -708,6 +708,29 @@ export const MDNS_PEER_NAME_PAIRING_REFUSAL =
   'address with the pairing PIN from that Hub.';
 
 /**
+ * Whether a peer name sits under this Hub's own MagicDNS suffix.
+ *
+ * The initiator-side twin of the inbound suffix check (`HubPoolPeerService.assertTailnetMember`).
+ * A name this Hub dials can come from an operator, a Portal self-report or a peer's own reply, and
+ * the tailnet attests none of those. Because a suffix is only a string, this limits where this Hub
+ * dials; it does not prove the device.
+ *
+ * `tailnet` is normalized the way `HubPoolPeerService.tailnetSuffix` normalizes it. When nothing is
+ * left, every name passes, which is the same degrade `assertTailnetMember` applies on a Hub with
+ * no tailnet of its own: there is nothing to compare against.
+ */
+export function isNameOnTailnet(nodeFqdn: string, tailnet: string | null | undefined): boolean {
+  const suffix = (tailnet ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, '');
+  if (!suffix) {
+    return true;
+  }
+  return nodeFqdn.toLowerCase().endsWith(`.${suffix}`);
+}
+
+/**
  * Headers a reverse proxy in front of the Hub adds and a caller cannot remove.
  *
  * `cf-ray` is already the Hub's established "arrived through the Cloudflare tunnel" signal (see
@@ -720,12 +743,27 @@ export const MDNS_PEER_NAME_PAIRING_REFUSAL =
 export const TUNNEL_MARKER_HEADERS = ['cf-ray', 'cf-connecting-ip', 'cf-visitor', 'true-client-ip'] as const;
 
 /**
+ * Whether a request carries any of {@link TUNNEL_MARKER_HEADERS}, read through a header lookup such
+ * as Express's `request.header`. An empty value does not count; an array with any entry does.
+ */
+export function carriesTunnelMarker(header: (name: string) => string | string[] | undefined): boolean {
+  return TUNNEL_MARKER_HEADERS.some((name) => {
+    const value = header(name);
+    return Array.isArray(value) ? value.length > 0 : typeof value === 'string' && value.length > 0;
+  });
+}
+
+/** The 403 for a peer-facing pool route reached through the Cloudflare tunnel, shared by both pool guards. */
+export const POOL_PEER_TRANSPORT_REFUSAL = 'Pool peers reach this Hub over the tailnet or the LAN, not through its public hostname';
+
+/**
  * Whether a request came through the Cloudflare tunnel, reading the markers the way
  * `internalOriginRefusal` and {@link callerSourceIp} do: an empty header is no marker.
  *
  * Only for deciding what a reply says. A marker proves nothing about who sent it (anyone on the LAN
  * can add one), so this must never admit anything. Adding one only makes `InferenceAccessGuard` ask
- * for a key and the reply say less.
+ * for a key, `pair/request` and the `PoolPeerGuard` routes refuse
+ * ({@link POOL_PEER_TRANSPORT_REFUSAL}), and the reply say less.
  */
 export function arrivedThroughTunnel(request: { headers?: Record<string, string | string[] | undefined> } | undefined): boolean {
   const headers = request?.headers ?? {};

@@ -1,8 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { type CanActivate, type ExecutionContext, Injectable, type OnModuleDestroy, UnauthorizedException } from '@nestjs/common';
+import { type CanActivate, type ExecutionContext, ForbiddenException, Injectable, type OnModuleDestroy, UnauthorizedException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type { HubPoolPeer } from '@/core/database/drizzle/types';
-import { normalizePeerFqdn } from '@/common/helpers/hub-pool';
+import { carriesTunnelMarker, normalizePeerFqdn, POOL_PEER_TRANSPORT_REFUSAL } from '@/common/helpers/hub-pool';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { HubPoolPeerRepository } from '../hub-pool-peer.repository';
@@ -23,6 +23,8 @@ import {
 declare module 'express' {
   interface Request {
     poolPeer?: HubPoolPeer;
+    /** Which branch of {@link PoolPeerGuard} admitted `poolPeer`. */
+    poolPeerAuth?: 'signed' | 'bearer';
   }
 }
 
@@ -30,12 +32,20 @@ declare module 'express' {
  * One message for every rejection. Which check failed is a log line, never a response, with one
  * exception: a request addressed to a pool identity this node does not hold also gets
  * `X-Hub-Pool-Refusal: identity-mismatch` (see `POOL_REFUSAL_HEADER` for why that one is safe).
+ * A request that came through the Cloudflare tunnel is refused before this, with a 403 of its own
+ * (see the class comment).
  */
 const REFUSED = 'Invalid pool peer credentials';
 
 /**
  * Verifies a peer-to-peer pool request. Two branches, and which one runs is decided by whether the
  * caller sent `X-Hub-Pool-Node`.
+ *
+ * TRANSPORT, checked before either branch and before any lookup. A request carrying a Cloudflare
+ * edge header (`TUNNEL_MARKER_HEADERS`) is refused with a 403. Peers arrive over the tailnet
+ * (`tailscale serve`) or the LAN API port, never with those headers, while the tunnel publishes the
+ * whole Hub API (`common/helpers/request-origin.ts`). The answer depends only on the transport, so
+ * it says nothing about any pairing.
  *
  * SIGNED (the branch this build prefers). The caller names its stable pool node UUID, and proves it
  * with an Ed25519 signature over method, path, its own UUID, its own claimed FQDN, THIS node's UUID,
@@ -48,6 +58,10 @@ const REFUSED = 'Invalid pool peer credentials';
  * issued it at pairing, hashed into `hub_pool_peer.verify_token_hash`. Kept so a mixed-version
  * fleet keeps routing; refused for a row that has demonstrably moved to signatures (see
  * {@link bearerStillAccepted}) and refused outright when `poolRequireSignedPeers` is on.
+ *
+ * Both branches answer every credential refusal with the same message ({@link REFUSED}), so a
+ * caller cannot tell an unpaired name from a wrong token. The branch that admitted the caller is
+ * recorded on `request.poolPeerAuth` for the handlers that need it.
  *
  * Deliberately does not itself require `status === 'connected'` — `/pair/confirm` needs a still
  * `pending` row to pass this same check. Handlers that require a connected peer check it themselves.
@@ -88,11 +102,18 @@ export class PoolPeerGuard implements CanActivate, OnModuleDestroy {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<Request>();
+    // Debug, not warn: anyone can send these through the public hostname, and a scanner must not be
+    // able to fill the log.
+    if (carriesTunnelMarker((name) => request.header(name))) {
+      this.logger.debug(`[HubPool] refusing a peer request that arrived through the Cloudflare tunnel: ${request.method} ${signedPathOf(request)}`);
+      throw new ForbiddenException(POOL_PEER_TRANSPORT_REFUSAL);
+    }
     const claimedNodeUuid = request.header(POOL_NODE_HEADER)?.trim();
     const peer = claimedNodeUuid
       ? await this.admitSigned(request, claimedNodeUuid, (value) => setRefusalHeader(context, value))
       : await this.admitBearer(request);
     request.poolPeer = peer;
+    request.poolPeerAuth = claimedNodeUuid ? 'signed' : 'bearer';
     return true;
   }
 
@@ -177,7 +198,8 @@ export class PoolPeerGuard implements CanActivate, OnModuleDestroy {
     const token = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length) : undefined;
 
     if (!nodeFqdn || !token) {
-      throw new UnauthorizedException('Missing pool peer credentials');
+      this.logger.debug('[HubPool] refusing a bearer request with no peer name or no token');
+      throw new UnauthorizedException(REFUSED);
     }
 
     if (this.configuration.getHubPoolPreferences().poolRequireSignedPeers) {
@@ -187,7 +209,8 @@ export class PoolPeerGuard implements CanActivate, OnModuleDestroy {
 
     const peer = await this.repo.findByNodeFqdn(nodeFqdn);
     if (!peer?.verifyTokenHash) {
-      throw new UnauthorizedException('Unknown pool peer');
+      this.logger.debug(`[HubPool] refusing a bearer request: no pairing holds a bearer token for ${nodeFqdn}`);
+      throw new UnauthorizedException(REFUSED);
     }
 
     if (!bearerStillAccepted(peer)) {
@@ -198,7 +221,8 @@ export class PoolPeerGuard implements CanActivate, OnModuleDestroy {
     const presented = Buffer.from(createHash('sha256').update(token).digest('hex'));
     const expected = Buffer.from(peer.verifyTokenHash);
     if (expected.length !== presented.length || !timingSafeEqual(expected, presented)) {
-      throw new UnauthorizedException('Invalid pool peer token');
+      this.logger.warn(`[HubPool] refusing a bearer request: the bearer token presented for ${peer.nodeFqdn} does not match`);
+      throw new UnauthorizedException(REFUSED);
     }
 
     return peer;

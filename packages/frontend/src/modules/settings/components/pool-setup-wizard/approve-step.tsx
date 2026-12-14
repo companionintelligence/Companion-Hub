@@ -304,7 +304,8 @@ export function ApproveStep({
                   engines={known ? peerEngines(peer) : undefined}
                   models={known ? peerModelCount(peer) : null}
                   running={known ? peer.inFlightRequests : null}
-                  identity={peer.authMode === 'signed' ? 'signed' : peer.authMode === 'bearer' ? 'token' : null}
+                  /* A pinned key keeps the signed badge while `authMode` still reads `bearer`, which it does until the peer is first seen signing. */
+                  identity={peer.authMode === 'signed' || peer.peerKeyFingerprint ? 'signed' : peer.authMode === 'bearer' ? 'token' : null}
                   trailing={statusPill(progress, t)}
                 >
                   <span id={nameId} className="sr-only">

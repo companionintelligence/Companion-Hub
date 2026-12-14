@@ -145,12 +145,15 @@ import {
 import {
   applianceAudienceFor,
   applianceAudienceRefusal,
+  applianceAudiencesOf,
   COMPANION_SCAN_DEVICE_CLIENT,
   DEVICE_APP_BEARER_AUDIENCES,
   extractBearerToken,
+  HUB_PORTAL_CLIENT_ID,
   isAddressedToAppliance,
   isIssuedToClient,
   portalClaimsIdentity,
+  type PortalIdTokenClaims,
   verifyPortalIdToken,
 } from './portal-token';
 import { loadSessionUser, refuseRevokedSessionUser, sessionIdsFromRequest } from './auth.middleware';
@@ -372,8 +375,6 @@ self.addEventListener('activate', (event) => {
 });
 `;
 
-/** The Portal client the Hub's own sign-ins use (mobile-connect `OIDC_CLIENT_ID`). */
-const HUB_MOBILE_PORTAL_AUDIENCE = 'ci-hub';
 /** The desktop's id_token from its own Portal sign-in, beside the access token (`establishPortalDesktopSession`). */
 const PORTAL_ID_TOKEN_HEADER = 'x-portal-id-token';
 @Controller('auth')
@@ -1709,11 +1710,10 @@ export class AuthController {
    * then pick is the same account, so the second in-app sheet is not a new
    * login: it is this id_token becoming a Hub session.
    *
-   * The token is the one `ci-hub` PKCE minted (`aud` includes `ci-hub`), and only that audience is
-   * accepted here. The default list also takes tokens Portal minted for the extension, the applet,
-   * Capture and the rest, which forward-auth needs; a session on this Hub is not one of their uses, and
-   * a token handed to any of those clients was otherwise a Hub sign-in too. An unverified email is
-   * refused the same way the browser callback refuses it.
+   * The token has to be the one `ci-hub` PKCE minted: `ci-hub` is the only
+   * audience accepted, and the token's client must be `ci-hub` too. A token
+   * addressed to another appliance (`urn:ci:device:<id>` in `aud`) is refused.
+   * An unverified email is refused the same way the browser callback refuses it.
    */
   @Post('/portal/mobile-session')
   @ApiResponse({ type: PortalDesktopExchangeDto })
@@ -1721,13 +1721,13 @@ export class AuthController {
     const bearer = extractBearerToken(typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined);
     const portalBase = (this.config.get('ciCloudUrl') || '').replace(/\/+$/, '');
     const claims =
-      bearer && portalBase ? await verifyPortalIdToken(bearer, { publicCiCloudUrl: portalBase, audiences: [HUB_MOBILE_PORTAL_AUDIENCE] }) : null;
-    if (!claims?.email || claims.emailVerified !== true) {
+      bearer && portalBase ? await verifyPortalIdToken(bearer, { publicCiCloudUrl: portalBase, audiences: [HUB_PORTAL_CLIENT_ID] }) : null;
+    if (!claims?.email || claims.emailVerified !== true || claims.client !== HUB_PORTAL_CLIENT_ID) {
       throw new UnauthorizedException('Portal sign-in could not be used on this Hub');
     }
     // Only an id_token Portal addressed to this Hub: one another Hub received would otherwise sign the
     // same person in here.
-    const mobileDeviceId = await this.registrationService.getDeviceId();
+    const mobileDeviceId = await this.readDeviceId();
     const mobileRefusal = applianceAudienceRefusal(claims, mobileDeviceId);
     if (mobileRefusal) {
       this.logger.warn(`Portal mobile session refused: the id_token is ${mobileRefusal} (not addressed to this Hub)`);
@@ -1783,12 +1783,14 @@ export class AuthController {
       throw new UnauthorizedException('Portal sign-in could not be used on this Hub');
     }
 
-    const idClaims = await verifyPortalIdToken(idToken, { publicCiCloudUrl: portalBase, audiences: [HUB_MOBILE_PORTAL_AUDIENCE] });
-    if (!idClaims || idClaims.sub !== userinfo.subject) {
+    const idClaims = await verifyPortalIdToken(idToken, { publicCiCloudUrl: portalBase, audiences: [HUB_PORTAL_CLIENT_ID] });
+    // Issued to `ci-hub` itself, with a verified address, as the mobile route requires: an id_token that
+    // merely lists `ci-hub` among its audiences, and was issued to another client, is not the app's own.
+    if (!idClaims || idClaims.sub !== userinfo.subject || idClaims.client !== HUB_PORTAL_CLIENT_ID || idClaims.emailVerified !== true) {
       throw new UnauthorizedException('Portal sign-in could not be used on this Hub');
     }
     // Addressed to this Hub: the desktop app names it as `resource` (`/portal/desktop-config`'s deviceId).
-    const desktopDeviceId = await this.registrationService.getDeviceId();
+    const desktopDeviceId = await this.readDeviceId();
     const desktopRefusal = applianceAudienceRefusal(idClaims, desktopDeviceId);
     if (desktopRefusal) {
       this.logger.warn(`Portal desktop session refused: the id_token is ${desktopRefusal} (not addressed to this Hub)`);
@@ -2193,6 +2195,29 @@ export class AuthController {
   }
 
   /**
+   * This Hub's appliance id, or '' when it cannot be read. An empty id matches no audience, so a token
+   * that names an appliance is refused rather than the request failing with a 500.
+   */
+  private async readDeviceId(): Promise<string> {
+    return (await Promise.resolve(this.registrationService.getDeviceId()).catch(() => '')) ?? '';
+  }
+
+  /**
+   * Whether a Portal id_token is addressed to an appliance other than this Hub.
+   *
+   * Portal addresses a token by putting `urn:ci:device:<id>` in `aud`. This Hub's device id is the
+   * appliance id Portal and Memory use (`HUB_DEVICE_ID`), and it is read only when the token names
+   * an appliance. A Hub that cannot read its own device id cannot show the token is its own, so the
+   * token counts as another appliance's.
+   */
+  private async portalTokenNamesAnotherAppliance(claims: PortalIdTokenClaims): Promise<boolean> {
+    if (applianceAudiencesOf(claims).length === 0) {
+      return false;
+    }
+    return applianceAudienceRefusal(claims, await this.readDeviceId()) === 'addressed-elsewhere';
+  }
+
+  /**
    * The user an app-session cookie authenticates on this forwarded host, or undefined.
    *
    * ⚠ BOUND TO THE APP, NOT THE HOSTNAME. An app answers on several names — platform hostname, LAN
@@ -2421,6 +2446,21 @@ export class AuthController {
           this.logger.debug('Traefik forward auth rejected Portal Bearer token');
           return res.status(401).send();
         }
+        // Unaddressed ci-hub and ci-server tokens are the id_tokens an appliance receives when a
+        // person signs in to it, so any appliance holds one. This is the rule Companion-Memory's
+        // PortalTokenService.authorityFor applies. Capture clients' tokens (ci-applet,
+        // ci-browser-extension, ci-even) are unaddressed by design and pass as before. A token with
+        // no ci_appliance_binding stamp comes from a Portal that predates addressing, and passes too.
+        const unaddressedApplianceSignIn =
+          claims.applianceBinding != null &&
+          applianceAudiencesOf(claims).length === 0 &&
+          (!claims.client || claims.client === HUB_PORTAL_CLIENT_ID || claims.client === 'ci-server');
+        if (unaddressedApplianceSignIn || (await this.portalTokenNamesAnotherAppliance(claims))) {
+          this.logger.debug('Traefik forward auth refused a Portal Bearer token that is not addressed to this Hub', {
+            client: claims.client ?? null,
+          });
+          return res.status(401).send();
+        }
         // A verified id_token proves who the caller is to Portal, not that they may act on THIS
         // Hub: the audience list, issuer and signature are identical for every Hub in the fleet
         // (CI-Hub#1333). Bind it to the appliance the same way the cookie/SSO login path does
@@ -2434,6 +2474,14 @@ export class AuthController {
         // machine client arrives at every app as the same person its owner's browser does. A
         // Portal email change never reaches the Hub username, so the claims alone drift from it.
         const person = await this.forwardAuthIdentities.personForPortalSubject(portalBase.trim(), claims.sub.trim());
+        // With no bound person the claims name the caller, so an address its holder has not proved
+        // would be signed as X-CI-Hub-User. Refused here as portal-sso.ts, the mobile session and
+        // ensureFederatedUser refuse it. A token with no email is named by its opaque `sub`, which
+        // cannot match a Hub username, so it passes.
+        if (!person && claims.email && claims.emailVerified !== true) {
+          this.logger.debug('Traefik forward auth refused a Portal Bearer with an unverified email and no bound Hub person');
+          return res.status(403).send();
+        }
         const username = person?.username ?? portalClaimsIdentity(claims);
         const resolved = await this.forwardAuthSecrets.resolveForHost(forwardedHost);
         this.logger.debug('Portal Bearer accepted for Traefik forward auth', {

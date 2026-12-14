@@ -68,6 +68,7 @@ const poolApi = {
   setPoolPeerEnabled: vi.fn(),
   unpairPoolPeer: vi.fn(),
   pairPoolPeer: vi.fn(),
+  approvePoolPeer: vi.fn(),
   setPoolMaxPromptTokens: vi.fn(),
   fetchInferencePreferences: vi.fn(),
   setInferenceContextCap: vi.fn(),
@@ -85,6 +86,7 @@ vi.mock('../hub-pool-cli', async (importOriginal) => ({
   setPoolPeerEnabled: (...args: unknown[]) => poolApi.setPoolPeerEnabled(...args),
   unpairPoolPeer: (...args: unknown[]) => poolApi.unpairPoolPeer(...args),
   pairPoolPeer: (...args: unknown[]) => poolApi.pairPoolPeer(...args),
+  approvePoolPeer: (...args: unknown[]) => poolApi.approvePoolPeer(...args),
   setPoolMaxPromptTokens: (...args: unknown[]) => poolApi.setPoolMaxPromptTokens(...args),
   fetchInferencePreferences: (...args: unknown[]) => poolApi.fetchInferencePreferences(...args),
   setInferenceContextCap: (...args: unknown[]) => poolApi.setInferenceContextCap(...args),
@@ -166,7 +168,12 @@ describe('renderHelp', () => {
       expect(rendered).toContain('pool peers');
       expect(rendered).toContain('pool discover');
       expect(rendered).toContain('pool pair');
-      expect(rendered).toContain('pool approve|reject');
+      expect(rendered).toContain('pool approve <id>');
+      expect(rendered).toContain('pool reject <id>');
+      // `approve --yes` is refused without it on a request that carries a key.
+      expect(rendered).toContain('--fingerprint <fp>');
+      // `reject` refuses the flag, so its row must not offer it.
+      expect(rendered).not.toMatch(/pool reject[^\n]*--fingerprint/);
       expect(rendered).toContain('pool unpair');
       expect(rendered).toContain('pool log');
       expect(rendered).toContain('pool enable|disable');
@@ -1277,6 +1284,7 @@ describe('parsePoolArgs', () => {
       target: undefined,
       displayName: undefined,
       pin: undefined,
+      fingerprint: undefined,
       limit: undefined,
       axis: 'both',
       model: undefined,
@@ -1367,6 +1375,36 @@ describe('parsePoolArgs', () => {
     // A leading zero is legal, a five-digit value is not, and a PIN on `status` is a typo.
     expect(() => parsePoolArgs(['pair', '192.168.1.42', '--pin', '12345'])).toThrow();
     expect(() => parsePoolArgs(['status', '--pin', '123456'])).toThrow();
+
+    exitSpy.mockRestore();
+    logSpy.mockRestore();
+    errSpy.mockRestore();
+  });
+
+  it('reads --fingerprint in both forms for approve, before the env', () => {
+    expect(parsePoolArgs(['approve', 'aaaaaaaa', 'dev', '--fingerprint', 'aa:bb:cc:dd:ee:ff:00:11', '--yes'])).toMatchObject({
+      subcommand: 'approve',
+      target: 'aaaaaaaa',
+      env: 'dev',
+      fingerprint: 'aa:bb:cc:dd:ee:ff:00:11',
+      yes: true,
+    });
+    expect(parsePoolArgs(['approve', 'aaaaaaaa', '--fingerprint=AABBCCDDEEFF0011']).fingerprint).toBe('AABBCCDDEEFF0011');
+  });
+
+  it('rejects --fingerprint on any subcommand but approve, and an empty one', () => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    // On `pair` it would read as a check of the far Hub's key that never happens.
+    expect(() => parsePoolArgs(['pair', POOL_PEER_FQDN, '--fingerprint', 'aa:bb:cc:dd:ee:ff:00:11'])).toThrow('exit');
+    expect(() => parsePoolArgs(['status', '--fingerprint=aa:bb:cc:dd:ee:ff:00:11'])).toThrow('exit');
+    expect(() => parsePoolArgs(['approve', 'aaaaaaaa', '--fingerprint='])).toThrow('exit');
+    expect(() => parsePoolArgs(['approve', 'aaaaaaaa', '--fingerprint'])).toThrow('exit');
+    expect(exitSpy).toHaveBeenCalledWith(2);
 
     exitSpy.mockRestore();
     logSpy.mockRestore();
@@ -1518,6 +1556,7 @@ describe('runPoolCommand', () => {
     poolApi.setPoolPeerEnabled.mockReset();
     poolApi.unpairPoolPeer.mockReset();
     poolApi.pairPoolPeer.mockReset();
+    poolApi.approvePoolPeer.mockReset();
     // Non-TTY is the CI/agent case: the confirmation gate must refuse rather than hang on a prompt.
     Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
     exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
@@ -1661,8 +1700,14 @@ describe('runPoolCommand', () => {
   });
 
   describe('pool peer authentication', () => {
-    const statusWithPeers = (poolRequireSignedPeers: boolean | undefined, peers: Record<string, unknown>[]) => ({
+    const SIGNING_IDENTITY = { nodeUuid: 'self-uuid', publicKeyFingerprint: 'aa:bb:cc:dd:ee:ff:00:11', identityError: null };
+    const statusWithPeers = (
+      poolRequireSignedPeers: boolean | undefined,
+      peers: Record<string, unknown>[],
+      identity: Record<string, unknown> = SIGNING_IDENTITY,
+    ) => ({
       settings: { poolRequireSignedPeers },
+      localNode: { identity },
       peers,
     });
 
@@ -1674,7 +1719,47 @@ describe('runPoolCommand', () => {
       expect(poolApi.setPoolRequireSignedPeers).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(1);
       expect(boxText()).toContain('Signed peer rollout blocked');
+      expect(boxText()).toContain('still not seen signing with a pinned key');
       expect(boxText()).toContain(POOL_PEER_FQDN);
+    });
+
+    /**
+     * Every peer signing is half the precondition. With the bearer path off this node signs every
+     * outbound call, so a Hub whose own key cannot be loaded would stop all of them.
+     */
+    it.each([
+      [
+        'its private key cannot be decrypted',
+        { ...SIGNING_IDENTITY, identityError: 'stored pool private key could not be decrypted (JWT_SECRET changed?)' },
+        'stored pool private key could not be decrypted (JWT_SECRET changed?)',
+      ],
+      ['it has no pool identity', { nodeUuid: null, publicKeyFingerprint: null, identityError: null }, 'no pool identity'],
+    ])('refuses signed-only mode when this Hub cannot sign: %s', async (_label, identity, reason) => {
+      poolApi.fetchPoolStatus.mockResolvedValue(
+        statusWithPeers(false, [{ nodeFqdn: POOL_PEER_FQDN, status: 'connected', authMode: 'signed' }], identity),
+      );
+
+      await runPoolCommand(['require-signed', '--yes']);
+
+      expect(poolApi.setPoolRequireSignedPeers).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+      const text = boxText();
+      expect(text).toContain('Signed peer rollout blocked');
+      expect(text).toContain(`This Hub cannot sign pool requests: ${reason}.`);
+      expect(text).toContain('Fix its identity first (docs/hub-pool.md, Failure modes).');
+      expect(text).toContain('With the bearer path off, every outbound pool call would fail.');
+    });
+
+    it('still allows the bearer path back on while this Hub cannot sign, since that is the recovery', async () => {
+      poolApi.fetchPoolStatus
+        .mockResolvedValueOnce(statusWithPeers(true, [], { nodeUuid: null, publicKeyFingerprint: null, identityError: 'broken' }))
+        .mockResolvedValueOnce(statusWithPeers(false, [], { nodeUuid: null, publicKeyFingerprint: null, identityError: 'broken' }));
+      poolApi.setPoolRequireSignedPeers.mockResolvedValue({ poolRequireSignedPeers: false });
+
+      await runPoolCommand(['allow-bearer', '--yes']);
+
+      expect(poolApi.setPoolRequireSignedPeers).toHaveBeenCalledWith('.env.local', false);
+      expect(boxText()).toContain('Legacy bearer policy allowed');
     });
 
     it('enables signed-only mode only after every paired peer is signed, then verifies the write', async () => {
@@ -2017,6 +2102,199 @@ describe('runPoolCommand', () => {
 
       expect(poolApi.pairPoolPeer).toHaveBeenNthCalledWith(1, '.env.local', { address: '192.168.1.42:5002' }, undefined, '123456');
       expect(poolApi.pairPoolPeer).toHaveBeenNthCalledWith(2, '.env.local', { address: 'mini-pc' }, undefined, '123456');
+    });
+  });
+
+  /**
+   * Pairing by a LAN address sends the PIN and a pairing token to that Hub's API port over plain
+   * HTTP. A tailnet address is carried by WireGuard, so only the LAN case gets the caution.
+   */
+  describe('pair by address says when the request crossed the LAN', () => {
+    const LAN_CAUTION = 'This went to a LAN address.';
+
+    it.each([
+      ['192.168.1.42', true],
+      ['192.168.1.42:5002', true],
+      ['100.64.0.5', false],
+      ['100.64.0.5:5002', false],
+      ['[fd7a:115c:a1e0::5]:5002', false],
+    ])('pair %s --pin: caution shown is %s', async (address, cautioned) => {
+      poolApi.pairPoolPeer.mockResolvedValue({ id: 'peer-1', nodeFqdn: POOL_PEER_FQDN, status: 'pending' });
+
+      await runPoolCommand(['pair', address, '--pin', '123456', '--yes']);
+
+      const text = boxText();
+      expect(text).toContain('Pairing requested');
+      if (cautioned) {
+        expect(text).toContain(LAN_CAUTION);
+        expect(text).toContain('pair by its tailnet address (100.x.y.z)');
+        expect(text).toContain('Check the peer name above is the Hub you meant.');
+      } else {
+        expect(text).not.toContain(LAN_CAUTION);
+      }
+    });
+
+    it('does not caution a pairing by tailnet name', async () => {
+      poolApi.pairPoolPeer.mockResolvedValue({ id: 'peer-1', nodeFqdn: POOL_PEER_FQDN, status: 'pending' });
+
+      await runPoolCommand(['pair', POOL_PEER_FQDN, '--yes']);
+
+      expect(boxText()).not.toContain(LAN_CAUTION);
+    });
+  });
+
+  /**
+   * Comparing the request's key fingerprint with the other Hub's `cihub pool status` is the check
+   * the docs put before approving, so `approve` shows it, compares `--fingerprint`, and refuses to
+   * approve a keyed request without a prompt unless the fingerprint was passed.
+   */
+  describe('approve shows and checks the request key', () => {
+    const PEER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const FINGERPRINT = 'aa:bb:cc:dd:ee:ff:00:11';
+    const request = (peerKeyFingerprint: string | null) => ({
+      id: PEER_ID,
+      nodeFqdn: POOL_PEER_FQDN,
+      direction: 'inbound',
+      status: 'pending',
+      consecutiveFailures: 0,
+      lastSeenAt: null,
+      lastCapabilities: null,
+      displayName: null,
+      peerKeyFingerprint,
+    });
+    /** An older Hub's `/peers` row: the field is absent, not null. */
+    const olderHubRequest = () => {
+      const { peerKeyFingerprint: _absent, ...row } = request(FINGERPRINT);
+      return row;
+    };
+
+    beforeEach(() => {
+      poolApi.approvePoolPeer.mockResolvedValue({ ...request(FINGERPRINT), status: 'connected' });
+    });
+
+    it('prints the fingerprint before it asks', async () => {
+      poolApi.fetchPoolPeers.mockResolvedValue([request(FINGERPRINT)]);
+
+      // No --yes on a non-TTY: the confirmation refuses, which is the "ask" in this environment.
+      await expect(runPoolCommand(['approve', 'aaaaaaaa'])).rejects.toThrow('exit');
+
+      expect(poolApi.approvePoolPeer).not.toHaveBeenCalled();
+      const text = boxText();
+      expect(text).toContain(`Pairing request from ${POOL_PEER_FQDN}`);
+      expect(text).toContain(`Key fingerprint  ${FINGERPRINT}`);
+      expect(text).toContain('Compare it with `cihub pool status` → Identity on that Hub before you approve.');
+      // The box is out before the confirmation step, and the label names the key too.
+      expect(logSpy.mock.invocationCallOrder[0]).toBeLessThan(errorSpy.mock.invocationCallOrder[0] as number);
+      expect(stripAnsi(String(errorSpy.mock.calls[0]?.[0]))).toContain(`(inbound, pending, key ${FINGERPRINT})`);
+    });
+
+    it('refuses --yes without --fingerprint on a request that carries a key', async () => {
+      poolApi.fetchPoolPeers.mockResolvedValue([request(FINGERPRINT)]);
+
+      await expect(runPoolCommand(['approve', 'aaaaaaaa', '--yes'])).rejects.toThrow('exit');
+
+      expect(exitSpy).toHaveBeenCalledWith(2);
+      expect(poolApi.approvePoolPeer).not.toHaveBeenCalled();
+      const text = boxText();
+      expect(text).toContain('Approval needs the key fingerprint');
+      expect(text).toContain('--fingerprint <value>');
+      expect(text).toContain('or approve interactively');
+    });
+
+    it('treats CI_HUB_ASSUME_YES like --yes, so it cannot skip the comparison either', async () => {
+      poolApi.fetchPoolPeers.mockResolvedValue([request(FINGERPRINT)]);
+      const previous = process.env.CI_HUB_ASSUME_YES;
+      process.env.CI_HUB_ASSUME_YES = '1';
+      try {
+        await expect(runPoolCommand(['approve', 'aaaaaaaa'])).rejects.toThrow('exit');
+      } finally {
+        if (previous === undefined) delete process.env.CI_HUB_ASSUME_YES;
+        else process.env.CI_HUB_ASSUME_YES = previous;
+      }
+
+      expect(exitSpy).toHaveBeenCalledWith(2);
+      expect(poolApi.approvePoolPeer).not.toHaveBeenCalled();
+      expect(boxText()).toContain('Approval needs the key fingerprint');
+    });
+
+    it.each([
+      ['as printed', FINGERPRINT],
+      ['in upper case without colons', 'AABBCCDDEEFF0011'],
+      ['with spaces', 'aa bb cc dd ee ff 00 11'],
+    ])('approves with the right --fingerprint and --yes, %s', async (_label, given) => {
+      poolApi.fetchPoolPeers.mockResolvedValue([request(FINGERPRINT)]);
+
+      await runPoolCommand(['approve', 'aaaaaaaa', '--fingerprint', given, '--yes']);
+
+      expect(poolApi.approvePoolPeer).toHaveBeenCalledWith('.env.local', PEER_ID);
+      const text = boxText();
+      expect(text).toContain('Matches --fingerprint.');
+      expect(text).toContain('Peer approved');
+    });
+
+    it('refuses a --fingerprint that differs, without approving', async () => {
+      poolApi.fetchPoolPeers.mockResolvedValue([request(FINGERPRINT)]);
+
+      await expect(runPoolCommand(['approve', 'aaaaaaaa', '--fingerprint', '11:22:33:44:55:66:77:88', '--yes'])).rejects.toThrow('exit');
+
+      expect(exitSpy).toHaveBeenCalledWith(2);
+      expect(poolApi.approvePoolPeer).not.toHaveBeenCalled();
+      const text = boxText();
+      expect(text).toContain('Key fingerprint does not match');
+      expect(text).toContain('11:22:33:44:55:66:77:88');
+      expect(text).toContain('Nothing was approved.');
+    });
+
+    it('refuses a --fingerprint that is only the start of the key’s fingerprint', async () => {
+      poolApi.fetchPoolPeers.mockResolvedValue([request(FINGERPRINT)]);
+
+      await expect(runPoolCommand(['approve', 'aaaaaaaa', '--fingerprint', FINGERPRINT.slice(0, 11), '--yes'])).rejects.toThrow('exit');
+
+      expect(exitSpy).toHaveBeenCalledWith(2);
+      expect(poolApi.approvePoolPeer).not.toHaveBeenCalled();
+      expect(boxText()).toContain('Key fingerprint does not match');
+    });
+
+    it('refuses --fingerprint on a request with no key, since there is nothing to compare', async () => {
+      poolApi.fetchPoolPeers.mockResolvedValue([request(null)]);
+
+      await expect(runPoolCommand(['approve', 'aaaaaaaa', '--fingerprint', FINGERPRINT, '--yes'])).rejects.toThrow('exit');
+
+      expect(exitSpy).toHaveBeenCalledWith(2);
+      expect(poolApi.approvePoolPeer).not.toHaveBeenCalled();
+      const text = boxText();
+      expect(text).toContain('No key to compare');
+      expect(text).toContain('No key: this request carried no pairing PIN, so its name is only a claim.');
+    });
+
+    it('approves a request with no key on --yes, and says its name is only a claim', async () => {
+      poolApi.fetchPoolPeers.mockResolvedValue([request(null)]);
+
+      await runPoolCommand(['approve', 'aaaaaaaa', '--yes']);
+
+      expect(poolApi.approvePoolPeer).toHaveBeenCalledWith('.env.local', PEER_ID);
+      const text = boxText();
+      expect(text).toContain('No key: this request carried no pairing PIN, so its name is only a claim.');
+      expect(text).toContain('Peer approved');
+    });
+
+    it('keeps the old behaviour on a Hub whose /peers rows predate the field, and says so', async () => {
+      poolApi.fetchPoolPeers.mockResolvedValue([olderHubRequest()]);
+
+      await runPoolCommand(['approve', 'aaaaaaaa', '--yes']);
+
+      expect(poolApi.approvePoolPeer).toHaveBeenCalledWith('.env.local', PEER_ID);
+      expect(boxText()).toContain("This Hub does not report a request's key fingerprint here.");
+    });
+
+    it('refuses --fingerprint on such a Hub, which cannot be checked', async () => {
+      poolApi.fetchPoolPeers.mockResolvedValue([olderHubRequest()]);
+
+      await expect(runPoolCommand(['approve', 'aaaaaaaa', '--fingerprint', FINGERPRINT, '--yes'])).rejects.toThrow('exit');
+
+      expect(exitSpy).toHaveBeenCalledWith(2);
+      expect(poolApi.approvePoolPeer).not.toHaveBeenCalled();
+      expect(boxText()).toContain('Key fingerprint not reported');
     });
   });
 

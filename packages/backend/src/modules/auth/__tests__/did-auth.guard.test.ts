@@ -324,7 +324,7 @@ describe('DidAuthSameOriginGuard', () => {
     expect(refused({ 'sec-fetch-site': 'cross-site', origin: 'https://hub.example.test', host: 'hub.example.test' })).toMatchObject({ status: 403 });
   });
 
-  it('refuses the desktop shell’s own origin until a screen for these routes exists to be tested against it', () => {
+  it('refuses a tauri://localhost Origin (the iOS phone app’s; the macOS and Linux desktop bootstrap page has it too but calls no DID route)', () => {
     expect(refused({ origin: 'tauri://localhost', host: 'localhost:3000' })).toMatchObject({ status: 403 });
   });
 });
