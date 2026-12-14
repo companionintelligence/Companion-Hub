@@ -358,3 +358,95 @@ export async function establishHubSessionFromPortal(hubBaseUrl: string, idToken:
     redirectPath: typeof data.redirectPath === 'string' && data.redirectPath.startsWith('/') ? data.redirectPath : '/home',
   };
 }
+
+/** An organization the person is the only owner of. Its ownership must change hands before the account can go. */
+export interface BlockingOrganization {
+  id: string;
+  name: string;
+}
+
+/** What Portal says deleting the account would do, read before the person confirms. */
+export interface AccountDeletionPreview {
+  /** The address the account signs in with. Deleting the account means typing it back. */
+  email: string | null;
+  blockingOrganizations: BlockingOrganization[];
+}
+
+/**
+ * A Portal refusal of one account-deletion step, or no answer at all. `status` is null when Portal did not
+ * answer, and then the step may or may not have run.
+ */
+export class AccountDeletionError extends Error {
+  readonly status: number | null;
+  readonly code: string | null;
+  readonly blockingOrganizations: BlockingOrganization[];
+
+  constructor(status: number | null, code: string | null, blockingOrganizations: BlockingOrganization[] = []) {
+    super(code ?? (status === null ? 'Companion Portal did not answer' : `Companion Portal answered ${status}`));
+    this.name = 'AccountDeletionError';
+    this.status = status;
+    this.code = code;
+    this.blockingOrganizations = blockingOrganizations;
+  }
+}
+
+function blockingOrganizationsFrom(value: unknown): BlockingOrganization[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item: { id?: unknown; name?: unknown }) =>
+    typeof item?.id === 'string' && typeof item.name === 'string' ? [{ id: item.id, name: item.name }] : [],
+  );
+}
+
+async function accountDeletionFailure(res: Response): Promise<AccountDeletionError> {
+  const body = (await res.json().catch(() => null)) as { code?: unknown; blockingOrganizations?: unknown } | null;
+  return new AccountDeletionError(
+    res.status,
+    typeof body?.code === 'string' ? body.code : null,
+    blockingOrganizationsFrom(body?.blockingOrganizations),
+  );
+}
+
+/** Read what deleting the account would do, with the access token of a sign-in to Portal made for this. */
+export async function readAccountDeletionPreview(accessToken: string, portalUrl = DEFAULT_PORTAL_URL): Promise<AccountDeletionPreview> {
+  const portal = normalizePortalUrl(portalUrl);
+  const doFetch = await nativeFetch();
+  let res: Response;
+  try {
+    res = await doFetch(`${portal}/api/users/me/deletion-preview`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new AccountDeletionError(null, null);
+  }
+  if (!res.ok) throw await accountDeletionFailure(res);
+
+  const body = (await res.json().catch(() => null)) as { email?: unknown; blockingOrganizations?: unknown } | null;
+  return {
+    email: typeof body?.email === 'string' && body.email.trim() ? body.email.trim() : null,
+    blockingOrganizations: blockingOrganizationsFrom(body?.blockingOrganizations),
+  };
+}
+
+/**
+ * Delete the account the access token belongs to. Portal refuses unless `confirmEmail` is that account's
+ * address, and answers 409 while the person is the only owner of an organization.
+ */
+export async function deleteCompanionAccount(accessToken: string, confirmEmail: string, portalUrl = DEFAULT_PORTAL_URL): Promise<void> {
+  const portal = normalizePortalUrl(portalUrl);
+  const doFetch = await nativeFetch();
+  let res: Response;
+  try {
+    res = await doFetch(`${portal}/api/users/me`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ confirmEmail }),
+      // Deleting revokes grants upstream and removes many rows, so this waits longer than a read does.
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch {
+    throw new AccountDeletionError(null, null);
+  }
+  if (!res.ok) throw await accountDeletionFailure(res);
+}
