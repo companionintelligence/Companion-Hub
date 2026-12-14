@@ -119,7 +119,9 @@ Grant that service principal the **Artifact Signing Certificate Profile Signer**
 A **green Windows release means Authenticode-signed installers**, matching the macOS guarantee. The workflow enforces this:
 
 - A preflight step (`Require Windows signing secrets`) fails the build if any of the six Azure signing secrets are missing from the `production` Environment (so `WINDOWS_SIGNING_CONFIGURED` is false).
-- After signing, a `Verify Windows artifacts are signed` step runs `Get-AuthenticodeSignature` on every `.msi` and `-setup.exe` and fails the job unless each reports `Valid`.
+- Before bundling, `Sign Windows executables before bundling` signs `companion-hub.exe` and `resources\cihub.exe`, the two executables the installers carry. An installer's signature does not cover them, so they are signed first. `Verify Windows executables are signed` then checks them and runs the signed CLI. Bundling then runs `tauri bundle`, not `tauri build`, so cargo does not run again. A second build would copy a fresh exe over the signed one before renaming it. `--no-binary-patching` also keeps the bundler from patching the signed exe in place.
+- After signing, a `Verify Windows artifacts are signed` step runs `Get-AuthenticodeSignature` on every `.msi` and `-setup.exe` and fails the job unless each reports `Valid`. It also extracts each MSI with an administrative install and fails unless the app and the CLI inside report `Valid`.
+- Not covered: the NSIS `-setup.exe` also contains `uninstall.exe` and the `nsis_tauri_utils.dll` plugin. Tauri signs those only when `bundle > windows > signCommand` or a certificate thumbprint is set. Neither is set, so both stay unsigned.
 
 This means you can no longer produce a green Windows release with unsigned installers — the job goes red instead.
 
@@ -141,6 +143,7 @@ Use this path as the default for CI-Hub release builds because it is already wir
    - Trigger `desktop-release.yml`.
    - In the Windows matrix job, confirm these steps run successfully:
      - `Azure login for Artifact Signing`
+     - `Sign Windows executables before bundling`
      - `Sign Windows artifacts`
    - Confirm signed artifacts are uploaded (`*.msi`, `*-setup.exe`).
 4. **Verify signatures on a clean Windows VM**
@@ -214,17 +217,17 @@ https://files.certum.eu/documents/manual_en/CS-Code_Signing_in_the_Cloud_Signtoo
 
 ## Windows Store submission runbook (Partner Center)
 
+Desktop Release with `windows_store=true` builds the Store package in `desktop-windows-store.yml` and uploads it to that run as the `windows-store-x64` artifact. No job publishes it. The package is x64 and holds two installers, the `.msi` and the `-setup.exe`. Each is the direct-download app with the WebView2 runtime embedded (`tauri.store.conf.json`, `webviewInstallMode: offlineInstaller`), and each is signed the way the direct build is. The runtime adds about 295 MB to each installer. Tauri's docs quote about 127 MB, which is out of date.
+
 1. **Prerequisites**
    - Active Microsoft Partner Center account.
    - Reserved app identity (same Publisher display name/ID you plan to ship under).
-   - Store-compatible package (typically MSIX/MSIXBundle; plain MSI/EXE is not submitted directly to Microsoft Store).
-2. **Prepare Store package**
-   - Build Store package (MSIX/MSIXBundle) with the correct identity metadata.
-   - Sign package with production certificate.
-   - Validate package locally:
-     ```powershell
-     signtool verify /pa /all .\CompanionHub.msix
-     ```
+   - Package type: this pipeline builds the **MSI/EXE** type. Partner Center's MSI/EXE app type takes the installers as they are; see Microsoft's [upload page](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msi/upload-app-packages). MSIX/MSIXBundle is a different route, which this pipeline does not build.
+2. **Host and check the package**
+   - Partner Center fetches the package from a versioned HTTPS URL you host. Upload the installer you submit to that URL, and do not change the file after submission.
+   - Check each installer's SHA-256 against the run's summary page.
+   - Silent switches: declare `/S` for the `-setup.exe`. The Store runs an MSI with `/qn`.
+   - The runtime is embedded, so setup needs no network. Microsoft requires an offline installer, not a downloader.
 3. **Submit in Partner Center**
    - Apps and games → your app → **Start a new submission**.
    - Upload package(s), complete Store listing, pricing, age ratings, and privacy fields.
@@ -236,3 +239,4 @@ https://files.certum.eu/documents/manual_en/CS-Code_Signing_in_the_Cloud_Signtoo
 5. **Release validation**
    - Install Store-delivered build on a clean Windows machine.
    - Confirm install/update path has no untrusted publisher warnings.
+   - Decide whether the Store build keeps the in-app updater, which installs from dl.ci.computer, before submitting.

@@ -33,6 +33,11 @@ on:
         required: false
         default: true
         type: boolean
+      windows_store:
+        description: 'Also build the Microsoft Store package (Windows x64, MSI and EXE, WebView2 embedded). It is uploaded as the windows-store-x64 artifact for Partner Center and is never published with the release.'
+        required: false
+        default: false
+        type: boolean
 concurrency:
   group: desktop-release
   cancel-in-progress: false
@@ -311,6 +316,77 @@ jobs:
             exit 1
           fi
           echo "Windows signing secrets are present (production Environment)."
+      # The executables inside the installers are signed before bundling, because an installer's signature
+      # does not cover them. The Bundle Windows installers step then packages the signed exe unchanged.
+      - name: Compile Windows app before bundling
+        if: env.BUILD_ENABLED && runner.os == 'Windows'
+        env:
+          SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+        shell: bash
+        run: |
+          cd packages/desktop
+          npx --yes @tauri-apps/cli@2.13.0 build --target "${{ matrix.target }}" --no-bundle -c '{"bundle":{"createUpdaterArtifacts":false}}'
+      # Logged in here, not earlier: the compile above can take a long time, and the Azure token must still be valid.
+      - name: Azure login for Artifact Signing
+        if: env.BUILD_ENABLED && runner.os == 'Windows' && env.WINDOWS_SIGNING_CONFIGURED == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Prepare Windows executables for signing
+        if: env.BUILD_ENABLED && runner.os == 'Windows' && env.WINDOWS_SIGNING_CONFIGURED == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = (Resolve-Path "packages/desktop/src-tauri/target/${{ matrix.target }}/release/companion-hub.exe").Path
+          $cli = (Resolve-Path "packages/desktop/src-tauri/resources/cihub.exe").Path
+          "WINDOWS_APP_EXE=$app" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "WINDOWS_CLI_EXE=$cli" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Sign Windows executables before bundling
+        if: env.BUILD_ENABLED && runner.os == 'Windows' && env.WINDOWS_SIGNING_CONFIGURED == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_CERTIFICATE_PROFILE }}
+          files: |
+            ${{ env.WINDOWS_APP_EXE }}
+            ${{ env.WINDOWS_CLI_EXE }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Verify Windows executables are signed
+        if: env.BUILD_ENABLED && runner.os == 'Windows' && env.WINDOWS_SIGNING_CONFIGURED == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $failed = $false
+          foreach ($exe in @($env:WINDOWS_APP_EXE, $env:WINDOWS_CLI_EXE)) {
+            $sig = Get-AuthenticodeSignature -FilePath $exe
+            Write-Host "$(Split-Path -Leaf $exe): $($sig.Status)"
+            if ($sig.Status -ne 'Valid') {
+              Write-Host "::error::$(Split-Path -Leaf $exe) is not validly signed (status: $($sig.Status))"
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+          # cihub.exe is a Bun-compiled executable that reads its own payload. Run it to prove signing left the payload intact.
+          & $env:WINDOWS_CLI_EXE version --short
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::the signed cihub.exe does not run (exit $LASTEXITCODE)"
+            exit 1
+          }
       - name: Import Apple certificate
         if: env.BUILD_ENABLED && runner.os == 'macOS' && env.APPLE_SIGNING_CONFIGURED
         env:
@@ -401,7 +477,7 @@ jobs:
           retry_build "${base_args[@]}"
 
       - name: Build Tauri app
-        if: env.BUILD_ENABLED && (runner.os != 'macOS' || env.APPLE_SIGNING_CONFIGURED != 'true')
+        if: env.BUILD_ENABLED && runner.os != 'Windows' && (runner.os != 'macOS' || env.APPLE_SIGNING_CONFIGURED != 'true')
         env:
           RUSTFLAGS: ${{ runner.os == 'macOS' && '-D dead_code' || '' }}
           # Force the styled DMG layout on macOS (see signed macOS build step). Retried below.
@@ -445,6 +521,35 @@ jobs:
           else
             retry_build "${base_args[@]}"
           fi
+      # Windows bundles the app exe compiled and signed above with `tauri bundle`, which does not compile.
+      # `tauri build` would run cargo again, and cargo copies its uplifted exe back over the signed one
+      # before tauri renames it, so the installers would carry an unsigned app.
+      - name: Bundle Windows installers
+        if: env.BUILD_ENABLED && runner.os == 'Windows'
+        shell: bash
+        run: |
+          cd packages/desktop
+          base_args=(--target "${{ matrix.target }}" -c '{"bundle":{"createUpdaterArtifacts":false}}' --no-binary-patching)
+
+          # Tauri downloads the WiX and NSIS tools at bundle time and can hit transient HTTP errors.
+          # Each retry repeats only the bundle, because nothing is compiled here.
+          retry_bundle() {
+            local attempts=5 attempt backoff
+            for attempt in $(seq 1 "$attempts"); do
+              if npx --yes @tauri-apps/cli@2.13.0 bundle "$@"; then
+                return 0
+              fi
+              if [[ "$attempt" -eq "$attempts" ]]; then
+                echo "::error::tauri bundle failed after ${attempts} attempts: $*" >&2
+                return 1
+              fi
+              backoff=$((attempt * 20))
+              echo "::warning::tauri bundle failed (attempt ${attempt}/${attempts}); retrying in ${backoff}s" >&2
+              sleep "$backoff"
+            done
+          }
+
+          retry_bundle "${base_args[@]}"
       # ── macOS Notarization ──────────────────────────────────────────
       # Always fatal on failure (no continue-on-error), for every environment.
       # A notarization failure means the DMG would not open off the internet, so
@@ -508,13 +613,6 @@ jobs:
         run: |
           $bundleDir = (Resolve-Path "packages/desktop/src-tauri/target/${{ matrix.target }}/release/bundle").Path
           "WINDOWS_BUNDLE_DIR=$bundleDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Azure login for Artifact Signing
-        if: env.BUILD_ENABLED && runner.os == 'Windows' && env.WINDOWS_SIGNING_CONFIGURED == 'true'
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Sign Windows artifacts
         if: env.BUILD_ENABLED && runner.os == 'Windows' && env.WINDOWS_SIGNING_CONFIGURED == 'true'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
@@ -565,7 +663,31 @@ jobs:
             Write-Host "::error::One or more Windows installers are not properly signed"
             exit 1
           }
-          Write-Host "All Windows installers are Authenticode-signed and valid"
+          # An installer's signature does not cover the executables inside it. An administrative install
+          # writes the MSI's files without running its custom actions, so check the app and the CLI there.
+          foreach ($msi in ($files | Where-Object { $_.Extension -eq '.msi' })) {
+            $extract = Join-Path $env:RUNNER_TEMP ("msi-extract-" + [guid]::NewGuid().ToString('N'))
+            $extraction = Start-Process -FilePath msiexec.exe -ArgumentList @('/a', "`"$($msi.FullName)`"", '/qn', "TARGETDIR=`"$extract`"") -Wait -PassThru
+            if ($extraction.ExitCode -ne 0) {
+              Write-Host "::error::msiexec could not extract $($msi.Name) (exit $($extraction.ExitCode))"
+              exit 1
+            }
+            $inner = @(Get-ChildItem -Path $extract -Recurse -File -Include companion-hub.exe, cihub.exe)
+            if ($inner.Count -ne 2) {
+              Write-Host "::error::$($msi.Name) should contain companion-hub.exe and cihub.exe, found $($inner.Count)"
+              exit 1
+            }
+            foreach ($exe in $inner) {
+              $sig = Get-AuthenticodeSignature -FilePath $exe.FullName
+              Write-Host "$($msi.Name) > $($exe.Name): $($sig.Status)"
+              if ($sig.Status -ne 'Valid') {
+                Write-Host "::error::$($exe.Name) inside $($msi.Name) is not validly signed (status: $($sig.Status))"
+                exit 1
+              }
+            }
+            Remove-Item -Path $extract -Recurse -Force
+          }
+          Write-Host "All Windows installers are Authenticode-signed and valid, and the executables inside the MSI are too"
       - name: Upload desktop debug symbols to Sentry
         if: env.BUILD_ENABLED && env.SENTRY_SYMBOLS_ENABLED
         continue-on-error: true
@@ -621,6 +743,28 @@ jobs:
           name: release-${{ matrix.target }}
           path: release-artifacts/*
           if-no-files-found: error
+  # The Microsoft Store package: the same app with the WebView2 runtime embedded. desktop-windows-store.yml
+  # builds and signs it and uploads it as windows-store-x64, a name no release job downloads, so the
+  # package is never published with the release or its update manifest. Off unless windows_store is set.
+  windows-store:
+    if: inputs.windows_store
+    needs: build-container
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/desktop-windows-store.yml
+    with:
+      tag: ${{ inputs.tag }}
+      environment: ${{ inputs.environment }}
+    secrets:
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_CERTIFICATE_PROFILE: ${{ secrets.AZURE_CERTIFICATE_PROFILE }}
+      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+
   release:
     needs: build
     runs-on: ubuntu-latest
