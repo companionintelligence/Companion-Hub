@@ -585,6 +585,40 @@ describe('AppStorePage — multi-store UX', () => {
     expect(fetchNextPage).toHaveBeenCalled();
   });
 
+  it('leaves the paid apps out of the catalog where paid apps are hidden', () => {
+    vi.stubEnv('VITE_HUB_HIDE_PAID_SURFACES', 'true');
+    try {
+      setupQueries();
+      mockUseInfiniteQuery.mockReturnValueOnce({
+        data: {
+          pages: [
+            {
+              data: [
+                { urn: 'free-app:ci-apps', name: 'Free App', short_desc: '', categories: [], priceModel: 'free' },
+                { urn: 'paid-app:ci-apps', name: 'Paid App', short_desc: '', categories: [], priceModel: 'paid' },
+              ],
+            },
+          ],
+        },
+        hasNextPage: false,
+        isFetchingNextPage: false,
+        isFetching: false,
+        fetchNextPage: vi.fn(),
+      } as unknown as ReturnType<typeof useInfiniteQuery>);
+
+      render(
+        <MemoryRouter>
+          <AppStorePage />
+        </MemoryRouter>,
+      );
+
+      expect(screen.getByTestId('app-card-Free App')).toBeInTheDocument();
+      expect(screen.queryByTestId('app-card-Paid App')).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('shows a retry when the catalog request fails, and an empty catalog stays empty', () => {
     const refetch = vi.fn();
     setupQueries();

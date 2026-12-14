@@ -52,6 +52,7 @@ type PortalCatalogApp = {
   screenshots?: string[];
   demo_video?: string;
   replaces?: string[];
+  priceModel?: string | null;
 };
 
 const HUB_MANAGED_MARKETPLACE_APP_IDS = new Set(['cloudflared', 'cloudflare-tunnel']);
@@ -101,6 +102,7 @@ const CACHED_CATALOG_FIELDS: Record<keyof PortalCatalogApp, true> = {
   screenshots: true,
   demo_video: true,
   replaces: true,
+  priceModel: true,
 };
 
 const CACHED_CATALOG_FIELD_NAMES = Object.keys(CACHED_CATALOG_FIELDS) as (keyof PortalCatalogApp)[];
@@ -132,6 +134,7 @@ export type PortalCatalogEntry = {
   cihub_app_version: number;
   version: string;
   min_hub_version?: number | null;
+  priceModel?: string | null;
 };
 
 export type CatalogSearchParams = {
@@ -266,6 +269,7 @@ export class PortalCatalogService {
         typeof app.cihub_app_version === 'number' ? app.cihub_app_version : typeof app.cihub_version === 'number' ? app.cihub_version : 1,
       version: typeof app.version === 'string' ? app.version : '0.0.1',
       min_hub_version: typeof app.min_hub_version === 'number' ? app.min_hub_version : null,
+      priceModel: typeof app.priceModel === 'string' ? app.priceModel : undefined,
     };
   }
 

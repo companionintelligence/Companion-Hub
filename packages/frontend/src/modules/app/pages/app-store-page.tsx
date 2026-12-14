@@ -2,6 +2,7 @@ import { getEnabledAppStoresOptions } from '@/api-client/@tanstack/react-query.g
 import { CATALOG_PAGE_SIZE } from '@/lib/catalog-page-size';
 import { searchAppsInfiniteOptions } from '@/lib/marketplace-search-query';
 import { getInstalledAppUrnsOptions } from '@/lib/installed-app-urns-query';
+import { listedCatalogueApps } from '@/lib/paid-catalogue-apps';
 import {
   applyStoreBrowseParams,
   buildStoreIndexPath,
@@ -289,7 +290,7 @@ export default () => {
 
   const catalogFailed = catalogSearchEnabled && isError;
   const isLoading = catalogSearchEnabled && !data && !isError;
-  const apps = data?.pages.flatMap((page) => page.data) ?? [];
+  const apps = listedCatalogueApps(data?.pages.flatMap((page) => page.data) ?? []);
 
   useEffect(() => {
     if (!catalogSearchEnabled || !hasNextPage || isFetchingNextPage || !data || data.pages.length !== 1) {

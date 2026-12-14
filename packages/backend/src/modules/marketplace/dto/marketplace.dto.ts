@@ -33,6 +33,8 @@ const simpleAppInfoSchema = appInfoObjectSchema
   })
   .extend({
     icon: z.string().optional().nullable(),
+    // The Portal's price model: `free`, or a paid one. Absent for a listing that carries none.
+    priceModel: z.string().nullable().optional(),
   });
 
 const searchAppsResponseSchema = z.object({

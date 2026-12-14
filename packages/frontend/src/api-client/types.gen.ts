@@ -1570,6 +1570,7 @@ export type SearchAppsDto = {
         supported_architectures: Array<'arm64' | 'amd64'>;
         available: boolean;
         icon?: string;
+        priceModel?: string;
     }>;
     nextCursor?: string;
     total: number;
