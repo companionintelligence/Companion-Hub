@@ -75,7 +75,8 @@
                 <data android:host="hub.ci.computer" />
 
 
-
+                <data android:pathPrefix="/auth" />
+                <data android:pathPrefix="/pair" />
 
             </intent-filter>
             <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
