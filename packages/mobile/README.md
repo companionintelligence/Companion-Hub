@@ -196,6 +196,8 @@ Play is built by
 | **ios** | `macos-latest` or `xcode-27` | `tauri ios build --target aarch64-sim` → unsigned **iOS Simulator `.app`** | `companion-hub-ios-sim-app` |
 | **ios-release** | `macos-latest` or `xcode-27` | **device IPA**: unsigned by default; signed for App Store Connect, and uploaded there, when the run asks | `companion-hub-ios-UNSIGNED-ipa-attempt<n>` or `companion-hub-ios-appstore-ipa-attempt<n>` |
 
+The two iOS jobs build the frontend with `VITE_HUB_HIDE_PAID_SURFACES=true`, so the iOS app hides the paid surfaces (see `packages/frontend/src/lib/paid-surfaces.ts`). A local iOS build must set the same variable when it builds the frontend, or it shows them. The Android jobs leave it unset.
+
 **Trigger:** by hand only — GitHub → **Actions → Mobile Build → Run workflow**,
 or `gh workflow run mobile-build.yml --ref dev`. Two inputs:
 

@@ -2,6 +2,7 @@ import { appContextQueryKey } from '@/api-client/@tanstack/react-query.gen';
 import { useSSE } from '@/lib/hooks/use-sse';
 import { applyHubHello } from '@/lib/hub-hello';
 import { usesSameOriginHubApi } from '@/lib/hub-runtime-mode';
+import { visibleCopyKey } from '@/lib/paid-surfaces';
 import { appServiceFailureText } from '@/modules/app/helpers/app-service-failure';
 import { cachedAppName, handleAppSseEvent, invalidateAppRecords, type AppSsePayload } from '@/modules/app/helpers/app-sse-cache';
 import { extractAppUrn } from '@/utils/app-helpers';
@@ -389,7 +390,7 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
           // errorCode carries Companion Portal's failure class. A conflict and an
           // unprovisioned domain need different actions from the user, so they
           // must not share the same message.
-          toast.error(t(PUBLIC_DNS_ERROR_KEYS[errorCode ?? ''] ?? 'APP_ERROR_PUBLIC_DNS_FAILED', { id: appName }));
+          toast.error(t(visibleCopyKey(PUBLIC_DNS_ERROR_KEYS[errorCode ?? ''] ?? 'APP_ERROR_PUBLIC_DNS_FAILED'), { id: appName }));
           break;
         case 'public_domain_changed':
           // Not an error: the app IS published, only not on the domain it asked

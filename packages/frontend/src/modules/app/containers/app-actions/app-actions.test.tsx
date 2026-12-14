@@ -204,6 +204,8 @@ vi.mock('react-i18next', () => {
     PORTAL_REQUEST_FAILED: 'CI Account request failed ({{status}}) for {{path}}.',
     APP_ACTION_GRANT_DENIED: 'Translated grant denial',
     APP_ERROR_APP_NOT_FOUND: 'Translated app not found',
+    APP_INSTALL_PORTAL_DOWNLOAD_PAYMENT_REQUIRED: 'Translated payment prompt',
+    APP_INSTALL_PORTAL_DOWNLOAD_UNAVAILABLE_PAID_HIDDEN: 'Translated unavailable',
   };
 
   return {
@@ -649,6 +651,25 @@ describe('AppActions', () => {
       renderWithInstallError('APP_INSTALL_PORTAL_ORGANIZATION_REQUIRED');
 
       expect(screen.getByRole('alert')).toHaveTextContent('Translated refusal');
+    });
+
+    it('translates a refused download with its sale on the other builds', () => {
+      renderWithInstallError('APP_INSTALL_PORTAL_DOWNLOAD_PAYMENT_REQUIRED');
+
+      expect(screen.getByRole('alert')).toHaveTextContent('Translated payment prompt');
+    });
+
+    describe('on the iOS build', () => {
+      afterEach(() => {
+        vi.unstubAllEnvs();
+      });
+
+      it('translates the same refused download without the sale', () => {
+        vi.stubEnv('VITE_HUB_HIDE_PAID_SURFACES', 'true');
+        renderWithInstallError('APP_INSTALL_PORTAL_DOWNLOAD_PAYMENT_REQUIRED');
+
+        expect(screen.getByRole('alert')).toHaveTextContent('Translated unavailable');
+      });
     });
 
     it('shows the general message for a key whose copy asks for values the event does not carry', () => {

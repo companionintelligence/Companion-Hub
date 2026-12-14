@@ -924,8 +924,19 @@ describe('InstallForm', () => {
     };
 
     afterEach(() => {
+      vi.unstubAllEnvs();
       MOCK_CUSTOM_DOMAINS.supported = false;
       MOCK_CUSTOM_DOMAINS.domains = [];
+    });
+
+    it('is hidden on the iOS build, where a custom domain is a paid add-on', () => {
+      vi.stubEnv('VITE_HUB_HIDE_PAID_SURFACES', 'true');
+      MOCK_CUSTOM_DOMAINS.supported = true;
+      MOCK_CUSTOM_DOMAINS.domains = [connected];
+
+      renderForm({ exposureMode: 'cloudflare' });
+
+      expect(screen.queryByLabelText('APP_INSTALL_FORM_CUSTOM_DOMAIN')).not.toBeInTheDocument();
     });
 
     it('is not offered until a custom domain is chosen', () => {

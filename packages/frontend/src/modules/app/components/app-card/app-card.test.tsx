@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import type { AppInfoSimple } from '@/types/app.types';
 import { AppCard } from './app-card';
@@ -107,5 +107,34 @@ describe('AppCard', () => {
 
     expect(container.querySelector('a > div')).toHaveClass('bg-card', 'border-border', 'shadow-sm');
     expect(container.querySelector('a > div')).not.toHaveClass('bg-white/10');
+  });
+
+  it('shows the Free price label', () => {
+    render(
+      <MemoryRouter>
+        <AppCard app={appFixture} />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText('Free')).toBeInTheDocument();
+  });
+
+  describe('on the iOS build', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('hides the price label and keeps the card', () => {
+      vi.stubEnv('VITE_HUB_HIDE_PAID_SURFACES', 'true');
+
+      render(
+        <MemoryRouter>
+          <AppCard app={appFixture} />
+        </MemoryRouter>,
+      );
+
+      expect(screen.queryByText('Free')).not.toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /Test App/ })).toBeInTheDocument();
+    });
   });
 });

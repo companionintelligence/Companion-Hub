@@ -15,6 +15,7 @@ import type { Route } from './+types/app-details-page';
 import { Skeleton } from '@/components/ui/Skeleton/Skeleton';
 import { fetchAppRuntimeHealth } from '@/lib/app-runtime-monitor';
 import { getMarketplaceAppImageUrl } from '@/lib/marketplace-image-url';
+import { paidSurfacesVisible } from '@/lib/paid-surfaces';
 import { HardDrive, Star } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getCategoryLabel } from '../helpers/category-label';
@@ -314,12 +315,14 @@ export default () => {
               />
               {/* On a phone the price sits on the icon row, top right. A long name used to
                   wrap this chip onto the next line, under the author. */}
-              <span
-                data-testid="app-price-badge"
-                className="col-start-2 row-start-1 justify-self-end rounded-md bg-emerald-500 px-3 py-1.5 text-sm font-medium   text-emerald-950 shadow-sm sm:hidden"
-              >
-                {t('APP_PRICE_FREE')}
-              </span>
+              {paidSurfacesVisible() && (
+                <span
+                  data-testid="app-price-badge"
+                  className="col-start-2 row-start-1 justify-self-end rounded-md bg-emerald-500 px-3 py-1.5 text-sm font-medium   text-emerald-950 shadow-sm sm:hidden"
+                >
+                  {t('APP_PRICE_FREE')}
+                </span>
+              )}
 
               <div className="col-span-2 min-w-0 space-y-3 sm:flex-1 sm:space-y-4">
                 {/* Beside the title from sm up, so a long Memory badge ("Memory connected by
@@ -330,12 +333,14 @@ export default () => {
                     {info?.author ? <p className="text-base font-medium text-emerald-800 dark:text-emerald-400 sm:text-lg">{info.author}</p> : null}
                   </div>
                   <div className="flex shrink-0 flex-col items-end gap-2">
-                    <span
-                      data-testid="app-price-badge"
-                      className="hidden rounded-md bg-emerald-500 px-3 py-1.5 text-sm font-medium   text-emerald-950 shadow-sm sm:inline-flex"
-                    >
-                      {t('APP_PRICE_FREE')}
-                    </span>
+                    {paidSurfacesVisible() && (
+                      <span
+                        data-testid="app-price-badge"
+                        className="hidden rounded-md bg-emerald-500 px-3 py-1.5 text-sm font-medium   text-emerald-950 shadow-sm sm:inline-flex"
+                      >
+                        {t('APP_PRICE_FREE')}
+                      </span>
+                    )}
                     <MemoryStatusBadge appUrn={appUrn} />
                     <AppReadinessBadge readiness={runtimeHealth.data?.readiness} />
                   </div>

@@ -4,6 +4,7 @@ import { TranslatableError } from '@/types/error.types';
 
 import { isChunkLoadError } from './chunk-load-error';
 import { normalizeApiErrorMessage } from './normalize-api-error';
+import { visibleCopyKey } from './paid-surfaces';
 
 const I18N_KEY_PATTERN = /^[A-Z][A-Z0-9_]+$/;
 
@@ -33,7 +34,7 @@ export function formatApiError(error: unknown, t: LegacyTranslate, status = 500)
     message = error.message;
   }
 
-  const key = normalizeApiErrorMessage(message, status);
+  const key = visibleCopyKey(normalizeApiErrorMessage(message, status));
   const fallback = t('COMMON_AN_ERROR_OCCURRED');
 
   if (isI18nKey(key)) {

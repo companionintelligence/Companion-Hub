@@ -2,6 +2,7 @@ import { Button } from '@/components/ui/Button';
 import { customDomainHeldByAnotherHub, customDomainServesAnotherApp } from '@ci-hub/common/types';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/Select';
 import type { AvailableCustomDomainsResponseDto } from '@/api-client';
+import { paidSurfacesVisible } from '@/lib/paid-surfaces';
 import type { Control, FieldValues, Path } from 'react-hook-form';
 import { useState } from 'react';
 import { Controller } from 'react-hook-form';
@@ -183,9 +184,10 @@ export function CustomDomainField<TFormValues extends FieldValues>({
   /*
    * Hide the field when no connected domains are available or the Portal cannot
    * list them. An empty dropdown would advertise an unusable feature; Companion
-   * Portal is where users can connect a domain.
+   * Portal is where users can connect a domain. A custom domain is a paid add-on,
+   * so the iOS build hides the field as well.
    */
-  if (!supported || domains.length === 0) {
+  if (!supported || domains.length === 0 || !paidSurfacesVisible()) {
     return null;
   }
 
