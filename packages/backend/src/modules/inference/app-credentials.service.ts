@@ -35,7 +35,7 @@ import { installedDefaultChatModel, onboardingTier } from './default-chat-model-
 // Only Hub-managed sibling apps use the bootstrap credentials endpoints.
 // Standalone services (for example companion-memory / CI-Server) receive
 // inference config through their own app env wiring instead.
-export const SUPPORTED_APP_SLUGS = ['hermes-agent', 'openclaw', 'ci-mentra'] as const;
+export const SUPPORTED_APP_SLUGS = ['hermes-agent', 'openclaw', 'ci-mentra', 'ci-just-in-case'] as const;
 export type AppSlug = (typeof SUPPORTED_APP_SLUGS)[number];
 
 export const SUPPORTED_API_VERSIONS = [1] as const;
@@ -90,6 +90,16 @@ const APP_ENV_KEYS: Record<AppSlug, { baseUrl: string; model: string; embeddings
     embeddings: 'LLM_DEFAULT_EMBEDDING_MODEL',
     apiKey: 'LLM_API_KEY',
     numCtx: 'LLM_NUM_CTX',
+  },
+  // Just In Case (pooled-inference backend, 2026-12-13): JIC_LLM_API_BASE is the
+  // OpenAI-compatible ROOT — JIC appends /v1/chat/completions and /v1/embeddings
+  // itself. Unset keeps JIC on its local llama.cpp path, byte-for-byte.
+  'ci-just-in-case': {
+    baseUrl: 'JIC_LLM_API_BASE',
+    model: 'JIC_LLM_API_MODEL',
+    embeddings: 'JIC_EMBEDDING_API_MODEL',
+    apiKey: 'JIC_LLM_API_KEY',
+    numCtx: 'JIC_LLM_NUM_CTX',
   },
 };
 

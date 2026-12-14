@@ -17,6 +17,7 @@ const BOOTSTRAP_APP_NAMES: Record<AppSlug, readonly string[]> = {
   'hermes-agent': ['hermes-agent', 'ci-hermes'],
   openclaw: ['openclaw', 'ci-openclaw'],
   'ci-mentra': ['ci-mentra', 'mentra'],
+  'ci-just-in-case': ['ci-just-in-case'],
 };
 
 export function bootstrapAppNamesForSlug(slug: string): readonly string[] {
