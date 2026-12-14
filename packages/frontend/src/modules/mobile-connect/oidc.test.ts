@@ -133,6 +133,19 @@ describe('loginWithPortalOidc', () => {
     expect(httpFetch).not.toHaveBeenCalled();
   });
 
+  // Account deletion calls Portal as the person, not for a Hub: the code is spent naming no Hub at all.
+  it('spends the code without a resource when no Hub is given', async () => {
+    httpFetch.mockResolvedValue(tokenResponse({ access_token: 'AT', token_type: 'Bearer' }));
+
+    const promise = signInToPortal();
+    await fireCallback('auth-code-no-hub');
+    const tokens = await exchangePortalSignIn(await promise);
+
+    expect(tokens.accessToken).toBe('AT');
+    const [, init] = httpFetch.mock.calls[0] ?? [];
+    expect(new URLSearchParams(init.body).has('resource')).toBe(false);
+  });
+
   it('ignores a callback whose state does not match (CSRF / leftover hop)', async () => {
     httpFetch.mockResolvedValue(tokenResponse({ access_token: 'AT' }));
     const promise = loginWithPortalOidc();

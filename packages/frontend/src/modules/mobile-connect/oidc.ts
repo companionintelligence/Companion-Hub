@@ -423,9 +423,10 @@ export async function resumePendingPortalSignIn(): Promise<PortalSignInCode | nu
 }
 
 /**
- * Spend a sign-in's code for the Hub the person picked, naming it as `resource` so Portal addresses the
- * id_token to that Hub. Once only: Safari and a resume may both try the same code.
+ * Spend a sign-in's code. Name the Hub the person picked as `resource` so Portal addresses the id_token to
+ * that Hub. Without one, the tokens are for the person's own calls to Portal, such as account deletion. Once
+ * only: Safari and a resume may both try the same code.
  */
-export async function exchangePortalSignIn(signIn: PortalSignInCode, resource: string): Promise<OidcTokens> {
+export async function exchangePortalSignIn(signIn: PortalSignInCode, resource?: string): Promise<OidcTokens> {
   return exchangeCode(normalizePortalUrl(signIn.portal), signIn.code, signIn.verifier, resource);
 }

@@ -4,6 +4,7 @@ import { useAppContext } from '@/context/app-context';
 import { openExternal } from '@/lib/helpers/open-external';
 import { portalAccountSettingsUrl } from '@/lib/hub-removal-watch';
 import type { Locale } from '@/lib/i18n/locales';
+import { usesCloudConnect } from '@/lib/mobile-connection';
 import { portalConfigQueryOptions } from '@/lib/portal-config';
 import { refreshTelemetryConsent } from '@/lib/telemetry-consent';
 import type { TranslatableError } from '@/types/error.types';
@@ -17,6 +18,8 @@ import { type SettingsFormValues, UserSettingsForm } from '../components/user-se
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Switch } from '@/components/ui/Switch';
 import { SettingsHint } from '../components/settings-hint';
+import { DeleteAccountDialog } from '../components/delete-account-dialog/delete-account-dialog';
+import { accountDeletionEnabled } from '../components/delete-account-dialog/delete-account-flow';
 import { GuestDashboardSettings } from './guest-dashboard-settings';
 
 /**
@@ -47,6 +50,8 @@ export const UserSettingsContainer = ({ initialValues, publicHubHostname, manage
   const { data: portalConfig } = useQuery(portalConfigQueryOptions());
   const [requireRestart, setRequireRestart] = useState(initialValues?.advancedSettings);
   const [advancedModeDraft, setAdvancedModeDraft] = useState<boolean | null>(null);
+  const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  const canDeleteAccount = usesCloudConnect() && accountDeletionEnabled();
 
   const updateSettings = useMutation({
     ...updateUserSettingsMutation(),
@@ -150,6 +155,21 @@ export const UserSettingsContainer = ({ initialValues, publicHubHostname, manage
           </button>
         </CardContent>
       </Card>
+
+      {canDeleteAccount ? (
+        <Card data-testid="delete-account-settings">
+          <CardHeader>
+            <CardTitle className="text-xl">{t('SETTINGS_COMPANION_ACCOUNT_DELETE_TITLE')}</CardTitle>
+            <p className="text-sm text-muted-foreground">{t('SETTINGS_COMPANION_ACCOUNT_DELETE_DESC')}</p>
+          </CardHeader>
+          <CardContent>
+            <Button type="button" intent="danger" onClick={() => setDeleteAccountOpen(true)} data-testid="delete-account-btn">
+              {t('SETTINGS_COMPANION_ACCOUNT_DELETE_BUTTON')}
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
+      {canDeleteAccount ? <DeleteAccountDialog open={deleteAccountOpen} onOpenChange={setDeleteAccountOpen} /> : null}
     </div>
   );
 };

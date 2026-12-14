@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_PORTAL_URL,
+  deleteCompanionAccount,
   establishHubSessionFromPortal,
   listHubDevices,
   persistPortalUrl,
   portalExchangeFailure,
   probeHub,
+  readAccountDeletionPreview,
   readHubSignInFailure,
   readPersistedPortalUrl,
   readStoredPortalAuth,
@@ -288,5 +290,95 @@ describe('persisted Portal URL and auth', () => {
     expect(readStoredPortalAuth()).toBeNull();
     writePortalAuth({ token: 'tok', cookie: null, kind: 'session' });
     expect(readStoredPortalAuth()).toEqual({ token: 'tok', cookie: null, kind: 'session' });
+  });
+});
+
+describe('account deletion', () => {
+  const token = 'access-token';
+
+  it('reads the preview with the access token and names the account email', async () => {
+    httpFetch.mockResolvedValue(json({ subjectUserId: 'u1', email: 'owner@example.test', canDelete: true, blockingOrganizations: [], deleted: {} }));
+
+    const preview = await readAccountDeletionPreview(token);
+
+    const [url, init] = httpFetch.mock.calls[0] ?? [];
+    expect(url).toBe(`${DEFAULT_PORTAL_URL}/api/users/me/deletion-preview`);
+    expect(init.method).toBe('GET');
+    expect(init.headers.Authorization).toBe(`Bearer ${token}`);
+    expect(preview).toEqual({ email: 'owner@example.test', blockingOrganizations: [] });
+  });
+
+  it('lists the organizations that must change hands before deletion', async () => {
+    httpFetch.mockResolvedValue(
+      json({ email: 'owner@example.test', canDelete: false, blockingOrganizations: [{ id: 'org-1', name: 'Acme', extra: true }] }),
+    );
+
+    await expect(readAccountDeletionPreview(token)).resolves.toEqual({
+      email: 'owner@example.test',
+      blockingOrganizations: [{ id: 'org-1', name: 'Acme' }],
+    });
+  });
+
+  it('reports a refused preview with its status and code', async () => {
+    httpFetch.mockResolvedValue(json({ error: 'Unauthorized', code: 'UNAUTHORIZED' }, { status: 401 }));
+
+    await expect(readAccountDeletionPreview(token)).rejects.toMatchObject({
+      name: 'AccountDeletionError',
+      status: 401,
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('reports a preview that got no answer with a null status', async () => {
+    httpFetch.mockRejectedValue(new TypeError('network down'));
+
+    await expect(readAccountDeletionPreview(token)).rejects.toMatchObject({ status: null, code: null });
+  });
+
+  it('posts the confirmation email with the access token and resolves on success', async () => {
+    httpFetch.mockResolvedValue(json({ success: true, alreadyDeleted: false, deleted: {}, revocationOk: true }));
+
+    await expect(deleteCompanionAccount(token, 'owner@example.test')).resolves.toBeUndefined();
+
+    const [url, init] = httpFetch.mock.calls[0] ?? [];
+    expect(url).toBe(`${DEFAULT_PORTAL_URL}/api/users/me`);
+    expect(init.method).toBe('DELETE');
+    expect(init.headers.Authorization).toBe(`Bearer ${token}`);
+    expect(JSON.parse(init.body)).toEqual({ confirmEmail: 'owner@example.test' });
+  });
+
+  it('reports the organizations that block deletion (409)', async () => {
+    httpFetch.mockResolvedValue(
+      json(
+        {
+          error: 'Transfer ownership or delete these organizations first.',
+          code: 'TRANSFER_OWNERSHIP_REQUIRED',
+          blockingOrganizations: [{ id: 'org-1', name: 'Acme' }],
+        },
+        { status: 409 },
+      ),
+    );
+
+    await expect(deleteCompanionAccount(token, 'owner@example.test')).rejects.toMatchObject({
+      status: 409,
+      code: 'TRANSFER_OWNERSHIP_REQUIRED',
+      blockingOrganizations: [{ id: 'org-1', name: 'Acme' }],
+    });
+  });
+
+  it('reports a mismatched confirmation (400) and a server failure (500) with their statuses', async () => {
+    httpFetch.mockResolvedValueOnce(
+      json({ error: 'Type the email address on this account to confirm deletion.', code: 'CONFIRMATION_MISMATCH' }, { status: 400 }),
+    );
+    await expect(deleteCompanionAccount(token, 'other@example.test')).rejects.toMatchObject({ status: 400, code: 'CONFIRMATION_MISMATCH' });
+
+    httpFetch.mockResolvedValueOnce(json({ error: 'Failed to delete account' }, { status: 500 }));
+    await expect(deleteCompanionAccount(token, 'owner@example.test')).rejects.toMatchObject({ status: 500, code: null });
+  });
+
+  it('reports a delete that got no answer with a null status', async () => {
+    httpFetch.mockRejectedValue(new TypeError('network down'));
+
+    await expect(deleteCompanionAccount(token, 'owner@example.test')).rejects.toMatchObject({ status: null });
   });
 });

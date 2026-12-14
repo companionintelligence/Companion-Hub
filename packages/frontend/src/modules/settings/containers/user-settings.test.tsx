@@ -1,9 +1,19 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openExternal } from '@/lib/helpers/open-external';
 import { UserSettingsContainer } from './user-settings';
 
 const pending = vi.hoisted(() => ({ settings: false, mode: false, modeMutate: vi.fn(), formValues: vi.fn() }));
+const cloud = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock('@/lib/mobile-connection', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/mobile-connection')>()),
+  usesCloudConnect: () => cloud.enabled,
+}));
+
+vi.mock('../components/delete-account-dialog/delete-account-dialog', () => ({
+  DeleteAccountDialog: ({ open }: { open: boolean }) => (open ? <div role="dialog">Delete your Companion account?</div> : null),
+}));
 
 vi.mock('@/api-client/@tanstack/react-query.gen', () => ({
   getPortalConfigOptions: () => ({ queryKey: ['portal-config'] }),
@@ -88,5 +98,36 @@ describe('UserSettingsContainer pending state', () => {
     render(<UserSettingsContainer initialValues={{ domain: 'example.com', guestDashboard: true } as never} />);
 
     expect(pending.formValues).toHaveBeenLastCalledWith({ domain: 'example.com' });
+  });
+});
+
+describe('UserSettingsContainer account deletion', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    cloud.enabled = false;
+  });
+
+  it('offers no in-app deletion while the flag is off', () => {
+    cloud.enabled = true;
+    render(<UserSettingsContainer />);
+
+    expect(screen.queryByTestId('delete-account-settings')).not.toBeInTheDocument();
+  });
+
+  it('offers no in-app deletion outside the phone app', () => {
+    vi.stubEnv('VITE_MOBILE_ACCOUNT_DELETION', 'true');
+    render(<UserSettingsContainer />);
+
+    expect(screen.queryByTestId('delete-account-settings')).not.toBeInTheDocument();
+  });
+
+  it('opens the deletion dialog from Settings in the phone app when the flag is on', () => {
+    vi.stubEnv('VITE_MOBILE_ACCOUNT_DELETION', 'true');
+    cloud.enabled = true;
+    render(<UserSettingsContainer />);
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete account' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Delete your Companion account?');
   });
 });
