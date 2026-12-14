@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -32,5 +32,19 @@ describe('CoreServerBanner', () => {
     const link = screen.getByRole('link', { name: /CORE_SERVER_BANNER_LEARN_MORE/i });
     expect(link).toHaveAttribute('href', 'https://www.ci.computer/store/p/core');
     expect(link).toHaveAttribute('target', '_blank');
+  });
+
+  describe('on the iOS build', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('renders nothing, so the store link is not offered', () => {
+      vi.stubEnv('VITE_HUB_HIDE_PAID_SURFACES', 'true');
+
+      const { container } = render(<CoreServerBanner onDismiss={vi.fn()} />);
+
+      expect(container).toBeEmptyDOMElement();
+    });
   });
 });

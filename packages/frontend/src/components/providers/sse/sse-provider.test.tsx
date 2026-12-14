@@ -2,7 +2,7 @@ import { render, screen, userEvent } from '@/tests/test-utils';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isStackUpdatePending, markStackUpdatePending, subscribeStackUpdate } from '@/lib/desktop-stack-session';
 import { SSEProvider } from './sse-provider';
 
@@ -723,6 +723,20 @@ describe('SSEProvider', () => {
       );
       // Waiting does not help and the domain is fine, so the toast must say neither.
       expect(message).not.toMatch(/retr|clears on its own|domain/i);
+    });
+
+    describe('on the iOS build', () => {
+      afterEach(() => {
+        vi.unstubAllEnvs();
+      });
+
+      it('names the plan without the upgrade', () => {
+        vi.stubEnv('VITE_HUB_HIDE_PAID_SURFACES', 'true');
+
+        const message = firePublicDnsError('subdomain_quota_exceeded');
+
+        expect(message).toBe("n8n can't get a public address: your organization's plan includes no more. Remove another app's public address.");
+      });
     });
 
     it.each([

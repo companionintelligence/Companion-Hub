@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/Button';
+import { paidSurfacesVisible } from '@/lib/paid-surfaces';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -10,6 +11,10 @@ interface CoreServerBannerProps {
 
 export function CoreServerBanner({ onDismiss }: CoreServerBannerProps) {
   const { t } = useTranslation();
+
+  if (!paidSurfacesVisible()) {
+    return null;
+  }
 
   return (
     <div

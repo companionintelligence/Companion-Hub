@@ -1,5 +1,6 @@
 import { Skeleton } from '@/components/ui/Skeleton/Skeleton';
 import { getMarketplaceAppImageUrl } from '@/lib/marketplace-image-url';
+import { paidSurfacesVisible } from '@/lib/paid-surfaces';
 import { storeBrowseQueryString } from '@/lib/store-browse-params';
 import { useAppStoreState } from '@/stores/app-store';
 import type { AppInfoSimple } from '@/types/app.types';
@@ -85,7 +86,7 @@ export const AppCard: React.FC<AppCardProps> = ({ app, isLoading, isInstalled, i
             />
           )}
 
-          <span className="text-xs font-medium text-success">{t('APP_PRICE_FREE')}</span>
+          {paidSurfacesVisible() && <span className="text-xs font-medium text-success">{t('APP_PRICE_FREE')}</span>}
         </div>
 
         {/*

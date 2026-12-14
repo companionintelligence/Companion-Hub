@@ -58,8 +58,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.1.1
-        CFBundleVersion: "20261115"
+        CFBundleShortVersionString: 1.0.0
+        CFBundleVersion: "20261213"
         CFBundleURLTypes:
           - CFBundleURLName: computer.ci.app.hub
             CFBundleURLSchemes: [cihub]
@@ -154,8 +154,8 @@ targets:
         CFBundleDisplayName: Companion Hub
         # Kept equal to the app's by scripts/set-ios-version.mjs: an extension
         # carries its containing app's versions.
-        CFBundleShortVersionString: 0.1.1
-        CFBundleVersion: "20261115"
+        CFBundleShortVersionString: 1.0.0
+        CFBundleVersion: "20261213"
         # Without the extension point the bundle is not a widget, and the app
         # that embeds it cannot be installed or accepted by App Store Connect.
         NSExtension:

@@ -1,4 +1,5 @@
 import { checkAvailabilityOptions, resolveAvailabilityMutation } from '@/api-client/@tanstack/react-query.gen';
+import { visibleCopyKey } from '@/lib/paid-surfaces';
 import type { AppStatus } from '@/types/app.types';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -352,7 +353,7 @@ export function useAppUrlAvailability(input: {
   const messageKey = resolveProbeMessageKey(probe?.errorCode) ?? refusalKey;
   const genericMessageKey = state === 'propagating' ? 'APP_STATUS_RUNNING_PROPAGATING_DETAIL' : 'APP_ACTION_APPLICATION_ERROR';
   const statusMessage =
-    state === 'propagating' || state === 'unreachable' ? (messageKey ? t(messageKey) : probe?.detail) || t(genericMessageKey) : null;
+    state === 'propagating' || state === 'unreachable' ? (messageKey ? t(visibleCopyKey(messageKey)) : probe?.detail) || t(genericMessageKey) : null;
 
   return {
     state,
@@ -360,7 +361,7 @@ export function useAppUrlAvailability(input: {
     appUrl: probe?.errorCode === 'TAILSCALE_SERVE_REFUSED' ? null : (probe?.appUrl ?? lastKnownAppUrl),
     localUrl: probe?.localUrl ?? lastKnownLocalUrl,
     statusMessage,
-    publicAddressRefusal: refusalKey ? t(refusalKey) : null,
+    publicAddressRefusal: refusalKey ? t(visibleCopyKey(refusalKey)) : null,
     resolvable: Boolean(probe?.resolvable),
     withinGracePeriod: !graceElapsed && !pollingStopped,
     pollingStopped,

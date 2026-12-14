@@ -281,6 +281,29 @@ describe('useAppUrlAvailability', () => {
     expect(result.current.publicAddressRefusal).toBe('APP_ACTION_ERROR_PUBLIC_ADDRESS_QUOTA_EXCEEDED');
   });
 
+  describe('on the iOS build', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('gives the plan refusal the copy without the upgrade', async () => {
+      vi.stubEnv('VITE_HUB_HIDE_PAID_SURFACES', 'true');
+      probe({
+        available: false,
+        stage: 'error',
+        errorCode: 'PUBLIC_ADDRESS_QUOTA_EXCEEDED',
+        appUrl: 'https://app.example.com',
+        resolvable: false,
+      });
+
+      const { result } = renderHook(() => useAppUrlAvailability(EXPOSED), { wrapper: wrapper() });
+
+      await waitFor(() => expect(result.current.state).toBe('unreachable'));
+      expect(result.current.statusMessage).toBe('APP_ACTION_ERROR_PUBLIC_ADDRESS_QUOTA_EXCEEDED_PAID_HIDDEN');
+      expect(result.current.publicAddressRefusal).toBe('APP_ACTION_ERROR_PUBLIC_ADDRESS_QUOTA_EXCEEDED_PAID_HIDDEN');
+    });
+  });
+
   it.each([
     ['PUBLIC_ADDRESS_DUPLICATE_SUBDOMAIN'],
     ['PUBLIC_ADDRESS_CONFLICT'],

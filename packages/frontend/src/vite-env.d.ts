@@ -15,4 +15,6 @@ interface ImportMetaEnv {
   readonly CI_HUB_ENVIRONMENT: string;
   readonly VITE_SENTRY_DSN?: string;
   readonly VITE_SENTRY_RELEASE?: string;
+  /** Set to `"true"` only by the iOS build, which hides the paid surfaces (see `lib/paid-surfaces.ts`). */
+  readonly VITE_HUB_HIDE_PAID_SURFACES?: string;
 }

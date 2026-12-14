@@ -248,6 +248,8 @@ jobs:
       - name: Build frontend
         env:
           NODE_ENV: production
+          # Apple guideline 3.1.1: the iOS build hides the paid surfaces (see packages/frontend/src/lib/paid-surfaces.ts).
+          VITE_HUB_HIDE_PAID_SURFACES: 'true'
           # Without a DSN, initHubSentry() no-ops and the artifact ships with
           # crash reporting inert (mirrors desktop-build.yml).
           VITE_SENTRY_DSN: ${{ secrets.SENTRY_FRONTEND_DSN }}
@@ -338,6 +340,8 @@ jobs:
       - name: Build frontend
         env:
           NODE_ENV: production
+          # Apple guideline 3.1.1: the iOS build hides the paid surfaces (see packages/frontend/src/lib/paid-surfaces.ts).
+          VITE_HUB_HIDE_PAID_SURFACES: 'true'
           VITE_SENTRY_DSN: ${{ secrets.SENTRY_FRONTEND_DSN }}
           VITE_SENTRY_RELEASE: ci-hub-frontend@${{ github.sha }}
         run: |

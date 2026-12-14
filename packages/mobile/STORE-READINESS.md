@@ -15,7 +15,7 @@ This PR adds a direct account-settings link in the shared Hub settings UI so a
 mobile user can reach that flow. App-review access, store metadata, privacy
 disclosures, signing, and physical-device validation remain separate gates.
 
-- App: **Companion Hub** · iOS/Tauri id **`computer.ci.app.hub`** · Android Play id **`com.companionintelligence.hub`** · version **0.1.0**
+- App: **Companion Hub** · iOS/Tauri id **`computer.ci.app.hub`** · Android Play id **`com.companionintelligence.hub`** · iOS version **1.0.0** (build **20261213**)
 - Roadmap for post-v1 capabilities: [`ROADMAP.md`](./ROADMAP.md)
 
 ---
@@ -61,6 +61,7 @@ Fixed as part of this prep — no action needed:
 - 1024 marketing icon **alpha flattened** (ASC rejects transparent marketing icons at upload) — both the asset catalog and the `icons/ios` source. Verified in a built bundle 2026-08-03: the 1024 entry is `Opaque: True` with PNG colorType 2 (no alpha channel at all). The *runtime* icons do carry an alpha channel (`Opaque: False` in `assetutil`), but their alpha range is 254–255 — anti-aliasing from the downscale, not real transparency — which is normal and not a rejection cause. Don't "fix" it on the basis of an `assetutil` glance alone.
 - `NSLocalNetworkUsageDescription` (the LAN Hub URLs trigger iOS's local-network prompt) and `ITSAppUsesNonExemptEncryption=false` (pre-answers export compliance).
 - iOS 16 deployment target; UIScene lifecycle adopted; App Intents shipped.
+- **Paid surfaces hidden in the iOS build** (guideline 3.1.1). `VITE_HUB_HIDE_PAID_SURFACES=true` is set on both iOS frontend builds in `mobile-build.yml`. It hides the Core Server banner, the custom-domain picker and the price labels, and swaps the purchase and plan-upgrade copy for `…_PAID_HIDDEN` text (covered by `packages/frontend/src/lib/paid-surfaces.test.ts`). Web, desktop and Android keep every surface. Not hidden: the Hub's own install and address refusals, which come from the server, and two pairing messages that name paid apps. The catalogue does not flag paid apps, so they stay listed, and the Hub refuses an install the organization is not entitled to.
 
 **Android**
 - `allowBackup=false` — the Hub session token was riding Google auto-backup.

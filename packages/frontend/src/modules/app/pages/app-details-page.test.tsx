@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { useQuery, useIsMutating, getMarketplaceAppImageUrl, searchParams, setSearchParams, toastError, routeParams } = vi.hoisted(() => ({
   useQuery: vi.fn(),
@@ -527,6 +527,20 @@ describe('AppDetailsPage', () => {
     expect(mobileChip).toHaveClass('col-start-2', 'row-start-1', 'justify-self-end', 'sm:hidden');
     expect(icon.parentElement).toHaveClass('items-start', 'grid');
     expect(desktopChip).toHaveClass('hidden', 'sm:inline-flex');
+  });
+
+  describe('on the iOS build', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('hides the price chips', () => {
+      vi.stubEnv('VITE_HUB_HIDE_PAID_SURFACES', 'true');
+
+      render(<AppDetailsPage />);
+
+      expect(screen.queryAllByTestId('app-price-badge')).toHaveLength(0);
+    });
   });
 
   // The Hub writes the row only after its checks, which took seconds on a slow link, and a read in
