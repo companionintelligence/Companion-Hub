@@ -379,6 +379,20 @@ describe('PortalCatalogService', () => {
     expect(entries.map((entry) => entry.urn)).toEqual(['ci-memory:ci-marketplace']);
   });
 
+  it('mapCatalogRows keeps each listing’s price model, and leaves it out when the row has none', () => {
+    const entries = service.mapCatalogRows([
+      { slug: 'ci-memory', name: 'Companion Memory', priceModel: 'free' },
+      { slug: 'paid-app', name: 'Paid App', priceModel: 'paid' },
+      { slug: 'no-price', name: 'No Price' },
+    ]);
+
+    expect(entries.map((entry) => [entry.id, entry.priceModel])).toEqual([
+      ['ci-memory', 'free'],
+      ['paid-app', 'paid'],
+      ['no-price', undefined],
+    ]);
+  });
+
   it('searchCatalogEntries searches a catalog in hand without waiting on Portal alternatives', () => {
     portalClient.fetchStoreAlternatives.mockReturnValue(new Promise(() => {}));
     const entries = service.mapCatalogRows([

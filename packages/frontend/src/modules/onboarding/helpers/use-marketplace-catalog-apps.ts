@@ -1,4 +1,5 @@
 import { searchAppsOptions } from '@/api-client/@tanstack/react-query.gen';
+import { listedCatalogueApps } from '@/lib/paid-catalogue-apps';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 const CATALOG_STALE_MS = 5 * 60_000;
@@ -24,9 +25,10 @@ export function useMarketplaceCatalogApps() {
     },
   });
 
-  const apps = data?.data ?? [];
+  const catalogApps = data?.data ?? [];
+  const apps = listedCatalogueApps(catalogApps);
   const isCatalogSettled = !isLoading && !isFetching;
-  const isRetryingEmptyCatalog = !isLoading && isFetching && apps.length === 0;
+  const isRetryingEmptyCatalog = !isLoading && isFetching && catalogApps.length === 0;
   // `dataUpdateCount` is on the query state, not the observer result. Every fetch settling
   // re-renders this hook, so the read is current whenever the flags above change.
   const dataUpdateCount = queryClient.getQueryState(queryOptions.queryKey)?.dataUpdateCount ?? 0;
@@ -34,7 +36,7 @@ export function useMarketplaceCatalogApps() {
    * The Hub kept answering with an empty catalog and the automatic refetches are used up. Callers
    * show a retry control rather than a spinner that never resolves.
    */
-  const isCatalogUnavailable = isCatalogSettled && !isError && apps.length === 0 && dataUpdateCount >= EMPTY_CATALOG_MAX_REFETCHES;
+  const isCatalogUnavailable = isCatalogSettled && !isError && catalogApps.length === 0 && dataUpdateCount >= EMPTY_CATALOG_MAX_REFETCHES;
 
   return {
     apps,

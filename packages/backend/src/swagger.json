@@ -14805,6 +14805,10 @@
                 "icon": {
                   "nullable": true,
                   "type": "string"
+                },
+                "priceModel": {
+                  "nullable": true,
+                  "type": "string"
                 }
               },
               "required": [

@@ -14,6 +14,7 @@ vi.mock('@/api-client/@tanstack/react-query.gen', () => ({
 }));
 
 const APP = { id: 'ci-memory', name: 'Companion Memory', urn: 'ci-memory:ci-marketplace', short_desc: 'Memory' };
+const PAID_APP = { id: 'paid-app', name: 'Paid App', urn: 'paid-app:ci-marketplace', short_desc: 'Paid', priceModel: 'paid' };
 
 function wrapper() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -97,5 +98,22 @@ describe('useMarketplaceCatalogApps', () => {
     expect(result.current.apps).toEqual([APP]);
     expect(result.current.isCatalogUnavailable).toBe(false);
     expect(h.queryFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers only the apps this build lists, and does not poll a catalog that has apps', async () => {
+    vi.stubEnv('VITE_HUB_HIDE_PAID_SURFACES', 'true');
+    try {
+      h.queryFn.mockResolvedValue({ data: [APP, PAID_APP], total: 2, nextCursor: null });
+      const { result } = renderHook(() => useMarketplaceCatalogApps(), { wrapper: wrapper() });
+
+      await advance(0);
+      await advance(30_000);
+
+      expect(result.current.apps).toEqual([APP]);
+      expect(result.current.isCatalogUnavailable).toBe(false);
+      expect(h.queryFn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
