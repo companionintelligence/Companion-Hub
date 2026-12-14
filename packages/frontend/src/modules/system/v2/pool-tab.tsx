@@ -211,7 +211,11 @@ export function PoolTab({
                       {(card.local ? card.inFlight : card.peerReportedInFlight) ?? '—'}
                     </TableCell>
                     <TableCell className="hidden py-2.5 md:table-cell">
-                      <StepAreaChart variant="row" height={20} points={series} max={max} tone="ok" label={trendLabel} className="w-24" />
+                      {observed === 0 ? (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      ) : (
+                        <StepAreaChart variant="row" height={20} points={series} max={max} tone="ok" label={trendLabel} className="w-24" />
+                      )}
                     </TableCell>
                     <TableCell className="hidden py-2.5 text-right tabular-nums md:table-cell">
                       {card.firstByte ? formatDuration(card.firstByte.p50Ms) : '—'}

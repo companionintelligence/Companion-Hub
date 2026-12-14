@@ -186,9 +186,10 @@ function drawPriority(a: ReachPeer, b: ReachPeer): number {
  * Where each peer sits.
  *
  * Peers go clockwise from the top in name order: down the right side, then up the left. Each side's
- * rows are spaced evenly in Y and pushed out to an ellipse in X, so it reads as a ring around the hub
- * while every label keeps a row of its own — a ring spaced by ANGLE puts the top and bottom nodes a
- * few units apart and their labels on top of each other. Labels face outward, so none crosses a spoke.
+ * rows are spaced evenly in Y at one shared X per side, so every label keeps a lined-up column of
+ * its own — a ring spaced by ANGLE puts the top and bottom nodes a few units apart and their labels
+ * on top of each other, and an ellipse-shaped ring stepped the columns in and out. Labels face
+ * outward, so none crosses a spoke.
  *
  * Past {@link REACH_MAX_SLOTS} the last slot becomes "+k more". Unreachable and pending peers,
  * connected peers with a concern, disabled peers, and any with work in flight, are drawn before a
@@ -221,14 +222,13 @@ export function reachLayout(peers: ReachPeer[], options: { width?: number; maxSl
   const height = Math.max(MIN_HEIGHT, rows * REACH_ROW + PAD_Y * 2);
   const hub = { x: width / 2, y: height / 2 };
   const ringX = Math.min(RING_MAX, Math.max(RING_MIN, width * RING_SHARE));
-  // The ring's vertical radius sits half a row past the outermost rows, so the top and bottom nodes
-  // still stand off the hub's column instead of meeting it.
-  const ry = ((rows - 1) * REACH_ROW) / 2 + REACH_ROW * 0.75;
 
   const position = (index: number, count: number, side: 'left' | 'right') => {
     const y = hub.y - ((count - 1) * REACH_ROW) / 2 + index * REACH_ROW;
-    const t = (y - hub.y) / ry;
-    const dx = Math.max(MIN_DX, ringX * Math.sqrt(Math.max(0, 1 - t * t)));
+    // One straight column per side: every marker on a side shares its x, so labels read as a lined-up
+    // column instead of stepping in and out with an ellipse. Auditing a pool means reading names down
+    // a column; the ring shape was costing exactly that (same fix as the Portal's copy of this file).
+    const dx = Math.max(MIN_DX, ringX);
     const x = side === 'right' ? hub.x + dx : hub.x - dx;
     const room = side === 'right' ? width - EDGE_PAD - (x + REACH_LABEL_GAP) : x - REACH_LABEL_GAP - EDGE_PAD;
 
