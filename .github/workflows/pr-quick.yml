@@ -1,0 +1,33 @@
+name: PR quick checks
+
+# Lint and type-check on every pull request to dev. This is deliberately not the full Hub CI: the full suite
+# stays manual (see docs/CI.md), so a pull request costs a few minutes of hosted time and still cannot merge
+# a lint or type error unseen. Run the rest locally with `ci-local run --repo CI-Hub`.
+on:
+  pull_request:
+    branches:
+      - dev
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  quick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install dependencies
+        uses: "./.github/actions/install-dependencies"
+
+      - name: Run biome
+        run: pnpm run lint:ci
+
+      - name: Run tsc
+        run: pnpm run tsc
