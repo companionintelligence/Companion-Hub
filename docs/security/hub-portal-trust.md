@@ -5,7 +5,7 @@ Companion Hub uses the PolyForm Noncommercial License. **Companion Portal** rema
 Use this page to review the trust boundaries between these products. It is not a penetration test report.
 
 > **Status, 2026-11-27.** The DID sign-in section and two lines under Org grants (the Portal push and the unlinked operator)
-> were re-read against the code in v0.3.16 (`dev` has the same code). The rest of the page was not re-read.
+> were re-read against the code in v0.3.16. The DID rows were edited afterwards for the later changes to the DID guard and the Portal-token checks, and those edits were not re-read against a release. The rest of the page was not re-read.
 
 Reviewed against CI-Portal app entitlements (CI-Portal #639) and org grants (CI-Portal #641), Hub entitlement cache ([#1212](https://github.com/companionintelligence/CI-Hub/pull/1212)), and Hub WhoIs ([#1214](https://github.com/companionintelligence/CI-Hub/issues/1214)). GET install device-key auth is merged in CI-Portal#634.
 
