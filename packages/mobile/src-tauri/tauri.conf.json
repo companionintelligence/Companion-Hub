@@ -44,7 +44,8 @@
         },
         {
           "scheme": ["https"],
-          "host": "hub.ci.computer"
+          "host": "hub.ci.computer",
+          "pathPrefix": ["/auth", "/pair"]
         }
       ],
       "desktop": {
