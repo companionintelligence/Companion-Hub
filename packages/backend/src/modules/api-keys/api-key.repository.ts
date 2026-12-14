@@ -16,6 +16,8 @@ export interface ApiKeyRow {
   hashedKey: string;
   managed: boolean;
   ownerAppUrn: string | null;
+  /** Free-text client attribution for unmanaged keys ("opencode@liambook"); `null` when unlabeled. */
+  ownerLabel: string | null;
   /** The Hub person who created the key; `null` when nobody is recorded (see the column). */
   createdByUserId: number | null;
   expiresAt: string | null;

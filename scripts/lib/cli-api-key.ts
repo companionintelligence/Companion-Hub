@@ -161,19 +161,26 @@ export function buildApiKeyInsertSql(row: {
   hashedKey: string;
   /** False on a Hub released before per-key capability existed. */
   withCapability?: boolean;
+  /** Free-text client attribution; stored only when the table carries `owner_label`. */
+  ownerLabel?: string | null;
+  /** False on a Hub released before owner_label existed. */
+  withOwnerLabel?: boolean;
 }): string {
   const scopeArray = `ARRAY[${row.scopes.map(sqlQuote).join(',')}]::text[]`;
+  const ownerCol = row.withOwnerLabel === true ? ', owner_label' : '';
+  const ownerVal =
+    row.withOwnerLabel === true ? `, ${row.ownerLabel === null || row.ownerLabel === undefined ? 'NULL' : sqlQuote(row.ownerLabel)}` : '';
 
   if (row.withCapability === false) {
     return (
-      `INSERT INTO api_key (name, scopes, prefix, hashed_key) VALUES (${sqlQuote(row.name)}, ${scopeArray}, ` +
-      `${sqlQuote(row.prefix)}, ${sqlQuote(row.hashedKey)}) RETURNING id;`
+      `INSERT INTO api_key (name, scopes, prefix, hashed_key${ownerCol}) VALUES (${sqlQuote(row.name)}, ${scopeArray}, ` +
+      `${sqlQuote(row.prefix)}, ${sqlQuote(row.hashedKey)}${ownerVal}) RETURNING id;`
     );
   }
 
   return (
-    `INSERT INTO api_key (name, scopes, capability, prefix, hashed_key) VALUES (${sqlQuote(row.name)}, ${scopeArray}, ` +
-    `${sqlQuote(row.capability)}, ${sqlQuote(row.prefix)}, ${sqlQuote(row.hashedKey)}) RETURNING id;`
+    `INSERT INTO api_key (name, scopes, capability, prefix, hashed_key${ownerCol}) VALUES (${sqlQuote(row.name)}, ${scopeArray}, ` +
+    `${sqlQuote(row.capability)}, ${sqlQuote(row.prefix)}, ${sqlQuote(row.hashedKey)}${ownerVal}) RETURNING id;`
   );
 }
 
@@ -196,6 +203,20 @@ export function buildApiKeyInsertSql(row: {
  */
 export function apiKeyTableHasCapability(read: ContainerReader): boolean | null {
   const result = psql(read, "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='api_key' AND column_name='capability');");
+  if (result.lost) return null;
+  if (!result.ok) return true;
+  const answer = result.stdout.split('\n')[0]?.trim();
+  return answer === 't' ? true : answer === 'f' ? false : null;
+}
+
+/**
+ * Does this Hub's `api_key` table carry the `owner_label` column? Same contract as
+ * {@link apiKeyTableHasCapability}: an older appliance than the checkout is the normal case, a
+ * failed probe is treated as "present" so the modern path stays first, and an unreadable answer is
+ * `null` (lost), never a silent "no".
+ */
+export function apiKeyTableHasOwnerLabel(read: ContainerReader): boolean | null {
+  const result = psql(read, "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='api_key' AND column_name='owner_label');");
   if (result.lost) return null;
   if (!result.ok) return true;
   const answer = result.stdout.split('\n')[0]?.trim();
@@ -325,7 +346,7 @@ export function runApiKeyCommand(args: string[]) {
     if (!name)
       usageAndExit(
         `Usage: ${BASE_COMMAND} api-key create --name <label> [--scope ${OPERATOR_API_KEY_SCOPES.join('|')}] ` +
-          `[--capability ${API_KEY_CAPABILITIES.join('|')}]`,
+          `[--capability ${API_KEY_CAPABILITIES.join('|')}] [--owner <client-label>]`,
       );
     if (!isValidApiKeyName(name)) {
       usageAndExit(
@@ -386,6 +407,34 @@ export function runApiKeyCommand(args: string[]) {
         'Create the key in Settings → Security instead.',
       ]);
     }
+    // Client attribution (`--owner`) is a listing nicety, not an authority: on a Hub that predates
+    // the column the key still works with its scopes, so warn and carry on rather than refuse to
+    // mint a credential that is perfectly valid there.
+    const requestedOwner = readApiKeyFlag(args, '--owner');
+    let withOwnerLabel = withCapability;
+    if (requestedOwner !== undefined) {
+      const probe = apiKeyTableHasOwnerLabel(read);
+      if (probe === null) {
+        exitOnLostAnswer('API key not created', [
+          'Without it there is no telling whether this Hub can store --owner.',
+          '',
+          'Create the key in Settings → Security instead, or drop --owner.',
+        ]);
+      }
+      if (!probe) {
+        printMessageBox(
+          'Client attribution not stored',
+          [
+            `This Hub predates the owner_label column, so --owner "${sanitizeForBox(requestedOwner)}" is not recorded.`,
+            'The key itself is created and works with its scopes; fleet usage simply will not attribute it to a client.',
+            '',
+            'Update the Hub to keep per-client attribution.',
+          ],
+          'yellow',
+        );
+      }
+      withOwnerLabel = probe;
+    }
     // On a Hub with no capability column every key can do everything its scopes allow, so a key
     // created there for `--capability read` would be the opposite of what was asked for.
     if (!withCapability && requestedCapability !== undefined) {
@@ -408,6 +457,8 @@ export function runApiKeyCommand(args: string[]) {
       prefix: rawKey.slice(0, API_KEY_PREFIX_LEN),
       hashedKey: createHash('sha256').update(rawKey).digest('hex'),
       withCapability,
+      ownerLabel: withOwnerLabel ? (requestedOwner ?? null) : null,
+      withOwnerLabel,
     });
 
     // Never run twice: the probe above has already found out whether output comes back.
