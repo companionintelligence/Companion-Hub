@@ -308,6 +308,15 @@ export const apiKey = pgTable(
     managed: boolean().default(false).notNull(),
     ownerAppUrn: varchar('owner_app_urn'), // set for managed keys: the companion app that owns it
     /*
+     * Free-text attribution for UNMANAGED keys: which client this credential was issued for
+     * ("opencode@liambook", "hermes:container", "cursor-desktop"). Orthogonal to ownerAppUrn (a
+     * managed app binding that deletes with the app) and createdByUserId (the person whose grants
+     * an unmanaged key acts with): a label identifies a client, not an authority, so it never
+     * cascades and never grants. Minted via `cihub api-key create --owner <label>`; surfaced by
+     * `cihub api-key list` and the admin listing so fleet usage is attributable per client.
+     */
+    ownerLabel: varchar('owner_label'),
+    /*
      * The Hub person who created the key, whose grants and role an unmanaged key acts with. NULL
      * for a managed app key, and for one minted by the CLI or before creators were recorded.
      * Deleting that person's account deletes the key: it must not outlive the authority it carries,

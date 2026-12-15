@@ -615,10 +615,20 @@ export class InferenceRouterService implements OnApplicationBootstrap {
 
     // Discovered models from backends (not in curated catalog or tracked)
     const knownIds = new Set(models.map((m) => m.id));
+    // Engine-id → catalog entry, so a discovered model that the catalog also curates under a
+    // different id still carries its context window/max_tokens: /v1/models must not drop the one
+    // field clients size their context budget from just because the spelling differs.
+    const curatedByEngineId = new Map<string, CuratedModel>();
+    for (const curated of this.modelRegistry.getCatalog()) {
+      if (curated.backendModelId && !curatedByEngineId.has(curated.backendModelId)) {
+        curatedByEngineId.set(curated.backendModelId, curated);
+      }
+    }
     for (const [backendType, , health] of probed ?? (await this.probeBackends())) {
       if (health.running && health.healthy) {
         for (const modelName of health.modelsLoaded) {
           if (!knownIds.has(modelName)) {
+            const curated = curatedByEngineId.get(modelName);
             models.push({
               id: modelName,
               object: 'model',
@@ -628,6 +638,8 @@ export class InferenceRouterService implements OnApplicationBootstrap {
               backend: backendType,
               modality: ['text'],
               local: true,
+              context_window: curated?.runtime.contextWindow,
+              max_tokens: curated?.runtime.maxTokens,
             });
             knownIds.add(modelName);
           }

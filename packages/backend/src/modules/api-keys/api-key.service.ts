@@ -41,6 +41,8 @@ export interface ApiKeyInfo {
   capability: ApiKeyCapability;
   managed: boolean;
   ownerAppUrn: string | null;
+  /** Free-text client attribution for unmanaged keys ("opencode@liambook"); `null` when unlabeled. */
+  ownerLabel: string | null;
   expiresAt: string | null;
   lastUsedAt: string | null;
   createdAt: string;
@@ -68,6 +70,9 @@ export interface ApiKeyContext {
    * others, which `capability` decides how far it reaches (CI-Hub#1397).
    */
   ownerAppUrn: string | null;
+  /** Free-text client attribution for unmanaged keys; `null` when unlabeled. Carried so guards and
+   *  hot paths can attribute a call to a client without a lookup (same pattern as `name`). */
+  ownerLabel: string | null;
   /**
    * The Hub person an UNMANAGED key acts as — the one who created it — else `null`: always for a
    * managed key, and for a key nobody is recorded as creating.
@@ -84,6 +89,7 @@ function toInfo(row: ApiKeyRow | ApiKeyListRow): ApiKeyInfo {
     capability: coerceApiKeyCapability(row.capability),
     managed: row.managed,
     ownerAppUrn: row.ownerAppUrn,
+    ownerLabel: row.ownerLabel ?? null,
     expiresAt: row.expiresAt,
     lastUsedAt: row.lastUsedAt,
     createdAt: row.createdAt,
@@ -195,6 +201,8 @@ export class ApiKeyService {
       capability?: ApiKeyCapability;
       managed?: boolean;
       ownerAppUrn?: string | null;
+      /** Free-text client attribution for unmanaged keys (see api-key.scopes.ts lineage). */
+      ownerLabel?: string | null;
       createdByUserId?: number | null;
       expiresAt?: string | null;
     },
@@ -210,6 +218,7 @@ export class ApiKeyService {
       hashedKey: this.hash(rawKey),
       managed: opts.managed ?? false,
       ownerAppUrn: opts.ownerAppUrn ?? null,
+      ownerLabel: opts.ownerLabel ?? null,
       createdByUserId: opts.createdByUserId ?? null,
       expiresAt: opts.expiresAt ?? null,
     });
@@ -270,6 +279,7 @@ export class ApiKeyService {
       ownerAppUrn: row.managed ? row.ownerAppUrn : null,
       // A managed key belongs to its app, not to a person, whatever the column holds.
       createdByUserId: row.managed ? null : (row.createdByUserId ?? null),
+      ownerLabel: row.ownerLabel ?? null,
     };
   }
 

@@ -107,7 +107,16 @@ describe('ApiKeyService', () => {
 
   describe('resolve', () => {
     const storedRow = (overrides: Partial<ApiKeyRow> = {}) =>
-      rowFrom({ name: 'Laptop CLI', prefix: 'p', hashedKey: sha256('raw'), managed: false, ownerAppUrn: null, expiresAt: null, ...overrides });
+      rowFrom({
+        name: 'Laptop CLI',
+        prefix: 'p',
+        hashedKey: sha256('raw'),
+        managed: false,
+        ownerAppUrn: null,
+        ownerLabel: null,
+        expiresAt: null,
+        ...overrides,
+      });
 
     it('returns the identity behind the key, so enforcement can consult the caller', async () => {
       repo.findByHash.mockResolvedValue(storedRow({ id: 9, capability: 'full', createdByUserId: 4 }));
@@ -116,8 +125,14 @@ describe('ApiKeyService', () => {
         name: 'Laptop CLI',
         capability: 'full',
         ownerAppUrn: null,
+        ownerLabel: null,
         createdByUserId: 4,
       });
+    });
+
+    it('carries the client attribution label through resolution, so a hot path can attribute without a lookup', async () => {
+      repo.findByHash.mockResolvedValue(storedRow({ id: 10, capability: 'read', scopes: ['inference'], ownerLabel: 'opencode@liambook' }));
+      await expect(service.resolve('raw', 'inference')).resolves.toMatchObject({ ownerLabel: 'opencode@liambook' });
     });
 
     it('names no creator for a managed key, whatever the column holds — it acts for its app, not a person', async () => {
