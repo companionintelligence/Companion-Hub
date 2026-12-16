@@ -110,6 +110,20 @@ describe('context-tier model IDs', () => {
     expect(rows[5]).toMatchObject({ base_model_id: 'qwen4:35b-a3b', context_tier: 1_048_576, context_window: 1_048_576 });
   });
 
+  it('uses the smaller catalog window when an engine listing overstates a known model', () => {
+    const response = addContextTierModels(
+      '/v1/models',
+      { data: [{ id: 'qwen4:35b-a3b', context_window: 1_048_576, modality: ['text'] }] },
+      () => 131_072,
+      () => 1_048_576,
+    );
+    expect((response.data as Array<{ id: string }>).map((row) => row.id)).toEqual([
+      'qwen4:35b-a3b',
+      'qwen4:35b-a3b@ctx-64k',
+      'qwen4:35b-a3b@ctx-128k',
+    ]);
+  });
+
   it('uses catalog windows for Ollama tags while omitting unavailable, embedding, and unknown rows', () => {
     const response = addContextTierModels(
       '/api/tags',

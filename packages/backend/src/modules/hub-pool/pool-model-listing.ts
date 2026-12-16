@@ -263,7 +263,9 @@ export function addContextTierModels(
     if (Array.isArray(modality) && !modality.includes('text')) continue;
     if (source.state === 'available' || source.backend === 'cloud') continue;
     const rowWindow = source.context_window;
-    const modelWindow = typeof rowWindow === 'number' && Number.isInteger(rowWindow) && rowWindow > 0 ? rowWindow : contextWindowOf(modelId);
+    const statedWindow = typeof rowWindow === 'number' && Number.isInteger(rowWindow) && rowWindow > 0 ? rowWindow : null;
+    const catalogWindow = contextWindowOf(modelId);
+    const modelWindow = statedWindow === null ? catalogWindow : catalogWindow === null ? statedWindow : Math.min(statedWindow, catalogWindow);
     if (modelWindow === null) continue;
     const maxNumCtx = contextCapOf(modelId, source);
     if (maxNumCtx === null) continue;

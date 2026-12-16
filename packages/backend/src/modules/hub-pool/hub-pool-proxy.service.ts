@@ -2054,7 +2054,7 @@ export class PoolProxyService {
     const ranked: RankedCandidate[] = [
       ...local.map((candidate) => ({ candidate, score: localScore, inFlight: localInFlight, pressure: localPressure, tierRank: LOCAL_TIER_RANK })),
       ...this.peerCandidates(model, peers, weight),
-    ];
+    ].filter(({ candidate }) => prompt?.strictContextCap !== true || candidate.backend === 'ollama');
     // Stable sort: candidates that tie on every key keep insertion order — local backends in
     // INFERENCE_BACKEND_TYPES order, then peers in the order the repository returned them.
     //
@@ -2797,6 +2797,20 @@ export class PoolProxyService {
       res.status(502).json({ error: describeUnresolvableAuto() });
       return;
     }
+    if (contextTier) {
+      const curated = this.modelRegistry?.getCuratedModel(model) ?? this.modelRegistry?.getCatalog().find((entry) => entry.backendModelId === model);
+      const modelWindow = curated?.modality === 'llm' ? curated.runtime.contextWindow : null;
+      if (modelWindow !== null && modelWindow !== undefined && modelWindow > 0 && modelWindow < contextTier.contextLength) {
+        res.status(400).json({
+          error: {
+            message: `The requested ${contextTier.contextLength}-token context tier exceeds the model's ${modelWindow}-token window.`,
+            type: 'invalid_request_error',
+            code: 'context_tier_exceeds_model_window',
+          },
+        });
+        return;
+      }
+    }
     // The engine gets the resolved id, never the alias: it is the pool that knows what `auto` means
     // here, and a peer's engine would refuse the literal word.
     let aliasedBody = model === modelAliasBase || !isRecord(params.body) ? params.body : { ...params.body, model };
@@ -2811,6 +2825,16 @@ export class PoolProxyService {
     // app that originated this call has no reason to know that, so the proxy adds it here rather
     // than never seeing a usage frame at all. See `response-usage-tap.ts`.
     const body = injectUsageOptIn(aliasedBody);
+    if (contextTier && path === '/v1/chat/completions' && nativeChatPlan(body) === null) {
+      res.status(400).json({
+        error: {
+          message: 'This request cannot be translated to Ollama native chat while preserving its context tier.',
+          type: 'invalid_request_error',
+          code: 'unsupported_context_tier_request',
+        },
+      });
+      return;
+    }
     const streaming = isStreamingRequest(body, path);
     // Throughput is judged, and measured, on exactly the routes the ceiling is: a body that is one
     // context the engine reads before its first token.
@@ -2859,7 +2883,7 @@ export class PoolProxyService {
     const dialect = outputDialectOf(path);
 
     if (candidates.length === 0) {
-      const contextTierUnavailable = contextTier !== null && contextCap?.overridden === true;
+      const contextTierUnavailable = contextTier !== null;
       const contextTierMessage = contextTierUnavailable
         ? `No pool node currently advertises support for the requested ${contextTier.contextLength}-token context tier.`
         : null;
@@ -4211,15 +4235,17 @@ export class PoolProxyService {
       this.logger.debug(`[PoolProxy] ${path} merged ${extra.length} peer-only model(s) from ${peers.length} peer(s)`);
     }
     const modelCaps: Array<{ modelId: string; maxNumCtx: number }> = [];
-    const localCap = clampContextCap(this.configuration.getInferencePreferences()?.maxNumCtx);
+    const localCap = this.localEngineWindow('ollama');
     if (localCap !== null) {
-      for (const modelId of listedModelIds(path, local)) modelCaps.push({ modelId, maxNumCtx: localCap });
+      const ollama = (await this.localServableInventory()).backends.find((backend) => backend.type === 'ollama');
+      for (const modelId of ollama?.models ?? []) modelCaps.push({ modelId, maxNumCtx: localCap });
     }
     for (const peer of peers) {
       const capabilities = peer.lastCapabilities as unknown as PoolPeerCapabilities | null;
       const peerCap = clampContextCap(capabilities?.maxNumCtx);
       if (peerCap === null) continue;
       for (const backend of this.peerServableInventory(peer).backends) {
+        if (backend.type !== 'ollama') continue;
         for (const modelId of backend.models) modelCaps.push({ modelId, maxNumCtx: peerCap });
       }
     }

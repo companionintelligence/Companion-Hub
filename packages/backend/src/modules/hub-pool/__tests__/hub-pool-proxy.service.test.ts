@@ -253,7 +253,7 @@ describe('PoolProxyService', () => {
     global.fetch = vi.fn();
   });
 
-  function buildService(): PoolProxyService {
+  function buildService(modelRegistry?: ModelRegistryService): PoolProxyService {
     return new PoolProxyService(
       // The real registry over the same six mocks, not a mock registry: a mocked `entries()` would
       // return undefined and quietly drop every local candidate.
@@ -268,7 +268,7 @@ describe('PoolProxyService', () => {
       // slot that used to sit before it, because `auto` is now resolved by `pool-auto-model.ts`
       // against the whole pool. Leaving the old placeholder in would land `throughput` past the end
       // of the constructor and silently give every test its own empty store.
-      undefined,
+      modelRegistry,
       throughput,
     );
   }
@@ -4149,6 +4149,99 @@ describe('PoolProxyService', () => {
         expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: expect.objectContaining({ code: 'context_tier_unavailable' }) }));
       });
 
+      it('does not route a tier to Lemonade even when its Hub advertises a large node-wide cap', async () => {
+        const lemonadePeer = mockPeer({
+          id: 'lemonade-peer',
+          nodeFqdn: 'lemonade-peer.tailxyz.ts.net',
+          lastCapabilities: capabilitiesWithModel(MODEL, {
+            maxNumCtx: 131_072,
+            backends: [{ type: 'lemonade', healthy: true, modelsLoaded: [MODEL] }],
+          }) as unknown as Record<string, unknown>,
+        });
+        servePeers([lemonadePeer]);
+        const res = createMockResponse();
+        const tierModel = `${MODEL}@ctx-64k`;
+
+        await service.proxyRequest({
+          path: '/api/chat',
+          method: 'POST',
+          body: { model: tierModel, messages: [{ role: 'user', content: 'hi' }] },
+          model: tierModel,
+          res,
+        });
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(503);
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: expect.objectContaining({ code: 'context_tier_unavailable' }) }));
+      });
+
+      it('rejects an unmappable /v1 tier request before Ollama can silently ignore num_ctx', async () => {
+        setLocalCap(131_072);
+        ollama.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [MODEL] });
+        const res = createMockResponse();
+        const tierModel = `${MODEL}@ctx-64k`;
+
+        await service.proxyRequest({
+          path: '/v1/chat/completions',
+          method: 'POST',
+          body: {
+            model: tierModel,
+            messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://example.com/image.png' } }] }],
+          },
+          model: tierModel,
+          res,
+        });
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(res.json).toHaveBeenCalledWith(
+          expect.objectContaining({ error: expect.objectContaining({ code: 'unsupported_context_tier_request' }) }),
+        );
+      });
+
+      it('sends a valid local /v1 tier request to Ollama native chat with the exact window', async () => {
+        setLocalCap(131_072);
+        ollama.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [MODEL] });
+        answerWith200();
+        const tierModel = `${MODEL}@ctx-64k`;
+
+        await service.proxyRequest({
+          path: '/v1/chat/completions',
+          method: 'POST',
+          body: { model: tierModel, stream: true, messages: [{ role: 'user', content: 'hi' }] },
+          model: tierModel,
+          res: createMockResponse(),
+        });
+
+        const [url, init] = vi.mocked(global.fetch).mock.calls[0] ?? [];
+        expect(String(url)).toBe('http://local-ollama:11434/api/chat');
+        expect(JSON.parse(String(init?.body))).toMatchObject({ model: MODEL, options: { num_ctx: 65_536 } });
+      });
+
+      it('rejects a typed tier above the known base model window before dispatch', async () => {
+        const registry = mock<ModelRegistryService>();
+        registry.getCuratedModel.mockReturnValue({ modality: 'llm', runtime: { contextWindow: 131_072 } } as never);
+        service = buildService(registry);
+        setLocalCap(1_048_576);
+        ollama.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [MODEL] });
+        const res = createMockResponse();
+        const tierModel = `${MODEL}@ctx-1m`;
+
+        await service.proxyRequest({
+          path: '/api/chat',
+          method: 'POST',
+          body: { model: tierModel, messages: [{ role: 'user', content: 'hi' }] },
+          model: tierModel,
+          res,
+        });
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(res.json).toHaveBeenCalledWith(
+          expect.objectContaining({ error: expect.objectContaining({ code: 'context_tier_exceeds_model_window' }) }),
+        );
+      });
+
       it('ignores options.num_ctx on a /v1 request the pool leaves on /v1, as Ollama does', async () => {
         servePeers(core17AndCore2());
         answerWith200();
@@ -7638,6 +7731,28 @@ describe('PoolProxyService', () => {
       expect(body).toEqual(nativeTags);
       expect(body).not.toHaveProperty('object');
       expect(body).not.toHaveProperty('data');
+    });
+
+    it('does not advertise tiers for a Lemonade-only model from the node-wide cap', async () => {
+      lemonade.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: ['lemonade-model'] });
+      lemonade.getBaseUrl.mockReturnValue('http://local-lemonade:13305');
+      configuration.getInferencePreferences.mockReturnValue({ maxNumCtx: 1_048_576 } as never);
+      vi.mocked(global.fetch).mockImplementation(
+        async () =>
+          new Response(
+            JSON.stringify({
+              object: 'list',
+              data: [{ id: 'lemonade-model', context_window: 1_048_576, modality: ['text'] }],
+            }),
+            { status: 200 },
+          ),
+      );
+
+      const res = createMockResponse();
+      await service.proxyLocalOnlyRequest('/v1/models', 'GET', undefined, res);
+
+      const body = vi.mocked(res.json).mock.calls[0]?.[0] as { data: Array<{ id: string }> };
+      expect(body.data.map((row) => row.id)).toEqual(['lemonade-model']);
     });
 
     it('falls over to the next backend for /api/tags when the first one 404s', async () => {
