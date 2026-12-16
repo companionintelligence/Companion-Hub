@@ -1295,7 +1295,7 @@ describe('AuthController', () => {
       expect(res.redirect).not.toHaveBeenCalled();
     });
 
-    describe("a device app's token (Compass, Scan or Avatar signed in with the Portal's code or QR)", () => {
+    describe('a device grant token (Compass, Scan, Avatar or Atlas history)', () => {
       const HUB_DEVICE_ID = 'hub-device-1';
       const MEMORY_HOST = 'ci-memory-core2-team.ci.computer';
       const SCAN_HOST = 'ci-web-xr-scan-core2-team.ci.computer';
@@ -1354,7 +1354,13 @@ describe('AuthController', () => {
         expect(verifyPortalIdToken).toHaveBeenLastCalledWith(
           'device.app.token',
           expect.objectContaining({
-            audiences: ['companion-unity-compass', 'companion-unity-scan', 'companion-unity-avatar', 'companion-ios-compass'],
+            audiences: [
+              'companion-unity-compass',
+              'companion-unity-scan',
+              'companion-unity-avatar',
+              'companion-ios-compass',
+              'companion-atlas-history',
+            ],
           }),
         );
         expect(res.status).toHaveBeenCalledWith(200);
@@ -1375,6 +1381,103 @@ describe('AuthController', () => {
 
       it('refuses one addressed to another Hub', async () => {
         deviceAppToken({ audiences: ['companion-ios-compass', 'urn:ci:device:another-hub'], applianceBinding: 2 });
+        const { res } = response();
+
+        await authController.traefik(request(), res);
+
+        expect(res.status).toHaveBeenCalledWith(401);
+        expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
+      });
+
+      const atlasToken = (appliance = HUB_DEVICE_ID) => {
+        const atlasClient = 'companion-atlas-history';
+        vi.mocked(verifyPortalIdToken).mockImplementation(async (_token, options) =>
+          options.audiences?.includes(atlasClient)
+            ? ({
+                sub: 'portal-sub',
+                email: 'owner@example.com',
+                name: 'Owner',
+                audiences: [atlasClient, `urn:ci:device:${appliance}`],
+                authorizedParty: atlasClient,
+                applianceBinding: 2,
+              } as never)
+            : null,
+        );
+      };
+
+      it('passes the separately approved Atlas history token only to its addressed Memory', async () => {
+        atlasToken();
+        const { res, setHeader } = response();
+
+        await authController.traefik(request(), res);
+
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(setHeader).not.toHaveBeenCalled();
+        expect(forwardAuthSecrets.resolveForHost).not.toHaveBeenCalled();
+        expect(authService.resolvePairedOrgMembership).toHaveBeenCalledWith('portal-sub');
+      });
+
+      it('routes Atlas history through the narrow path even if default verification accepts another signed audience', async () => {
+        const atlasClient = 'companion-atlas-history';
+        vi.mocked(verifyPortalIdToken).mockResolvedValue({
+          sub: 'portal-sub',
+          email: 'owner@example.com',
+          name: 'Owner',
+          audiences: [atlasClient, 'ci-applet', `urn:ci:device:${HUB_DEVICE_ID}`],
+          authorizedParty: atlasClient,
+          applianceBinding: 2,
+        } as never);
+        const { res, setHeader } = response();
+
+        await authController.traefik(request(), res);
+
+        expect(verifyPortalIdToken).toHaveBeenLastCalledWith(
+          'device.app.token',
+          expect.objectContaining({ audiences: expect.arrayContaining([atlasClient]) }),
+        );
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(setHeader).not.toHaveBeenCalled();
+        expect(forwardAuthSecrets.resolveForHost).not.toHaveBeenCalled();
+        expect(forwardAuthIdentities.personForPortalSubject).not.toHaveBeenCalled();
+      });
+
+      it('refuses an Atlas azp without an Atlas audience instead of signing Hub identity', async () => {
+        const atlasClient = 'companion-atlas-history';
+        vi.mocked(verifyPortalIdToken).mockImplementation(async (_token, options) =>
+          options.audiences?.includes(atlasClient)
+            ? null
+            : ({
+                sub: 'portal-sub',
+                email: 'owner@example.com',
+                name: 'Owner',
+                audiences: ['ci-applet', `urn:ci:device:${HUB_DEVICE_ID}`],
+                authorizedParty: atlasClient,
+                applianceBinding: 2,
+              } as never),
+        );
+        const { res, setHeader } = response();
+
+        await authController.traefik(request(), res);
+
+        expect(res.status).toHaveBeenCalledWith(401);
+        expect(setHeader).not.toHaveBeenCalled();
+        expect(forwardAuthSecrets.resolveForHost).not.toHaveBeenCalled();
+      });
+
+      it('refuses Atlas history at another app and at Scan', async () => {
+        atlasToken();
+        for (const host of ['opencode-core2-team.ci.computer', SCAN_HOST]) {
+          const { res, setHeader } = response();
+
+          await authController.traefik(request(host), res);
+
+          expect(res.status).toHaveBeenCalledWith(403);
+          expect(setHeader).not.toHaveBeenCalled();
+        }
+      });
+
+      it('refuses Atlas history addressed to another Hub', async () => {
+        atlasToken('another-hub');
         const { res } = response();
 
         await authController.traefik(request(), res);
@@ -1432,7 +1535,13 @@ describe('AuthController', () => {
           expect(verifyPortalIdToken).toHaveBeenLastCalledWith(
             'device.app.token',
             expect.objectContaining({
-              audiences: ['companion-unity-compass', 'companion-unity-scan', 'companion-unity-avatar', 'companion-ios-compass'],
+              audiences: [
+                'companion-unity-compass',
+                'companion-unity-scan',
+                'companion-unity-avatar',
+                'companion-ios-compass',
+                'companion-atlas-history',
+              ],
             }),
           );
           expect(res.status).toHaveBeenCalledWith(200);

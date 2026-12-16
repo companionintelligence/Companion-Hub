@@ -66,6 +66,33 @@ describe('portalClaimsIdentity', () => {
 });
 
 describe('verifyPortalIdToken', () => {
+  it('excludes device grant clients from the default audiences even when configured', async () => {
+    vi.stubEnv('PORTAL_OIDC_AUDIENCE', 'ci-applet,companion-atlas-history');
+    const verify = vi.fn().mockResolvedValue({ payload: { sub: 'user-1', aud: 'ci-applet' } });
+
+    await verifyPortalIdToken('tok', {
+      publicCiCloudUrl: 'https://hub.ci.computer',
+      verify: verify as never,
+      createJwks: vi.fn().mockReturnValue({}) as never,
+    });
+
+    expect(verify).toHaveBeenCalledWith('tok', {}, expect.objectContaining({ audience: ['ci-applet'] }));
+  });
+
+  it('refuses a default audience setting containing only a device grant client', async () => {
+    vi.stubEnv('PORTAL_OIDC_AUDIENCE', 'companion-atlas-history');
+    const verify = vi.fn();
+
+    expect(
+      await verifyPortalIdToken('tok', {
+        publicCiCloudUrl: 'https://hub.ci.computer',
+        verify: verify as never,
+        createJwks: vi.fn().mockReturnValue({}) as never,
+      }),
+    ).toBeNull();
+    expect(verify).not.toHaveBeenCalled();
+  });
+
   // Portal's addressing contract: the client id first in `aud`, the appliance after it, and the stamp.
   it('reads the appliance Portal addressed the token to, and the contract version it was minted under', async () => {
     const verify = vi.fn().mockResolvedValue({
@@ -281,6 +308,11 @@ describe('DEVICE_APP_BEARER_AUDIENCES', () => {
   it("lists Companion Scan's client, so its token verifies at the edge at all", () => {
     expect(COMPANION_SCAN_DEVICE_CLIENT).toBe('companion-unity-scan');
     expect(DEVICE_APP_BEARER_AUDIENCES).toContain(COMPANION_SCAN_DEVICE_CLIENT);
+  });
+
+  it('accepts the separately approved Atlas history client at the edge', () => {
+    expect(DEVICE_APP_BEARER_AUDIENCES).toContain('companion-atlas-history');
+    expect(DEFAULT_PORTAL_BEARER_AUDIENCES).not.toContain('companion-atlas-history');
   });
 });
 
