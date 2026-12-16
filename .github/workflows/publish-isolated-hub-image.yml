@@ -4,26 +4,17 @@ name: Publish isolated Hub canary image
 # archive from the same run; it never checks out or executes source code.
 on:
   workflow_dispatch:
-    inputs:
-      variant:
-        description: Reviewed source variant
-        required: true
-        type: choice
-        options:
-          - v0321
-          - context-tier
 
 permissions:
   contents: read
 
 concurrency:
-  group: isolated-ci-even-${{ inputs.variant }}
+  group: isolated-ci-even-v0321
   cancel-in-progress: false
 
 env:
   # Change these only in a reviewed workflow PR. No caller-selected SHA/ref.
   V0321_SOURCE_SHA: 9f2c9bbd38ca751ac334b5f2e3e8e4770723f9ea
-  CONTEXT_SOURCE_SHA: 7e45ff8493b273f4e8b2b60191741ed3050f043c
 
 jobs:
   source:
@@ -33,6 +24,7 @@ jobs:
       contents: read
     outputs:
       archive_sha: ${{ steps.archive.outputs.sha256 }}
+      build_attempt: ${{ steps.pinned.outputs.build_attempt }}
     steps:
       - name: Checkout reviewed publisher policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,27 +36,17 @@ jobs:
 
       - name: Select pinned source
         id: pinned
-        env:
-          VARIANT: ${{ inputs.variant }}
         run: |
           set -euo pipefail
-          case "$VARIANT" in
-            v0321)
-              source_sha="$V0321_SOURCE_SHA"
-              version=0.3.21-ci-even.1
-              ;;
-            context-tier)
-              source_sha="$CONTEXT_SOURCE_SHA"
-              version=0.3.22-context-ci-even.1
-              ;;
-            *) echo '::error::Unknown source variant'; exit 1 ;;
-          esac
+          source_sha="$V0321_SOURCE_SHA"
+          version=0.3.21-ci-even.1
           [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          image="ghcr.io/companionintelligence/ci-hub:ci-even-${VARIANT}-${source_sha:0:12}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          image="ghcr.io/companionintelligence/ci-hub:ci-even-v0321-${source_sha:0:12}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           {
             echo "sha=$source_sha"
             echo "version=$version"
             echo "image=$image"
+            echo "build_attempt=$GITHUB_RUN_ATTEMPT"
             echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } >> "$GITHUB_OUTPUT"
 
@@ -96,27 +78,17 @@ jobs:
           cache-dependency-path: source/pnpm-lock.yaml
       - name: Test pinned source
         working-directory: source
-        env:
-          VARIANT: ${{ inputs.variant }}
         run: |
           set -euo pipefail
           pnpm install --frozen-lockfile
           pnpm --filter @ci-hub/common build
           pnpm --filter backend exec tsc --noEmit
-          tests=(
-            src/modules/auth/__tests__/portal-token.test.ts
-            src/modules/auth/__tests__/auth.controller.test.ts
-            src/modules/apps/__tests__/app.helpers.trust-material.test.ts
-            src/modules/docker/__tests__/traefik-config.service.test.ts
-          )
-          if [ "$VARIANT" = context-tier ]; then
-            tests+=(
-              src/modules/hub-pool/__tests__/hub-pool-proxy.service.test.ts
-              src/modules/hub-pool/__tests__/pool-model-listing.test.ts
-              src/modules/inference/__tests__/curated-models.test.ts
-            )
-          fi
-          pnpm --filter backend exec vitest run "${tests[@]}" --maxWorkers=1
+          pnpm --filter backend exec vitest run \
+            src/modules/auth/__tests__/portal-token.test.ts \
+            src/modules/auth/__tests__/auth.controller.test.ts \
+            src/modules/apps/__tests__/app.helpers.trust-material.test.ts \
+            src/modules/docker/__tests__/traefik-config.service.test.ts \
+            --maxWorkers=1
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
@@ -147,7 +119,7 @@ jobs:
             CI_HUB_BUILD_VERSION=${{ steps.pinned.outputs.version }}
             CI_HUB_BUILD_CHANNEL=ci-even-canary
             CI_HUB_BUILD_SHA=${{ steps.pinned.outputs.sha }}
-            CI_HUB_BUILD_REF=refs/heads/ci-even-reviewed-source
+            CI_HUB_BUILD_REF=refs/heads/release/0.3.21-ci-even-base-20261216
             CI_HUB_BUILD_TIME=${{ steps.pinned.outputs.built_at }}
             CI_HUB_BUILD_IMAGE_REF=${{ steps.pinned.outputs.image }}
 
@@ -162,7 +134,7 @@ jobs:
       - name: Upload built archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-even-${{ inputs.variant }}-oci
+          name: ci-even-v0321-oci-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-hub.oci.tar
           if-no-files-found: error
           compression-level: 0
@@ -175,10 +147,21 @@ jobs:
       contents: read
       packages: write
     steps:
+      - name: Require a build from this workflow attempt
+        env:
+          BUILD_ATTEMPT: ${{ needs.source.outputs.build_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 1
+          if [ "$BUILD_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
+            echo '::error::Re-run the whole workflow so the published tag matches the built archive.'
+            exit 1
+          fi
+
       - name: Download the exact build artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ci-even-${{ inputs.variant }}-oci
+          name: ci-even-v0321-oci-${{ github.run_attempt }}
           path: ${{ runner.temp }}/image
 
       - name: Install trusted image copier
@@ -207,17 +190,11 @@ jobs:
 
       - name: Copy archive to unique tag
         id: copy
-        env:
-          VARIANT: ${{ inputs.variant }}
         run: |
           set -euo pipefail
-          case "$VARIANT" in
-            v0321) source_sha="$V0321_SOURCE_SHA" ;;
-            context-tier) source_sha="$CONTEXT_SOURCE_SHA" ;;
-            *) echo '::error::Unknown source variant'; exit 1 ;;
-          esac
+          source_sha="$V0321_SOURCE_SHA"
           [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          image="ghcr.io/companionintelligence/ci-hub:ci-even-${VARIANT}-${source_sha:0:12}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          image="ghcr.io/companionintelligence/ci-hub:ci-even-v0321-${source_sha:0:12}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           archive="${RUNNER_TEMP}/image/ci-hub.oci.tar"
           skopeo copy --all --dest-authfile "$HOME/.docker/config.json" \
             --digestfile "${RUNNER_TEMP}/pushed.digest" \
@@ -239,7 +216,7 @@ jobs:
           skopeo inspect --raw --no-creds "docker://$image" \
             | jq -e '[.manifests[].platform | select(.os == "linux" and (.architecture == "amd64" or .architecture == "arm64")) | .architecture] | unique | sort == ["amd64", "arm64"]' >/dev/null
           {
-            echo "Source variant: ${{ inputs.variant }}"
+            echo 'Source variant: v0321'
             echo "Unique tag: $IMAGE"
             echo "Immutable image: $image"
             echo 'Anonymous amd64/arm64 manifest inspection: passed.'
