@@ -28,6 +28,8 @@ Rolling notes on the CI-Hub agent workflow. See [session worksheets](sessions/RE
 
 > 2026-10-28 — headless-http-app-qa: Added HTTP/TCP checks for supported no-GUI apps and synced Hub API artifacts; the active fleet campaign uses the earlier runner, so harness-versioned targeted retesting remains necessary.
 
+> 2026-12-15 — atlas-history-forward-auth: Add Atlas history to Hub's appliance-addressed Memory bearer path; preserve the existing host, membership and identity restrictions.
+
 > 2026-10-28 — imageboot-registry-fallback: Retry Docker Hub and fall back to public ECR for image-boot dependencies, with registry errors visible.
 
 > 2026-10-28 — hub-release-gate-fixes: Build common packages before tests, preserve separate custom-domain transfer/conflict coverage, and generate OOBI schemas with the API client.

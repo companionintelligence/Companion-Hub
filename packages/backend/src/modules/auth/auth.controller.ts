@@ -2303,8 +2303,8 @@ export class AuthController {
   }
 
   /**
-   * A device app's Portal token at the edge: Companion Compass, Scan or Avatar on a headset or a
-   * phone, signed in with the Portal's code or QR (RFC 8628) for the Memory the person picked on the
+   * A device grant's Portal token at the edge: Companion Compass, Scan or Avatar on a headset or a
+   * phone, or Atlas's separately approved history reader, for the Memory the person picked on the
    * Portal's `/device` page. Portal addresses that token to the Hub the Memory runs on, and Memory
    * confines it to reading history. Its audiences are the device apps
    * ({@link DEVICE_APP_BEARER_AUDIENCES}), not the default list, so until this the edge refused it and
@@ -2435,10 +2435,12 @@ export class AuthController {
       if (bearer) {
         const portalBase = (this.config.get('ciCloudUrl') || '').replace(/\/+$/, '');
         const claims = await verifyPortalIdToken(bearer, { publicCiCloudUrl: portalBase });
-        if (!claims) {
-          // A headset's or a phone's device app holds a token for this Hub's Memory (or, from Companion
-          // Scan's own client, for its Scan app) that the default audiences do not take
-          // (`admitDeviceAppBearer`).
+        const deviceGrant =
+          claims && DEVICE_APP_BEARER_AUDIENCES.some((client) => claims.authorizedParty === client || claims.audiences?.includes(client));
+        if (!claims || deviceGrant) {
+          // Device grants, including Atlas history, always use the narrow Memory/Scan route.
+          // This also catches a signed token with an extra default audience or device-client
+          // azp, so a future Portal audience setting cannot give it Hub identity headers.
           const deviceAppVerdict = await this.admitDeviceAppBearer(bearer, portalBase, forwardedHost);
           if (deviceAppVerdict !== 'not-device-app') {
             return res.status(deviceAppVerdict).send();

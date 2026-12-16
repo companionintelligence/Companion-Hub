@@ -32,8 +32,8 @@ export const HUB_PORTAL_CLIENT_ID = 'ci-hub';
 export const COMPANION_SCAN_DEVICE_CLIENT = 'companion-unity-scan';
 
 /**
- * Portal clients that are device apps: Companion Compass, Scan and Avatar on a headset or a phone,
- * signed in with the Portal's code or QR (the device grant, RFC 8628). Portal mints their access
+ * Portal clients that use the device grant: Companion Compass, Scan and Avatar on a headset or a
+ * phone, and Atlas's separately approved history reader in a browser. Portal mints their access
  * token for the one Memory the person picked on its `/device` page, addressed to the Hub that Memory
  * runs on, and Memory confines it to reading history (Companion-Memory `auth.portal.deviceReadClients`).
  * They pass the edge only to this Hub's own Memory, and only addressed to this Hub; Companion Scan's
@@ -45,6 +45,7 @@ export const DEVICE_APP_BEARER_AUDIENCES = [
   COMPANION_SCAN_DEVICE_CLIENT,
   'companion-unity-avatar',
   'companion-ios-compass',
+  'companion-atlas-history',
 ] as const;
 
 export type PortalIdTokenClaims = {
@@ -207,7 +208,16 @@ export async function verifyPortalIdToken(token: string, options: PortalTokenVer
 
   const issuer = resolveIssuer(publicUrl, options.issuer ?? process.env.PORTAL_OIDC_ISSUER);
   const jwksUri = resolveJwksUri(publicUrl, options.jwksUri ?? process.env.PORTAL_OIDC_JWKS_URI);
-  const audience = resolveAudiences(options.audiences);
+  const configuredAudiences = resolveAudiences(options.audiences);
+  // A deployment may configure extra Portal audiences. A history-only device grant must never
+  // become a Hub identity-bearing token through that default path. The explicit list used by
+  // admitDeviceAppBearer still verifies these clients for the official Memory route.
+  const audience = options.audiences?.length
+    ? configuredAudiences
+    : configuredAudiences.filter((candidate) => !DEVICE_APP_BEARER_AUDIENCES.some((client) => client === candidate));
+  if (audience.length === 0) {
+    return null;
+  }
   const verify = options.verify ?? jwtVerify;
   const createJwks = options.createJwks ?? createRemoteJWKSet;
 
