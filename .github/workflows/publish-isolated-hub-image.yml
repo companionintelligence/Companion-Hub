@@ -1,0 +1,163 @@
+name: Publish isolated Hub canary image
+
+# Build a reviewed source commit for a small canary without moving :dev,
+# :staging, :latest, or a versioned desktop image. No Portal mirror or deploy.
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Source branch to publish
+        required: true
+        type: choice
+        options:
+          - v0321
+          - context-tier
+      source_sha:
+        description: Exact reviewed 40-character commit SHA at that branch head
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'companionintelligence/Companion-Hub' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: isolated-ci-even-${{ inputs.variant }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout publisher from reviewed dev
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Select exact source and unique image tag
+        id: source
+        env:
+          VARIANT: ${{ inputs.variant }}
+          EXPECTED_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          case "$VARIANT" in
+            v0321)
+              branch=fix/v0321-ci-even-20261216
+              version=0.3.21-ci-even.1
+              ;;
+            context-tier)
+              branch=fix/context-tier-ci-even-20261216
+              version=0.3.22-context-ci-even.1
+              ;;
+            *) echo '::error::Unknown source variant'; exit 1 ;;
+          esac
+          if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::source_sha must be a full lowercase commit SHA'
+            exit 1
+          fi
+          git fetch --no-tags origin "refs/heads/$branch"
+          actual_sha="$(git rev-parse FETCH_HEAD)"
+          if [ "$actual_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::Source branch moved; expected $EXPECTED_SHA but found $actual_sha"
+            exit 1
+          fi
+          git checkout --detach "$actual_sha"
+          image="ghcr.io/companionintelligence/ci-hub:ci-even-${VARIANT}-${actual_sha:0:12}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          {
+            echo "branch=$branch"
+            echo "sha=$actual_sha"
+            echo "version=$version"
+            echo "image=$image"
+            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: pnpm
+      - name: Install and check source
+        env:
+          VARIANT: ${{ inputs.variant }}
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --filter @ci-hub/common build
+          pnpm --filter backend exec tsc --noEmit
+          tests=(
+            src/modules/auth/__tests__/portal-token.test.ts
+            src/modules/auth/__tests__/auth.controller.test.ts
+            src/modules/apps/__tests__/app.helpers.trust-material.test.ts
+            src/modules/docker/__tests__/traefik-config.service.test.ts
+          )
+          if [ "$VARIANT" = context-tier ]; then
+            tests+=(
+              src/modules/hub-pool/__tests__/hub-pool-proxy.service.test.ts
+              src/modules/hub-pool/__tests__/pool-model-listing.test.ts
+              src/modules/inference/__tests__/curated-models.test.ts
+            )
+          fi
+          pnpm --filter backend exec vitest run "${tests[@]}" --maxWorkers=1
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        with:
+          cache-image: false
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish isolated image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.source.outputs.image }}
+          provenance: true
+          sbom: true
+          labels: |
+            org.opencontainers.image.version=${{ steps.source.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.sha }}
+            org.opencontainers.image.source=https://github.com/companionintelligence/Companion-Hub
+          build-args: |
+            CI_CLOUD_URL=https://hub.ci.computer
+            CI_HUB_VERSION=${{ steps.source.outputs.version }}
+            CI_HUB_ENVIRONMENT=production
+            CI_HUB_BUILD_VERSION=${{ steps.source.outputs.version }}
+            CI_HUB_BUILD_CHANNEL=ci-even-canary
+            CI_HUB_BUILD_SHA=${{ steps.source.outputs.sha }}
+            CI_HUB_BUILD_REF=refs/heads/${{ steps.source.outputs.branch }}
+            CI_HUB_BUILD_TIME=${{ steps.source.outputs.built_at }}
+            CI_HUB_BUILD_IMAGE_REF=${{ steps.source.outputs.image }}
+
+      - name: Verify anonymous multiarch manifest and record digest
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          IMAGE_TAG: ${{ steps.source.outputs.image }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/companionintelligence/ci-hub@${IMAGE_DIGEST}"
+          anonymous_config="$(mktemp -d)"
+          trap 'rm -rf "$anonymous_config"' EXIT
+          DOCKER_CONFIG="$anonymous_config" docker buildx imagetools inspect "$image" >/dev/null
+          DOCKER_CONFIG="$anonymous_config" docker buildx imagetools inspect "$image" --raw \
+            | jq -e '[.manifests[].platform | select(.os == "linux" and (.architecture == "amd64" or .architecture == "arm64")) | .architecture] | unique | sort == ["amd64", "arm64"]' >/dev/null
+          {
+            echo "Source: $SOURCE_SHA"
+            echo "Tag: $IMAGE_TAG"
+            echo "Immutable image: $image"
+            echo 'Anonymous amd64/arm64 manifest inspection: passed.'
+            echo 'No shared channel tag, Portal mirror, or Hub deployment was changed.'
+          } >> "$GITHUB_STEP_SUMMARY"
