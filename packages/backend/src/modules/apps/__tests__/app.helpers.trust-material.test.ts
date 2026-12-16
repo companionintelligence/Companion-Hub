@@ -5,6 +5,9 @@ import { AgentNotifyService } from '@/modules/agent-notify/agent-notify.service'
 import { ApiKeyService } from '@/modules/api-keys/api-key.service';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { RegistrationService } from '@/modules/registration/registration.service';
+import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
+import { FederatedIdentityRepository } from '@/modules/user/federated-identity.repository';
+import { UserRepository } from '@/modules/user/user.repository';
 import { Test } from '@nestjs/testing';
 import type { AppInfo } from '@ci-hub/common/schemas';
 import type { AppUrn } from '@ci-hub/common/types';
@@ -27,6 +30,9 @@ describe('AppHelpers trust material (#74)', () => {
   let envUtils: MockProxy<EnvUtils>;
   let apiKeys: MockProxy<ApiKeyService>;
   let appsRepository: MockProxy<AppsRepository>;
+  let users: MockProxy<UserRepository>;
+  let identities: MockProxy<FederatedIdentityRepository>;
+  let registrations: MockProxy<DeviceRegistrationRepository>;
   let envMap: Map<string, string>;
 
   const officialConsumerUrn: AppUrn = createAppUrn('importer', 'ci-marketplace');
@@ -58,6 +64,9 @@ describe('AppHelpers trust material (#74)', () => {
     envUtils = moduleRef.get(EnvUtils);
     apiKeys = moduleRef.get(ApiKeyService);
     appsRepository = moduleRef.get(AppsRepository);
+    users = moduleRef.get(UserRepository);
+    identities = moduleRef.get(FederatedIdentityRepository);
+    registrations = moduleRef.get(DeviceRegistrationRepository);
     appsRepository.getAppMcpAccess.mockResolvedValue(null);
     const filesystem = moduleRef.get<MockProxy<FilesystemService>>(FilesystemService);
     const registrationService = moduleRef.get<MockProxy<RegistrationService>>(RegistrationService);
@@ -109,6 +118,81 @@ describe('AppHelpers trust material (#74)', () => {
     expect(envMap.get('HUB_APP_KEY')).toBe('minted-managed-key');
     expect(envMap.get('CI_APP_URN')).toBe(officialConsumerUrn);
     expect(envMap.get('CI_HUB_FORWARD_AUTH_ENABLED')).toBe('true');
+  });
+
+  describe('glasses bridge paired owner subject', () => {
+    const bridgeUrn: AppUrn = createAppUrn('ci-glasses-bridge', 'ci-marketplace');
+    const oidc = { oidc: { issuer_env: 'PORTAL_OIDC_ISSUER', subject_env: 'PORTAL_OIDC_SUBJECT' } } as const;
+
+    beforeEach(() => {
+      config.getConfig.mockReturnValue(
+        fromPartial({
+          internalIp: '192.168.1.10',
+          envFilePath: '/data/.env',
+          rootFolderHost: '/opt/ci-hub',
+          domain: 'example.com',
+          ciCloudUrl: 'https://portal.example.test',
+          userSettings: { appDataPath: '/opt/ci-hub', domain: 'example.com' },
+        }),
+      );
+      registrations.getFirstDeviceRegistration.mockResolvedValue({ id: 'org-1' } as never);
+      users.getOperators.mockResolvedValue([{ id: 7, operator: true, accessStatus: 'active', orgRole: 'owner' }] as never);
+      identities.findByUserId.mockResolvedValue([{ issuer: 'https://portal.example.test/api/auth', subject: 'owner-sub' }] as never);
+    });
+
+    it('writes the verified subject of the sole active owner linked to the paired Portal', async () => {
+      await run(bridgeUrn, oidc);
+      expect(identities.findByUserId).toHaveBeenCalledWith(7);
+      expect(envMap.get('PORTAL_OIDC_ISSUER')).toBe('https://portal.example.test');
+      expect(envMap.get('PORTAL_OIDC_SUBJECT')).toBe('owner-sub');
+    });
+
+    it('fails closed for an old Portal link, revoked owner, and ambiguous owners', async () => {
+      identities.findByUserId.mockResolvedValue([{ issuer: 'https://old.example.test', subject: 'old-sub' }] as never);
+      await run(bridgeUrn, oidc);
+      expect(envMap.has('PORTAL_OIDC_SUBJECT')).toBe(false);
+
+      envMap.set('PORTAL_OIDC_SUBJECT', 'stale-sub');
+      users.getOperators.mockResolvedValue([{ id: 7, operator: true, accessStatus: 'revoked', orgRole: 'owner' }] as never);
+      await run(bridgeUrn, oidc);
+      expect(envMap.has('PORTAL_OIDC_SUBJECT')).toBe(false);
+
+      users.getOperators.mockResolvedValue([
+        { id: 7, operator: true, accessStatus: 'active', orgRole: 'owner' },
+        { id: 8, operator: true, accessStatus: 'active', orgRole: 'owner' },
+      ] as never);
+      await run(bridgeUrn, oidc);
+      expect(envMap.has('PORTAL_OIDC_SUBJECT')).toBe(false);
+    });
+
+    it('never supplies the subject to a lookalike from a third-party store', async () => {
+      const copycat = createAppUrn('ci-glasses-bridge', 'sketchy-store');
+      await run(copycat, oidc);
+      expect(envMap.has('PORTAL_OIDC_SUBJECT')).toBe(false);
+      expect(identities.findByUserId).not.toHaveBeenCalled();
+
+      await run(officialConsumerUrn, oidc);
+      expect(envMap.has('PORTAL_OIDC_SUBJECT')).toBe(false);
+      expect(identities.findByUserId).not.toHaveBeenCalled();
+    });
+
+    it('fails closed without a paired organization or with an unsafe subject', async () => {
+      registrations.getFirstDeviceRegistration.mockResolvedValue(null);
+      await run(bridgeUrn, oidc);
+      expect(envMap.has('PORTAL_OIDC_SUBJECT')).toBe(false);
+
+      registrations.getFirstDeviceRegistration.mockResolvedValue({ id: 'org-1' } as never);
+      identities.findByUserId.mockResolvedValue([{ issuer: 'https://portal.example.test', subject: 'owner\nHUB_API_KEY=bad' }] as never);
+      await run(bridgeUrn, oidc);
+      expect(envMap.has('PORTAL_OIDC_SUBJECT')).toBe(false);
+
+      identities.findByUserId.mockResolvedValue([
+        { issuer: 'https://portal.example.test', subject: 'first-sub' },
+        { issuer: 'https://portal.example.test/api/auth', subject: 'second-sub' },
+      ] as never);
+      await run(bridgeUrn, oidc);
+      expect(envMap.has('PORTAL_OIDC_SUBJECT')).toBe(false);
+    });
   });
 
   it('third-party-store app with an IDENTICAL manifest receives neither credential', async () => {

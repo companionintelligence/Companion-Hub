@@ -49,6 +49,8 @@ import { ProxyTrustService } from '../network/proxy-trust.service';
 import { SubnetManagerService } from '../network/subnet-manager.service';
 import { FORWARD_AUTH_IDENTITY_SECRET_ENV, FORWARD_AUTH_SECRET_ENV, ForwardAuthSecretResolver } from '../auth/forward-auth-secret.resolver';
 import { AgentNotifyService } from '../agent-notify/agent-notify.service';
+import { FederatedIdentityRepository } from '../user/federated-identity.repository';
+import { UserRepository } from '../user/user.repository';
 import { mergeFormFieldDefaults } from '@ci-hub/common/validation';
 
 /**
@@ -449,6 +451,8 @@ export class AppHelpers {
     private readonly memoryConnection: MemoryConnectionService,
     private readonly portalClient: PortalClientService,
     private readonly moduleRef: ModuleRef,
+    private readonly users: UserRepository,
+    private readonly identities: FederatedIdentityRepository,
   ) {}
 
   /**
@@ -1441,6 +1445,62 @@ export class AppHelpers {
         this.logger.debug(`[AppHelpers] Injected paired Portal OIDC issuer for ${appUrn}: ${oidcIntegration.issuer_env}=${issuer}`);
       } else {
         this.logger.warn(`[AppHelpers] ${appUrn} declares hub_integration.oidc but CI_CLOUD_URL is empty; skipping OIDC issuer injection.`);
+      }
+      const subjectEnv = oidcIntegration.subject_env;
+      if (subjectEnv && integrationMayWriteEnv(subjectEnv)) {
+        // The subject is a personal identity, not generic OIDC configuration.
+        // Install provenance comes from appUrn, never the manifest's urn/id.
+        // Only the official bridge needs this value, and no stale app.env value
+        // may survive an owner change or an unpaired Portal.
+        envMap.delete(subjectEnv);
+        if (appName === 'ci-glasses-bridge' && isOfficialStoreApp({ urn: appUrn }) && org && normalizedCloudUrl) {
+          try {
+            const portalUrl = new URL(normalizedCloudUrl);
+            if (
+              (portalUrl.protocol === 'https:' ||
+                (portalUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(portalUrl.hostname))) &&
+              !portalUrl.username &&
+              !portalUrl.password &&
+              !portalUrl.search &&
+              !portalUrl.hash &&
+              portalUrl.pathname === '/'
+            ) {
+              const owners = (await this.users.getOperators()).filter(
+                (operator) => operator.accessStatus === 'active' && operator.orgRole === 'owner',
+              );
+              const owner = owners[0];
+              if (owners.length === 1 && owner) {
+                const links = await this.identities.findByUserId(owner.id);
+                const subjects = new Set(
+                  links
+                    .filter((link) => {
+                      try {
+                        return new URL(link.issuer).origin === portalUrl.origin;
+                      } catch {
+                        return false;
+                      }
+                    })
+                    .map((link) => link.subject)
+                    .filter(
+                      (subject) =>
+                        typeof subject === 'string' &&
+                        subject.length > 0 &&
+                        [...subject].every((char) => char.charCodeAt(0) >= 33 && char.charCodeAt(0) !== 127 && !/\s/.test(char)),
+                    ),
+                );
+                const subject = subjects.values().next().value;
+                if (subjects.size === 1 && subject) envMap.set(subjectEnv, subject);
+              }
+            }
+          } catch (error) {
+            this.logger.warn(
+              `[AppHelpers] Cannot resolve paired Portal owner for ${appUrn}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
+        if (!envMap.has(subjectEnv)) this.logger.warn(`[AppHelpers] ${appUrn}: paired Portal owner subject unavailable; OIDC stays closed.`);
+      } else if (subjectEnv) {
+        leaveOutIntegrationEnv(subjectEnv, 'hub_integration.oidc.subject_env');
       }
     }
 
