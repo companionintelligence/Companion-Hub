@@ -29,6 +29,14 @@ Store B's application charts are platform-specific. Port the upstream app and th
 - Persist app state in the app's data directory. Mount home or external directories only after a deliberate operator choice.
 - Describe container isolation and agent command sandboxing separately. An image may have a dedicated container while its internal sandbox is off.
 
+## Owner-bound glasses bridge
+
+The official `ci-glasses-bridge` listing may request `hub_integration.oidc.subject_env: PORTAL_OIDC_SUBJECT`. At app env generation, Hub writes the subject only for that official-store install when it has a paired organization, exactly one active owner, and that owner's verified identity link names the configured Portal origin. An absent, revoked, ambiguous, or old-Portal link leaves the subject unset; the bridge's OIDC verifier then denies sign-in. A third-party lookalike and other official apps receive no owner subject. The Hub contract is covered by `packages/backend/src/modules/apps/__tests__/app.helpers.trust-material.test.ts` and `packages/common/src/schemas/__tests__/hub-integration.test.ts`.
+
+The subject is generated into the app env, not checked against Portal membership on every request. After an ownership transfer, restart/regenerate the app env before using the bridge. The catalog must remain quarantined until its image and this Hub version are verified together.
+
+Hub login guards app routes by default, including Private VPN routes. A phone's Portal bearer does not satisfy that separate Hub cookie gate. For a bridge-only Private VPN test, the operator can save `enableAuth: false` for this app while keeping the bridge's own Portal OIDC enabled and static token unset; do not disable Hub login globally or publish a bare host port. The login rule and Private VPN middleware are covered by `packages/common/src/schemas/__tests__/hub-integration.test.ts` and `packages/backend/src/modules/docker/builders/__tests__/compose.builder.test.ts`. The actual Private VPN HTTPS origin must be known before adding it to a packaged Even app network allowlist.
+
 ## OpenClaw bootstrap source of truth
 
 The Hub install pipeline first copies the CI Marketplace app payload. Its local fallback is used only if the payload does not include a bootstrap script. The OpenClaw adapter therefore exists in both:
