@@ -2359,6 +2359,16 @@ export class AuthController {
     if (!claims) {
       return 'not-device-app';
     }
+    // A mixed signed token must not escape Even's Memory-only capture restriction just because
+    // the general verifier did not accept its device audience and retried here.
+    if (
+      claims.clientId === 'ci-even' ||
+      claims.client === 'ci-even' ||
+      claims.authorizedParty === 'ci-even' ||
+      claims.audiences?.includes('ci-even')
+    ) {
+      return 403;
+    }
     const forMemory = await this.isMemoryProviderHost(forwardedHost);
     const forScan = !forMemory && (await this.isCompanionScanHost(forwardedHost));
     if (!forMemory && !forScan) {
@@ -2424,7 +2434,12 @@ export class AuthController {
     // from anything the client sent.
     const apiKey = requestApiKey(req);
     const selfAuthenticating = !forwardAuthUser && (isForwardAuthAppPublicPath(cleanUri) || isCorsPreflight(req));
-    if (!forwardAuthUser && (selfAuthenticating || apiKey)) {
+    // A dedicated bridge route never inherits Memory's public/API-key exemptions. Its marker is
+    // authoritative even if a later host-map rebuild would name a different app on this host.
+    if (!forwardAuthUser && isCorsPreflight(req) && bridgeHost) {
+      return res.status(200).send();
+    }
+    if (!bridgeHost && !forwardAuthUser && (selfAuthenticating || apiKey)) {
       if (await this.isMemoryProviderHost(forwardedHost)) {
         if (selfAuthenticating || !apiKey) {
           return res.status(200).send();
@@ -2436,11 +2451,6 @@ export class AuthController {
           this.logger.debug(`Traefik forward auth refused an API key Memory does not accept for ${forwardedHost} ${cleanUri}`);
           return res.status(401).send();
         }
-        return res.status(200).send();
-      }
-      // A G2 phone webview's preflight carries no token. Only the official installed bridge
-      // gets this pass; its actual request must satisfy the owner bearer check below.
-      if (isCorsPreflight(req) && bridgeHost) {
         return res.status(200).send();
       }
       // Companion Scan, for a CORS preflight and nothing else. The phone shells (Capacitor, Tauri) call
@@ -2474,7 +2484,15 @@ export class AuthController {
         );
         const deviceGrant =
           claims && DEVICE_APP_BEARER_AUDIENCES.some((client) => claims.authorizedParty === client || claims.audiences?.includes(client));
-        if (!claims || deviceGrant) {
+        const evenClient =
+          claims &&
+          (claims.clientId === 'ci-even' ||
+            claims.client === 'ci-even' ||
+            claims.authorizedParty === 'ci-even' ||
+            claims.audiences?.includes('ci-even'));
+        if (!claims || (deviceGrant && !evenClient)) {
+          // A bridge request cannot become a Memory/Scan device request on a second host-map read.
+          if (bridgeHost) return res.status(claims ? 403 : 401).send();
           // Device grants, including Atlas history, always use the narrow Memory/Scan route.
           // This also catches a signed token with an extra default audience or device-client
           // azp, so a future Portal audience setting cannot give it Hub identity headers.
@@ -2485,11 +2503,41 @@ export class AuthController {
           this.logger.debug('Traefik forward auth rejected Portal Bearer token');
           return res.status(401).send();
         }
+        // The Even access token is also an accepted Portal audience, but it only authorizes the
+        // official bridge above or capture at this Hub's official Memory. In particular, paired
+        // organization membership alone must not turn it into signed Hub identity for another app.
+        // Reverify against the exact Portal origin/audience before the Memory handoff: the general
+        // verifier can be configured with additional issuers/audiences, and Memory checks the
+        // capture scope on the original bearer itself. A Hub cookie remains independent browser
+        // authentication; this branch handles requests authenticated by their bearer.
+        if (!bridgeHost && evenClient) {
+          if (!knownAppUrn || !isMemoryProviderApp({ urn: knownAppUrn })) {
+            return res.status(403).send();
+          }
+          const evenClaims = await verifyPortalIdToken(bearer, { publicCiCloudUrl: portalBase, issuer: portalBase, audiences: ['ci-even'] });
+          if (!evenClaims) return res.status(403).send();
+          if (
+            evenClaims.audiences?.length !== 1 ||
+            evenClaims.audiences[0] !== 'ci-even' ||
+            evenClaims.client !== 'ci-even' ||
+            (evenClaims.clientId != null && evenClaims.clientId !== 'ci-even') ||
+            (evenClaims.authorizedParty != null && evenClaims.authorizedParty !== 'ci-even') ||
+            typeof evenClaims.expiresAt !== 'number' ||
+            evenClaims.expiresAt <= Date.now() / 1000
+          ) {
+            return res.status(403).send();
+          }
+          if (!(await this.isBearerSubjectAuthorizedForThisHub(evenClaims.sub, forwardedHost))) {
+            return res.status(403).send();
+          }
+          // Memory verifies the bearer and grants capture scope. Never sign Hub identity headers.
+          return res.status(200).send();
+        }
         // Unaddressed ci-hub and ci-server tokens are the id_tokens an appliance receives when a
         // person signs in to it, so any appliance holds one. This is the rule Companion-Memory's
-        // PortalTokenService.authorityFor applies. Capture clients' tokens (ci-applet,
-        // ci-browser-extension, ci-even) are unaddressed by design and pass as before. A token with
-        // no ci_appliance_binding stamp comes from a Portal that predates addressing, and passes too.
+        // PortalTokenService.authorityFor applies. Other capture clients' tokens (ci-applet and
+        // ci-browser-extension) are unaddressed by design. A token with no ci_appliance_binding
+        // stamp comes from a Portal that predates addressing, and passes too.
         const unaddressedApplianceSignIn =
           claims.applianceBinding != null &&
           applianceAudiencesOf(claims).length === 0 &&

@@ -318,12 +318,162 @@ describe('AuthController', () => {
       expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['Memory public path', { 'x-forwarded-uri': '/api/health' }],
+      ['Memory API key', { 'x-forwarded-uri': '/api/graphql', 'x-api-key': 'mem_live_example' }],
+    ])('does not inherit %s after the dedicated bridge marker saw a cold host map', async (_label, headers) => {
+      forwardAuthSecrets.resolveAppUrnForHost.mockReset();
+      forwardAuthSecrets.resolveAppUrnForHost.mockResolvedValueOnce(null).mockResolvedValue('ci-memory:ci-marketplace' as never);
+      const res = response();
+      await authController.traefikGlassesBridge(request(host, headers), res);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.setHeader).not.toHaveBeenCalled();
+      expect(forwardAuthSecrets.resolveAppUrnForHost).toHaveBeenCalledTimes(1);
+      expect(memoryApiKeys.check).not.toHaveBeenCalled();
+    });
+
+    it('does not dispatch an Atlas token to Memory after the dedicated bridge marker saw a cold host map', async () => {
+      forwardAuthSecrets.resolveAppUrnForHost.mockReset();
+      forwardAuthSecrets.resolveAppUrnForHost.mockResolvedValueOnce(null).mockResolvedValue('ci-memory:ci-marketplace' as never);
+      vi.mocked(verifyPortalIdToken).mockResolvedValue({
+        sub: 'atlas-user',
+        email: null,
+        name: null,
+        audiences: ['companion-atlas-history', 'urn:ci:device:hub-device'],
+        client: 'companion-atlas-history',
+        authorizedParty: 'companion-atlas-history',
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      });
+      const res = response();
+      await authController.traefikGlassesBridge(request(host, { authorization: 'Bearer atlas.token' }), res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.setHeader).not.toHaveBeenCalled();
+      expect(forwardAuthSecrets.resolveAppUrnForHost).toHaveBeenCalledTimes(1);
+      expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
+      expect(authService.resolvePairedOrgMembershipDetail).not.toHaveBeenCalled();
+    });
+
     it('refuses a conflicting known app on the trusted bridge route', async () => {
       forwardAuthSecrets.resolveAppUrnForHost.mockResolvedValue('another:ci-marketplace' as never);
       const res = response();
       await authController.traefikGlassesBridge(request(host, { authorization: 'Bearer owner.token' }), res);
       expect(res.status).toHaveBeenCalledWith(403);
       expect(verifyPortalIdToken).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('ci-even bearer confinement outside the bridge', () => {
+    const memoryHost = 'ci-memory-core2-team.ci.computer';
+    const appHost = 'opencode-core2-team.ci.computer';
+    const unknownHost = 'unclaimed-core2-team.ci.computer';
+    const claims = (overrides: Partial<PortalIdTokenClaims> = {}): PortalIdTokenClaims => ({
+      sub: 'even-user',
+      email: 'even@example.com',
+      name: null,
+      audiences: ['ci-even'],
+      client: 'ci-even',
+      clientId: 'ci-even',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      ...overrides,
+    });
+    const request = (host: string) =>
+      ({
+        user: undefined,
+        headers: {
+          authorization: 'Bearer even.access.token',
+          'x-forwarded-host': host,
+          'x-forwarded-uri': '/api/graphql',
+          'x-forwarded-proto': 'https',
+        },
+      }) as unknown as Request;
+    const response = () =>
+      ({ status: vi.fn().mockReturnThis(), send: vi.fn(), setHeader: vi.fn(), redirect: vi.fn(), clearCookie: vi.fn() }) as unknown as Response;
+
+    beforeEach(() => {
+      config.get.mockImplementation((key: string) => (key === 'ciCloudUrl' ? 'https://hub.ci.computer' : (undefined as never)));
+      forwardAuthSecrets.resolveAppUrnForHost.mockImplementation(async (host) => {
+        if (host === memoryHost) return 'ci-memory:ci-marketplace' as never;
+        if (host === appHost) return 'opencode:ci-marketplace' as never;
+        return null;
+      });
+      vi.mocked(verifyPortalIdToken).mockResolvedValue(claims());
+      authService.resolvePairedOrgMembership.mockResolvedValue('member');
+      authService.resolvePairedOrgMembershipDetail.mockResolvedValue({ membership: 'member', role: 'owner' });
+    });
+
+    it.each(['member', 'owner'])('refuses a %s ci-even caller at an ordinary app without signing identity', async (role) => {
+      authService.resolvePairedOrgMembershipDetail.mockResolvedValue({ membership: 'member', role } as never);
+      const res = response();
+      await authController.traefik(request(appHost), res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.setHeader).not.toHaveBeenCalled();
+      expect(forwardAuthSecrets.resolveForHost).not.toHaveBeenCalled();
+      expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
+    });
+
+    it('refuses an unmapped target rather than signing with the Hub fallback secret', async () => {
+      const res = response();
+      await authController.traefik(request(unknownHost), res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.setHeader).not.toHaveBeenCalled();
+      expect(forwardAuthSecrets.resolveForHost).not.toHaveBeenCalled();
+    });
+
+    it('passes the exact ci-even token only to official Memory, with no Hub identity headers', async () => {
+      const res = response();
+      await authController.traefik(request(memoryHost), res);
+      expect(verifyPortalIdToken).toHaveBeenLastCalledWith('even.access.token', {
+        publicCiCloudUrl: 'https://hub.ci.computer',
+        issuer: 'https://hub.ci.computer',
+        audiences: ['ci-even'],
+      });
+      expect(authService.resolvePairedOrgMembership).toHaveBeenCalledWith('even-user');
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.setHeader).not.toHaveBeenCalled();
+      expect(forwardAuthSecrets.resolveForHost).not.toHaveBeenCalled();
+    });
+
+    it('also passes a legacy ci-even id_token with no client_id only to Memory for capture', async () => {
+      vi.mocked(verifyPortalIdToken).mockResolvedValue(claims({ clientId: undefined }));
+      const res = response();
+      await authController.traefik(request(memoryHost), res);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.setHeader).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an extra audience', { audiences: ['ci-even', 'ci-hub'] }],
+      [
+        'a mixed Atlas device audience',
+        { audiences: ['ci-even', 'companion-atlas-history', 'urn:ci:device:hub-device'], authorizedParty: 'ci-even' },
+      ],
+      ['a conflicting azp', { authorizedParty: 'ci-hub' }],
+      ['a conflicting client_id', { clientId: 'ci-hub' }],
+      ['a missing expiration', { expiresAt: undefined }],
+      ['an expired token', { expiresAt: 1 }],
+    ])('refuses Memory capture with %s', async (_label, overrides) => {
+      vi.mocked(verifyPortalIdToken).mockResolvedValue(claims(overrides));
+      const res = response();
+      await authController.traefik(request(memoryHost), res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.setHeader).not.toHaveBeenCalled();
+      expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
+    });
+
+    it('refuses Memory capture when verification against the exact Portal issuer fails', async () => {
+      vi.mocked(verifyPortalIdToken).mockImplementation(async (_token, options) => (options.issuer ? null : claims()));
+      const res = response();
+      await authController.traefik(request(memoryHost), res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.setHeader).not.toHaveBeenCalled();
+    });
+
+    it('refuses Memory capture when this subject is not in the paired organization', async () => {
+      authService.resolvePairedOrgMembership.mockResolvedValue('not-member');
+      const res = response();
+      await authController.traefik(request(memoryHost), res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.setHeader).not.toHaveBeenCalled();
     });
   });
 
@@ -1415,6 +1565,24 @@ describe('AuthController', () => {
         expect(setHeader).not.toHaveBeenCalled();
         expect(forwardAuthSecrets.resolveForHost).not.toHaveBeenCalled();
         expect(authService.resolvePairedOrgMembership).toHaveBeenCalledWith('portal-sub');
+      });
+
+      it.each([
+        ['client_id', { clientId: 'ci-even' }],
+        ['azp', { authorizedParty: 'ci-even' }],
+        ['audience', { audiences: ['companion-atlas-history', 'ci-even', `urn:ci:device:${HUB_DEVICE_ID}`] }],
+      ])('refuses a device grant with a mixed ci-even %s marker before Memory handoff', async (_label, overrides) => {
+        deviceAppToken({
+          audiences: ['companion-atlas-history', `urn:ci:device:${HUB_DEVICE_ID}`],
+          authorizedParty: 'companion-atlas-history',
+          applianceBinding: 2,
+          ...overrides,
+        });
+        const { res, setHeader } = response();
+        await authController.traefik(request(), res);
+        expect(res.status).toHaveBeenCalledWith(403);
+        expect(setHeader).not.toHaveBeenCalled();
+        expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
       });
 
       it('routes Atlas history through the narrow path even if default verification accepts another signed audience', async () => {
