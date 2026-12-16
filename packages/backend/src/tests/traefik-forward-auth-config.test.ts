@@ -116,6 +116,16 @@ describe('traefik ci-hub forward-auth middleware config', () => {
     expect(stripped).not.toHaveProperty('X-Forwarded-Proto');
   });
 
+  it('gives the official glasses bridge a distinct trusted forward-auth address with the same signed headers', () => {
+    const dynamic = YAML.parse(readFileSync(path.join(REPO_ROOT, 'packages/backend/assets/traefik/dynamic/dynamic.yml'), 'utf-8'));
+    const middlewares = dynamic.http.middlewares;
+    expect(middlewares['ci-hub-glasses-bridge'].chain.middlewares).toEqual(['ci-hub-no-store', 'ci-hub-glasses-bridge-forward-auth']);
+    expect(middlewares['ci-hub-glasses-bridge-forward-auth'].forwardAuth).toEqual({
+      ...middlewares['ci-hub-forward-auth'].forwardAuth,
+      address: 'http://ci-hub:5002/api/auth/traefik/glasses-bridge',
+    });
+  });
+
   /*
    * Every answer on a route behind the sign-in is for the visitor who signed in. Without a header that
    * says so, Cloudflare cached an app's scripts, images and PDFs by their extension after one signed-in

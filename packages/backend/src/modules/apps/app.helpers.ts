@@ -49,6 +49,8 @@ import { ProxyTrustService } from '../network/proxy-trust.service';
 import { SubnetManagerService } from '../network/subnet-manager.service';
 import { FORWARD_AUTH_IDENTITY_SECRET_ENV, FORWARD_AUTH_SECRET_ENV, ForwardAuthSecretResolver } from '../auth/forward-auth-secret.resolver';
 import { AgentNotifyService } from '../agent-notify/agent-notify.service';
+import { FederatedIdentityRepository } from '../user/federated-identity.repository';
+import { UserRepository } from '../user/user.repository';
 import { mergeFormFieldDefaults } from '@ci-hub/common/validation';
 
 /**
@@ -449,6 +451,8 @@ export class AppHelpers {
     private readonly memoryConnection: MemoryConnectionService,
     private readonly portalClient: PortalClientService,
     private readonly moduleRef: ModuleRef,
+    private readonly users: UserRepository,
+    private readonly identities: FederatedIdentityRepository,
   ) {}
 
   /**
@@ -570,6 +574,10 @@ export class AppHelpers {
     userLocalDomain: string | undefined,
   ): Promise<string[] | null> {
     const { appName, appStoreId } = extractAppUrn(appUrn);
+
+    // A saved static bridge token predating the owner-only catalog must not survive env regeneration.
+    // The bridge image also runs in strict Portal-only mode, where this credential is ignored.
+    if (appName === 'ci-glasses-bridge' && isOfficialStoreApp({ urn: appUrn })) envMap.delete('HUB_TOKEN');
     try {
       const localDomain = envMap.get('LOCAL_DOMAIN') || userLocalDomain || this.config.getConfig().localDomain;
       if (publishesCloudflarePublicRoute(form) && !localDomain?.trim()) {
@@ -1441,6 +1449,55 @@ export class AppHelpers {
         this.logger.debug(`[AppHelpers] Injected paired Portal OIDC issuer for ${appUrn}: ${oidcIntegration.issuer_env}=${issuer}`);
       } else {
         this.logger.warn(`[AppHelpers] ${appUrn} declares hub_integration.oidc but CI_CLOUD_URL is empty; skipping OIDC issuer injection.`);
+      }
+      const subjectEnv = oidcIntegration.subject_env;
+      if (subjectEnv && integrationMayWriteEnv(subjectEnv)) {
+        // The subject is a personal identity, not generic OIDC configuration.
+        // Install provenance comes from appUrn, never the manifest's urn/id.
+        // Only the official bridge needs this value, and no stale app.env value
+        // may survive an owner change or an unpaired Portal.
+        envMap.delete(subjectEnv);
+        if (appName === 'ci-glasses-bridge' && isOfficialStoreApp({ urn: appUrn }) && normalizedCloudUrl) {
+          try {
+            const portalUrl = new URL(normalizedCloudUrl);
+            const configuredOrgId = this.config.get('ciHubOrganizationId');
+            const pairedOrg = configuredOrgId ? ((await this.deviceRegistrationRepository.getDeviceRegistrationById(configuredOrgId)) ?? org) : org;
+            if (
+              pairedOrg?.id &&
+              (portalUrl.protocol === 'https:' ||
+                (portalUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(portalUrl.hostname))) &&
+              !portalUrl.username &&
+              !portalUrl.password &&
+              !portalUrl.search &&
+              !portalUrl.hash &&
+              portalUrl.pathname === '/'
+            ) {
+              const owners = (await this.users.getOperators()).filter(
+                (operator) => operator.accessStatus === 'active' && operator.orgRole === 'owner',
+              );
+              const owner = owners[0];
+              if (owners.length === 1 && owner) {
+                const links = await this.identities.findByUserId(owner.id);
+                const subjects = new Set(
+                  links
+                    .filter((link) => link.issuer === normalizedCloudUrl || link.issuer === `${normalizedCloudUrl}/api/auth`)
+                    .map((link) => link.subject),
+                );
+                const subject = subjects.values().next().value;
+                if (subjects.size === 1 && typeof subject === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(subject)) {
+                  envMap.set(subjectEnv, subject);
+                }
+              }
+            }
+          } catch (error) {
+            this.logger.warn(
+              `[AppHelpers] Cannot resolve paired Portal owner for ${appUrn}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
+        if (!envMap.has(subjectEnv)) this.logger.warn(`[AppHelpers] ${appUrn}: paired Portal owner subject unavailable; OIDC stays closed.`);
+      } else if (subjectEnv) {
+        leaveOutIntegrationEnv(subjectEnv, 'hub_integration.oidc.subject_env');
       }
     }
 

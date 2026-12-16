@@ -45,6 +45,11 @@ export const HUB_ROUTE_NAME_SUFFIXES: readonly string[] = [
 export const EDGE_HEADERS_MIDDLEWARE = 'ci-hub-edge-headers@file';
 /** The Hub's sign-in (cache header, then forward auth) under the file provider. Its `@docker` twin vanishes when the Hub's labels flap. */
 export const FORWARD_AUTH_MIDDLEWARE = 'ci-hub@file';
+/** Route-owned marker: its forwardAuth address reaches the bridge-only handler, even if the host map is cold. */
+export const GLASSES_BRIDGE_FORWARD_AUTH_MIDDLEWARE = 'ci-hub-glasses-bridge@file';
+export function forwardAuthMiddlewareForApp(appId: string, storeId: string): string {
+  return appId === 'ci-glasses-bridge' && storeId === 'ci-marketplace' ? GLASSES_BRIDGE_FORWARD_AUTH_MIDDLEWARE : FORWARD_AUTH_MIDDLEWARE;
+}
 /** See `ci-hub-sw-reset` in assets/traefik/dynamic/dynamic.yml. */
 export const SW_RESET_MIDDLEWARE = 'ci-hub-sw-reset@file';
 /**
@@ -180,14 +185,18 @@ export function withSignInUnderFileProvider(labels: Record<string, string | bool
 export function withHubLoginOnEveryRouter(
   labels: Record<string, string | boolean>,
   hubLabels: Record<string, string | boolean>,
-  { requireLogin, publicWeb }: { requireLogin: boolean; publicWeb: boolean },
+  {
+    requireLogin,
+    publicWeb,
+    forwardAuthMiddleware = FORWARD_AUTH_MIDDLEWARE,
+  }: { requireLogin: boolean; publicWeb: boolean; forwardAuthMiddleware?: string },
 ): Record<string, string | boolean> {
   const hubRouters = new Set<string>();
   for (const key of Object.keys(hubLabels)) {
     const router = HTTP_ROUTER_LABEL.exec(key)?.[1];
     if (router) hubRouters.add(router.toLowerCase());
   }
-  const head = [...(publicWeb ? [EDGE_HEADERS_MIDDLEWARE] : []), ...(requireLogin ? [FORWARD_AUTH_MIDDLEWARE] : [])];
+  const head = [...(publicWeb ? [EDGE_HEADERS_MIDDLEWARE] : []), ...(requireLogin ? [forwardAuthMiddleware] : [])];
   const hubOwned = new Set([EDGE_HEADERS_MIDDLEWARE.toLowerCase(), ...HUB_FORWARD_AUTH_MIDDLEWARES]);
 
   // Each manifest router under the first spelling seen, with every key that sets its chain.
@@ -522,6 +531,7 @@ export function publicPathsLabels({ enableAuth, publicPaths }: { enableAuth: boo
 export class TraefikLabelsBuilder {
   private labels: Record<string, string | boolean> = {};
   private effectiveMode: ExposureMode;
+  private readonly forwardAuthMiddleware: string;
 
   constructor(private params: TraefikLabelsArgs) {
     // The app's own network, which the Hub connects Traefik to: no app is on a network Traefik shares
@@ -529,6 +539,7 @@ export class TraefikLabelsBuilder {
     const appNetwork = appNetworkName(createAppUrn(params.appId, params.storeId));
 
     this.effectiveMode = params.exposureMode || 'local';
+    this.forwardAuthMiddleware = forwardAuthMiddlewareForApp(params.appId, params.storeId);
 
     this.labels = {
       generated: true,
@@ -563,7 +574,7 @@ export class TraefikLabelsBuilder {
       // gated. An app trusting the edge alone was open to the internet (CI-Engineering#74).
       //
       // Prefer the file provider middleware — `@docker` vanishes when Hub labels flap.
-      middlewares.push(FORWARD_AUTH_MIDDLEWARE);
+      middlewares.push(this.forwardAuthMiddleware);
     }
 
     if (this.params.cloudflarePublicHostname) {
@@ -605,7 +616,7 @@ export class TraefikLabelsBuilder {
       // than the host rule, so Traefik ranks them first for that one request and for nothing else.
       // The service is the app's own: a signed-in browser still gets the app's `/sw.js`.
       const swResetRouter = `${this.params.appId}-${this.params.storeId}${SW_RESET_ROUTER_SUFFIX}`;
-      const swResetChain = middlewares.flatMap((name) => (name === FORWARD_AUTH_MIDDLEWARE ? [SW_RESET_MIDDLEWARE, name] : [name])).join(',');
+      const swResetChain = middlewares.flatMap((name) => (name === this.forwardAuthMiddleware ? [SW_RESET_MIDDLEWARE, name] : [name])).join(',');
       const swResetRule = `${hostRule}${SW_RESET_RULE_SUFFIX}`;
       Object.assign(this.labels, {
         [`traefik.http.routers.${swResetRouter}${INSECURE_ROUTER_SUFFIX}.rule`]: swResetRule,
@@ -637,7 +648,7 @@ export class TraefikLabelsBuilder {
       // This router listens on `web`, which answers the LAN: any request there naming the host above
       // reached the app with no login. The same login as the Public web routes, on the same terms.
       if (this.params.enableAuth) {
-        this.labels[`${router}.middlewares`] = FORWARD_AUTH_MIDDLEWARE;
+        this.labels[`${router}.middlewares`] = this.forwardAuthMiddleware;
       }
     }
     return this;

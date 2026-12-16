@@ -262,6 +262,11 @@ export const hubIntegrationSchema = z
          * here would inject an arbitrary extra environment line.
          */
         issuer_path: z.string().regex(/^\S*$/, 'issuer_path must not contain whitespace').optional(),
+        /**
+         * Optional env variable for the verified Portal subject of this Hub's
+         * active owner. Only the official glasses bridge receives this value.
+         */
+        subject_env: z.literal('PORTAL_OIDC_SUBJECT').optional(),
       })
       .optional(),
     /**
@@ -1062,9 +1067,15 @@ function withoutHubOwnedEnvNames(config: Record<string, unknown>): LeftOut & { c
       leftOut.push(`hub_integration.inference_provider (${shownEnvName(integration.inference_provider.env)})`);
       delete kept.inference_provider;
     }
-    if (isRecord(integration.oidc) && isRefusedIntegrationEnvName(integration.oidc.issuer_env)) {
-      leftOut.push(`hub_integration.oidc (${shownEnvName(integration.oidc.issuer_env)})`);
-      delete kept.oidc;
+    if (isRecord(integration.oidc)) {
+      if (isRefusedIntegrationEnvName(integration.oidc.issuer_env)) {
+        leftOut.push(`hub_integration.oidc (${shownEnvName(integration.oidc.issuer_env)})`);
+        delete kept.oidc;
+      } else if (integration.oidc.subject_env !== undefined && isRefusedIntegrationEnvName(integration.oidc.subject_env)) {
+        leftOut.push(`hub_integration.oidc.subject_env (${shownEnvName(integration.oidc.subject_env)})`);
+        const { subject_env: _subjectEnv, ...oidc } = integration.oidc;
+        kept.oidc = oidc;
+      }
     }
     // The URL and the key go together: the Hub writes neither without the other.
     if (

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   APP_STARTING_MIDDLEWARE,
+  GLASSES_BRIDGE_FORWARD_AUTH_MIDDLEWARE,
   PUBLIC_PATHS_LABEL,
   publicPathsLabels,
   routersWithoutHubLogin,
@@ -23,6 +24,12 @@ const build = (overrides: Partial<ConstructorParameters<typeof TraefikLabelsBuil
   new TraefikLabelsBuilder({ ...base, ...overrides }).addCloudflareLabels().build();
 
 describe('TraefikLabelsBuilder — forward-auth middleware', () => {
+  it('marks both Public web bridge routers with the dedicated trusted route', () => {
+    const labels = build({ appId: 'ci-glasses-bridge', enableAuth: true });
+    for (const router of ['ci-glasses-bridge-ci-marketplace', 'ci-glasses-bridge-ci-marketplace-insecure']) {
+      expect(labels[`traefik.http.routers.${router}.middlewares`]).toContain(GLASSES_BRIDGE_FORWARD_AUTH_MIDDLEWARE);
+    }
+  });
   it('attaches the middleware to the plain-HTTP router as well as the TLS one', () => {
     const labels = build({ enableAuth: true });
 

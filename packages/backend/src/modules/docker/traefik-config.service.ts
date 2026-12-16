@@ -16,6 +16,7 @@ import { AppsRepository } from '../apps/apps.repository';
 import {
   APP_STARTING_MIDDLEWARE,
   FORWARD_AUTH_MIDDLEWARE,
+  GLASSES_BRIDGE_FORWARD_AUTH_MIDDLEWARE,
   PUBLIC_PATHS_LABEL,
   PUBLIC_PATHS_ROUTER_SUFFIX,
   SW_RESET_MIDDLEWARE,
@@ -307,6 +308,7 @@ export class TraefikConfigService {
 
       for (const route of routes) {
         const routerId = route.appUrn.replace(':', '-');
+        const officialBridge = route.appUrn === createAppUrn('ci-glasses-bridge', 'ci-marketplace');
         const router: TraefikRouter = {
           rule: `Host(\`${route.traefikHost}\`)`,
           service: routerId,
@@ -314,7 +316,10 @@ export class TraefikConfigService {
           // An app route like any other: the Hub login first, as on every app's routes, and when the
           // person's own service behind the port is down, the "starting" page in place of Traefik's
           // bare 502 (CI-Hub#1764). These routes once had no login, Public web included.
-          middlewares: route.requireLogin ? [FORWARD_AUTH_MIDDLEWARE, APP_STARTING_MIDDLEWARE] : [APP_STARTING_MIDDLEWARE],
+          middlewares:
+            route.requireLogin || officialBridge
+              ? [officialBridge ? GLASSES_BRIDGE_FORWARD_AUTH_MIDDLEWARE : FORWARD_AUTH_MIDDLEWARE, APP_STARTING_MIDDLEWARE]
+              : [APP_STARTING_MIDDLEWARE],
         };
         config.http.routers[routerId] = router;
         // With the Hub login switched off, the service behind the port may have a login of its own.
@@ -362,16 +367,18 @@ export class TraefikConfigService {
     const config: TraefikConfig = { http: { routers: {}, services: {} } };
     for (const route of routes) {
       const id = `${route.appUrn.replace(':', '-')}-tailscale-service`;
+      const officialBridge = route.appUrn === createAppUrn('ci-glasses-bridge', 'ci-marketplace');
       const hostRule = `Host(\`${route.host}\`)`;
       const open = [APP_STARTING_MIDDLEWARE];
       config.http.routers[id] = {
         rule: hostRule,
         service: id,
         entryPoints: ['web'],
-        middlewares: route.requireLogin ? [FORWARD_AUTH_MIDDLEWARE, ...open] : open,
+        middlewares:
+          route.requireLogin || officialBridge ? [officialBridge ? GLASSES_BRIDGE_FORWARD_AUTH_MIDDLEWARE : FORWARD_AUTH_MIDDLEWARE, ...open] : open,
       };
       const paths = route.publicPaths.map((path) => path.replace(/\/+$/, '')).filter(Boolean);
-      if (route.requireLogin && paths.length > 0) {
+      if (route.requireLogin && !officialBridge && paths.length > 0) {
         config.http.routers[`${id}${PUBLIC_PATHS_ROUTER_SUFFIX}`] = {
           rule: `(${hostRule}) && (${publicPathsRule(paths)})`,
           service: id,

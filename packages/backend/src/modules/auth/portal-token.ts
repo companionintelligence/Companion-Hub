@@ -57,6 +57,10 @@ export type PortalIdTokenClaims = {
   issuer?: string;
   /** Every `aud` value, the client id first and any appliance (`urn:ci:device:<id>`) after it. */
   audiences?: string[];
+  /** Signed JWT expiration in seconds, when present. The bridge requires it explicitly. */
+  expiresAt?: number;
+  /** Portal access-token client_id, kept distinct from the derived OIDC client. */
+  clientId?: string;
   /**
    * The client the token was issued to: `azp` when present, otherwise the single `aud` value in
    * the accepted list, otherwise `null` (for example two accepted audiences and no `azp`).
@@ -246,6 +250,8 @@ export async function verifyPortalIdToken(token: string, options: PortalTokenVer
       emailVerified: payload.email_verified === true,
       issuer: tokenIssuer,
       audiences,
+      ...(typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? { expiresAt: payload.exp } : {}),
+      ...(typeof payload.client_id === 'string' ? { clientId: payload.client_id } : {}),
       client,
       applianceBinding,
       authorizedParty,

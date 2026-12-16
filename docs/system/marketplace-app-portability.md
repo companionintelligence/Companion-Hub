@@ -29,6 +29,14 @@ Store B's application charts are platform-specific. Port the upstream app and th
 - Persist app state in the app's data directory. Mount home or external directories only after a deliberate operator choice.
 - Describe container isolation and agent command sandboxing separately. An image may have a dedicated container while its internal sandbox is off.
 
+## Owner-bound glasses bridge
+
+The official `ci-glasses-bridge` listing may request `hub_integration.oidc.subject_env: PORTAL_OIDC_SUBJECT`. At app env generation, Hub writes the subject only for that official-store install when it has a paired organization, exactly one active owner, and that owner's verified identity link names the configured Portal origin. An absent, revoked, ambiguous, or old-Portal link leaves the subject unset; the bridge's OIDC verifier then denies sign-in. A third-party lookalike and other official apps receive no owner subject. The Hub contract is covered by `packages/backend/src/modules/apps/__tests__/app.helpers.trust-material.test.ts` and `packages/common/src/schemas/__tests__/hub-integration.test.ts`.
+
+The subject is generated into the app env, not checked against Portal membership on every request. After an ownership transfer, restart/regenerate the app env before using the bridge. The catalog must remain quarantined until its image and this Hub version are verified together.
+
+Use a Public web app route through Traefik with Hub login enabled for phone access. Hub-generated routers for the official bridge use a dedicated forward-auth address, so a cold or stale host map cannot downgrade them to ordinary org membership. Traefik requires an exact, unexpired `ci-even` Portal bearer and checks the paired Portal owner role and active local owner link on every request. It passes only unauthenticated CORS preflights to that route; the request that follows still needs the owner bearer. Saved `enableAuth:false` and login-exempt paths are ignored for the official bridge. Private VPN Serve and a published LAN port bypass Traefik, so neither supplies this live owner gate. Keep the listing quarantined until a compatible bridge image, fixed first-party HTTPS origin, and packaged G2 beta QA are verified. The exact Public web origin must be known before adding it to the Even app network allowlist.
+
 ## OpenClaw bootstrap source of truth
 
 The Hub install pipeline first copies the CI Marketplace app payload. Its local fallback is used only if the payload does not include a bootstrap script. The OpenClaw adapter therefore exists in both:

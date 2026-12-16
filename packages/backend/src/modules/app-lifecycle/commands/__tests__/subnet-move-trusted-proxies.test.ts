@@ -23,6 +23,8 @@ import { SubnetManagerService } from '@/modules/network/subnet-manager.service';
 import type { AppEventFormInput } from '@/modules/queue/entities/app-events';
 import type { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
 import type { RegistrationService } from '@/modules/registration/registration.service';
+import type { FederatedIdentityRepository } from '@/modules/user/federated-identity.repository';
+import type { UserRepository } from '@/modules/user/user.repository';
 import { InstallAppCommand } from '../install-app-command';
 import { RestartAppCommand } from '../restart-app-command';
 import { StartAppCommand } from '../start-app-command';
@@ -156,6 +158,8 @@ function createHub(row: { subnet: string | null; status: string }) {
       mock<MemoryConnectionService>(),
       mock<PortalClientService>(),
       moduleRef,
+      mock<UserRepository>(),
+      mock<FederatedIdentityRepository>(),
     ),
   );
 
