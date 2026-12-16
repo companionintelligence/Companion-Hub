@@ -95,6 +95,14 @@ describe('hubIntegrationSchema', () => {
       }
     });
 
+    it('accepts a valid optional owner subject env name and rejects unsafe names', () => {
+      const valid = hubIntegrationSchema.safeParse({ oidc: { issuer_env: 'PORTAL_OIDC_ISSUER', subject_env: 'PORTAL_OIDC_SUBJECT' } });
+      expect(valid.success).toBe(true);
+      if (valid.success) expect(valid.data?.oidc?.subject_env).toBe('PORTAL_OIDC_SUBJECT');
+      expect(hubIntegrationSchema.safeParse({ oidc: { issuer_env: 'PORTAL_OIDC_ISSUER', subject_env: 'HUB_API_KEY' } }).success).toBe(false);
+      expect(hubIntegrationSchema.safeParse({ oidc: { issuer_env: 'PORTAL_OIDC_ISSUER', subject_env: 'SUB\nBAD=1' } }).success).toBe(false);
+    });
+
     it('should reject an oidc block missing issuer_env', () => {
       const result = hubIntegrationSchema.safeParse({ oidc: { issuer_path: '/api/auth' } });
       expect(result.success).toBe(false);

@@ -1073,6 +1073,33 @@ describe('DockerComposeBuilder — public web hostname in Traefik labels', () =>
     builder = new DockerComposeBuilder('example.com', 'ci.lan');
   });
 
+  it('forces the official bridge onto its strict route, even with saved login exemptions', async () => {
+    const compose = await builder.getDockerCompose(
+      [
+        {
+          ...mainService,
+          extraLabels: {
+            'traefik.http.routers.{{CI_HUB_APP_ID}}-api.rule': 'Host(`${APP_DOMAIN}`) && PathPrefix(`/v1`)',
+            'traefik.http.routers.{{CI_HUB_APP_ID}}-api.entrypoints': 'web',
+          },
+        },
+      ],
+      { exposureMode: 'cloudflare', enableAuth: false, publicPaths: ['/v1'] },
+      createAppUrn('ci-glasses-bridge', 'ci-marketplace'),
+      subnet,
+      'example.com',
+      'ci.lan',
+      undefined,
+      'bridge-origin.ci.lan',
+    );
+    const labels = yaml.parse(compose).services.nginx.labels as Record<string, string>;
+    for (const router of ['ci-glasses-bridge-ci-marketplace', 'ci-glasses-bridge-ci-marketplace-insecure', 'ci-glasses-bridge-ci-marketplace-api']) {
+      expect(labels[`traefik.http.routers.${router}.middlewares`]).toContain('ci-hub-glasses-bridge@file');
+      expect(labels[`traefik.http.routers.${router}.middlewares`]).not.toContain('ci-hub@file');
+    }
+    expect(labels).not.toHaveProperty('ci-hub.public-paths');
+  });
+
   it('uses the cloudflare origin hostname passed to getDockerCompose', async () => {
     const result = await builder.getDockerCompose(
       [mainService],

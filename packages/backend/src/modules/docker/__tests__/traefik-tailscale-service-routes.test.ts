@@ -89,6 +89,24 @@ describe('TraefikConfigService.syncTailscaleServiceRoutes', () => {
     expect(routers).not.toHaveProperty('tool-_user-tailscale-service-public-paths');
   });
 
+  it('does not honor saved bridge login exemptions on a Traefik Service route', async () => {
+    await service.syncTailscaleServiceRoutes([
+      {
+        appUrn: 'ci-glasses-bridge:ci-marketplace',
+        host: 'bridge.tail123.ts.net',
+        upstreamUrl: 'http://10.128.11.2:8787',
+        requireLogin: false,
+        publicPaths: ['/v1'],
+      },
+    ]);
+    const { routers } = parsed().http;
+    expect(routers['ci-glasses-bridge-ci-marketplace-tailscale-service'].middlewares).toEqual([
+      'ci-hub-glasses-bridge@file',
+      APP_STARTING_MIDDLEWARE,
+    ]);
+    expect(routers).not.toHaveProperty('ci-glasses-bridge-ci-marketplace-tailscale-service-public-paths');
+  });
+
   it('leaves an unchanged file alone, so Traefik does not reload every pass', async () => {
     const routes = [
       { appUrn: 'memory:official', host: 'memory.tail123.ts.net', upstreamUrl: 'http://10.128.11.2:3000', requireLogin: true, publicPaths: [] },

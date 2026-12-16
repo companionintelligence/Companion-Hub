@@ -2,6 +2,8 @@
 
 Rolling notes on the CI-Hub agent workflow. See [session worksheets](sessions/README.md) for context.
 
+> 2026-12-15 — glasses-bridge-owner: Pair the bridge subject with a verified owner link, and check both Hub edge cookies and packaged phone origin allowlists before claiming a reachable sign-in.
+
 > 2026-12-06 — hub-tailscale-socket-dir: Report a stale tailscaled socket folder from inside the Hub, from `pool status`, and from a doctor check that asks the container; run the probe for real in an Alpine container before writing tests.
 
 > 2026-11-16 — private-vpn-app-probe: A fix for a false negative should only be able to turn a failure into a success, so the Hub asks the app behind a Private VPN Serve entry only after a refusal and changes the verdict only on an answer; the live path was proved read-only by bundling the branch's helpers with esbuild and piping them to `node -` inside `ci-hub`, and a cold review found two problems the tests could not.

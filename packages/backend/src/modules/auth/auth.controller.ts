@@ -21,6 +21,7 @@ import { hubSessionOperatorUserId } from '@/core/portal/hub-session-operator';
 import { LoggerService } from '@/core/logger/logger.service';
 import type { UserDto } from '@/modules/user/dto/user.dto';
 import type { AppUrn } from '@ci-hub/common/types';
+import { createAppUrn } from '@/common/helpers/app-helpers';
 import {
   BadRequestException,
   Body,
@@ -54,6 +55,7 @@ import { ForwardAuthSecretResolver } from './forward-auth-secret.resolver';
 import { MemoryApiKeyCheck } from './memory-api-key.check';
 import { BearerOrgMembershipCache } from './bearer-org-membership.cache';
 import { UserRepository } from '@/modules/user/user.repository';
+import { FederatedIdentityRepository } from '@/modules/user/federated-identity.repository';
 import { RegistrationService } from '@/modules/registration/registration.service';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
 import { SessionManager } from './session.manager';
@@ -386,6 +388,7 @@ export class AuthController {
     private readonly config: ConfigurationService,
     private readonly cache: CacheService,
     private readonly userRepository: UserRepository,
+    private readonly federatedIdentities: FederatedIdentityRepository,
     private readonly sessionManager: SessionManager,
     private readonly registrationService: RegistrationService,
     private readonly deviceRegistration: DeviceRegistrationRepository,
@@ -2302,6 +2305,24 @@ export class AuthController {
     return appUrn != null && isCompanionScanApp({ urn: appUrn });
   }
 
+  /** Fresh Portal and Hub owner decisions; neither the org cache nor the subject cache is sufficient. */
+  private async isOfficialGlassesBridgeOwner(subject: string, portalBase: string): Promise<boolean> {
+    try {
+      const detail = await this.authService.resolvePairedOrgMembershipDetail(subject);
+      if (detail.membership !== 'member' || detail.role !== 'owner') return false;
+      const owners = (await this.userRepository.getOperators()).filter(
+        (operator) => operator.accessStatus === 'active' && operator.orgRole === 'owner',
+      );
+      if (owners.length !== 1 || !owners[0]) return false;
+      const links = await this.federatedIdentities.findByUserId(owners[0].id);
+      const base = portalBase.replace(/\/+$/, '');
+      return links.some((link) => link.subject === subject && (link.issuer === base || link.issuer === `${base}/api/auth`));
+    } catch (error) {
+      this.logger.warn(`Bridge owner check failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  }
+
   /**
    * A device grant's Portal token at the edge: Companion Compass, Scan or Avatar on a headset or a
    * phone, or Atlas's separately approved history reader, for the Memory the person picked on the
@@ -2338,6 +2359,16 @@ export class AuthController {
     if (!claims) {
       return 'not-device-app';
     }
+    // A mixed signed token must not escape Even's Memory-only capture restriction just because
+    // the general verifier did not accept its device audience and retried here.
+    if (
+      claims.clientId === 'ci-even' ||
+      claims.client === 'ci-even' ||
+      claims.authorizedParty === 'ci-even' ||
+      claims.audiences?.includes('ci-even')
+    ) {
+      return 403;
+    }
     const forMemory = await this.isMemoryProviderHost(forwardedHost);
     const forScan = !forMemory && (await this.isCompanionScanHost(forwardedHost));
     if (!forMemory && !forScan) {
@@ -2372,7 +2403,7 @@ export class AuthController {
   }
 
   @Get('/traefik')
-  async traefik(@Req() req: Request, @Res() res: Response) {
+  async traefik(@Req() req: Request, @Res() res: Response, trustedBridgeRoute = false) {
     const forwardedHost = normalizeForwardedHost(req.headers['x-forwarded-host']);
     const rawHost = rawForwardedHost(req.headers['x-forwarded-host']);
     // Do not comma-split the URI because commas are valid in paths and queries.
@@ -2385,7 +2416,15 @@ export class AuthController {
     // An app session planted by edge SSO stands in for `req.user` from here on, ahead of the public
     // paths and the Bearer check just as the Hub session it replaces was: Memory's
     // `/api/authenticate/hub-bridge` is a public path, and it needs the signed identity.
-    const forwardAuthUser = req.user ?? (await this.resolveAppSessionUser(req, forwardedHost));
+    const knownAppUrn = forwardedHost ? await this.forwardAuthSecrets.resolveAppUrnForHost(forwardedHost) : null;
+    const bridgeUrn = createAppUrn('ci-glasses-bridge', 'ci-marketplace');
+    if (trustedBridgeRoute && !forwardedHost) return res.status(401).send();
+    // The dedicated Traefik middleware names this route even if the host map missed a rebuild.
+    // A known different app on that host is a conflicting route and must never be authorized here.
+    if (trustedBridgeRoute && knownAppUrn && knownAppUrn !== bridgeUrn) return res.status(403).send();
+    const bridgeHost = trustedBridgeRoute || knownAppUrn === bridgeUrn;
+    // A Hub cookie must not bypass the bridge's per-request Portal owner check.
+    const forwardAuthUser = bridgeHost ? undefined : (req.user ?? (await this.resolveAppSessionUser(req, forwardedHost)));
 
     // Phone Memory returns to a cookie-less webview, so its API authentication must reach the app.
     // Browser HTML remains on cookie or edge SSO. Memory ONLY: for any other app behind edge auth
@@ -2395,7 +2434,12 @@ export class AuthController {
     // from anything the client sent.
     const apiKey = requestApiKey(req);
     const selfAuthenticating = !forwardAuthUser && (isForwardAuthAppPublicPath(cleanUri) || isCorsPreflight(req));
-    if (!forwardAuthUser && (selfAuthenticating || apiKey)) {
+    // A dedicated bridge route never inherits Memory's public/API-key exemptions. Its marker is
+    // authoritative even if a later host-map rebuild would name a different app on this host.
+    if (!forwardAuthUser && isCorsPreflight(req) && bridgeHost) {
+      return res.status(200).send();
+    }
+    if (!bridgeHost && !forwardAuthUser && (selfAuthenticating || apiKey)) {
       if (await this.isMemoryProviderHost(forwardedHost)) {
         if (selfAuthenticating || !apiKey) {
           return res.status(200).send();
@@ -2434,10 +2478,21 @@ export class AuthController {
       const bearer = extractBearerToken(typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined);
       if (bearer) {
         const portalBase = (this.config.get('ciCloudUrl') || '').replace(/\/+$/, '');
-        const claims = await verifyPortalIdToken(bearer, { publicCiCloudUrl: portalBase });
+        const claims = await verifyPortalIdToken(
+          bearer,
+          bridgeHost ? { publicCiCloudUrl: portalBase, issuer: portalBase, audiences: ['ci-even'] } : { publicCiCloudUrl: portalBase },
+        );
         const deviceGrant =
           claims && DEVICE_APP_BEARER_AUDIENCES.some((client) => claims.authorizedParty === client || claims.audiences?.includes(client));
-        if (!claims || deviceGrant) {
+        const evenClient =
+          claims &&
+          (claims.clientId === 'ci-even' ||
+            claims.client === 'ci-even' ||
+            claims.authorizedParty === 'ci-even' ||
+            claims.audiences?.includes('ci-even'));
+        if (!claims || (deviceGrant && !evenClient)) {
+          // A bridge request cannot become a Memory/Scan device request on a second host-map read.
+          if (bridgeHost) return res.status(claims ? 403 : 401).send();
           // Device grants, including Atlas history, always use the narrow Memory/Scan route.
           // This also catches a signed token with an extra default audience or device-client
           // azp, so a future Portal audience setting cannot give it Hub identity headers.
@@ -2448,11 +2503,41 @@ export class AuthController {
           this.logger.debug('Traefik forward auth rejected Portal Bearer token');
           return res.status(401).send();
         }
+        // The Even access token is also an accepted Portal audience, but it only authorizes the
+        // official bridge above or capture at this Hub's official Memory. In particular, paired
+        // organization membership alone must not turn it into signed Hub identity for another app.
+        // Reverify against the exact Portal origin/audience before the Memory handoff: the general
+        // verifier can be configured with additional issuers/audiences, and Memory checks the
+        // capture scope on the original bearer itself. A Hub cookie remains independent browser
+        // authentication; this branch handles requests authenticated by their bearer.
+        if (!bridgeHost && evenClient) {
+          if (!knownAppUrn || !isMemoryProviderApp({ urn: knownAppUrn })) {
+            return res.status(403).send();
+          }
+          const evenClaims = await verifyPortalIdToken(bearer, { publicCiCloudUrl: portalBase, issuer: portalBase, audiences: ['ci-even'] });
+          if (!evenClaims) return res.status(403).send();
+          if (
+            evenClaims.audiences?.length !== 1 ||
+            evenClaims.audiences[0] !== 'ci-even' ||
+            evenClaims.client !== 'ci-even' ||
+            (evenClaims.clientId != null && evenClaims.clientId !== 'ci-even') ||
+            (evenClaims.authorizedParty != null && evenClaims.authorizedParty !== 'ci-even') ||
+            typeof evenClaims.expiresAt !== 'number' ||
+            evenClaims.expiresAt <= Date.now() / 1000
+          ) {
+            return res.status(403).send();
+          }
+          if (!(await this.isBearerSubjectAuthorizedForThisHub(evenClaims.sub, forwardedHost))) {
+            return res.status(403).send();
+          }
+          // Memory verifies the bearer and grants capture scope. Never sign Hub identity headers.
+          return res.status(200).send();
+        }
         // Unaddressed ci-hub and ci-server tokens are the id_tokens an appliance receives when a
         // person signs in to it, so any appliance holds one. This is the rule Companion-Memory's
-        // PortalTokenService.authorityFor applies. Capture clients' tokens (ci-applet,
-        // ci-browser-extension, ci-even) are unaddressed by design and pass as before. A token with
-        // no ci_appliance_binding stamp comes from a Portal that predates addressing, and passes too.
+        // PortalTokenService.authorityFor applies. Other capture clients' tokens (ci-applet and
+        // ci-browser-extension) are unaddressed by design. A token with no ci_appliance_binding
+        // stamp comes from a Portal that predates addressing, and passes too.
         const unaddressedApplianceSignIn =
           claims.applianceBinding != null &&
           applianceAudiencesOf(claims).length === 0 &&
@@ -2468,10 +2553,29 @@ export class AuthController {
         // (CI-Hub#1333). Bind it to the appliance the same way the cookie/SSO login path does
         // (admitHubPerson -> resolvePairedOrgMembership) before issuing any forward-auth header.
         // The rejection itself is logged inside the helper, once per verdict rather than per request.
-        const isMember = await this.isBearerSubjectAuthorizedForThisHub(claims.sub, forwardedHost);
+        // Bridge calls are owner-only. Check Portal WhoIs on every request, without the normal
+        // membership cache, so a demotion, unpair or Portal outage closes this route immediately.
+        if (
+          bridgeHost &&
+          (claims.client !== 'ci-even' ||
+            claims.clientId !== 'ci-even' ||
+            (claims.authorizedParty != null && claims.authorizedParty !== 'ci-even') ||
+            claims.audiences?.length !== 1 ||
+            claims.audiences[0] !== 'ci-even' ||
+            typeof claims.expiresAt !== 'number' ||
+            claims.expiresAt <= Date.now() / 1000)
+        ) {
+          return res.status(403).send();
+        }
+        const isMember = bridgeHost
+          ? await this.isOfficialGlassesBridgeOwner(claims.sub, portalBase)
+          : await this.isBearerSubjectAuthorizedForThisHub(claims.sub, forwardedHost);
         if (!isMember) {
           return res.status(403).send();
         }
+        // Agent Hub verifies this bearer itself. A cold host-map miss must not cause the
+        // forward-auth resolver to sign bridge identity with the Hub-wide fallback secret.
+        if (bridgeHost) return res.status(200).send();
         // The Hub person this subject is, when there is one: their username and stable id, so a
         // machine client arrives at every app as the same person its owner's browser does. A
         // Portal email change never reaches the Hub username, so the claims alone drift from it.
@@ -2498,6 +2602,7 @@ export class AuthController {
         }
         return res.status(200).send();
       }
+      if (bridgeHost) return res.status(401).send();
     }
 
     if (forwardAuthUser) {
@@ -2668,6 +2773,12 @@ export class AuthController {
     this.logger.debug('Redirecting to edge SSO', { ssoUrl: ssoUrl.toString(), target, viaTunnel });
 
     return res.status(302).redirect(ssoUrl.toString());
+  }
+
+  /** Trust comes from the generated Traefik middleware address, not a visitor-set header or host-map cache. */
+  @Get('/traefik/glasses-bridge')
+  async traefikGlassesBridge(@Req() req: Request, @Res() res: Response) {
+    return this.traefik(req, res, true);
   }
 
   /**

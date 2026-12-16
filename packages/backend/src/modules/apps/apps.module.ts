@@ -17,6 +17,7 @@ import { RegistrationModule } from '../registration/registration.module';
 import { ApiKeyModule } from '../api-keys/api-key.module';
 import { MemoryConnectionModule } from '../memory-connect/memory-connection.module';
 import { SystemModule } from '../system/system.module';
+import { UserModule } from '../user/user.module';
 import { POOL_CONTAINER_SAMPLER } from '@/common/helpers/hub-pool';
 
 @Module({
@@ -34,6 +35,7 @@ import { POOL_CONTAINER_SAMPLER } from '@/common/helpers/hub-pool';
     forwardRef(() => RegistrationModule),
     ApiKeyModule,
     MemoryConnectionModule,
+    UserModule,
     forwardRef(() => SystemModule),
     // McpProbe is resolved lazily via ModuleRef in AppsController (no Apps → Mcp Nest edge).
   ],

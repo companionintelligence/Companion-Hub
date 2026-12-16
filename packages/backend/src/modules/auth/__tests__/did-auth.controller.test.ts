@@ -19,6 +19,7 @@ import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
 import { RegistrationService } from '@/modules/registration/registration.service';
+import { FederatedIdentityRepository } from '@/modules/user/federated-identity.repository';
 import { UserRepository } from '@/modules/user/user.repository';
 import { AuthController } from '../auth.controller';
 import { AuthGuard } from '../auth.guard';
@@ -120,6 +121,7 @@ describe('AuthController — sign in with a DID', () => {
         { provide: ConfigurationService, useValue: mock<ConfigurationService>() },
         { provide: CacheService, useValue: mock<CacheService>() },
         { provide: UserRepository, useValue: mock<UserRepository>() },
+        { provide: FederatedIdentityRepository, useValue: mock<FederatedIdentityRepository>() },
         { provide: SessionManager, useValue: mock<SessionManager>() },
         { provide: RegistrationService, useValue: mock<RegistrationService>() },
         { provide: DeviceRegistrationRepository, useValue: mock<DeviceRegistrationRepository>() },

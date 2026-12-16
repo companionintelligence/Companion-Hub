@@ -18,6 +18,7 @@ import * as yaml from 'yaml';
 import { type BuiltService, ServiceBuilder } from './service.builder';
 import {
   labelsOfRoutersLosingTheirChain,
+  forwardAuthMiddlewareForApp,
   TraefikLabelsBuilder,
   withAppStartingPage,
   publicPathsLabels,
@@ -415,6 +416,9 @@ export class DockerComposeBuilder {
 
   private buildService = (params: Service, form: AppEventFormInput, appUrn: AppUrn, envFile?: string, options?: ComposeBuilderOptions) => {
     const { appName, appStoreId } = extractAppUrn(appUrn);
+    const officialGlassesBridge = appName === 'ci-glasses-bridge' && appStoreId === 'ci-marketplace';
+    // Old saved forms can disable Hub login or exempt paths. Neither is safe for an owner-only bridge.
+    const loginRequired = officialGlassesBridge || requiresHubLogin(form);
 
     const localDomain = this.localDomain;
     const result = serviceSchema.safeParse(params);
@@ -605,7 +609,7 @@ export class DockerComposeBuilder {
         appId: appName,
         storeId: appStoreId,
         exposureMode: effectiveExposureMode as 'local' | 'cloudflare' | 'tailscale',
-        enableAuth: requiresHubLogin(form),
+        enableAuth: loginRequired,
         cloudflareOriginHostname: this.cloudflareOriginHostname,
         cloudflarePublicHostname: this.cloudflarePublicHostname,
         localDomain: this.localDomain,
@@ -656,7 +660,9 @@ export class DockerComposeBuilder {
     const publicWebOrigin = effectiveExposureMode === 'cloudflare' && this.hubRoutesMainService ? this.cloudflareOriginHostname : undefined;
     // The operator's login-free paths, for the twins apps.yml gives the app's routers (`publicPathsLabels`).
     const pathLabels =
-      effectiveExposureMode === 'local' ? {} : publicPathsLabels({ enableAuth: requiresHubLogin(form), publicPaths: form.publicPaths });
+      effectiveExposureMode === 'local' || officialGlassesBridge
+        ? {}
+        : publicPathsLabels({ enableAuth: loginRequired, publicPaths: form.publicPaths });
     service
       .setLabels({ ...traefikLabels, ...extraLabels, ...pathLabels, ...defaultLabels })
       .interpolateVariables(appId, localDomain)
@@ -678,8 +684,9 @@ export class DockerComposeBuilder {
       )
       .transformLabels((labels) =>
         withHubLoginOnEveryRouter(labels, traefikLabels, {
-          requireLogin: requiresHubLogin(form),
+          requireLogin: loginRequired,
           publicWeb: effectiveExposureMode === 'cloudflare',
+          forwardAuthMiddleware: forwardAuthMiddlewareForApp(appName, appStoreId),
         }),
       )
       .transformLabels(withAppStartingPage)

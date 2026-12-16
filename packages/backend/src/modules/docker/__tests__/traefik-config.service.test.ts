@@ -179,6 +179,14 @@ describe('TraefikConfigService — the app-starting page', () => {
     expect(routers['other-_user'].middlewares).toEqual([APP_STARTING_MIDDLEWARE]);
   });
 
+  it('forces the official bridge port-expose route through the trusted owner gate', async () => {
+    await service.syncPortExposeRoutes([
+      { appUrn: 'ci-glasses-bridge:ci-marketplace' as AppUrn, traefikHost: 'bridge.ci.lan', upstreamPort: 8787, requireLogin: false },
+    ]);
+    const { routers } = parsed('port-expose.yml').http;
+    expect(routers['ci-glasses-bridge-ci-marketplace'].middlewares).toEqual(['ci-hub-glasses-bridge@file', APP_STARTING_MIDDLEWARE]);
+  });
+
   it("never adds it to the Hub's own public route", async () => {
     await service.writeHubRoute('hub1-acme', 'ci0.pw');
 
