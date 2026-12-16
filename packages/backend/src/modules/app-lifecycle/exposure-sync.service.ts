@@ -1398,10 +1398,12 @@ export class ExposureSyncService implements OnModuleDestroy {
         syncedDbApps.map(async (app: AppFromDb) => {
           const subdomain = app.localSubdomain || `${app.appName}-${app.appStoreSlug}`;
           // An exposed port says so, with the port it forwards to, so a reinstalled Hub can put it back (#2131).
-          const exposedPort = app.port && (await isExposedPort(app)) ? { kind: PORT_EXPOSE_KIND, upstreamPort: app.port } : {};
+          const exposedPort = app.port && (await isExposedPort(app)) ? { kind: PORT_EXPOSE_KIND, upstreamPort: app.port } : null;
           return {
-            ...exposedPort,
+            ...(exposedPort ?? {}),
             name: app.appName,
+            // A manually exposed port has no installed store package to attest.
+            ...(exposedPort ? {} : { storeAppUrn: createAppUrn(app.appName, app.appStoreSlug) }),
             subdomain,
             publicDomain: app.publicDomain || defaultPublicDomain,
             localPort: 80,

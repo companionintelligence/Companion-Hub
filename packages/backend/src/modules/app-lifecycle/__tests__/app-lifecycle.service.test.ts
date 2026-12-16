@@ -424,7 +424,7 @@ describe('AppLifecycleService', () => {
         originServerName: 'hub1-acme.companionintelligence.com',
         privilegedKind: 'hub',
       });
-      expect(apps[1]).toMatchObject({ name: 'n8n', subdomain: 'n8n-abc' });
+      expect(apps[1]).toMatchObject({ name: 'n8n', storeAppUrn: 'n8n:ci-marketplace', subdomain: 'n8n-abc' });
     });
 
     it('publishes an app by its stored install form, not by its row columns', async () => {
@@ -463,6 +463,10 @@ describe('AppLifecycleService', () => {
 
       const syncedApps = cloudflareClientService.syncState.mock.calls[0]?.[1] as any[];
       expect(syncedApps.filter((entry) => entry.privilegedKind !== 'hub').map((entry) => entry.name)).toEqual(['n8n', 'nextcloud']);
+      expect(syncedApps.filter((entry) => entry.privilegedKind !== 'hub').map((entry) => entry.storeAppUrn)).toEqual([
+        'n8n:ci-marketplace',
+        'nextcloud:ci-marketplace',
+      ]);
     });
 
     // A reinstalled Hub can only put an exposed port back if the Portal knows it was one and its port (#2131).
@@ -501,7 +505,9 @@ describe('AppLifecycleService', () => {
 
       const synced = cloudflareClientService.syncState.mock.calls[0]?.[1] as any[];
       expect(synced.find((entry) => entry.name === 'game')).toMatchObject({ kind: 'port-expose', upstreamPort: 3080, localPort: 80 });
+      expect(synced.find((entry) => entry.name === 'game')).not.toHaveProperty('storeAppUrn');
       expect(synced.find((entry) => entry.name === 'nextcloud')).not.toHaveProperty('kind');
+      expect(synced.find((entry) => entry.name === 'nextcloud')?.storeAppUrn).toBe('nextcloud:ci-marketplace');
     });
 
     // A save through the generic config route rewrites the stored form without `kind`, so config.json is asked too.
@@ -534,6 +540,7 @@ describe('AppLifecycleService', () => {
       const synced = cloudflareClientService.syncState.mock.calls[0]?.[1] as any[];
       expect(files.getInstalledAppInfo).toHaveBeenCalledWith('game:_user');
       expect(synced.find((entry) => entry.name === 'game')).toMatchObject({ kind: 'port-expose', upstreamPort: 3080 });
+      expect(synced.find((entry) => entry.name === 'game')).not.toHaveProperty('storeAppUrn');
     });
 
     /*
