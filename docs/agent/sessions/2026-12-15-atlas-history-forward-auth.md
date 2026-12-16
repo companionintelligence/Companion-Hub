@@ -47,7 +47,7 @@ Allow Portal's separately approved `companion-atlas-history` bearer to pass Hub 
 
 ## Open items / handoff
 
-The live core-2 Hub uses a separate canary built from `3f77a4d51`; the fleet roll script explicitly excludes that node. Obtain its owner handoff and supported rollout route before replacing the image. After rollout, retry Atlas's existing approved grant in the original browser tab. Do not request a new grant or inspect the bearer. An invalid bearer must continue to fail.
+The live core-2 Hub uses a separate canary built from `3f77a4d51`; the 2026-12-13 demo runbook assigns its canary to another agent. The current guarded fleet resolver accepts core-2, but obtain the canary owner handoff before replacing the image. After rollout, retry Atlas's existing approved grant in the original browser tab. Do not request a new grant or inspect the bearer. An invalid bearer must continue to fail.
 
 ## Reviews run
 
