@@ -41,6 +41,14 @@ http:
           - ci-hub-no-store
           - ci-hub-forward-auth
 
+    # Only Hub-generated routers of the official glasses bridge name this chain. Its distinct
+    # address carries router identity even while the Hub's host-to-app cache is unavailable.
+    ci-hub-glasses-bridge:
+      chain:
+        middlewares:
+          - ci-hub-no-store
+          - ci-hub-glasses-bridge-forward-auth
+
     # An answer behind the sign-in is for the visitor who signed in. Nobody may keep a copy. Apps send
     # no Cache-Control on their files or a public one. Cloudflare caches by file extension, so
     # once one signed-in visitor had loaded a script, image or PDF, the edge handed it to anyone who
@@ -93,6 +101,22 @@ http:
         # trio (issuer, id, id signature) from ever arriving unsigned.
         # The last three names (AID, AID, KEL digest) are reserved: the Hub never sets them and no
         # signature covers them. They are listed only so a visitor's own copy is deleted too.
+        authResponseHeaders:
+          - "X-CI-Hub-User"
+          - "X-CI-Hub-User-Timestamp"
+          - "X-CI-Hub-User-Signature"
+          - "X-CI-Hub-User-Issuer"
+          - "X-CI-Hub-User-Id"
+          - "X-CI-Hub-User-Id-Signature"
+          - "X-CI-Hub-User-Assertion"
+          - "X-CI-Hub-User-AID"
+          - "X-CI-Hub-AID"
+          - "X-CI-Hub-KEL-Digest"
+
+    ci-hub-glasses-bridge-forward-auth:
+      forwardAuth:
+        address: "http://ci-hub:5002/api/auth/traefik/glasses-bridge" # hub container
+        trustForwardHeader: false
         authResponseHeaders:
           - "X-CI-Hub-User"
           - "X-CI-Hub-User-Timestamp"

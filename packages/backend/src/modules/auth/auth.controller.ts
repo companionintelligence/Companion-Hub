@@ -2305,13 +2305,6 @@ export class AuthController {
     return appUrn != null && isCompanionScanApp({ urn: appUrn });
   }
 
-  /** Only the official installed bridge receives the owner-only Portal bearer path. */
-  private async isOfficialGlassesBridgeHost(forwardedHost: string): Promise<boolean> {
-    if (!forwardedHost) return false;
-    const appUrn = await this.forwardAuthSecrets.resolveAppUrnForHost(forwardedHost);
-    return appUrn === createAppUrn('ci-glasses-bridge', 'ci-marketplace');
-  }
-
   /** Fresh Portal and Hub owner decisions; neither the org cache nor the subject cache is sufficient. */
   private async isOfficialGlassesBridgeOwner(subject: string, portalBase: string): Promise<boolean> {
     try {
@@ -2400,7 +2393,7 @@ export class AuthController {
   }
 
   @Get('/traefik')
-  async traefik(@Req() req: Request, @Res() res: Response) {
+  async traefik(@Req() req: Request, @Res() res: Response, trustedBridgeRoute = false) {
     const forwardedHost = normalizeForwardedHost(req.headers['x-forwarded-host']);
     const rawHost = rawForwardedHost(req.headers['x-forwarded-host']);
     // Do not comma-split the URI because commas are valid in paths and queries.
@@ -2413,7 +2406,13 @@ export class AuthController {
     // An app session planted by edge SSO stands in for `req.user` from here on, ahead of the public
     // paths and the Bearer check just as the Hub session it replaces was: Memory's
     // `/api/authenticate/hub-bridge` is a public path, and it needs the signed identity.
-    const bridgeHost = await this.isOfficialGlassesBridgeHost(forwardedHost);
+    const knownAppUrn = forwardedHost ? await this.forwardAuthSecrets.resolveAppUrnForHost(forwardedHost) : null;
+    const bridgeUrn = createAppUrn('ci-glasses-bridge', 'ci-marketplace');
+    if (trustedBridgeRoute && !forwardedHost) return res.status(401).send();
+    // The dedicated Traefik middleware names this route even if the host map missed a rebuild.
+    // A known different app on that host is a conflicting route and must never be authorized here.
+    if (trustedBridgeRoute && knownAppUrn && knownAppUrn !== bridgeUrn) return res.status(403).send();
+    const bridgeHost = trustedBridgeRoute || knownAppUrn === bridgeUrn;
     // A Hub cookie must not bypass the bridge's per-request Portal owner check.
     const forwardAuthUser = bridgeHost ? undefined : (req.user ?? (await this.resolveAppSessionUser(req, forwardedHost)));
 
@@ -2469,7 +2468,10 @@ export class AuthController {
       const bearer = extractBearerToken(typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined);
       if (bearer) {
         const portalBase = (this.config.get('ciCloudUrl') || '').replace(/\/+$/, '');
-        const claims = await verifyPortalIdToken(bearer, { publicCiCloudUrl: portalBase });
+        const claims = await verifyPortalIdToken(
+          bearer,
+          bridgeHost ? { publicCiCloudUrl: portalBase, issuer: portalBase, audiences: ['ci-even'] } : { publicCiCloudUrl: portalBase },
+        );
         if (!claims) {
           // A headset's or a phone's device app holds a token for this Hub's Memory (or, from Companion
           // Scan's own client, for its Scan app) that the default audiences do not take
@@ -2521,6 +2523,9 @@ export class AuthController {
         if (!isMember) {
           return res.status(403).send();
         }
+        // Agent Hub verifies this bearer itself. A cold host-map miss must not cause the
+        // forward-auth resolver to sign bridge identity with the Hub-wide fallback secret.
+        if (bridgeHost) return res.status(200).send();
         // The Hub person this subject is, when there is one: their username and stable id, so a
         // machine client arrives at every app as the same person its owner's browser does. A
         // Portal email change never reaches the Hub username, so the claims alone drift from it.
@@ -2718,6 +2723,12 @@ export class AuthController {
     this.logger.debug('Redirecting to edge SSO', { ssoUrl: ssoUrl.toString(), target, viaTunnel });
 
     return res.status(302).redirect(ssoUrl.toString());
+  }
+
+  /** Trust comes from the generated Traefik middleware address, not a visitor-set header or host-map cache. */
+  @Get('/traefik/glasses-bridge')
+  async traefikGlassesBridge(@Req() req: Request, @Res() res: Response) {
+    return this.traefik(req, res, true);
   }
 
   /**

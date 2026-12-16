@@ -174,6 +174,7 @@ describe('AuthController', () => {
       ({ status: vi.fn().mockReturnThis(), send: vi.fn(), setHeader: vi.fn(), redirect: vi.fn(), clearCookie: vi.fn() }) as unknown as Response;
 
     beforeEach(() => {
+      vi.mocked(verifyPortalIdToken).mockClear();
       config.get.mockImplementation((key: string) => (key === 'ciCloudUrl' ? 'https://hub.ci.computer' : (undefined as never)));
       forwardAuthSecrets.resolveAppUrnForHost.mockImplementation(
         async (targetHost) => (targetHost === host ? 'ci-glasses-bridge:ci-marketplace' : 'ci-glasses-bridge:third-party') as never,
@@ -295,6 +296,34 @@ describe('AuthController', () => {
         demoted,
       );
       expect(demoted.status).toHaveBeenCalledWith(403);
+    });
+
+    it('uses the trusted route marker when the host map is cold, without downgrading to membership', async () => {
+      forwardAuthSecrets.resolveAppUrnForHost.mockResolvedValue(null);
+      const req = request(host, { authorization: 'Bearer owner.token' });
+      const allowed = response();
+      await authController.traefikGlassesBridge(req, allowed);
+      expect(allowed.status).toHaveBeenCalledWith(200);
+      expect(allowed.setHeader).not.toHaveBeenCalled();
+      expect(forwardAuthSecrets.resolveForHost).not.toHaveBeenCalled();
+      expect(verifyPortalIdToken).toHaveBeenCalledWith('owner.token', {
+        publicCiCloudUrl: 'https://hub.ci.computer',
+        issuer: 'https://hub.ci.computer',
+        audiences: ['ci-even'],
+      });
+      authService.resolvePairedOrgMembershipDetail.mockResolvedValue({ membership: 'member', role: 'member' });
+      const demoted = response();
+      await authController.traefikGlassesBridge(req, demoted);
+      expect(demoted.status).toHaveBeenCalledWith(403);
+      expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
+    });
+
+    it('refuses a conflicting known app on the trusted bridge route', async () => {
+      forwardAuthSecrets.resolveAppUrnForHost.mockResolvedValue('another:ci-marketplace' as never);
+      const res = response();
+      await authController.traefikGlassesBridge(request(host, { authorization: 'Bearer owner.token' }), res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(verifyPortalIdToken).not.toHaveBeenCalled();
     });
   });
 

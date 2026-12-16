@@ -22,7 +22,7 @@ The app env is generated at install/start; a transfer of ownership needs regener
 - `packages/backend/src/modules/app-lifecycle/commands/__tests__/subnet-move-trusted-proxies.test.ts`: constructor fixture.
 - `docs/system/marketplace-app-portability.md`: owner and phone-route contract.
 
-After security review fixes, focused backend tests passed (435), Marketplace manifest tests passed separately (20,180), and workspace TypeScript and Biome checks passed. The previous full unit test gate had a frontend failure and is not recorded as passing. A live Hub app run and physical G2 beta QA are pending a verified bridge image and Public web route.
+After security review fixes, focused backend auth/router tests passed (662), common Traefik-label tests passed (121), Marketplace manifest tests passed separately (20,180), and workspace TypeScript and Biome checks passed. The previous full unit test gate had a frontend failure and is not recorded as passing. A live Hub app run and physical G2 beta QA are pending a verified bridge image and Public web route.
 
 ## Handoff
 

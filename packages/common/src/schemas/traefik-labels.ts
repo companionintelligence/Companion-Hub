@@ -51,7 +51,7 @@ const OWN_HOSTS = new Set([
  * `ci-hub-forward-auth` in assets/traefik/dynamic/dynamic.yml and in the Hub container's labels for
  * the Docker provider.
  */
-export const HUB_FORWARD_AUTH_MIDDLEWARES: ReadonlySet<string> = new Set(['ci-hub@file', 'ci-hub@docker']);
+export const HUB_FORWARD_AUTH_MIDDLEWARES: ReadonlySet<string> = new Set(['ci-hub@file', 'ci-hub@docker', 'ci-hub-glasses-bridge@file']);
 
 /**
  * The Hub's middlewares any app may put in a chain: the sign-in under both providers, the edge

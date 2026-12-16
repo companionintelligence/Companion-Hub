@@ -20,6 +20,7 @@ const hubAddresses = (content: string) => {
   const { http } = parse(content) as DynamicConfig;
   return {
     forwardAuth: http.middlewares['ci-hub-forward-auth']?.forwardAuth?.address,
+    bridgeForwardAuth: http.middlewares['ci-hub-glasses-bridge-forward-auth']?.forwardAuth?.address,
     startingPage: http.services['ci-hub-app-starting']?.loadBalancer.servers.map((server) => server.url),
   };
 };
@@ -35,12 +36,14 @@ describe('fillHubContainerName', () => {
 
     expect(hubAddresses(filled)).toEqual({
       forwardAuth: 'http://ci-os-hub:5002/api/auth/traefik',
+      bridgeForwardAuth: 'http://ci-os-hub:5002/api/auth/traefik/glasses-bridge',
       startingPage: ['http://ci-os-hub:5002'],
     });
     const assetLines = asset.split('\n');
     const changed = filled.split('\n').filter((line, i) => line !== assetLines[i]);
     expect(changed).toEqual([
       '        address: "http://ci-os-hub:5002/api/auth/traefik" # hub container',
+      '        address: "http://ci-os-hub:5002/api/auth/traefik/glasses-bridge" # hub container',
       '          - url: "http://ci-os-hub:5002" # hub container',
     ]);
   });
@@ -53,6 +56,7 @@ describe('fillHubContainerName', () => {
   it('ships the default name and a tag on every line that dials the Hub', () => {
     expect(hubAddresses(asset)).toEqual({
       forwardAuth: 'http://ci-hub:5002/api/auth/traefik',
+      bridgeForwardAuth: 'http://ci-hub:5002/api/auth/traefik/glasses-bridge',
       startingPage: ['http://ci-hub:5002'],
     });
     // An address added without the tag would stay on `ci-hub` on a legacy install.
