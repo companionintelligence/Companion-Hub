@@ -61,6 +61,7 @@ describe('AppHelpers trust material (#74)', () => {
     appHelpers = moduleRef.get(AppHelpers);
     appFilesManager = moduleRef.get(AppFilesManager);
     config = moduleRef.get(ConfigurationService);
+    config.get.mockReset();
     envUtils = moduleRef.get(EnvUtils);
     apiKeys = moduleRef.get(ApiKeyService);
     appsRepository = moduleRef.get(AppsRepository);
@@ -147,6 +148,20 @@ describe('AppHelpers trust material (#74)', () => {
       expect(envMap.get('PORTAL_OIDC_SUBJECT')).toBe('owner-sub');
     });
 
+    it('uses the configured organization and clears a saved static token on regeneration', async () => {
+      config.get.mockImplementation((key: string) => (key === 'ciHubOrganizationId' ? 'configured-org' : (undefined as never)));
+      registrations.getFirstDeviceRegistration.mockResolvedValue({ id: 'older-org' } as never);
+      registrations.getDeviceRegistrationById.mockResolvedValue({ id: 'configured-org' } as never);
+      appFilesManager.getAppEnv.mockResolvedValue({ path: '/data/app.env', content: 'HUB_TOKEN=old-static-credential' });
+      envUtils.envStringToMap.mockImplementation((content) =>
+        content === 'HUB_TOKEN=old-static-credential' ? new Map([['HUB_TOKEN', 'old-static-credential']]) : envMap,
+      );
+      await run(bridgeUrn, oidc);
+      expect(registrations.getDeviceRegistrationById).toHaveBeenCalledWith('configured-org');
+      expect(envMap.has('HUB_TOKEN')).toBe(false);
+      expect(envMap.get('PORTAL_OIDC_SUBJECT')).toBe('owner-sub');
+    });
+
     it('fails closed for an old Portal link, revoked owner, and ambiguous owners', async () => {
       identities.findByUserId.mockResolvedValue([{ issuer: 'https://old.example.test', subject: 'old-sub' }] as never);
       await run(bridgeUrn, oidc);
@@ -183,6 +198,16 @@ describe('AppHelpers trust material (#74)', () => {
 
       registrations.getFirstDeviceRegistration.mockResolvedValue({ id: 'org-1' } as never);
       identities.findByUserId.mockResolvedValue([{ issuer: 'https://portal.example.test', subject: 'owner\nHUB_API_KEY=bad' }] as never);
+      await run(bridgeUrn, oidc);
+      expect(envMap.has('PORTAL_OIDC_SUBJECT')).toBe(false);
+
+      for (const subject of ['owner$SUB', 'owner#comment', "owner'quote", 'owner space']) {
+        identities.findByUserId.mockResolvedValue([{ issuer: 'https://portal.example.test', subject }] as never);
+        await run(bridgeUrn, oidc);
+        expect(envMap.has('PORTAL_OIDC_SUBJECT')).toBe(false);
+      }
+
+      identities.findByUserId.mockResolvedValue([{ issuer: 'https://portal.example.test/unrelated', subject: 'owner-sub' }] as never);
       await run(bridgeUrn, oidc);
       expect(envMap.has('PORTAL_OIDC_SUBJECT')).toBe(false);
 

@@ -574,6 +574,10 @@ export class AppHelpers {
     userLocalDomain: string | undefined,
   ): Promise<string[] | null> {
     const { appName, appStoreId } = extractAppUrn(appUrn);
+
+    // A saved static bridge token predating the owner-only catalog must not survive env regeneration.
+    // The bridge image also runs in strict Portal-only mode, where this credential is ignored.
+    if (appName === 'ci-glasses-bridge' && isOfficialStoreApp({ urn: appUrn })) envMap.delete('HUB_TOKEN');
     try {
       const localDomain = envMap.get('LOCAL_DOMAIN') || userLocalDomain || this.config.getConfig().localDomain;
       if (publishesCloudflarePublicRoute(form) && !localDomain?.trim()) {
@@ -1453,10 +1457,13 @@ export class AppHelpers {
         // Only the official bridge needs this value, and no stale app.env value
         // may survive an owner change or an unpaired Portal.
         envMap.delete(subjectEnv);
-        if (appName === 'ci-glasses-bridge' && isOfficialStoreApp({ urn: appUrn }) && org && normalizedCloudUrl) {
+        if (appName === 'ci-glasses-bridge' && isOfficialStoreApp({ urn: appUrn }) && normalizedCloudUrl) {
           try {
             const portalUrl = new URL(normalizedCloudUrl);
+            const configuredOrgId = this.config.get('ciHubOrganizationId');
+            const pairedOrg = configuredOrgId ? ((await this.deviceRegistrationRepository.getDeviceRegistrationById(configuredOrgId)) ?? org) : org;
             if (
+              pairedOrg?.id &&
               (portalUrl.protocol === 'https:' ||
                 (portalUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(portalUrl.hostname))) &&
               !portalUrl.username &&
@@ -1473,23 +1480,13 @@ export class AppHelpers {
                 const links = await this.identities.findByUserId(owner.id);
                 const subjects = new Set(
                   links
-                    .filter((link) => {
-                      try {
-                        return new URL(link.issuer).origin === portalUrl.origin;
-                      } catch {
-                        return false;
-                      }
-                    })
-                    .map((link) => link.subject)
-                    .filter(
-                      (subject) =>
-                        typeof subject === 'string' &&
-                        subject.length > 0 &&
-                        [...subject].every((char) => char.charCodeAt(0) >= 33 && char.charCodeAt(0) !== 127 && !/\s/.test(char)),
-                    ),
+                    .filter((link) => link.issuer === normalizedCloudUrl || link.issuer === `${normalizedCloudUrl}/api/auth`)
+                    .map((link) => link.subject),
                 );
                 const subject = subjects.values().next().value;
-                if (subjects.size === 1 && subject) envMap.set(subjectEnv, subject);
+                if (subjects.size === 1 && typeof subject === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(subject)) {
+                  envMap.set(subjectEnv, subject);
+                }
               }
             }
           } catch (error) {

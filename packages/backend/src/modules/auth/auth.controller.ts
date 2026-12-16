@@ -21,6 +21,7 @@ import { hubSessionOperatorUserId } from '@/core/portal/hub-session-operator';
 import { LoggerService } from '@/core/logger/logger.service';
 import type { UserDto } from '@/modules/user/dto/user.dto';
 import type { AppUrn } from '@ci-hub/common/types';
+import { createAppUrn } from '@/common/helpers/app-helpers';
 import {
   BadRequestException,
   Body,
@@ -54,6 +55,7 @@ import { ForwardAuthSecretResolver } from './forward-auth-secret.resolver';
 import { MemoryApiKeyCheck } from './memory-api-key.check';
 import { BearerOrgMembershipCache } from './bearer-org-membership.cache';
 import { UserRepository } from '@/modules/user/user.repository';
+import { FederatedIdentityRepository } from '@/modules/user/federated-identity.repository';
 import { RegistrationService } from '@/modules/registration/registration.service';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
 import { SessionManager } from './session.manager';
@@ -386,6 +388,7 @@ export class AuthController {
     private readonly config: ConfigurationService,
     private readonly cache: CacheService,
     private readonly userRepository: UserRepository,
+    private readonly federatedIdentities: FederatedIdentityRepository,
     private readonly sessionManager: SessionManager,
     private readonly registrationService: RegistrationService,
     private readonly deviceRegistration: DeviceRegistrationRepository,
@@ -2302,6 +2305,31 @@ export class AuthController {
     return appUrn != null && isCompanionScanApp({ urn: appUrn });
   }
 
+  /** Only the official installed bridge receives the owner-only Portal bearer path. */
+  private async isOfficialGlassesBridgeHost(forwardedHost: string): Promise<boolean> {
+    if (!forwardedHost) return false;
+    const appUrn = await this.forwardAuthSecrets.resolveAppUrnForHost(forwardedHost);
+    return appUrn === createAppUrn('ci-glasses-bridge', 'ci-marketplace');
+  }
+
+  /** Fresh Portal and Hub owner decisions; neither the org cache nor the subject cache is sufficient. */
+  private async isOfficialGlassesBridgeOwner(subject: string, portalBase: string): Promise<boolean> {
+    try {
+      const detail = await this.authService.resolvePairedOrgMembershipDetail(subject);
+      if (detail.membership !== 'member' || detail.role !== 'owner') return false;
+      const owners = (await this.userRepository.getOperators()).filter(
+        (operator) => operator.accessStatus === 'active' && operator.orgRole === 'owner',
+      );
+      if (owners.length !== 1 || !owners[0]) return false;
+      const links = await this.federatedIdentities.findByUserId(owners[0].id);
+      const base = portalBase.replace(/\/+$/, '');
+      return links.some((link) => link.subject === subject && (link.issuer === base || link.issuer === `${base}/api/auth`));
+    } catch (error) {
+      this.logger.warn(`Bridge owner check failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  }
+
   /**
    * A device app's Portal token at the edge: Companion Compass, Scan or Avatar on a headset or a
    * phone, signed in with the Portal's code or QR (RFC 8628) for the Memory the person picked on the
@@ -2385,7 +2413,9 @@ export class AuthController {
     // An app session planted by edge SSO stands in for `req.user` from here on, ahead of the public
     // paths and the Bearer check just as the Hub session it replaces was: Memory's
     // `/api/authenticate/hub-bridge` is a public path, and it needs the signed identity.
-    const forwardAuthUser = req.user ?? (await this.resolveAppSessionUser(req, forwardedHost));
+    const bridgeHost = await this.isOfficialGlassesBridgeHost(forwardedHost);
+    // A Hub cookie must not bypass the bridge's per-request Portal owner check.
+    const forwardAuthUser = bridgeHost ? undefined : (req.user ?? (await this.resolveAppSessionUser(req, forwardedHost)));
 
     // Phone Memory returns to a cookie-less webview, so its API authentication must reach the app.
     // Browser HTML remains on cookie or edge SSO. Memory ONLY: for any other app behind edge auth
@@ -2407,6 +2437,11 @@ export class AuthController {
           this.logger.debug(`Traefik forward auth refused an API key Memory does not accept for ${forwardedHost} ${cleanUri}`);
           return res.status(401).send();
         }
+        return res.status(200).send();
+      }
+      // A G2 phone webview's preflight carries no token. Only the official installed bridge
+      // gets this pass; its actual request must satisfy the owner bearer check below.
+      if (isCorsPreflight(req) && bridgeHost) {
         return res.status(200).send();
       }
       // Companion Scan, for a CORS preflight and nothing else. The phone shells (Capacitor, Tauri) call
@@ -2466,7 +2501,23 @@ export class AuthController {
         // (CI-Hub#1333). Bind it to the appliance the same way the cookie/SSO login path does
         // (admitHubPerson -> resolvePairedOrgMembership) before issuing any forward-auth header.
         // The rejection itself is logged inside the helper, once per verdict rather than per request.
-        const isMember = await this.isBearerSubjectAuthorizedForThisHub(claims.sub, forwardedHost);
+        // Bridge calls are owner-only. Check Portal WhoIs on every request, without the normal
+        // membership cache, so a demotion, unpair or Portal outage closes this route immediately.
+        if (
+          bridgeHost &&
+          (claims.client !== 'ci-even' ||
+            claims.clientId !== 'ci-even' ||
+            (claims.authorizedParty != null && claims.authorizedParty !== 'ci-even') ||
+            claims.audiences?.length !== 1 ||
+            claims.audiences[0] !== 'ci-even' ||
+            typeof claims.expiresAt !== 'number' ||
+            claims.expiresAt <= Date.now() / 1000)
+        ) {
+          return res.status(403).send();
+        }
+        const isMember = bridgeHost
+          ? await this.isOfficialGlassesBridgeOwner(claims.sub, portalBase)
+          : await this.isBearerSubjectAuthorizedForThisHub(claims.sub, forwardedHost);
         if (!isMember) {
           return res.status(403).send();
         }
@@ -2496,6 +2547,7 @@ export class AuthController {
         }
         return res.status(200).send();
       }
+      if (bridgeHost) return res.status(401).send();
     }
 
     if (forwardAuthUser) {

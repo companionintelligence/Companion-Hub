@@ -101,6 +101,7 @@ describe('AuthController', () => {
   let forwardAuthSecrets: MockProxy<ForwardAuthSecretResolver>;
   let cache: MockProxy<CacheService>;
   let userRepository: MockProxy<UserRepository>;
+  let federatedIdentities: MockProxy<FederatedIdentityRepository>;
   let sessionManager: MockProxy<SessionManager>;
   let deviceRegistration: MockProxy<DeviceRegistrationRepository>;
   let forwardAuthIdentities: MockProxy<ForwardAuthIdentityResolver>;
@@ -117,6 +118,7 @@ describe('AuthController', () => {
         { provide: ConfigurationService, useValue: mock<ConfigurationService>() },
         { provide: CacheService, useValue: mock<CacheService>() },
         { provide: UserRepository, useValue: mock<UserRepository>() },
+        { provide: FederatedIdentityRepository, useValue: mock<FederatedIdentityRepository>() },
         { provide: SessionManager, useValue: mock<SessionManager>() },
         { provide: RegistrationService, useValue: mock<RegistrationService>() },
         { provide: DeviceRegistrationRepository, useValue: mock<DeviceRegistrationRepository>() },
@@ -139,6 +141,7 @@ describe('AuthController', () => {
     config = moduleRef.get(ConfigurationService);
     cache = moduleRef.get(CacheService);
     userRepository = moduleRef.get(UserRepository);
+    federatedIdentities = moduleRef.get(FederatedIdentityRepository);
     sessionManager = moduleRef.get(SessionManager);
     deviceRegistration = moduleRef.get(DeviceRegistrationRepository);
     registration = moduleRef.get(RegistrationService);
@@ -152,6 +155,147 @@ describe('AuthController', () => {
 
   it('should be defined', () => {
     expect(authController).toBeDefined();
+  });
+
+  describe('official glasses bridge forward auth', () => {
+    const host = 'ci-glasses-bridge-core2-team.ci.computer';
+    const lookalikeHost = 'bridge-copy-core2-team.ci.computer';
+    const request = (targetHost = host, headers: Record<string, string> = {}) =>
+      ({
+        user: undefined,
+        headers: {
+          'x-forwarded-host': targetHost,
+          'x-forwarded-uri': '/v1/chat/completions',
+          'x-forwarded-proto': 'https',
+          ...headers,
+        },
+      }) as unknown as Request;
+    const response = () =>
+      ({ status: vi.fn().mockReturnThis(), send: vi.fn(), setHeader: vi.fn(), redirect: vi.fn(), clearCookie: vi.fn() }) as unknown as Response;
+
+    beforeEach(() => {
+      config.get.mockImplementation((key: string) => (key === 'ciCloudUrl' ? 'https://hub.ci.computer' : (undefined as never)));
+      forwardAuthSecrets.resolveAppUrnForHost.mockImplementation(
+        async (targetHost) => (targetHost === host ? 'ci-glasses-bridge:ci-marketplace' : 'ci-glasses-bridge:third-party') as never,
+      );
+      forwardAuthSecrets.resolveForHost.mockResolvedValue({
+        secret: 'bridge-secret',
+        appUrn: 'ci-glasses-bridge:ci-marketplace' as never,
+        source: 'app-env',
+      });
+      vi.mocked(verifyPortalIdToken).mockResolvedValue({
+        sub: 'owner-sub',
+        email: 'owner@example.com',
+        emailVerified: true,
+        name: 'Owner',
+        audiences: ['ci-even'],
+        client: 'ci-even',
+        clientId: 'ci-even',
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      });
+      authService.resolvePairedOrgMembershipDetail.mockResolvedValue({ membership: 'member', role: 'owner' });
+      userRepository.getOperators.mockResolvedValue([{ id: 7, accessStatus: 'active', orgRole: 'owner' }] as never);
+      federatedIdentities.findByUserId.mockResolvedValue([{ issuer: 'https://hub.ci.computer/api/auth', subject: 'owner-sub' }] as never);
+    });
+
+    it('passes only the official bridge CORS preflight, without identity headers', async () => {
+      const preflight = { 'x-forwarded-method': 'OPTIONS', origin: 'https://g2.example.test', 'access-control-request-method': 'POST' };
+      const allowed = response();
+      await authController.traefik(request(host, preflight), allowed);
+      expect(allowed.status).toHaveBeenCalledWith(200);
+      expect(allowed.setHeader).not.toHaveBeenCalled();
+      const copycat = response();
+      await authController.traefik(request(lookalikeHost, preflight), copycat);
+      expect(copycat.status).not.toHaveBeenCalledWith(200);
+    });
+
+    it('checks the paired Portal and local owner on each ci-even bearer request', async () => {
+      const req = request(host, { authorization: 'Bearer owner.token' });
+      for (let i = 0; i < 2; i++) {
+        const res = response();
+        await authController.traefik(req, res);
+        expect(res.status).toHaveBeenCalledWith(200);
+      }
+      expect(authService.resolvePairedOrgMembershipDetail).toHaveBeenCalledTimes(2);
+      expect(userRepository.getOperators).toHaveBeenCalledTimes(2);
+      expect(federatedIdentities.findByUserId).toHaveBeenCalledTimes(2);
+      expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['Portal demotion', { membership: 'member', role: 'member' }],
+      ['unpair', { membership: 'not-member', role: null }],
+      ['Portal outage', { membership: 'unknown', role: null }],
+    ])('fails closed after %s without a cached grant', async (_label, detail) => {
+      authService.resolvePairedOrgMembershipDetail.mockResolvedValue(detail as never);
+      const res = response();
+      await authController.traefik(request(host, { authorization: 'Bearer owner.token' }), res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.setHeader).not.toHaveBeenCalled();
+    });
+
+    it('fails closed after local revocation or identity unlink', async () => {
+      userRepository.getOperators.mockResolvedValue([{ id: 7, accessStatus: 'revoked', orgRole: 'owner' }] as never);
+      const revoked = response();
+      await authController.traefik(request(host, { authorization: 'Bearer owner.token' }), revoked);
+      expect(revoked.status).toHaveBeenCalledWith(403);
+      userRepository.getOperators.mockResolvedValue([{ id: 7, accessStatus: 'active', orgRole: 'member' }] as never);
+      const demoted = response();
+      await authController.traefik(request(host, { authorization: 'Bearer owner.token' }), demoted);
+      expect(demoted.status).toHaveBeenCalledWith(403);
+      federatedIdentities.findByUserId.mockResolvedValue([]);
+      userRepository.getOperators.mockResolvedValue([{ id: 7, accessStatus: 'active', orgRole: 'owner' }] as never);
+      const unlinked = response();
+      await authController.traefik(request(host, { authorization: 'Bearer owner.token' }), unlinked);
+      expect(unlinked.status).toHaveBeenCalledWith(403);
+    });
+
+    it.each([
+      ['missing expiration', { expiresAt: undefined }],
+      ['expired', { expiresAt: 1 }],
+      ['another audience', { audiences: ['ci-even', 'ci-hub'] }],
+      ['another client', { client: 'ci-hub' }],
+      ['missing client_id', { clientId: undefined }],
+      ['another client_id', { clientId: 'ci-hub' }],
+      ['another azp', { authorizedParty: 'ci-hub' }],
+    ])('refuses a bridge bearer with %s', async (_label, overrides) => {
+      vi.mocked(verifyPortalIdToken).mockResolvedValue({
+        sub: 'owner-sub',
+        email: 'owner@example.com',
+        emailVerified: true,
+        name: 'Owner',
+        audiences: ['ci-even'],
+        client: 'ci-even',
+        clientId: 'ci-even',
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        ...overrides,
+      });
+      const res = response();
+      await authController.traefik(request(host, { authorization: 'Bearer owner.token' }), res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(authService.resolvePairedOrgMembershipDetail).not.toHaveBeenCalled();
+    });
+
+    it('does not give a lookalike the special owner route', async () => {
+      authService.resolvePairedOrgMembership.mockResolvedValue('not-member');
+      const res = response();
+      await authController.traefik(request(lookalikeHost, { authorization: 'Bearer owner.token' }), res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(authService.resolvePairedOrgMembershipDetail).not.toHaveBeenCalled();
+    });
+
+    it('does not let a Hub browser cookie bypass the owner bearer check', async () => {
+      const cookieOnly = response();
+      await authController.traefik({ ...request(host), user: { id: 7, username: 'owner' } } as unknown as Request, cookieOnly);
+      expect(cookieOnly.status).toHaveBeenCalledWith(401);
+      const demoted = response();
+      authService.resolvePairedOrgMembershipDetail.mockResolvedValue({ membership: 'member', role: 'member' });
+      await authController.traefik(
+        { ...request(host, { authorization: 'Bearer owner.token' }), user: { id: 7, username: 'owner' } } as unknown as Request,
+        demoted,
+      );
+      expect(demoted.status).toHaveBeenCalledWith(403);
+    });
   });
 
   describe('session cookie flags', () => {
@@ -5102,6 +5246,7 @@ describe('AuthController — GET /api/auth/favicon.png, real HTTP dispatch', () 
         { provide: ConfigurationService, useValue: mock<ConfigurationService>() },
         { provide: CacheService, useValue: mock<CacheService>() },
         { provide: UserRepository, useValue: mock<UserRepository>() },
+        { provide: FederatedIdentityRepository, useValue: mock<FederatedIdentityRepository>() },
         { provide: SessionManager, useValue: mock<SessionManager>() },
         { provide: RegistrationService, useValue: mock<RegistrationService>() },
         { provide: DeviceRegistrationRepository, useValue: mock<DeviceRegistrationRepository>() },
@@ -5155,6 +5300,7 @@ describe('AuthController — POST /api/auth/portal/desktop-waiting, real HTTP di
         { provide: ConfigurationService, useValue: config },
         { provide: CacheService, useValue: cache },
         { provide: UserRepository, useValue: mock<UserRepository>() },
+        { provide: FederatedIdentityRepository, useValue: mock<FederatedIdentityRepository>() },
         { provide: SessionManager, useValue: mock<SessionManager>() },
         { provide: RegistrationService, useValue: mock<RegistrationService>() },
         { provide: DeviceRegistrationRepository, useValue: mock<DeviceRegistrationRepository>() },

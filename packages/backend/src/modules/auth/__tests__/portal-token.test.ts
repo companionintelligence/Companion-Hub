@@ -148,6 +148,13 @@ describe('verifyPortalIdToken', () => {
     expect(claims).toBeNull();
   });
 
+  it('preserves a verified expiration for bridge-specific policy', async () => {
+    const claims = (await verifyPayload({ aud: 'ci-even', exp: 1_800_000_000, client_id: 'ci-even' })).claims;
+    expect(claims?.expiresAt).toBe(1_800_000_000);
+    expect(claims?.clientId).toBe('ci-even');
+    expect((await verifyPayload({ aud: 'ci-even' })).claims?.expiresAt).toBeUndefined();
+  });
+
   it('returns null when CI_CLOUD_URL is empty', async () => {
     const claims = await verifyPortalIdToken('tok', { publicCiCloudUrl: '' });
     expect(claims).toBeNull();
