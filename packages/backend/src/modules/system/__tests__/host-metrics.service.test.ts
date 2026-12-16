@@ -679,6 +679,8 @@ describe('HostMetricsService', () => {
   });
 
   describe('init-host-probe script', () => {
+    // This probes the real host, including macOS system_profiler; it can exceed Vitest's 5s default
+    // while the rest of the backend suite is using the machine.
     it('probeHostMetrics returns schemaVersion 1 with host section', async () => {
       const probe = await probeHostMetrics();
 
@@ -686,6 +688,6 @@ describe('HostMetricsService', () => {
       expect(probe.source).toBe('init-host-probe');
       expect(probe.host.totalRamMb).toBeGreaterThan(0);
       expect(probe.host.cpuCores).toBeGreaterThan(0);
-    });
+    }, 15_000);
   });
 });
