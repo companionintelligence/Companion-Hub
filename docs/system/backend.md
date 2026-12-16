@@ -5,7 +5,7 @@
 > **Key paths:** `packages/backend/src/modules/`, `packages/backend/src/database/`, `packages/backend/src/queue/`
 > **Commands:** `cd packages/backend && pnpm test`, `pnpm run test:integration` (root)
 > **Owner persona:** maintainability + security (see REVIEW_PERSONAS.md)
-> **Last updated:** 2026-12-15 (Atlas history bearer grants pass forward auth to official Memory hosts; earlier: the Hub says why it cannot reach tailscaled: `socketProblem` on the Tailscale status and `tailscaleProblem` on the pool status's local node; earlier: forward auth passes a Companion Scan device token, and a CORS preflight, to this Hub's Scan app; earlier: the check-in says which devices a Hub is pooled with, by Portal device id and link state, and which models it offers them; earlier: the check-in carries one reading of the host's CPU load, storage and GPU memory for Portal's Home meters; earlier: the check-in carries the host's operating system when the Hub can tell it from its image's; earlier: uninstall with Delete all data removes the app's user config; earlier: the Hub downloads oMLX models through oMLX's admin API with a saved oMLX key; earlier: a Private VPN app the Hub is refused at reads as available when the target Serve forwards to answers; earlier: oMLX models match by the names oMLX lists; sign in with a DID, off unless `CI_HUB_DID_AUTH=true`; uninstall removes only the images an app pulled; reset and uninstall reach the `_user` store; backup archives are owner-only)
+> **Last updated:** 2026-12-16 (Public web app sync reports each installed store URN to Portal; earlier: Atlas history bearer grants pass forward auth to official Memory hosts; earlier: the Hub says why it cannot reach tailscaled: `socketProblem` on the Tailscale status and `tailscaleProblem` on the pool status's local node; earlier: forward auth passes a Companion Scan device token, and a CORS preflight, to this Hub's Scan app; earlier: the check-in says which devices a Hub is pooled with, by Portal device id and link state, and which models it offers them; earlier: the check-in carries one reading of the host's CPU load, storage and GPU memory for Portal's Home meters; earlier: the check-in carries the host's operating system when the Hub can tell it from its image's; earlier: uninstall with Delete all data removes the app's user config; earlier: the Hub downloads oMLX models through oMLX's admin API with a saved oMLX key; earlier: a Private VPN app the Hub is refused at reads as available when the target Serve forwards to answers; earlier: oMLX models match by the names oMLX lists; sign in with a DID, off unless `CI_HUB_DID_AUTH=true`; uninstall removes only the images an app pulled; reset and uninstall reach the `_user` store; backup archives are owner-only)
 > **Related:** docs/system/e2e.md, docs/ARCHITECTURE.md
 
 ---
@@ -580,6 +580,19 @@ Guards against that:
   two rows for the same app (duplicate tiles / "Firefly III, Firefly III" in the queue).
 
 ## Custom domains
+
+### Public app identity in the Portal sync
+
+For every installed app with an active Public web route, `ExposureSyncService`
+now includes `storeAppUrn` in the device-authenticated `POST /api/tunnels/state`
+entry. It derives `<appName>:<appStoreSlug>` from the installed database row,
+separately from the mutable public subdomain. Manually exposed ports and the
+Hub's own infrastructure entry have no store URN. Portal can record this
+provenance signal for a later owner-paired G2 gateway, but the URN alone does
+not authorize a token proxy or prove a live Bridge process; the Hub route and
+owner check remain separate.
+The payload's installed-row identity is covered in
+`packages/backend/src/modules/app-lifecycle/__tests__/app-lifecycle.service.test.ts`.
 
 CI-Cloud reports the customer hostnames it actually cloned into this device's tunnel ingress on
 `POST /api/tunnels/state`. The Hub is a **mirror** of that array, never a re-derivation of it —

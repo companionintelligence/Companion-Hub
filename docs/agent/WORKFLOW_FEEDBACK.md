@@ -2,6 +2,8 @@
 
 Rolling notes on the CI-Hub agent workflow. See [session worksheets](sessions/README.md) for context.
 
+> 2026-12-16 — g2-bridge-urn-sync: Added installed app URN to the Portal tunnel sync as a gateway provenance prerequisite; isolated local run and global spec check remain blocked.
+
 > 2026-12-15 — glasses-bridge-owner: Pair the bridge subject with a verified owner link, and check both Hub edge cookies and packaged phone origin allowlists before claiming a reachable sign-in.
 
 > 2026-12-06 — hub-tailscale-socket-dir: Report a stale tailscaled socket folder from inside the Hub, from `pool status`, and from a doctor check that asks the container; run the probe for real in an Alpine container before writing tests.
