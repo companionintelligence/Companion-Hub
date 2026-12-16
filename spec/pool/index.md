@@ -110,7 +110,7 @@ pure def alwaysUnservableExcluded(p: PeerGateState): bool =
 
 ### Rule: Publish only supported aliases
 
-`GET /v1/models` and `GET /api/tags` publish an `@ctx-64k`, `@ctx-128k`, `@ctx-256k`, `@ctx-512k`, or `@ctx-1m` alias only when the model's own context window and at least one current local or connected peer Ollama cap support it. A node-wide cap on Lemonade or another backend does not establish that it can honor `options.num_ctx`.
+The pooled `GET /v1/models` and `GET /api/tags` listings and the editor `GET /api/inference/v1/models` listing publish an `@ctx-64k`, `@ctx-128k`, `@ctx-256k`, `@ctx-512k`, or `@ctx-1m` alias only when the model's own context window and a servable Ollama cap support it. A node-wide cap on Lemonade or another backend does not establish that it can honor `options.num_ctx`. A tracked editor row names its catalog ID, but its tier alias names the Ollama engine ID that inference routing accepts. The catalog's model window applies to both implicit and explicit `:latest` engine spellings.
 
 ```quint
 type ContextTierListing = {

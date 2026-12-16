@@ -135,6 +135,7 @@ import {
   LOCAL_LISTING_DEADLINE_MS,
   MERGED_LISTING_PATHS,
   addContextTierModels,
+  knownContextWindow,
   gatherListings,
   listedModelIds,
   mergeLocalListings,
@@ -2798,9 +2799,8 @@ export class PoolProxyService {
       return;
     }
     if (contextTier) {
-      const curated = this.modelRegistry?.getCuratedModel(model) ?? this.modelRegistry?.getCatalog().find((entry) => entry.backendModelId === model);
-      const modelWindow = curated?.modality === 'llm' ? curated.runtime.contextWindow : null;
-      if (modelWindow !== null && modelWindow !== undefined && modelWindow > 0 && modelWindow < contextTier.contextLength) {
+      const modelWindow = knownContextWindow(model, this.modelRegistry?.getCatalog() ?? [], 'ollama');
+      if (modelWindow !== null && modelWindow < contextTier.contextLength) {
         res.status(400).json({
           error: {
             message: `The requested ${contextTier.contextLength}-token context tier exceeds the model's ${modelWindow}-token window.`,
@@ -4254,10 +4254,7 @@ export class PoolProxyService {
       return matching.length > 0 ? Math.max(...matching) : null;
     };
     const catalog = this.modelRegistry?.getCatalog() ?? [];
-    const contextWindowOf = (modelId: string) => {
-      const model = this.modelRegistry?.getCuratedModel(modelId) ?? catalog.find((candidate) => candidate.backendModelId === modelId);
-      return model?.modality === 'llm' ? model.runtime.contextWindow : null;
-    };
+    const contextWindowOf = (modelId: string) => knownContextWindow(modelId, catalog, 'ollama');
     const listing = mergeModelListing(path, local, extra);
     this.respondUncommitted(res, 200, addContextTierModels(path, listing, contextWindowOf, contextCapOf));
   }

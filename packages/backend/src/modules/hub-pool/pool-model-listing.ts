@@ -237,6 +237,19 @@ export function parseContextTierModelId(modelId: string): ContextTierModelId | n
   return tier ? { baseModelId: match[1], contextLength: tier.tokens } : null;
 }
 
+/** Match both catalog ids and Ollama's implicit/explicit `:latest` engine spellings. */
+export function knownContextWindow(
+  modelId: string,
+  catalog: readonly { id: string; backend: string; backendModelId: string; modality: string; runtime: { contextWindow: number } }[],
+  backend: string,
+): number | null {
+  const windows = catalog
+    .filter((entry) => entry.backend === backend && entry.modality === 'llm' && (entry.id === modelId || sameModelId(entry.backendModelId, modelId)))
+    .map((entry) => entry.runtime.contextWindow)
+    .filter((window) => Number.isInteger(window) && window > 0);
+  return windows.length > 0 ? Math.min(...windows) : null;
+}
+
 /**
  * Add one model ID per tier that both the model and at least one reachable Hub can support. Model
  * windows for Ollama's terse listings come from the catalog callback; an unknown model gets no
@@ -259,26 +272,28 @@ export function addContextTierModels(
   for (const source of sourceRows) {
     const modelId = path === '/v1/models' ? stringField(source, 'id') : stringField(source, 'model', 'name');
     if (!modelId || parseContextTierModelId(modelId) || !isRecord(source)) continue;
+    // The editor listing names a tracked model by catalog id but routing accepts its engine id.
+    const baseModelId = stringField(source, 'backend_model_id') ?? modelId;
     const modality = source.modality;
     if (Array.isArray(modality) && !modality.includes('text')) continue;
     if (source.state === 'available' || source.backend === 'cloud') continue;
     const rowWindow = source.context_window;
     const statedWindow = typeof rowWindow === 'number' && Number.isInteger(rowWindow) && rowWindow > 0 ? rowWindow : null;
-    const catalogWindow = contextWindowOf(modelId);
+    const catalogWindow = contextWindowOf(baseModelId);
     const modelWindow = statedWindow === null ? catalogWindow : catalogWindow === null ? statedWindow : Math.min(statedWindow, catalogWindow);
     if (modelWindow === null) continue;
-    const maxNumCtx = contextCapOf(modelId, source);
+    const maxNumCtx = contextCapOf(baseModelId, source);
     if (maxNumCtx === null) continue;
 
     for (const tier of CONTEXT_MODEL_TIERS) {
       if (tier.tokens > maxNumCtx || tier.tokens > modelWindow) continue;
-      const id = `${modelId}@ctx-${tier.label}`;
+      const id = `${baseModelId}@ctx-${tier.label}`;
       if (ids.has(id)) continue;
       ids.add(id);
       variants.push(
         path === '/v1/models'
-          ? { ...source, id, base_model_id: modelId, context_tier: tier.tokens, context_window: tier.tokens }
-          : { ...source, model: id, name: id, base_model_id: modelId, context_tier: tier.tokens, context_window: tier.tokens },
+          ? { ...source, id, base_model_id: baseModelId, context_tier: tier.tokens, context_window: tier.tokens }
+          : { ...source, model: id, name: id, base_model_id: baseModelId, context_tier: tier.tokens, context_window: tier.tokens },
       );
     }
   }

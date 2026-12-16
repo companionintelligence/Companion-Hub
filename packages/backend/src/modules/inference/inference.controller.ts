@@ -47,7 +47,7 @@ import { InferenceAccessGuard } from '@/modules/auth/inference-access.guard';
 import { HubManagerGuard } from '@/modules/auth/hub-manager.guard';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { clampContextCap } from '@/common/helpers/inference-context-cap';
-import { addContextTierModels, parseContextTierModelId } from '@/modules/hub-pool/pool-model-listing';
+import { addContextTierModels, knownContextWindow, parseContextTierModelId } from '@/modules/hub-pool/pool-model-listing';
 import type { CloudProviderStatus, CloudProviderType, ModelContextPlan } from '@ci-hub/common/types';
 import {
   CancelModelPullBody,
@@ -273,12 +273,13 @@ export class InferenceController {
     try {
       const models = await this.router.listModels();
       const catalog = this.modelRegistry.getCatalog();
-      const contextWindowOf = (modelId: string) => {
-        const model = this.modelRegistry.getCuratedModel(modelId) ?? catalog.find((candidate) => candidate.backendModelId === modelId);
-        return model?.modality === 'llm' ? model.runtime.contextWindow : null;
-      };
+      const contextWindowOf = (modelId: string) => knownContextWindow(modelId, catalog, 'ollama');
       const localContextCap = clampContextCap(this.configurationService.getInferencePreferences().maxNumCtx);
-      res.json(addContextTierModels('/v1/models', { object: 'list', data: models }, contextWindowOf, () => localContextCap));
+      res.json(
+        addContextTierModels('/v1/models', { object: 'list', data: models }, contextWindowOf, (_modelId, row) =>
+          row.backend === 'ollama' ? localContextCap : null,
+        ),
+      );
     } catch (err) {
       await sendRouteError(res, err);
     }

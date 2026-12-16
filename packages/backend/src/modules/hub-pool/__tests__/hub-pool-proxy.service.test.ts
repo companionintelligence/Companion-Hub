@@ -4220,12 +4220,40 @@ describe('PoolProxyService', () => {
 
       it('rejects a typed tier above the known base model window before dispatch', async () => {
         const registry = mock<ModelRegistryService>();
-        registry.getCuratedModel.mockReturnValue({ modality: 'llm', runtime: { contextWindow: 131_072 } } as never);
+        registry.getCatalog.mockReturnValue([
+          { id: 'qwen3-coder-30b', backend: 'ollama', backendModelId: MODEL, modality: 'llm', runtime: { contextWindow: 131_072 } },
+        ] as never);
         service = buildService(registry);
         setLocalCap(1_048_576);
         ollama.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [MODEL] });
         const res = createMockResponse();
         const tierModel = `${MODEL}@ctx-1m`;
+
+        await service.proxyRequest({
+          path: '/api/chat',
+          method: 'POST',
+          body: { model: tierModel, messages: [{ role: 'user', content: 'hi' }] },
+          model: tierModel,
+          res,
+        });
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(res.json).toHaveBeenCalledWith(
+          expect.objectContaining({ error: expect.objectContaining({ code: 'context_tier_exceeds_model_window' }) }),
+        );
+      });
+
+      it.each(['laguna-xs-2.1', 'laguna-xs-2.1:latest'])('rejects a typed 1m tier for known 256k model %s', async (engineId) => {
+        const registry = mock<ModelRegistryService>();
+        registry.getCatalog.mockReturnValue([
+          { id: 'laguna-xs-2-1', backend: 'ollama', backendModelId: 'laguna-xs-2.1:latest', modality: 'llm', runtime: { contextWindow: 262_144 } },
+        ] as never);
+        service = buildService(registry);
+        setLocalCap(1_048_576);
+        ollama.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: ['laguna-xs-2.1:latest'] });
+        const res = createMockResponse();
+        const tierModel = `${engineId}@ctx-1m`;
 
         await service.proxyRequest({
           path: '/api/chat',

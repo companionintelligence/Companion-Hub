@@ -4,6 +4,7 @@ import {
   MERGED_LISTING_PATHS,
   POOL_OWNED_BY,
   addContextTierModels,
+  knownContextWindow,
   parseContextTierModelId,
   gatherListings,
   listedModelIds,
@@ -82,6 +83,32 @@ describe('peerOnlyModels', () => {
 });
 
 describe('context-tier model IDs', () => {
+  it('normalizes a catalog id and both Ollama :latest spellings to the same known window', () => {
+    const catalog = [
+      { id: 'laguna-xs-2-1', backend: 'ollama', backendModelId: 'laguna-xs-2.1:latest', modality: 'llm', runtime: { contextWindow: 262_144 } },
+    ];
+    expect(knownContextWindow('laguna-xs-2-1', catalog, 'ollama')).toBe(262_144);
+    expect(knownContextWindow('laguna-xs-2.1', catalog, 'ollama')).toBe(262_144);
+    expect(knownContextWindow('laguna-xs-2.1:latest', catalog, 'ollama')).toBe(262_144);
+    expect(knownContextWindow('laguna-xs-2.1', catalog, 'lemonade')).toBeNull();
+  });
+
+  it.each(['laguna-xs-2.1', 'laguna-xs-2.1:latest'])('stops listing aliases above a known :latest window for %s', (engineId) => {
+    const catalog = [
+      { id: 'laguna-xs-2-1', backend: 'ollama', backendModelId: 'laguna-xs-2.1:latest', modality: 'llm', runtime: { contextWindow: 262_144 } },
+    ];
+    const response = addContextTierModels(
+      '/api/tags',
+      { models: [{ name: engineId, model: engineId }] },
+      (id) => knownContextWindow(id, catalog, 'ollama'),
+      () => 1_048_576,
+    );
+    const ids = (response.models as Array<{ model: string }>).map((row) => row.model);
+    expect(ids).toContain(`${engineId}@ctx-256k`);
+    expect(ids).not.toContain(`${engineId}@ctx-512k`);
+    expect(ids).not.toContain(`${engineId}@ctx-1m`);
+  });
+
   it('parses a tier suffix into its base model and exact token window', () => {
     expect(parseContextTierModelId('qwen4:35b-a3b@ctx-512k')).toEqual({ baseModelId: 'qwen4:35b-a3b', contextLength: 524_288 });
     expect(parseContextTierModelId('auto@ctx-1m')).toBeNull();
@@ -122,6 +149,18 @@ describe('context-tier model IDs', () => {
       'qwen4:35b-a3b@ctx-64k',
       'qwen4:35b-a3b@ctx-128k',
     ]);
+  });
+
+  it('advertises the engine id for a tracked catalog row so the alias is routable', () => {
+    const response = addContextTierModels(
+      '/v1/models',
+      { data: [{ id: 'qwen4-35b', backend_model_id: 'qwen4:35b-a3b', backend: 'ollama', state: 'loaded', context_window: 1_048_576 }] },
+      () => 1_048_576,
+      () => 1_048_576,
+    );
+    const ids = (response.data as Array<{ id: string }>).map((row) => row.id);
+    expect(ids).toContain('qwen4:35b-a3b@ctx-1m');
+    expect(ids).not.toContain('qwen4-35b@ctx-1m');
   });
 
   it('uses catalog windows for Ollama tags while omitting unavailable, embedding, and unknown rows', () => {
