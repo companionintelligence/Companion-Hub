@@ -274,6 +274,20 @@ export class TailscaleService {
     });
   }
 
+  /** Runs `docker <args>`, rejecting with the output attached as {@link execDocker} does. */
+  private runDocker(args: string[], timeoutMs: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      execFile('docker', args, { timeout: timeoutMs }, (err, stdout, stderr) => {
+        if (err) {
+          const execErr = err as ExecError;
+          execErr.stdout = stdout;
+          execErr.stderr = stderr;
+          reject(execErr);
+        } else resolve();
+      });
+    });
+  }
+
   private getConfiguredLoginServerHost(extraArgs: string[]): string | null {
     const inline = extraArgs.find((arg) => arg.startsWith('--login-server='));
     const explicitIndex = extraArgs.indexOf('--login-server');
@@ -867,37 +881,26 @@ export class TailscaleService {
   /**
    * Disconnect from Tailscale.
    *
-   * Host mode performs a normal `tailscale down`.
-   * Sidecar mode performs a stronger reset by force-stopping `tailscaled`
-   * and deleting the persisted state file, which effectively logs the
-   * sidecar out of Tailscale rather than only disconnecting it.
+   * Host mode performs a normal `tailscale down`: the host's Tailscale belongs to whoever set it up.
+   * Sidecar mode signs the container's device out (`tailscale logout`). The container runs tailscaled
+   * as its main process, so it cannot be killed from inside, and deleting its state file left it
+   * connected: it kept the login in memory and wrote it back. If the logout fails, the state file is
+   * removed and the container restarted, so tailscaled starts with no login either way.
    */
   async disconnect(): Promise<void> {
     const strategy = await this.resolveStrategy();
     if (strategy === 'host') {
       await this.execTailscale(['down']);
     } else if (strategy === 'sidecar') {
-      await new Promise((resolve, reject) => {
-        execFile(
-          'docker',
-          [
-            'exec',
-            this.sidecarContainer,
-            'sh',
-            '-c',
-            'kill -9 $(pidof tailscaled 2>/dev/null) >/dev/null 2>&1 || true; rm -f /var/lib/tailscale/tailscaled.state',
-          ],
-          { timeout: 15000 },
-          (err, stdout, stderr) => {
-            if (err) {
-              const execErr = err as ExecError;
-              execErr.stdout = stdout;
-              execErr.stderr = stderr;
-              reject(execErr);
-            } else resolve({ stdout: stdout.toString(), stderr: stderr.toString() });
-          },
+      try {
+        await this.execDocker(['logout'], 20_000);
+      } catch (error) {
+        this.logger.warn(
+          `[TailscaleService] tailscale logout failed in ${this.sidecarContainer}; removing its login and restarting it: ${this.getExecErrorOutput(error).slice(0, 300)}`,
         );
-      });
+        await this.runDocker(['exec', this.sidecarContainer, 'rm', '-f', '/var/lib/tailscale/tailscaled.state'], 15_000);
+        await this.runDocker(['restart', this.sidecarContainer], 60_000);
+      }
     } else {
       throw new Error('Tailscale CLI unavailable (no host socket and no sidecar)');
     }
