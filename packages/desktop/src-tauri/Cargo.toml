@@ -28,6 +28,9 @@ reqwest = { version = "0.13", features = ["json", "blocking"] }
 sha2 = "0.11"
 # Ed25519 for the update manifest signature (update_signature.rs). Already in the tree through rustls.
 ring = "0.17"
+# SLH-DSA-SHA2-128s (FIPS 205) for the update manifest's second, post-quantum signature
+# (update_signature.rs, docs/adr/003-post-quantum-update-signing.md). Pure Rust.
+slh-dsa = "0.2"
 tokio = { version = "1", features = ["full"] }
 mdns-sd = "0.20"
 log = "0.4"
@@ -62,6 +65,13 @@ gtk = "0.18"
 # caught and logged instead of aborting the whole desktop app. `panic = "abort"`
 # would turn any stray panic into an instant process kill and make that
 # recovery code dead. Keep the size optimizations below.
+# Signing with SLH-DSA takes about 7 s in an unoptimized build. The updater's tests sign the
+# manifests their local servers publish, so the signature code is optimized in test builds too.
+[profile.dev.package.slh-dsa]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release]
 panic = "unwind"
 codegen-units = 1

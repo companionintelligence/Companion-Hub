@@ -661,10 +661,15 @@ fn fetch_manifest(
     let manifest = fetch(&url, "manifest")?;
     // Checked before anything in it is read: the hashes it gives are the only check an installer
     // gets, and they come from the same server as the installer (see `update_signature`).
-    let signature = fetch(&format!("{url}.sig"), "manifest signature")?;
-    crate::update_signature::verify_manifest_signature(
+    let ed25519 = fetch(&format!("{url}.sig"), "manifest signature")?;
+    let slh_dsa = fetch(
+        &format!("{url}.slh-dsa.sig"),
+        "manifest post-quantum signature",
+    )?;
+    crate::update_signature::verify_manifest_signatures(
         &manifest,
-        &String::from_utf8_lossy(&signature),
+        &String::from_utf8_lossy(&ed25519),
+        &String::from_utf8_lossy(&slh_dsa),
         &crate::update_signature::trusted_update_keys(),
     )?;
     serde_json::from_slice(&manifest)
@@ -3045,7 +3050,9 @@ mod tests {
         let latest = format!("{{\"version\":\"{latest_version}\"}}");
         let manifest_path = format!("/v{latest_version}/manifest.json");
         let signature_path = format!("{manifest_path}.sig");
-        let signature = crate::update_signature::test_key::sign(manifest.as_bytes());
+        let slh_dsa_path = format!("{manifest_path}.slh-dsa.sig");
+        let (signature, slh_dsa) =
+            crate::update_signature::test_key::sign_both(manifest.as_bytes());
         let artifact_path = format!("/v{latest_version}/artifact.bin");
 
         std::thread::spawn(move || {
@@ -3064,6 +3071,8 @@ mod tests {
                     ("200 OK", manifest.clone().into_bytes())
                 } else if path == signature_path {
                     ("200 OK", signature.clone().into_bytes())
+                } else if path == slh_dsa_path {
+                    ("200 OK", slh_dsa.clone().into_bytes())
                 } else if path == artifact_path {
                     ("200 OK", artifact.clone())
                 } else {
@@ -3089,16 +3098,18 @@ mod tests {
         manifest: impl FnOnce(&str) -> Option<serde_json::Value>,
     ) -> String {
         serve_release_signed(latest_version, manifest, |manifest| {
-            Some(crate::update_signature::test_key::sign(manifest.as_bytes()))
+            let (ed25519, slh_dsa) =
+                crate::update_signature::test_key::sign_both(manifest.as_bytes());
+            (Some(ed25519), Some(slh_dsa))
         })
     }
 
-    /// [`serve_release`] with `signature` making `manifest.json.sig` from the manifest's text, or
-    /// serving none.
+    /// [`serve_release`] with `signatures` making `manifest.json.sig` and
+    /// `manifest.json.slh-dsa.sig` from the manifest's text. `None` serves no such file.
     fn serve_release_signed(
         latest_version: &str,
         manifest: impl FnOnce(&str) -> Option<serde_json::Value>,
-        signature: impl FnOnce(&str) -> Option<String>,
+        signatures: impl FnOnce(&str) -> (Option<String>, Option<String>),
     ) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         let base = format!(
@@ -3108,8 +3119,9 @@ mod tests {
         let latest = format!("{{\"version\":\"{latest_version}\"}}");
         let manifest_path = format!("/v{latest_version}/manifest.json");
         let signature_path = format!("{manifest_path}.sig");
+        let slh_dsa_path = format!("{manifest_path}.slh-dsa.sig");
         let manifest = manifest(&base).map(|m| m.to_string());
-        let signature = manifest.as_deref().and_then(signature);
+        let (signature, slh_dsa) = manifest.as_deref().map(signatures).unwrap_or_default();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let mut buffer = [0u8; 2048];
@@ -3124,6 +3136,9 @@ mod tests {
                     (p, Some(m)) if p == manifest_path => ("200 OK", m.clone()),
                     (p, Some(_)) if p == signature_path && signature.is_some() => {
                         ("200 OK", signature.clone().unwrap_or_default())
+                    }
+                    (p, Some(_)) if p == slh_dsa_path && slh_dsa.is_some() => {
+                        ("200 OK", slh_dsa.clone().unwrap_or_default())
                     }
                     _ => ("404 Not Found", "not found".to_string()),
                 };
@@ -3156,23 +3171,53 @@ mod tests {
     /// Whoever can write to the download server can change the manifest, but not sign it.
     #[test]
     fn an_update_is_refused_when_the_manifest_is_unsigned_or_signed_by_another_key() {
-        let other_key = |manifest: &str| {
+        use crate::update_signature::test_key;
+        type Signatures = (Option<String>, Option<String>);
+        // A real SLH-DSA signature by the test key, over another manifest. Signing one takes seconds
+        // in a test build, so the cases that are not about it carry this one.
+        let slh_dsa_elsewhere =
+            || Some(include_str!("../testdata/update-manifest-vector.slh-dsa.sig").to_string());
+        let other_key = move |manifest: &str| -> Signatures {
             use ring::signature::Ed25519KeyPair;
             let pair = Ed25519KeyPair::from_seed_unchecked(&[9u8; 32]).expect("seed");
             let mut message = crate::update_signature::SIGNED_MESSAGE_PREFIX.to_vec();
             message.extend_from_slice(manifest.as_bytes());
-            Some(crate::digest_hex::lower_hex(pair.sign(&message).as_ref()))
+            (
+                Some(crate::digest_hex::lower_hex(pair.sign(&message).as_ref())),
+                slh_dsa_elsewhere(),
+            )
         };
         // Signed by the right key, but over a different manifest from the one served.
-        let other_manifest = |_: &str| {
-            Some(crate::update_signature::test_key::sign(
-                br#"{"version":"1.2.4","platforms":{}}"#,
-            ))
+        let other_manifest = move |_: &str| -> Signatures {
+            (
+                Some(test_key::sign(br#"{"version":"1.2.4","platforms":{}}"#)),
+                slh_dsa_elsewhere(),
+            )
         };
-        let cases: [(&str, Box<dyn FnOnce(&str) -> Option<String>>); 3] = [
-            ("no signature", Box::new(|_: &str| None)),
+        let cases: [(&str, Box<dyn FnOnce(&str) -> Signatures>); 6] = [
+            ("no signature", Box::new(|_: &str| (None, None))),
             ("another key", Box::new(other_key)),
             ("another manifest", Box::new(other_manifest)),
+            // Stripping the post-quantum signature, or replacing it, must not leave Ed25519 enough.
+            (
+                "Ed25519 alone",
+                Box::new(|manifest: &str| (Some(test_key::sign(manifest.as_bytes())), None)),
+            ),
+            (
+                "post-quantum signature over another manifest",
+                Box::new(move |manifest: &str| {
+                    (
+                        Some(test_key::sign(manifest.as_bytes())),
+                        slh_dsa_elsewhere(),
+                    )
+                }),
+            ),
+            (
+                "post-quantum alone",
+                Box::new(|manifest: &str| {
+                    (None, Some(test_key::sign_slh_dsa(manifest.as_bytes())))
+                }),
+            ),
         ];
         for (case, signature) in cases {
             let base = serve_release_signed(

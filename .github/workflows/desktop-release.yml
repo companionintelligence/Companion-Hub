@@ -274,10 +274,13 @@ jobs:
           node --input-type=module -e "
             import fs from 'node:fs';
             import { listedKeys } from './.github/scripts/sign-desktop-manifest.mjs';
-            const list = process.argv[1] === 'production' ? 'PRODUCTION_UPDATE_KEYS' : 'DEV_UPDATE_KEYS';
+            const lists = process.argv[1] === 'production'
+              ? ['PRODUCTION_UPDATE_KEYS', 'PRODUCTION_UPDATE_KEYS_SLH_DSA']
+              : ['DEV_UPDATE_KEYS', 'DEV_UPDATE_KEYS_SLH_DSA'];
             const source = fs.readFileSync('packages/desktop/src-tauri/src/update_signature.rs', 'utf8');
-            if (listedKeys(source, list).length === 0) {
-              console.error('::error::' + list + ' in update_signature.rs is empty: this build would refuse every update. See docs/DESKTOP-RELEASE-SIGNING.md.');
+            const empty = lists.filter((list) => listedKeys(source, list).length === 0);
+            if (empty.length > 0) {
+              console.error('::error::' + empty.join(' and ') + ' in update_signature.rs ' + (empty.length > 1 ? 'are' : 'is') + ' empty: this build would refuse every update. See docs/DESKTOP-RELEASE-SIGNING.md.');
               process.exit(1);
             }
           " "${{ inputs.environment }}"
@@ -823,7 +826,8 @@ jobs:
   # It has the signing key and no R2 token; upload-r2 has the token and no key, so neither one can
   # put an installer on desktops alone. It runs in its own GitHub Environment
   # (<environment>-update-signing), which holds only the signing key, so its protection rules
-  # gate signing apart from the upload.
+  # gate signing apart from the upload. It signs twice, Ed25519 and SLH-DSA, and the app needs both
+  # (docs/adr/003-post-quantum-update-signing.md). Node 26 is the first that makes SLH-DSA signatures.
   sign-manifest:
     needs: release
     runs-on: ubuntu-latest
@@ -841,11 +845,17 @@ jobs:
           path: artifacts
           merge-multiple: false
 
+      - name: Set up Node 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
       - name: Build and sign the update manifest
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           DOWNLOAD_BASE_URL: ${{ inputs.environment == 'production' && 'https://dl.ci.computer' || 'https://dl-dev.ci.computer' }}
           DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.DESKTOP_UPDATE_SIGNING_KEY }}
+          DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA: ${{ secrets.DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA }}
         run: |
           mkdir -p update-manifest
           node .github/scripts/build-desktop-manifest.mjs artifacts update-manifest/manifest.json

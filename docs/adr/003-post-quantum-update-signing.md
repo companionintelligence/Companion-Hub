@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-12-17). Nothing here is built yet.
+Accepted (2026-12-17): SLH-DSA-SHA2-128s. Companion Hub's part is built; Memory Desktop's follows.
 
 ## Context
 
@@ -34,7 +34,7 @@ Each point applies to both apps. Where a name differs, Memory Desktop's is given
 3. **Sign a message of its own.** SLH-DSA signs `companion-hub desktop update manifest slh-dsa-sha2-128s v1\n` (Memory Desktop: `companion-memory desktop update manifest slh-dsa-sha2-128s v1\n`) followed by the manifest's exact bytes, with an empty context. No signature is valid as any other: not across algorithms, and not across the two apps.
 4. **Keys per app and per environment, as today.** Four new key pairs: production and dev for each app. Each `update_signature.rs` gets `PRODUCTION_UPDATE_KEYS_SLH_DSA` and `DEV_UPDATE_KEYS_SLH_DSA` (32-byte public keys, hex). The private keys are secrets beside the Ed25519 ones: `DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA` on each of this repo's `<environment>-update-signing` Environments, and `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA` / `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV` in CI-Server's. The apps never share a key.
 5. **Same guards as Ed25519.** Every build job fails if a list for its environment is empty. Each repo's `sign-desktop-manifest.mjs` refuses a key that is not listed, checks each signature against the listed public key before anything is uploaded, and fails if either secret is missing.
-6. **Both signing jobs use Node 26**, set up with `actions/setup-node`.
+6. **Both signing jobs use Node 26**, set up with `actions/setup-node`. So do the CI tests that make an SLH-DSA signature; on older Node they fail rather than skip.
 7. **Verify in Rust with RustCrypto's `slh-dsa` crate.** It is pure Rust, so nothing changes in the Windows, macOS or Linux builds. In each repo, a test vector made by the release script is checked by the Rust tests, as `matches_the_release_workflow_signer` does for Ed25519 in Companion Hub today.
 8. **Build it once, the same way in both apps.** The verifier and the signing script are already copies of each other, and stay that way: same file names, same checks, same tests, different prefixes and keys. Companion Hub's change goes first; Memory Desktop's copies it, as it did with the updater.
 
