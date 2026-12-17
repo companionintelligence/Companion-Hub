@@ -245,6 +245,8 @@ The default artifacts are for testing. Distributable builds need release signing
   secrets (`ANDROID_KEY_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`,
   `ANDROID_KEY_STORE_PASSWORD`) in the GitHub `production` Environment; with
   `PLAY_SERVICE_ACCOUNT_JSON` it uploads the bundle to Play's internal track.
+  The upload carries the release notes in `play-notes/<version>.txt` (500
+  characters at most) and stops before the build without them.
   Desktop Release calls it for every production release. A hand dispatch is a
   dry run by default and builds an unsigned bundle
   (`companion-hub-android-UNSIGNED-aab-<version>-attempt<n>`) that holds none
