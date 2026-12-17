@@ -200,6 +200,7 @@ const GUARDED_ROUTE_TOOLS: Record<string, string[]> = {
   'TailscaleController.connectWithAuthKey': [],
   'TailscaleController.disconnect': [],
   'TailscaleController.setUpServices': [],
+  'TailscaleController.signInServices': [],
   'TailscaleController.startAuth': [],
   'TailscaleController.syncExposure': [],
   'TailscaleController.turnOffServices': [],

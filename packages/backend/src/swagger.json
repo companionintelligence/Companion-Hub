@@ -1198,6 +1198,28 @@
         ]
       }
     },
+    "/api/tailscale/services/sign-in": {
+      "post": {
+        "operationId": "signInServices",
+        "parameters": [],
+        "responses": {
+          "default": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TailscaleServicesStatusDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Sign the Hub's own node back in with the Tailscale OAuth client the Hub already has",
+        "tags": [
+          "Tailscale"
+        ]
+      }
+    },
     "/api/system/load": {
       "get": {
         "operationId": "systemLoad",
@@ -2474,6 +2496,20 @@
     "/api/auth/traefik": {
       "get": {
         "operationId": "traefik",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/auth/traefik/glasses-bridge": {
+      "get": {
+        "operationId": "traefikGlassesBridge",
         "parameters": [],
         "responses": {
           "200": {
@@ -10973,6 +11009,12 @@
                             "issuer_path": {
                               "type": "string",
                               "pattern": "^\\S*$"
+                            },
+                            "subject_env": {
+                              "type": "string",
+                              "enum": [
+                                "PORTAL_OIDC_SUBJECT"
+                              ]
                             }
                           },
                           "required": [
@@ -12353,6 +12395,12 @@
                             "issuer_path": {
                               "type": "string",
                               "pattern": "^\\S*$"
+                            },
+                            "subject_env": {
+                              "type": "string",
+                              "enum": [
+                                "PORTAL_OIDC_SUBJECT"
+                              ]
                             }
                           },
                           "required": [
@@ -14036,6 +14084,12 @@
                       "issuer_path": {
                         "type": "string",
                         "pattern": "^\\S*$"
+                      },
+                      "subject_env": {
+                        "type": "string",
+                        "enum": [
+                          "PORTAL_OIDC_SUBJECT"
+                        ]
                       }
                     },
                     "required": [

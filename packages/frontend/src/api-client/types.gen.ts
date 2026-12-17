@@ -784,6 +784,7 @@ export type MyAppsDto = {
                 oidc?: {
                     issuer_env: string;
                     issuer_path?: string;
+                    subject_env?: 'PORTAL_OIDC_SUBJECT';
                 };
                 memory?: {
                     url_env?: string;
@@ -1063,6 +1064,7 @@ export type GuestAppsDto = {
                 oidc?: {
                     issuer_env: string;
                     issuer_path?: string;
+                    subject_env?: 'PORTAL_OIDC_SUBJECT';
                 };
                 memory?: {
                     url_env?: string;
@@ -1407,6 +1409,7 @@ export type GetAppDto = {
             oidc?: {
                 issuer_env: string;
                 issuer_path?: string;
+                subject_env?: 'PORTAL_OIDC_SUBJECT';
             };
             memory?: {
                 url_env?: string;
@@ -3465,6 +3468,19 @@ export type SetUpServicesResponses = {
 
 export type SetUpServicesResponse = SetUpServicesResponses[keyof SetUpServicesResponses];
 
+export type SignInServicesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/tailscale/services/sign-in';
+};
+
+export type SignInServicesResponses = {
+    default: TailscaleServicesStatusDto;
+};
+
+export type SignInServicesResponse = SignInServicesResponses[keyof SignInServicesResponses];
+
 export type SystemLoadData = {
     body?: never;
     path?: never;
@@ -4170,6 +4186,17 @@ export type TraefikData = {
 };
 
 export type TraefikResponses = {
+    200: unknown;
+};
+
+export type TraefikGlassesBridgeData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/auth/traefik/glasses-bridge';
+};
+
+export type TraefikGlassesBridgeResponses = {
     200: unknown;
 };
 

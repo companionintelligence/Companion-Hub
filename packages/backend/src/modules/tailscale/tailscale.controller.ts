@@ -123,6 +123,21 @@ export class TailscaleController {
     return TailscaleServicesStatusDto.parse(await this.tailscaleServices.status(), { reportOnly: true });
   }
 
+  @Post('services/sign-in')
+  @UseGuards(HubManagerGuard, DemoModeGuard)
+  @ApiOperation({ summary: "Sign the Hub's own node back in with the Tailscale OAuth client the Hub already has" })
+  @ApiResponse({ type: TailscaleServicesStatusDto })
+  async signInServices() {
+    try {
+      await this.tailscaleServices.signIn();
+    } catch (error) {
+      // As for the setup: the failure says what to fix.
+      throw new BadRequestException(error instanceof Error ? error.message : String(error));
+    }
+    await this.triggerTailscaleExposureSync();
+    return TailscaleServicesStatusDto.parse(await this.tailscaleServices.status(), { reportOnly: true });
+  }
+
   @Delete('services')
   @UseGuards(HubManagerGuard, DemoModeGuard)
   @ApiOperation({ summary: 'Stop using Tailscale Services: remove them and forget the saved OAuth client' })
