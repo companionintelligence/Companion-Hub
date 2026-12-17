@@ -13,6 +13,8 @@ gate = "advisory"
 artefacts = [
   "spec/apps/index.md",
   "packages/backend/src/common/constantsSpec.node.test.ts",
+  "packages/backend/src/common/helpers/__tests__/app-command-deadline.test.ts",
+  "packages/backend/src/modules/app-lifecycle/__tests__/app-operation-registry.test.ts",
 ]
 covers = [
   "packages/backend/src/modules/app-lifecycle/**",
@@ -21,10 +23,15 @@ covers = [
 ]
 docs = ["docs/architecture.md"]
 requires = ["node"]
-check = ["pnpm", "--filter", "backend", "exec", "vitest", "run", "src/common/constantsSpec.node.test.ts"]
+check = [
+  "pnpm", "--filter", "backend", "exec", "vitest", "run",
+  "src/common/constantsSpec.node.test.ts",
+  "src/common/helpers/__tests__/app-command-deadline.test.ts",
+  "src/modules/app-lifecycle/__tests__/app-operation-registry.test.ts",
+]
 properties = ["alwaysIdleOrSingleActive", "sometimesRunning"]
 target = "HUB-1"
-notes = "Public-safe lifecycle specification and pure helper verification. Command deadlines never exceed the queue wait minus reply margin."
+notes = "Checks command deadlines and the runtime operation registry. Repeat claims are refused while work owns the app and stale requests leave the current operation alone. A settled outcome keeps its slot until the caller releases the claim."
 
 [[spec]]
 id = "pool-fail-closed"
