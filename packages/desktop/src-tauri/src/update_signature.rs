@@ -48,10 +48,12 @@ pub(crate) const DEV_UPDATE_KEYS: &[&str] =
     &["1834daee641c654d834e1433089222e1f4d8a21093a3be8a865d650007c737e2"];
 
 /// SLH-DSA-SHA2-128s public keys (32 bytes, hex) that sign production releases (`dl.ci.computer`).
-pub(crate) const PRODUCTION_UPDATE_KEYS_SLH_DSA: &[&str] = &[];
+pub(crate) const PRODUCTION_UPDATE_KEYS_SLH_DSA: &[&str] =
+    &["d8dd3479eb3ae8fcaa973a6c0bd2b85156efb8bca4e19bfd0245d73089a73b31"];
 
 /// SLH-DSA-SHA2-128s public keys (32 bytes, hex) that sign dev releases (`dl-dev.ci.computer`).
-pub(crate) const DEV_UPDATE_KEYS_SLH_DSA: &[&str] = &[];
+pub(crate) const DEV_UPDATE_KEYS_SLH_DSA: &[&str] =
+    &["4848cf8f788ddc1dd326188ca5d8b0576a31f0517d907bdc8e44199a904fd7a7"];
 
 /// Debug builds only: keys to accept as well, for a local update server (`CI_HUB_UPDATE_BASE_URL`).
 #[cfg(debug_assertions)]
