@@ -1,0 +1,4 @@
+{
+  "$comment": "src/styles/colorway-themes is skipped: it holds the opt-in colour schemes vendored from CI Common (colorways.css), each with its own --primary, which the canon primary check refuses. Phthalo, the default, is still checked.",
+  "ignore": ["colorway-themes"]
+}

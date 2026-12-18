@@ -32,7 +32,7 @@
           storedTheme = defaultTheme;
         }
 
-        // Phone / ios:dev: never start on the near-black #041620 canvas. That is
+        // Phone / ios:dev: never start on the near-black #020f18 canvas. That is
         // indistinguishable from a crashed WKWebView while React is still booting.
         var theme = mobile
           ? 'light'
@@ -43,11 +43,25 @@
             : storedTheme;
 
         document.documentElement.classList.add(theme);
+        // The colour scheme, before first paint. Phthalo is the canon and sets nothing.
+        try {
+          var colorway = localStorage.getItem('ci-hub-colorway');
+          if (colorway === 'slate' || colorway === 'walnut' || colorway === 'cocoa') {
+            document.documentElement.setAttribute('data-colorway', colorway);
+          }
+        } catch {}
         if (mobile) document.documentElement.classList.add('ci-mobile');
         if (/android/i.test(ua)) document.documentElement.classList.add('ci-android');
         // Android app: colour the strips behind the system bars to match (SystemBars.kt).
         try {
-          if (window.CiHubSystemBars) window.CiHubSystemBars.setBackgroundColor(theme === 'dark' ? '#041620' : '#f3faf7');
+          if (window.CiHubSystemBars) {
+            var shell = {
+              slate: ['#f6f8f7', '#0c1012'],
+              walnut: ['#f2e8d6', '#17100b'],
+              cocoa: ['#e9e3df', '#1f1a18'],
+            }[document.documentElement.getAttribute('data-colorway')] || ['#e1e8e5', '#020f18'];
+            window.CiHubSystemBars.setBackgroundColor(theme === 'dark' ? shell[1] : shell[0]);
+          }
         } catch {}
         document.documentElement.dataset.ciBoot = location.href;
       })();
@@ -55,17 +69,43 @@
     <style>
       html,
       body {
-        background-color: #041620;
+        background-color: #020f18;
       }
 
       html.light,
       html.light body {
-        background-color: #f3faf7;
+        background-color: #e1e8e5;
       }
 
       html.dark,
       html.dark body {
-        background-color: #041620;
+        background-color: #020f18;
+      }
+
+      /* The other colour schemes, until the stylesheet loads. */
+      html[data-colorway='slate'].light,
+      html[data-colorway='slate'].light body {
+        background-color: #f6f8f7;
+      }
+      html[data-colorway='slate'].dark,
+      html[data-colorway='slate'].dark body {
+        background-color: #0c1012;
+      }
+      html[data-colorway='walnut'].light,
+      html[data-colorway='walnut'].light body {
+        background-color: #f2e8d6;
+      }
+      html[data-colorway='walnut'].dark,
+      html[data-colorway='walnut'].dark body {
+        background-color: #17100b;
+      }
+      html[data-colorway='cocoa'].light,
+      html[data-colorway='cocoa'].light body {
+        background-color: #e9e3df;
+      }
+      html[data-colorway='cocoa'].dark,
+      html[data-colorway='cocoa'].dark body {
+        background-color: #1f1a18;
       }
 
       #ci-hub-boot {

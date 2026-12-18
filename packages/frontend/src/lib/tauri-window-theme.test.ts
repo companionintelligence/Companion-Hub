@@ -42,6 +42,21 @@ describe('syncTauriWindowBackground', () => {
     expect(currentWindow?.setBackgroundColor).toHaveBeenCalledWith(SHELL_BACKGROUND.light);
   });
 
+  it('sets the shell color of the chosen colorway', async () => {
+    (window as Window & { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ = {};
+    document.documentElement.setAttribute('data-colorway', 'walnut');
+    const { syncTauriWindowBackground, COLORWAY_SHELL_BACKGROUND } = await import('./tauri-window-theme');
+
+    try {
+      await syncTauriWindowBackground();
+    } finally {
+      document.documentElement.removeAttribute('data-colorway');
+    }
+
+    const currentWindow = getCurrentWindow.mock.results[0]?.value as { setBackgroundColor: ReturnType<typeof vi.fn> } | undefined;
+    expect(currentWindow?.setBackgroundColor).toHaveBeenCalledWith(COLORWAY_SHELL_BACKGROUND.walnut.light);
+  });
+
   it('hands the shell color to the Android system-bar bridge when the app provides one', async () => {
     const setBackgroundColor = vi.fn();
     const host = window as Window & { CiHubSystemBars?: { setBackgroundColor(color: string): void } };
