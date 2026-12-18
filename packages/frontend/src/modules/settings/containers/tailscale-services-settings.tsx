@@ -3,6 +3,7 @@ import {
   getServicesStatusOptions,
   getServicesStatusQueryKey,
   setUpServicesMutation,
+  signInServicesMutation,
   turnOffServicesMutation,
 } from '@/api-client/@tanstack/react-query.gen';
 import type { TailscaleServicesStatusDto } from '@/api-client/types.gen';
@@ -43,6 +44,9 @@ const BLOCKER_KEYS: Record<NonNullable<TailscaleServicesStatusDto['blocker']>, s
   'tailnet-unknown': 'SETTINGS_NETWORK_TS_SERVICES_BLOCKER_TAILNET_UNKNOWN',
 };
 
+/** What signing the Hub's node in again can fix with the OAuth client the Hub already has. */
+const SIGN_IN_FIXES: ReadonlySet<TailscaleServicesStatusDto['blocker']> = new Set(['node-signed-out', 'node-not-running', 'node-not-tagged']);
+
 /**
  * Tailscale Services for Private VPN apps: each app on its own `https://<app>.<tailnet>.ts.net/`,
  * behind the Hub login, instead of a port on the Hub's address that shares cookies with every other
@@ -71,6 +75,17 @@ export const TailscaleServicesSection = () => {
       setClientSecret('');
       setShowForm(false);
       toast.success(status.ready ? t('SETTINGS_NETWORK_TS_SERVICES_SET_UP_DONE') : t('SETTINGS_NETWORK_TS_SERVICES_SET_UP_SAVED'));
+      refresh();
+    },
+    onError: (error) => {
+      toast.error(errorText(error));
+    },
+  });
+
+  const signIn = useMutation({
+    ...signInServicesMutation(),
+    onSuccess: (status) => {
+      if (status.ready) toast.success(t('SETTINGS_NETWORK_TS_SERVICES_SIGNED_IN'));
       refresh();
     },
     onError: (error) => {
@@ -171,6 +186,19 @@ export const TailscaleServicesSection = () => {
           >
             {t(BLOCKER_KEYS[data.blocker ?? 'not-set-up'], { tag: data.tag })}
           </p>
+        )}
+
+        {data.configured && SIGN_IN_FIXES.has(data.blocker) && (
+          <Button
+            type="button"
+            size="sm"
+            disabled={demoMode || setUp.isPending || turnOff.isPending}
+            loading={signIn.isPending}
+            onClick={() => signIn.mutate({})}
+            data-testid="tailscale-services-sign-in"
+          >
+            {t('SETTINGS_NETWORK_TS_SERVICES_SIGN_IN')}
+          </Button>
         )}
 
         {data.configured && (

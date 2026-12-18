@@ -995,6 +995,28 @@ describe('TailscaleService', () => {
     });
   });
 
+  describe('getServicesNodeAdvertised', () => {
+    type ExecCallback = (err: Error | null, stdout?: string, stderr?: string) => void;
+    const answer = (error: Error | null, stdout: string) =>
+      execFileMock.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: ExecCallback) => {
+        process.nextTick(() => cb(error, stdout, ''));
+      });
+
+    it.each([
+      ['what the node advertises', '{"AdvertiseServices":["svc:memory"]}', ['svc:memory']],
+      ['null, as tailscale 1.106.6 printed it after `up --force-reauth`, as none', '{"AdvertiseServices":null}', []],
+    ])('reads %s', async (_name, prefs, names) => {
+      answer(null, prefs);
+      expect(await service.getServicesNodeAdvertised()).toEqual(new Set(names));
+    });
+
+    it('is null when the prefs cannot be read', async () => {
+      vi.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+      answer(new Error('exit status 1'), '');
+      expect(await service.getServicesNodeAdvertised()).toBeNull();
+    });
+  });
+
   describe('waitForSidecarDaemon', () => {
     it('returns immediately when daemon responds (including non-zero exits like NeedsLogin)', async () => {
       execFileMock.mockImplementation(

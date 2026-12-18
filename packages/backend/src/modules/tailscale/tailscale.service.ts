@@ -1098,7 +1098,21 @@ export class TailscaleService {
     return new Map(Object.entries(data.Services ?? {}));
   }
 
-  /** Serves `svc:<name>` on 443 from the Hub's node, proxied to `upstream`. */
+  /** The Services the Hub's node tells the tailnet it hosts, or null when its prefs cannot be read. */
+  async getServicesNodeAdvertised(): Promise<Set<string> | null> {
+    try {
+      const { stdout } = await this.execDocker(['debug', 'prefs'], 10_000);
+      const names = (JSON.parse(stdout) as { AdvertiseServices?: unknown }).AdvertiseServices;
+      return new Set(Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string') : []);
+    } catch (error) {
+      this.logger.warn(
+        `[TailscaleService] Could not read which Services the Hub's node advertises: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
+    }
+  }
+
+  /** Serves `svc:<name>` on 443 from the Hub's node, proxied to `upstream`, and advertises it to the tailnet. */
   async serveService(name: string, upstream: string): Promise<void> {
     await this.execDocker(['serve', `--service=${name}`, '--https=443', '--yes', upstream], 30_000);
     this.logger.log(`Tailscale Service ${name} → ${upstream}`);
