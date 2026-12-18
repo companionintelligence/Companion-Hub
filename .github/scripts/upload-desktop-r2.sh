@@ -5,7 +5,8 @@
 #   R2_BUCKET          — e.g. dl-prod or dl-dev
 #   DOWNLOAD_BASE_URL  — public HTTPS origin, e.g. https://dl.ci.computer
 #   RELEASE_TAG        — e.g. v0.2.34
-#   MANIFEST_DIR       — manifest.json and manifest.json.sig from the sign-manifest job
+#   MANIFEST_DIR       — manifest.json, manifest.json.sig and manifest.json.slh-dsa.sig from the
+#                        sign-manifest job
 #   CLOUDFLARE_API_TOKEN — a Cloudflare API token with Workers R2 Storage Bucket Item Write on R2_BUCKET
 #   CLOUDFLARE_ACCOUNT_ID — the account that owns R2_BUCKET
 #
@@ -31,6 +32,7 @@ set -euo pipefail
 MANIFEST="${MANIFEST_DIR}/manifest.json"
 [ -s "${MANIFEST}" ] || { echo "::error::${MANIFEST} is missing"; exit 1; }
 [ -s "${MANIFEST}.sig" ] || { echo "::error::${MANIFEST}.sig is missing: desktop apps refuse an unsigned manifest"; exit 1; }
+[ -s "${MANIFEST}.slh-dsa.sig" ] || { echo "::error::${MANIFEST}.slh-dsa.sig is missing: desktop apps need both signatures"; exit 1; }
 
 # The signed manifest must describe these very files, or every desktop would refuse the download.
 node - "${MANIFEST}" <<'NODE'
@@ -161,8 +163,9 @@ for f in artifacts/release-aarch64-unknown-linux-gnu/*.rpm; do
 done
 
 
-# The signature first: a client that finds the manifest must find its signature too.
+# The signatures first: a client that finds the manifest must find its signatures too.
 upload "${VERSION}/manifest.json.sig" "${MANIFEST}.sig"
+upload "${VERSION}/manifest.json.slh-dsa.sig" "${MANIFEST}.slh-dsa.sig"
 upload "${VERSION}/manifest.json" "${MANIFEST}"
 
 # On production, the root latest.json is what stable clients follow, so it moves to this version only

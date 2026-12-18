@@ -167,12 +167,23 @@ describe('desktop-release.yml update manifest', () => {
     const step = desktopRelease.indexOf('- name: Require an update signing key in the app');
     expect(step).toBeGreaterThan(-1);
     expect(step).toBeLessThan(desktopRelease.search(/tauri-apps\/cli@[\d.]+ build/));
-    expect(desktopRelease.slice(step, step + 900)).toContain('listedKeys(source, list).length === 0');
+    const check = desktopRelease.slice(step, step + 1200);
+    expect(check).toContain('listedKeys(source, list).length === 0');
+    expect(check).toContain('PRODUCTION_UPDATE_KEYS_SLH_DSA');
+    expect(check).toContain('DEV_UPDATE_KEYS_SLH_DSA');
   });
 
-  it('gives the signing key to no other job', () => {
-    expect(desktopRelease.split('DESKTOP_UPDATE_SIGNING_KEY').length - 1).toBe(2);
-    expect(desktopReleaseJob('sign-manifest').split('DESKTOP_UPDATE_SIGNING_KEY').length - 1).toBe(2);
+  it('gives the signing keys to no other job', () => {
+    // Each key is named twice: the environment variable and the secret it comes from.
+    for (const secret of [/DESKTOP_UPDATE_SIGNING_KEY\b(?!_)/g, /DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA\b/g]) {
+      expect(desktopRelease.match(secret)).toHaveLength(2);
+      expect(desktopReleaseJob('sign-manifest').match(secret)).toHaveLength(2);
+    }
+  });
+
+  // Node 22 cannot make the SLH-DSA signature the app requires (docs/adr/003-post-quantum-update-signing.md).
+  it('signs on Node 26', () => {
+    expect(desktopReleaseJob('sign-manifest')).toMatch(/uses: actions\/setup-node@[0-9a-f]{40} # v[\d.]+\n\s+with:\n\s+node-version: '26'/);
   });
 });
 
