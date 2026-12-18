@@ -1,0 +1,140 @@
+# ADR 004: A post-quantum signature on Portal login tokens
+
+## Status
+
+Proposed (2026-12-18). The algorithm is chosen: ML-DSA-65 alone. The rest is open for review.
+
+## Context
+
+Companion Portal signs every login token it issues, and the services that receive one check that signature against Portal's public keys at `/api/auth/jwks`. Those tokens are:
+
+- **id_tokens**, from every OIDC sign-in: a Memory's (`ci-server`), a Hub's (`ci-hub`), and any marketplace app that signs in through Portal.
+- **JWT access tokens** for the clients in `JWT_ACCESS_TOKEN_CLIENTS` (Portal `jwtAccessToken.ts`): Companion Atlas, Scan, Mentra, Even, Photo Time Machine, the device apps, and Hub access tokens (`hubAccessToken.ts`, `deviceAccessToken.ts`).
+
+Every one is signed with Ed25519 (`alg: EdDSA`), better-auth's default.
+
+Who checks them:
+
+- **Companion Memory**: `PortalTokenService.ts`, with jose on Node 26. It accepts any algorithm in `PORTAL_JWS_ALGS` (EdDSA, ES*, RS*, PS*) and nothing else.
+- **Companion Hub**: `portal-token.ts`, with jose on Node 22.
+- **Partner servers**: the Scan server, Mentra's local server, and the Even bridge plus Hub ingress, each against Portal's JWKS.
+- **Marketplace apps** that Hub configures for Portal OIDC (`app.helpers.ts`), using whatever OIDC library they ship. We do not control these.
+
+A forged token for someone's account opens their Memory. Tokens live for at most an hour, so unlike an update key (ADR 003), nothing recorded today can be forged later. The risk is that someone forges tokens *now*, using the unnamed classical advance described in ADR 003. Moving the signature off Ed25519 closes that, but only on the services that stop accepting Ed25519.
+
+### Measured on 2026-12-18
+
+With a typical addressed id_token (about 760 characters before signing):
+
+| | Token | Sign (Node 26) | Verify (Node 26) | JWKS entry |
+|---|---|---|---|---|
+| EdDSA (today) | 765 chars | 0.03 ms | — | ~100 chars |
+| ML-DSA-44 | 3,911 chars | 0.4 ms | 0.08 ms | 1,750 chars |
+| **ML-DSA-65** | **5,096 chars** | **0.6 ms** | **0.12 ms** | **2,603 chars** |
+| ML-DSA-87 | 6,854 chars | 0.8 ms | 0.21 ms | 3,456 chars |
+| ML-DSA-44 + Ed25519 composite | 4,007 chars | — | — | — |
+
+Other facts that shape the design:
+
+- **Cloudflare Workers cannot make an ML-DSA signature.** Under `wrangler dev` 4.145, WebCrypto reports `Unrecognized key generation algorithm "ML-DSA-65"`, and `node:crypto` accepts only rsa, ec, ed25519, x25519 and dh. `@noble/post-quantum` 0.8 (pure JavaScript, audited) runs there, and on Node 22 it signs in under 1 ms. Its signatures verify with Node 26's `node:crypto`, and Node's verify with it.
+- **jose verifies ML-DSA-65 on Node 26 and not on Node 22.** On Node 22, jose 6.2 fails with `Unrecognized algorithm name`. Memory runs Node 26.15; Hub runs Node 22.
+- **An ML-DSA key in the JWKS does not disturb an old verifier.** jose 6.2, on Node 22 and on Node 26, still verifies an EdDSA token, with or without a `kid`, when the JWKS also lists an `AKP` key.
+- **Header room:** Memory's gateway is nginx with the default 8 KB request-header line. `Authorization: Bearer` plus a 5.1 KB token fits. No Portal token travels in a cookie or a URL: Hub's Portal sign-in cookie holds a binding value, not a token.
+
+## Decision
+
+### 1. ML-DSA-65 alone (RFC 9964)
+
+Post-quantum tokens are signed with **ML-DSA-65**, `alg: "ML-DSA-65"`, with keys published as RFC 9964 `kty: "AKP"` JWKs (`pub`, and a private key stored as its 32-byte seed). The signature is not combined with Ed25519.
+
+Why, and what was given up:
+
+- It is a finished standard, and jose already verifies it. On Memory the change is one entry in `PORTAL_JWS_ALGS`, not a verifier of our own. The composite ML-DSA-44 + Ed25519 algorithm is still an IETF draft (`draft-ietf-jose-pq-composite-sigs-07`), and it would have needed hand-written verification in every service.
+- It is NIST category 3, against category 2 for the only Ed25519 composite. If the classical break turns out to be against Curve25519, a composite would have been left with ML-DSA-44 alone anyway.
+- **Given up:** security now rests on lattices alone. If ML-DSA is broken, these tokens can be forged until Portal and the verifiers switch algorithm. That is recoverable faster than for update keys: tokens last at most an hour, and Portal can change keys without a release. What does need a release is the verifiers' list of accepted algorithms.
+
+### 2. Portal signs with noble, and keeps Ed25519 beside it
+
+- Portal makes one ML-DSA-65 key per environment, stored like the `jwks` table's keys (encrypted private seed). It signs with `@noble/post-quantum` until Workers can sign ML-DSA natively.
+- `/api/auth/jwks` lists the ML-DSA-65 key beside the Ed25519 key. better-auth's jwt plugin cannot make or use an ML-DSA key, so Portal adds this key to the JWKS response and does the signing itself.
+- The Ed25519 key stays. Many verifiers will not understand ML-DSA for a long time, and some never will.
+
+### 3. Each token is signed for its recipient
+
+An old verifier refuses an ML-DSA-65 token, so Portal cannot simply switch. It signs ML-DSA-65 only when it knows the service that will check the token accepts it, and Ed25519 otherwise. It knows this in one of four ways:
+
+1. **The verifier started the sign-in.** For a Memory's or a Hub's own sign-in, or a partner server's web sign-in, the authorization request carries `ci_token_alg=ML-DSA-65`. Portal keeps the value with the code and the grant, and applies it to the id_token, the access token, and every refresh of that grant.
+2. **The token is addressed to an appliance** (`aud` includes `urn:ci:device:<id>`; see `applianceAudience.ts`). The appliance tells Portal which algorithms it accepts: a Hub at check-in (`CheckIn.ts`), a Memory inside a Hub through the Hub, and a self-hosted Memory through its own Portal connection. Portal signs for that appliance accordingly. *To check while building: how a self-hosted Memory can report this.*
+3. **A partner client** (Scan, Mentra, Even, Photo Time Machine): a per-client setting in `oidcClients.ts`, switched on once that partner's server is released.
+4. **Any other OIDC client**: Ed25519, unless its registration says `id_token_signed_response_alg: "ML-DSA-65"` (OIDC Dynamic Client Registration metadata).
+
+Signing goes through one Portal function, used by the id_token after-hook (the same approach `jwtAccessTokenPlugin` already takes for access tokens), by `signAccessToken`, by `deviceAccessToken.ts` and by `hubAccessToken.ts`.
+
+### 4. Updated verifiers stop accepting Ed25519
+
+Accepting ML-DSA-65 on top of Ed25519 protects nothing: someone who can forge Ed25519 just sends an Ed25519 token. So a verifier moves through three states:
+
+- **Accepts both.** It has been released but cannot yet count on getting ML-DSA-65. It still asks for ML-DSA-65 (rules 3.1 and 3.2).
+- **Requires ML-DSA-65.** Two conditions must both hold. First, Portal's JWKS lists an ML-DSA-65 key. Second, Portal has confirmed it signs for this verifier: for rule 3.1 the JWKS key is enough; for rule 3.2, Portal's check-in response says so. From then on, an Ed25519 token is refused with the same 401 as any bad signature, and the refusal is logged.
+- **Sticky.** Once a verifier has required ML-DSA-65, it keeps the setting persisted. A later JWKS without the key does not quietly bring Ed25519 back; the operator has to change it explicitly (`auth.portal.tokenAlgs` on Memory, the matching setting on Hub). This is the defence against someone who can tamper with the JWKS fetch.
+
+Tokens issued just before the switch are Ed25519, and are refused from then on. That costs one refresh or one sign-in, once.
+
+### 5. Hub moves to a Node with ML-DSA
+
+Hub's Portal-token checks run on Node 22, where jose cannot verify ML-DSA. Hub moves to Node 24.7 or later. Node 22 leaves maintenance in April 2027, so the move is due anyway. The fallback is to verify with `@noble/post-quantum` inside `portal-token.ts`.
+
+### Rollout
+
+1. **Verifiers accept ML-DSA-65.** Memory adds it to `PORTAL_JWS_ALGS`, Hub moves to Node 24.7+, and partners update their verifiers. Nothing is required yet, and with nothing signed in ML-DSA, nothing changes.
+2. **Portal adds the key**, publishes it in the JWKS, and starts honouring the four rules. It still signs Ed25519 by default.
+3. **Verifiers request and then require ML-DSA-65**, each on its own release (decision 4).
+4. **Later**, once installs that predate step 1 are gone, Ed25519 is left only for third-party OIDC clients that have not opted in.
+
+## What this does not cover
+
+- **Refresh tokens and session cookies.** These are random strings that Portal looks up in its database, not signatures, so they have nothing to switch.
+- **Hub's own session tokens and Memory's API keys.** Each appliance signs and checks these itself. They need their own decision.
+- **The TLS that carries the tokens.** Cloudflare already uses hybrid post-quantum key exchange. The certificate chain is tracked separately: hub.ci.computer chains to a P-256 CA, and Cloudflare is due to reissue by 2027-01-15.
+- **Peer and device keys** (SLH-DSA identity keys, ML-DSA device keys). Those are a separate design.
+
+## Consequences
+
+- Tokens grow from about 0.8 KB to about 5.1 KB, and each request that carries one sends about 4.3 KB more. That is fine for the 8 KB header limit. It may not be fine for a partner that puts tokens in URLs or cookies; check each partner before switching it on.
+- The JWKS document grows by about 2.6 KB per ML-DSA key.
+- Portal does one more signature per token, in JavaScript, about 1 ms.
+- Portal carries pure-JavaScript post-quantum code (`@noble/post-quantum`) until Workers supports ML-DSA. It goes on the dependency list, and its version is pinned.
+- Verifiers that never update keep receiving Ed25519 tokens, and remain exposed to an Ed25519 break. That cannot be avoided without breaking them.
+
+## Tests
+
+- **Portal**:
+  - A token signed for each rule in decision 3 carries the expected `alg` and `kid`.
+  - An unknown `ci_token_alg` value is refused, never silently downgraded.
+  - A refresh keeps its grant's algorithm.
+  - The JWKS lists both keys.
+  - `id_token_hint` and the other places Portal checks its own tokens accept an ML-DSA-65 token. better-auth checks a hint with jose, and jose on Workers cannot verify ML-DSA.
+- **Memory and Hub**:
+  - In the accepts-both state, both algorithms pass.
+  - In the required state, Ed25519 is refused, ML-DSA-65 passes, and any other algorithm is refused.
+  - The required state persists across a restart and across a JWKS without the ML-DSA key.
+  - A JWKS with an AKP key does not break Ed25519 verification.
+  - Tokens made by Portal's noble signer verify, checked with a test vector, as ADR 003 does.
+- **End to end, on dev**: sign in to a Memory, a Hub, and a device app with ML-DSA-65 tokens, then strip the ML-DSA key from a mocked JWKS and check that sign-in still requires it.
+
+## Alternatives considered
+
+- **Composite ML-DSA-44 + Ed25519.** Both signatures required, and the smallest token (about 4.0 KB). Rejected on 2026-12-18: the format is a draft, every verifier would need custom code, and the post-quantum half would be category 2.
+- **ML-DSA-87.** Larger (about 6.9 KB, close to the 8 KB header limit) for a margin that one-hour tokens do not need.
+- **SLH-DSA.** The 7,856-byte signature alone, as base64, comes to more than 10 KB, which is over the header limit (ADR 003).
+- **Switch every token at once.** Every Memory, Hub, partner server and marketplace app that has not updated would refuse every sign-in.
+- **Accept ML-DSA-65 without ever refusing Ed25519.** Simpler, and protects nothing (decision 4).
+- **A second, ML-DSA-only header next to the Ed25519 token.** Every client would need to change, not just the verifiers. Rejected.
+
+## Related
+
+- [ADR 003](./003-post-quantum-update-signing.md): post-quantum update signing, and why ML-DSA suits tokens.
+- Portal: `jwtAccessToken.ts`, `applianceAudience.ts`, `deviceAccessToken.ts`, `hubAccessToken.ts`, `createAuth.ts` (`jwt()` plugin).
+- Memory: `backend/apps/api/src/domains/auth/services/PortalTokenService.ts`.
+- Hub: [`portal-token.ts`](../../packages/backend/src/modules/auth/portal-token.ts).
+- RFC 9964 (ML-DSA for JOSE and COSE, May 2026); FIPS 204; `draft-ietf-jose-pq-composite-sigs-07`.
