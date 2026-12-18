@@ -30,6 +30,7 @@
 
 import type { HostResources } from '../../common/helpers/host-resources';
 import type { HubPoolReport, HubPoolReportPeer } from '../../common/helpers/hub-pool-report';
+import type { AcceptedPortalTokenAlgs } from '../../common/helpers/portal-token-algs';
 import type { TunnelHealth } from '../cloudflare/tunnel-health.service';
 import type { PortalPushKeyCheckInFields } from './portal-push-key.service';
 import type { DegradedReason, ProvisioningPhase } from './registration-state';
@@ -77,6 +78,12 @@ export interface CheckInPayload {
   /** See `PortalPushKeyService`: the fingerprint always, the key itself only until Portal confirms. */
   hub_push_key_prefix?: string;
   hub_push_key?: string;
+  /**
+   * Which signatures this Hub (`ci-hub`) and its Memory (`ci-server`) accept on a Portal token, so Portal
+   * may sign the tokens addressed to this Hub with ML-DSA-65 (`common/helpers/portal-token-algs.ts`).
+   * Portal stops counting a report an hour after it arrives, so it is sent on every check-in.
+   */
+  accepted_token_algs?: AcceptedPortalTokenAlgs;
 }
 
 /** {@link CheckInPayload.ai_pool}. */
@@ -136,6 +143,8 @@ export interface CheckInFacts {
   aiPool?: HubPoolReport | null;
   /** `null` when the push key could not be prepared this time; the next check-in retries. */
   pushKey?: PortalPushKeyCheckInFields | null;
+  /** The signatures this Hub and its Memory accept, nullish when they could not be read this time. */
+  acceptedTokenAlgs?: AcceptedPortalTokenAlgs | null;
 }
 
 /**
@@ -212,6 +221,11 @@ export function buildCheckInPayload(facts: CheckInFacts): CheckInPayload {
     if (facts.pushKey.hub_push_key) {
       payload.hub_push_key = facts.pushKey.hub_push_key;
     }
+  }
+
+  // Only a report that names something: an empty one would say nothing Portal does not assume already.
+  if (facts.acceptedTokenAlgs && Object.keys(facts.acceptedTokenAlgs).length > 0) {
+    payload.accepted_token_algs = facts.acceptedTokenAlgs;
   }
 
   return payload;

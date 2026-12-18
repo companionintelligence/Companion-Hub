@@ -25,6 +25,7 @@ import { TailscaleService } from '../tailscale/tailscale.service';
 import { HOST_OS_READER, type HostOsReader } from '@/common/helpers/host-os';
 import { HOST_RESOURCES_READER, type HostResourcesReader } from '@/common/helpers/host-resources';
 import { HUB_POOL_REPORT_READER, type HubPoolReportReader } from '@/common/helpers/hub-pool-report';
+import { PORTAL_TOKEN_ALGS_READER, type PortalTokenAlgsReader } from '@/common/helpers/portal-token-algs';
 import { withTimeout } from '@/common/helpers/with-timeout';
 import { resolveHubBuildInfo } from '@/core/build-info/hub-build-info';
 import {
@@ -105,6 +106,8 @@ const BOOTSTRAP_VALIDATION_TIMEOUT_MS = 10 * 1000;
 const CHECK_IN_RESOURCES_TIMEOUT_MS = 2_500;
 /** The same for the pool report, which reads this node's models and can ask Portal for the device list. */
 const CHECK_IN_POOL_TIMEOUT_MS = 2_500;
+/** Bound on asking the Hub's Memory which signatures it accepts (`PortalTokenAlgsService`). */
+const CHECK_IN_TOKEN_ALGS_TIMEOUT_MS = 2_500;
 const PHASE_READ_CACHE_TTL_MS = 30 * 1000;
 /** Per step of each registration-time probe, which retries every second for a minute. */
 const REGISTRATION_PROBE_TIMEOUT_MS = 2 * 1000;
@@ -462,6 +465,15 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
   private poolReportReader(): HubPoolReportReader | null {
     try {
       return this.moduleRef?.get<HubPoolReportReader>(HUB_POOL_REPORT_READER, { strict: false }) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Lazily, and optional, as {@link hostOsReader}: see {@link PORTAL_TOKEN_ALGS_READER}. */
+  private tokenAlgsReader(): PortalTokenAlgsReader | null {
+    try {
+      return this.moduleRef?.get<PortalTokenAlgsReader>(PORTAL_TOKEN_ALGS_READER, { strict: false }) ?? null;
     } catch {
       return null;
     }
@@ -1367,7 +1379,7 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
    * ({@link CHECK_IN_RESOURCES_TIMEOUT_MS}, {@link CHECK_IN_POOL_TIMEOUT_MS}), and they run side by side.
    */
   private async collectCheckInDiagnostics(): Promise<
-    Pick<CheckInFacts, 'nodeFqdn' | 'tailscaleConnected' | 'tunnelHealth' | 'hostOs' | 'hostResources' | 'aiPool'>
+    Pick<CheckInFacts, 'nodeFqdn' | 'tailscaleConnected' | 'tunnelHealth' | 'hostOs' | 'hostResources' | 'aiPool' | 'acceptedTokenAlgs'>
   > {
     let nodeFqdn: string | null | undefined;
     let tailscaleConnected: boolean | null | undefined;
@@ -1409,16 +1421,19 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
       this.logger.debug(`Check-in diagnostics: host OS unavailable, omitting the field: ${describeRegistrationError(error)}`);
     }
 
-    // The reads here that are not plain caches: a CPU sample, the disk, and what the engines hold; and
-    // this Hub's pool. A reading that misses its deadline is left off this check-in.
+    // The reads here that are not plain caches: a CPU sample, the disk, and what the engines hold; this
+    // Hub's pool; and which signatures its Memory accepts. A reading that misses its deadline is left off
+    // this check-in.
     const resourcesReader = this.hostResourcesReader();
     const poolReader = this.poolReportReader();
-    const [hostResources, aiPool] = await Promise.all([
+    const algsReader = this.tokenAlgsReader();
+    const [hostResources, aiPool, acceptedTokenAlgs] = await Promise.all([
       this.readForCheckIn('host resources', CHECK_IN_RESOURCES_TIMEOUT_MS, resourcesReader && (() => resourcesReader.readHostResources())),
       this.readForCheckIn('pool report', CHECK_IN_POOL_TIMEOUT_MS, poolReader && (() => poolReader.readPoolReport())),
+      this.readForCheckIn('token signatures', CHECK_IN_TOKEN_ALGS_TIMEOUT_MS, algsReader && (() => algsReader.readAcceptedTokenAlgs())),
     ]);
 
-    return { nodeFqdn, tailscaleConnected, tunnelHealth, hostOs, hostResources, aiPool };
+    return { nodeFqdn, tailscaleConnected, tunnelHealth, hostOs, hostResources, aiPool, acceptedTokenAlgs };
   }
 
   /** One best-effort read for the check-in: `undefined` with no reader, on a failure, or past its deadline. */

@@ -17,6 +17,15 @@ import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
 
 import { readPortalInternalUrlOverride, resolveOutboundPortalBaseUrl } from '@/common/helpers/portal-url';
 
+import { PORTAL_ML_DSA_ALG, portalTokenAlg, verifyPortalMlDsaJwt } from './portal-ml-dsa';
+
+/**
+ * The signatures {@link verifyPortalIdToken} checks on a Portal token: Ed25519, and ML-DSA-65
+ * (portal-ml-dsa.ts). The check-in reports them (`PortalTokenAlgsService`), so Portal may sign the
+ * tokens addressed to this Hub with ML-DSA-65.
+ */
+export const HUB_ACCEPTED_PORTAL_TOKEN_ALGS = ['EdDSA', PORTAL_ML_DSA_ALG] as const;
+
 /** First-party Portal client audiences that may pass Traefik with a Bearer JWT. */
 export const DEFAULT_PORTAL_BEARER_AUDIENCES = ['ci-applet', 'ci-hub', 'ci-browser-extension', 'ci-server', 'ci-import-tools', 'ci-even'] as const;
 
@@ -149,7 +158,10 @@ export type PortalTokenVerifyOptions = {
   jwksUri?: string;
   /** Accepted `aud` values; default = {@link DEFAULT_PORTAL_BEARER_AUDIENCES}. */
   audiences?: string[];
-  /** Injected for tests. */
+  /**
+   * Injected for tests. When set it checks every token, ML-DSA-65 included; otherwise an ML-DSA-65
+   * token goes to {@link verifyPortalMlDsaJwt} and every other one to jose's `jwtVerify`.
+   */
   verify?: typeof jwtVerify;
   /** Injected for tests. */
   createJwks?: typeof createRemoteJWKSet;
@@ -231,10 +243,12 @@ export async function verifyPortalIdToken(token: string, options: PortalTokenVer
       cachedJwksUri = jwksUri;
     }
 
-    const { payload }: { payload: JWTPayload } = await verify(token, cachedJwks, {
-      issuer,
-      audience,
-    });
+    // ML-DSA-65 (docs/adr/004-post-quantum-login-tokens.md) is checked with noble, because jose needs
+    // WebCrypto ML-DSA, which the Hub's Node 22 does not have (portal-ml-dsa.ts). Same key set.
+    const { payload }: { payload: JWTPayload } =
+      !options.verify && portalTokenAlg(token) === PORTAL_ML_DSA_ALG
+        ? await verifyPortalMlDsaJwt(token, cachedJwks, { issuer, audience })
+        : await verify(token, cachedJwks, { issuer, audience });
 
     const sub = typeof payload.sub === 'string' ? payload.sub : null;
     if (!sub) {

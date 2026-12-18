@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { HOST_OS_READER } from '@/common/helpers/host-os';
 import { HOST_RESOURCES_READER } from '@/common/helpers/host-resources';
 import { HUB_POOL_REPORT_READER } from '@/common/helpers/hub-pool-report';
+import { PORTAL_TOKEN_ALGS_READER } from '@/common/helpers/portal-token-algs';
+import { AuthModule } from '../../auth/auth.module';
+import { PortalTokenAlgsService } from '../../auth/portal-token-algs.service';
 import { CloudflareModule } from '../../cloudflare/cloudflare.module';
 import { HubPoolModule } from '../../hub-pool/hub-pool.module';
 import { HubPoolPortalReportService } from '../../hub-pool/hub-pool-portal-report.service';
@@ -91,6 +94,25 @@ describe('check-in pool report wiring', () => {
 
   it('is satisfied by the service having the method the check-in calls', () => {
     expect(typeof HubPoolPortalReportService.prototype.readPoolReport).toBe('function');
+  });
+});
+
+/**
+ * And for the signatures this Hub and its Memory accept: unbound, every token Portal addresses to this
+ * Hub stays Ed25519, and nothing says why.
+ */
+describe('check-in token signature wiring', () => {
+  it('binds PORTAL_TOKEN_ALGS_READER in AuthModule to PortalTokenAlgsService, and provides and exports it', () => {
+    const providers = (Reflect.getMetadata('providers', AuthModule) ?? []) as unknown[];
+    const exports = (Reflect.getMetadata('exports', AuthModule) ?? []) as unknown[];
+
+    expect(providers).toContain(PortalTokenAlgsService);
+    expect(providers).toContainEqual({ provide: PORTAL_TOKEN_ALGS_READER, useExisting: PortalTokenAlgsService });
+    expect(exports).toContain(PORTAL_TOKEN_ALGS_READER);
+  });
+
+  it('is satisfied by the service having the method the check-in calls', () => {
+    expect(typeof PortalTokenAlgsService.prototype.readAcceptedTokenAlgs).toBe('function');
   });
 });
 
