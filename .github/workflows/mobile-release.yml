@@ -12,6 +12,10 @@ name: Mobile Release
 # still spends a version code (Play keeps every code an edit commits), which is one reason the
 # codes come from the clock.
 #
+# An upload needs the release's notes, packages/mobile/play-notes/<version>.txt (500 characters at
+# most). Without them it stops before it builds. Play shows them with the build, which keeps them
+# when it is promoted to production. A dry run needs none and sends none.
+#
 #   gh workflow run mobile-release.yml -R companionintelligence/Companion-Hub --ref dev -f version_name=0.3.17 -f rehearse=play-draft
 #
 # Android only. iOS is built, signed and sent to App Store Connect by mobile-build.yml (ios_release).
@@ -122,7 +126,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
+            packages/mobile/play-notes
             packages/mobile/scripts/android-release-plan.sh
+            packages/mobile/scripts/play-notes.mjs
             packages/mobile/src-tauri/tauri.conf.json
           sparse-checkout-cone-mode: false
 
@@ -169,6 +175,13 @@ jobs:
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
           echo "code=${CODE}" >> "$GITHUB_OUTPUT"
           echo "Hub phone app ${NAME}, version code ${CODE}, dry_run=${DRY}" >> "$GITHUB_STEP_SUMMARY"
+
+      # Before the long build: the notes go up with the bundle. A dry run sends none.
+      - name: Check the Play release notes
+        if: steps.plan.outputs.play == 'internal'
+        env:
+          NAME: ${{ steps.v.outputs.name }}
+        run: node packages/mobile/scripts/play-notes.mjs "$NAME"
 
   android:
     name: Android to Play (internal)
@@ -354,6 +367,13 @@ jobs:
           track: internal
           status: draft
 
+      # packages/mobile/play-notes/<version>.txt, as the file name the upload action reads.
+      - name: Write the Play release notes
+        if: needs.version.outputs.play == 'internal'
+        env:
+          NAME: ${{ needs.version.outputs.name }}
+        run: node packages/mobile/scripts/play-notes.mjs "$NAME" "$RUNNER_TEMP/play-notes"
+
       - name: Upload to Play (internal track)
         id: internal
         if: needs.version.outputs.play == 'internal'
@@ -365,6 +385,7 @@ jobs:
           releaseName: ${{ needs.version.outputs.name }}
           track: internal
           status: completed
+          whatsNewDirectory: ${{ runner.temp }}/play-notes
 
       - name: Summary
         if: always()
