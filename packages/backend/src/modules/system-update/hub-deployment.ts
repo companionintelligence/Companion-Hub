@@ -87,10 +87,7 @@ export function parseImageReference(reference: string): ImageReference {
  * deliberate. Rewriting any of them to a version tag is the channel change the fleet did not ask for.
  */
 export type HubImageChannel =
-  | { kind: 'pin'; version: string }
-  | { kind: 'floating'; tag: string }
-  | { kind: 'digest' }
-  | { kind: 'foreign'; repository: string };
+  { kind: 'pin'; version: string } | { kind: 'floating'; tag: string } | { kind: 'digest' } | { kind: 'foreign'; repository: string };
 
 export function classifyHubImage(reference: string): HubImageChannel {
   const ref = parseImageReference(reference);

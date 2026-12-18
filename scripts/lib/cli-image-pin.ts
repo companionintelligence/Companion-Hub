@@ -109,8 +109,7 @@ export function describePinDrift(drift: PinDrift, envFilePath: string, fromCompo
 }
 
 export type PinWriteDecision =
-  | { action: 'write'; envFile: string; image: string; previous: string | undefined; reason: string }
-  | { action: 'skip'; reason: string };
+  { action: 'write'; envFile: string; image: string; previous: string | undefined; reason: string } | { action: 'skip'; reason: string };
 
 /**
  * Should this redeploy persist the image it just deployed?

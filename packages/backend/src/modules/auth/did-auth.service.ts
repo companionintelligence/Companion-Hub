@@ -90,15 +90,7 @@ export interface DidAuthChallenge {
 }
 
 export type DidAuthRefusalReason =
-  | 'unknown-challenge'
-  | 'wrong-purpose'
-  | 'malformed'
-  | 'bad-alg'
-  | 'bad-did'
-  | 'bad-kid'
-  | 'bad-signature'
-  | 'bad-claims'
-  | 'bad-nonce';
+  'unknown-challenge' | 'wrong-purpose' | 'malformed' | 'bad-alg' | 'bad-did' | 'bad-kid' | 'bad-signature' | 'bad-claims' | 'bad-nonce';
 
 /**
  * Why a proof was refused. The reason is for the Hub's own debug log: the caller is told nothing

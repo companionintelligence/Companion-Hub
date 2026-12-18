@@ -2,10 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export type StateDriftReason =
-  | 'local_unregistered_portal_active'
-  | 'stale_hub_device_id_in_app_data'
-  | 'stale_tunnel_token'
-  | 'orphaned_local_db_registration';
+  'local_unregistered_portal_active' | 'stale_hub_device_id_in_app_data' | 'stale_tunnel_token' | 'orphaned_local_db_registration';
 
 export interface StateDriftSignal {
   reason: StateDriftReason;

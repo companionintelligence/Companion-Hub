@@ -27,16 +27,7 @@ export const TRAINING_PRIORITIES = ['interactive', 'normal', 'nightly_idle'] as 
 export const TRAINING_JOB_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
 export type TrainingJobState =
-  | 'QUEUED'
-  | 'ACQUIRING_RESOURCES'
-  | 'DATA_STAGING'
-  | 'RUNNING'
-  | 'EVALUATING'
-  | 'EXPORTING'
-  | 'COMPLETED'
-  | 'FAILED'
-  | 'CANCELLED'
-  | 'DEFERRED';
+  'QUEUED' | 'ACQUIRING_RESOURCES' | 'DATA_STAGING' | 'RUNNING' | 'EVALUATING' | 'EXPORTING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'DEFERRED';
 
 export interface TrainingJobManifest {
   jobId: string;
