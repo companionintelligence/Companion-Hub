@@ -5,10 +5,11 @@
 Proposed (2026-12-18). The algorithm is chosen: ML-DSA-65 alone. The rest is open for review.
 
 Built, not merged:
-- Step 1: CI-Server `feat/accept-ml-dsa-portal-tokens`.
-- Step 2, rules 1 and 3: CI-Portal `feat/ml-dsa-token-signer`.
+- Step 1, and rule 2's report: CI-Server `feat/accept-ml-dsa-portal-tokens`.
+- Step 1 on Hub, and rule 2's report: CI-Hub `feat/ml-dsa-portal-tokens`.
+- Step 2, rules 1, 2 and 3: CI-Portal `feat/ml-dsa-token-signer`.
 
-Rule 2 (addressed tokens) and rule 4 (registration metadata) are not built yet.
+Rule 4 (registration metadata) and decision 4 (requiring ML-DSA-65) are not built yet.
 
 ## Context
 
@@ -71,11 +72,15 @@ Why, and what was given up:
 An old verifier refuses an ML-DSA-65 token, so Portal cannot simply switch. It signs ML-DSA-65 only when it knows the service that will check the token accepts it, and Ed25519 otherwise. It knows this in one of four ways:
 
 1. **The verifier exchanges the code.** For a Memory's or a Hub's own sign-in, or a partner server's web sign-in, the party that exchanges the code is also the one that checks the token. It sends `ci_token_alg=ML-DSA-65` on the token request: the code exchange and every refresh. Nothing is stored with the grant. Portal answers any other value with `invalid_request`, before the code is spent. Asking for Ed25519 is not a downgrade attack, because a verifier that requires ML-DSA-65 refuses the token either way.
-2. **The token is addressed to an appliance** (`aud` includes `urn:ci:device:<id>`; see `applianceAudience.ts`). The appliance tells Portal which algorithms it accepts: a Hub at check-in (`CheckIn.ts`), a Memory inside a Hub through the Hub, and a self-hosted Memory through its own Portal connection. Portal signs for that appliance accordingly. *To check while building: how a self-hosted Memory can report this.*
+2. **The token is addressed to an appliance** (`aud` includes `urn:ci:device:<id>`; see `applianceAudience.ts`). These are the tokens a Memory or a Hub checks offline: phone and desktop sign-ins, device-app access tokens and Hub access tokens. The app that brings one does not know what the appliance accepts, so the appliance tells Portal:
+   - **A Hub** sends `accepted_token_algs` on every check-in: its own algorithms under `ci-hub`, and under `ci-server` those its Memory lists in `GET /api/health` (`portalTokenAlgs`). Portal stores the report with its arrival time (`device.accepted_token_algs`, migration 0104) and stops counting it after an hour. So a Hub moved back to a build that does not report gets Ed25519 again, instead of tokens it cannot check.
+   - **A self-hosted Memory** has no other link to Portal. It sends `token_algs` on its "Add to my Companion account" link. Portal stores them (`self_hosted_memory.accepted_token_algs`) and hands what it kept back on the callback. When Portal holds fewer than the Memory now accepts, the Memory's settings page offers "Add again".
+
+   Several programs can check one token on a Hub. A Memory inside a Hub shares the Hub's device id, and every request to it passes the Hub's gateway first, which checks the token too. So Portal signs ML-DSA-65 only when every program that checks that client's token has reported it. That is the Hub alone for the Hub's own apps and Hub access tokens, and the Hub and its Memory for the Memory app and device apps. A client whose token some other program checks stays Ed25519: Companion Scan's, which the Hub's Scan app checks itself.
 3. **A partner client** (Scan, Mentra, Even, Photo Time Machine): a per-client setting in `oidcClients.ts`, switched on once that partner's server is released.
 4. **Any other OIDC client**: Ed25519, unless its registration says `id_token_signed_response_alg: "ML-DSA-65"` (OIDC Dynamic Client Registration metadata).
 
-Signing goes through one Portal function, `resignWithMlDsa`. It is used by the id_token after-hook (`mlDsaTokens.ts`) and by `jwtAccessTokenPlugin`, which stores the ML-DSA form so that userinfo and revocation still find the token. `deviceAccessToken.ts` and `hubAccessToken.ts` are addressed tokens, and come with rule 2.
+Every token goes through one Portal step last, `TokenSigner.finish` (`mlDsaTokens.ts`). It applies rules 1, 3 and 2, in that order, and re-signs with `resignWithMlDsa`. It is used by the id_token after-hook, by `jwtAccessTokenPlugin` and `deviceAccessTokenPlugin` (which store the ML-DSA form, so that userinfo and revocation still find the token), and by `signHubAccessToken`. Without a key, Portal signs Ed25519. It logs a warning only when rule 1 or 3 asked.
 
 ### 4. Updated verifiers stop accepting Ed25519
 
@@ -87,14 +92,16 @@ Accepting ML-DSA-65 on top of Ed25519 protects nothing: someone who can forge Ed
 
 Tokens issued just before the switch are Ed25519, and are refused from then on. That costs one refresh or one sign-in, once.
 
-### 5. Hub moves to a Node with ML-DSA
+### 5. Hub verifies with noble
 
-Hub's Portal-token checks run on Node 22, where jose cannot verify ML-DSA. Hub moves to Node 24.7 or later. Node 22 leaves maintenance in April 2027, so the move is due anyway. The fallback is to verify with `@noble/post-quantum` inside `portal-token.ts`.
+Hub's Portal-token checks run on Node 22, where jose cannot verify ML-DSA. So Hub checks ML-DSA-65 with `@noble/post-quantum` (`portal-ml-dsa.ts`), as Memory does, and keeps jose for key selection and claim checks. Every Portal-token check in Hub goes through `verifyPortalIdToken`, so one change covers them all. Moving to Node 24.7 or later, due anyway before Node 22 leaves maintenance in April 2027, would let jose do the signature too, but nothing waits on it.
 
 ### Rollout
 
-1. **Verifiers accept ML-DSA-65.** Memory adds it to `PORTAL_JWS_ALGS`, Hub moves to Node 24.7+, and partners update their verifiers. Nothing is required yet, and with nothing signed in ML-DSA, nothing changes.
-2. **Portal adds the key**, publishes it in the JWKS, and starts honouring the four rules. It still signs Ed25519 by default.
+1. **Verifiers accept ML-DSA-65.** Memory and Hub check it with noble, and report it (rule 2). Partners update their verifiers. Nothing is required yet, and with nothing signed in ML-DSA, nothing changes.
+2. **Portal adds the key**, publishes it in the JWKS, and starts honouring the rules. Without a request, a listed partner or a report, it still signs Ed25519.
+
+The order of steps 1 and 2 does not matter for rule 2: Portal signs ML-DSA-65 for an appliance only after that appliance reported it, and only a build that checks ML-DSA-65 reports it. For a self-hosted Memory, Portal should ship before Memory's release. Otherwise "Add again" shows for every registration, and adding again cannot clear it until Portal keeps the list.
 3. **Verifiers request and then require ML-DSA-65**, each on its own release (decision 4).
 4. **Later**, once installs that predate step 1 are gone, Ed25519 is left only for third-party OIDC clients that have not opted in.
 
@@ -117,6 +124,8 @@ Hub's Portal-token checks run on Node 22, where jose cannot verify ML-DSA. Hub m
 
 - **Portal**:
   - A token signed for each rule in decision 3 carries the expected `alg` and `kid`.
+  - An addressed token is ML-DSA-65 only when every program that checks it reported ML-DSA-65, and a Hub's report older than an hour no longer counts.
+  - A malformed report never refuses a check-in or an add.
   - An unknown `ci_token_alg` value is refused, never silently downgraded.
   - A refresh keeps its grant's algorithm.
   - The JWKS lists both keys.
@@ -127,6 +136,7 @@ Hub's Portal-token checks run on Node 22, where jose cannot verify ML-DSA. Hub m
   - The required state persists across a restart and across a JWKS without the ML-DSA key.
   - A JWKS with an AKP key does not break Ed25519 verification.
   - Tokens made by Portal's noble signer verify, checked with a test vector, as ADR 003 does.
+  - Hub's check-in reports its own algorithms and its Memory's, and leaves the Memory out when it cannot say.
 - **End to end, on dev**: sign in to a Memory, a Hub, and a device app with ML-DSA-65 tokens, then strip the ML-DSA key from a mocked JWKS and check that sign-in still requires it.
 
 ## Alternatives considered
