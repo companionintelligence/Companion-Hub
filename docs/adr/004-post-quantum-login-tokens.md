@@ -108,7 +108,7 @@ Hub's Portal-token checks run on Node 22, where jose cannot verify ML-DSA. So Hu
 2. **Portal adds the key**, publishes it in the JWKS, and starts honouring the rules. Without a request, a listed partner or a report, it still signs Ed25519.
 
 The order of steps 1 and 2 does not matter for rule 2: Portal signs ML-DSA-65 for an appliance only after that appliance reported it, and only a build that checks ML-DSA-65 reports it. For a self-hosted Memory, Portal should ship before Memory's release. Otherwise "Add again" shows for every registration, and adding again cannot clear it until Portal keeps the list.
-3. **Verifiers request and then require ML-DSA-65**, each on its own release (decision 4).
+3. **Verifiers require ML-DSA-65** once Portal confirms it signs for them (decision 4). This needs no release of its own: the release from step 1 starts refusing Ed25519 by itself when Portal's check-in answer or add callback says so.
 4. **Later**, once installs that predate step 1 are gone, Ed25519 is left only for third-party OIDC clients that have not opted in.
 
 ## What this does not cover
