@@ -1,7 +1,17 @@
+import { parseColorway } from '@/lib/colorways';
+
 /** Canonical shell colors — match docs/UI-STYLE-GUIDE.md dark/light `--background`. */
 export const SHELL_BACKGROUND = {
-  dark: '#041620',
-  light: '#f3faf7',
+  dark: '#020f18',
+  light: '#e1e8e5',
+} as const;
+
+/** The shell colour of each colour scheme, for the moment before the page has painted. */
+export const COLORWAY_SHELL_BACKGROUND = {
+  phthalo: SHELL_BACKGROUND,
+  slate: { dark: '#0c1012', light: '#f6f8f7' },
+  walnut: { dark: '#17100b', light: '#f2e8d6' },
+  cocoa: { dark: '#1f1a18', light: '#e9e3df' },
 } as const;
 
 function isTauriRuntime(): boolean {
@@ -41,7 +51,8 @@ function paintAndroidSystemBars(fallback: string): void {
 export async function syncTauriWindowBackground(): Promise<void> {
   if (typeof window === 'undefined') return;
 
-  const color = resolveIsDark() ? SHELL_BACKGROUND.dark : SHELL_BACKGROUND.light;
+  const shell = COLORWAY_SHELL_BACKGROUND[parseColorway(document.documentElement.getAttribute('data-colorway'))];
+  const color = renderedBackground(resolveIsDark() ? shell.dark : shell.light);
   paintAndroidSystemBars(color);
   if (!isTauriRuntime()) return;
 

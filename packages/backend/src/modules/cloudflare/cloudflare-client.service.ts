@@ -67,6 +67,8 @@ export interface CustomDomainApplyReport {
 
 export interface AppInfo {
   name: string;
+  /** Installed app identity from the Hub record, not the public hostname. */
+  storeAppUrn?: string;
   subdomain: string; // Complete Cloudflare public-hostname prefix, such as `n8n-bdc`.
   publicDomain?: string; // Selected public root domain for this app hostname.
   localPort: number;

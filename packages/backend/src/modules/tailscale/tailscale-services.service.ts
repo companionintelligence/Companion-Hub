@@ -81,8 +81,11 @@ function versionAtLeast(version: string | null, [wantMajor, wantMinor]: readonly
 @Injectable()
 export class TailscaleServicesService {
   private readonly logger = new Logger(TailscaleServicesService.name);
-  /** Services whose host approval the API confirmed this process, so a pass does not ask again. */
-  private readonly approved = new Set<string>();
+  /**
+   * The node the API confirmed as each Service's approved host this process, so a pass does not ask
+   * again. Kept per node: a new sign-in can make the Hub's node a new device, which nobody approved.
+   */
+  private readonly approved = new Map<string, string>();
   /** The blocker last logged, so a standing one is logged once. */
   private lastLoggedBlocker: TailscaleServicesBlocker | null | undefined;
 
@@ -120,15 +123,28 @@ export class TailscaleServicesService {
 
     await tailscaleServicesStore.saveOAuthClient(client);
     this.adminApi.forgetTokens();
-    this.approved.clear();
+    await this.signNodeIn(client);
+    return this.status();
+  }
 
+  /** Signs the Hub's node back in with the OAuth client the Hub already has, so nobody has to paste it again. */
+  async signIn(): Promise<TailscaleServicesStatus> {
+    const client = tailscaleServicesStore.readOAuthClient();
+    if (!client) {
+      throw new Error('The Hub has no OAuth client to sign in with. Set up separate addresses for VPN apps first.');
+    }
+    await this.signNodeIn(client);
+    return this.status();
+  }
+
+  /** Starts the Hub's node, and signs it in as the client's tag unless it already is. */
+  private async signNodeIn(client: TailscaleOAuthClient): Promise<void> {
+    this.approved.clear();
     await this.startNode();
     const node = await this.tailscale.getServicesNodeStatus();
-    if (!(node.connected && node.tags?.includes(tag))) {
-      this.logger.log(`[Tailscale Services] Signing the Hub's node in as ${tag}`);
-      await this.tailscale.joinServicesNodeTagged(client.clientSecret, tag);
-    }
-    return this.status();
+    if (node.connected && node.tags?.includes(client.tag)) return;
+    this.logger.log(`[Tailscale Services] Signing the Hub's node in as ${client.tag}`);
+    await this.tailscale.joinServicesNodeTagged(client.clientSecret, client.tag);
   }
 
   /**
@@ -196,13 +212,14 @@ export class TailscaleServicesService {
     const marker = `Managed by CI-Hub (${installId})`;
     const upstream = this.tailscale.getServicesUpstream();
     const serveConfig = await this.tailscale.getServicesNodeServeConfig().catch(() => new Map<string, unknown>());
+    const advertised = await this.tailscale.getServicesNodeAdvertised();
     const published = new Map<AppUrn, PublishedTailscaleService>();
     const taken = new Set<string>();
 
     for (const want of desired) {
       const before = previous.get(want.appUrn);
       try {
-        const service = await this.ensureService(want, before, { client, node, marker, upstream, serveConfig, taken });
+        const service = await this.ensureService(want, before, { client, node, marker, upstream, serveConfig, advertised, taken });
         if (service) {
           published.set(want.appUrn, service);
           taken.add(service.name);
@@ -243,6 +260,7 @@ export class TailscaleServicesService {
       marker: string;
       upstream: string;
       serveConfig: Map<string, unknown>;
+      advertised: Set<string> | null;
       taken: Set<string>;
     },
   ): Promise<PublishedTailscaleService | null> {
@@ -278,20 +296,25 @@ export class TailscaleServicesService {
       throw new Error(`every name tried (${candidates.join(', ')}) belongs to someone else on the tailnet`);
     }
 
+    // Served and advertised are two settings on the node. Signing a signed-in node in again
+    // (`tailscale up --force-reauth`) clears the second and keeps the first, and the tailnet sends
+    // nothing to a Service its node does not advertise. `tailscale serve --service` sets both. With the advertised list unreadable, the
+    // serve config alone decides.
     const served = ctx.serveConfig.get(name);
-    if (!served || !JSON.stringify(served).includes(ctx.upstream)) {
+    const upToDate = served && JSON.stringify(served).includes(ctx.upstream) && (ctx.advertised?.has(name) ?? true);
+    if (!upToDate) {
       await this.tailscale.serveService(name, ctx.upstream);
     }
 
     const stableNodeId = ctx.node.stableNodeId as string;
-    if (!this.approved.has(name)) {
+    if (this.approved.get(name) !== stableNodeId) {
       const hosts = await this.adminApi.listServiceHosts(name);
       const self = hosts.find((host) => host.stableNodeID === stableNodeId);
       if (!self?.approvalLevel?.startsWith('approved')) {
         await this.adminApi.approveServiceHost(name, stableNodeId);
         this.logger.log(`[Tailscale Services] Approved this Hub's node to host ${name}`);
       }
-      this.approved.add(name);
+      this.approved.set(name, stableNodeId);
     }
 
     return { name, fqdn: `${name.slice('svc:'.length)}.${ctx.node.tailnet}`.toLowerCase() };

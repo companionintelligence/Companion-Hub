@@ -27,6 +27,7 @@ const fixtures = vi.hoisted(() => ({
     services: [],
   } as Record<string, unknown>,
   setUpServices: vi.fn(),
+  signInServices: vi.fn(),
   turnOffServices: vi.fn(),
 }));
 
@@ -94,6 +95,7 @@ vi.mock('@/api-client/@tanstack/react-query.gen', () => ({
     },
   }),
   setUpServicesMutation: () => ({ mutationFn: fixtures.setUpServices }),
+  signInServicesMutation: () => ({ mutationFn: fixtures.signInServices }),
   turnOffServicesMutation: () => ({ mutationFn: fixtures.turnOffServices }),
 }));
 
@@ -413,6 +415,30 @@ describe('NetworkSettingsContainer', () => {
         expect(within(screen.getByTestId('tailscale-services-card')).getByText('SETTINGS_NETWORK_TS_SERVICES_NOT_SET_UP')).toBeTruthy(),
       );
       expect(screen.queryByTestId('tailscale-services-status-error')).toBeNull();
+    });
+
+    it('signs a signed-out device back in without asking for the OAuth client again', async () => {
+      fixtures.servicesStatus = { ...notSetUpServices(), configured: true, savedInHub: true, blocker: 'node-signed-out' };
+      fixtures.signInServices.mockResolvedValue({ ...notSetUpServices(), configured: true, savedInHub: true, ready: true, blocker: null });
+      renderContainer();
+
+      await userEvent.click(await screen.findByTestId('tailscale-services-sign-in'));
+
+      await waitFor(() => expect(fixtures.signInServices).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('SETTINGS_NETWORK_TS_SERVICES_SIGNED_IN'));
+      expect(screen.queryByTestId('tailscale-services-form')).toBeNull();
+    });
+
+    it.each([
+      ['has never been set up', { configured: false, blocker: 'not-set-up' }],
+      ['is working', { configured: true, ready: true, blocker: null }],
+      ['runs a Tailscale too old for it', { configured: true, blocker: 'node-too-old' }],
+    ])('offers no sign-in when it %s', async (_name, status) => {
+      fixtures.servicesStatus = { ...notSetUpServices(), ...status };
+      renderContainer();
+
+      await screen.findByTestId('tailscale-services-card');
+      expect(screen.queryByTestId('tailscale-services-sign-in')).toBeNull();
     });
 
     it('says why when it is set up but not working', async () => {

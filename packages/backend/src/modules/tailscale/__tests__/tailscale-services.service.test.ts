@@ -42,6 +42,7 @@ function makeService() {
     getServicesNodeStatus: vi.fn().mockResolvedValue(taggedNode()),
     getServicesUpstream: vi.fn().mockReturnValue('http://10.128.0.2:80'),
     getServicesNodeServeConfig: vi.fn().mockResolvedValue(new Map()),
+    getServicesNodeAdvertised: vi.fn().mockResolvedValue(new Set(['svc:memory'])),
     serveService: vi.fn().mockResolvedValue(undefined),
     clearServiceOnServicesNode: vi.fn().mockResolvedValue(undefined),
     joinServicesNodeTagged: vi.fn().mockResolvedValue(undefined),
@@ -129,6 +130,37 @@ describe('TailscaleServicesService', () => {
       expect(adminApi.putService).not.toHaveBeenCalled();
       expect(tailscale.serveService).not.toHaveBeenCalled();
       expect(adminApi.approveServiceHost).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['serves again a Service the node stopped advertising when it was signed back in', new Set<string>(), 1],
+      ['goes by the serve config when the advertised list cannot be read', null, 0],
+    ])('%s', async (_name, advertised, serveCalls) => {
+      const { service, adminApi, tailscale } = makeService();
+      adminApi.getService.mockResolvedValue({ name: 'svc:memory', comment: await marker(), ports: ['tcp:443'], tags: ['tag:ci-hub'] });
+      // `tailscale up --force-reauth` leaves this config in place.
+      tailscale.getServicesNodeServeConfig.mockResolvedValue(
+        new Map([['svc:memory', { Web: { 'memory.tail123.ts.net:443': { Handlers: { '/': { Proxy: 'http://10.128.0.2:80' } } } } }]]),
+      );
+      tailscale.getServicesNodeAdvertised.mockResolvedValue(advertised);
+
+      const result = await service.sync([{ appUrn: MEMORY, label: 'memory' }], null);
+
+      expect(tailscale.serveService).toHaveBeenCalledTimes(serveCalls);
+      expect(result.published.get(MEMORY)?.name).toBe('svc:memory');
+    });
+
+    it("approves the Hub's node again when a new sign-in made it another device", async () => {
+      const { service, adminApi, tailscale } = makeService();
+      await service.sync([{ appUrn: MEMORY, label: 'memory' }], null);
+      await service.sync([{ appUrn: MEMORY, label: 'memory' }], null);
+      expect(adminApi.approveServiceHost).toHaveBeenCalledTimes(1);
+
+      adminApi.getService.mockResolvedValue({ name: 'svc:memory', comment: await marker(), ports: ['tcp:443'], tags: ['tag:ci-hub'] });
+      tailscale.getServicesNodeStatus.mockResolvedValue(taggedNode({ stableNodeId: 'nNODE2CNTRL' }));
+      await service.sync([{ appUrn: MEMORY, label: 'memory' }], null);
+
+      expect(adminApi.approveServiceHost).toHaveBeenLastCalledWith('svc:memory', 'nNODE2CNTRL');
     });
 
     it('removes the Service of an app that left, deleting only one this install defined', async () => {
@@ -255,6 +287,35 @@ describe('TailscaleServicesService', () => {
       expect([...result.published.keys()]).toEqual([MEMORY]);
       expect(restarted.adminApi.deleteService).toHaveBeenCalledWith('svc:open-webui');
       expect(restarted.adminApi.deleteService).not.toHaveBeenCalledWith('svc:memory');
+    });
+  });
+
+  describe('signIn', () => {
+    it('signs a signed-out node in with the saved client', async () => {
+      const { service, tailscale, docker } = makeService();
+      tailscale.getServicesNodeStatus.mockResolvedValueOnce(taggedNode({ connected: false, backendState: 'NeedsLogin' }));
+
+      const status = await service.signIn();
+
+      expect(docker.ensureContainerRunning).toHaveBeenCalled();
+      expect(tailscale.joinServicesNodeTagged).toHaveBeenCalledWith('tskey-client-s1', 'tag:ci-hub');
+      expect(status.ready).toBe(true);
+    });
+
+    it('leaves a node that is already signed in alone', async () => {
+      const { service, tailscale } = makeService();
+
+      await service.signIn();
+
+      expect(tailscale.joinServicesNodeTagged).not.toHaveBeenCalled();
+    });
+
+    it('says to set it up first when there is no client', async () => {
+      await tailscaleServicesStore.forgetOAuthClient();
+      const { service, docker } = makeService();
+
+      await expect(service.signIn()).rejects.toThrow('no OAuth client');
+      expect(docker.ensureContainerRunning).not.toHaveBeenCalled();
     });
   });
 

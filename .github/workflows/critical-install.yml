@@ -1,0 +1,57 @@
+name: Critical install recovery
+
+on:
+  pull_request:
+  schedule:
+    - cron: '7 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: critical-install-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  install-rollback:
+    name: Hub install and rollback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-dependencies
+      - name: Install contract and rollback regressions
+        id: contracts
+        run: |
+          pnpm --filter backend exec vitest run \
+            src/modules/app-lifecycle/commands/__tests__/install-app-command.test.ts \
+            src/modules/app-lifecycle/commands/__tests__/update-app-command.test.ts \
+            src/modules/app-lifecycle/commands/__tests__/update-app-command.rollback-permissions.test.ts \
+            src/modules/docker/__tests__/docker.service.snapshot-permissions.test.ts \
+            src/modules/app-lifecycle/__tests__/app-install-validator.service.test.ts \
+            src/modules/app-lifecycle/planning/__tests__/install-plan.test.ts \
+            src/modules/app-lifecycle/__tests__/app-operation-registry.test.ts \
+            src/modules/app-stores/repos.helpers.test.ts
+      - name: Install and recover a disposable Docker fixture
+        id: docker
+        env:
+          HUB_CRITICAL_DOCKER: '1'
+        run: |
+          docker pull busybox:1.36.1
+          pnpm --filter backend exec vitest run src/modules/app-lifecycle/commands/__tests__/install-app-command.store-data-dir.test.ts
+      - name: Record install recovery evidence
+        if: always()
+        env:
+          CONTRACTS: ${{ steps.contracts.outcome }}
+          DOCKER: ${{ steps.docker.outcome }}
+        run: |
+          {
+            printf '### Hub install and rollback\n\n'
+            printf 'Commit %s\n\n' "$GITHUB_SHA"
+            printf 'Install plan, lifecycle, snapshot and catalog contracts: %s\n' "${CONTRACTS:-skipped}"
+            printf 'Command-level fixture with real filesystem and Docker container: %s\n' "${DOCKER:-skipped}"
+            printf 'Connected Portal, deployed catalog, and physical Hubs: skipped (isolated fixture)\n'
+          } >> "$GITHUB_STEP_SUMMARY"

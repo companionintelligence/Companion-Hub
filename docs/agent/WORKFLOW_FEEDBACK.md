@@ -2,6 +2,8 @@
 
 Rolling notes on the CI-Hub agent workflow. See [session worksheets](sessions/README.md) for context.
 
+> 2026-12-16 — g2-bridge-urn-sync: Added installed app URN to the Portal tunnel sync as a gateway provenance prerequisite; isolated local run and global spec check remain blocked.
+
 > 2026-12-15 — glasses-bridge-owner: Pair the bridge subject with a verified owner link, and check both Hub edge cookies and packaged phone origin allowlists before claiming a reachable sign-in.
 
 > 2026-12-06 — hub-tailscale-socket-dir: Report a stale tailscaled socket folder from inside the Hub, from `pool status`, and from a doctor check that asks the container; run the probe for real in an Alpine container before writing tests.
@@ -27,6 +29,8 @@ Rolling notes on the CI-Hub agent workflow. See [session worksheets](sessions/RE
 > 2026-10-30 — agent-store-portability: Compared the agent packaging of store A and store B, documented Hub trust boundaries, and recorded the OpenClaw wrapper quarantine and cross-repo bootstrap sync.
 > 2026-10-30 — hub-workflow-hygiene: Run workflow rules from the test suite because every workflow is dispatch-only, and plant each defect in a guard one at a time to find the assertions that cannot fail.
 > 2026-10-30 — hub-keri-freeze: Compare lint and test results against the base as sets when the gate is red there, and run the real collaborator behind a controller test when a mock would only echo the expected value.
+
+> 2026-12-17 — app-lifecycle-evidence. Run the existing deadline and app operation registry suites together and record the separate baseline consent-spec errors.
 
 > 2026-10-28 — headless-http-app-qa: Added HTTP/TCP checks for supported no-GUI apps and synced Hub API artifacts; the active fleet campaign uses the earlier runner, so harness-versioned targeted retesting remains necessary.
 

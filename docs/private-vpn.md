@@ -209,6 +209,12 @@ owns `svc:<app>`, the Hub uses `svc:<app>-<device>`. When an app stops, or
 Services are turned off, the Hub removes what it served and deletes only the
 Services whose comment names this install.
 
+If the Hub's device is signed out later, the card says so and **Sign in again**
+signs it back in with the client the Hub already has. Until then VPN apps are on
+their per-port addresses again, without the Hub login. Signing in again can clear
+the list of Services a device advertises, so each sync checks that list and serves a
+missing one again.
+
 Who may open a Service is up to the tailnet's policy file. The OAuth client is
 stored in `state/tailscale-oauth.json` (mode 0600). `TAILSCALE_OAUTH_CLIENT_ID` /
 `TAILSCALE_OAUTH_CLIENT_SECRET` (and `TAILSCALE_SERVICES_TAG`) in the env work

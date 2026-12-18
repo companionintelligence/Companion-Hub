@@ -130,6 +130,7 @@ whether Replay stays on for store builds, not whether PII is sent.
 
 ```bash
 # Android: Desktop Release sends every production release to Play's internal track.
+# It needs packages/mobile/play-notes/<version>.txt, the notes Play shows with the build.
 # By hand: a dry run builds an unsigned bundle; rehearse=sign signs it;
 # rehearse=play-draft also commits a Play draft that reaches nobody:
 gh workflow run mobile-release.yml --ref dev -f version_name=0.3.17 -f rehearse=play-draft

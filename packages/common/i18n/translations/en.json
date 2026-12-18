@@ -1776,6 +1776,7 @@
   "THEME_TOGGLE_SR": "Toggle theme",
   "THEME_LIGHT": "Light",
   "THEME_DARK": "Dark",
+  "THEME_COLORWAY": "Colorway",
   "APP_STORE_TABLE_URL": "URL",
   "SETTINGS_NETWORK_TAILSCALE_HOST_NOTE": "You can also install Tailscale on the host and mount tailscaled.sock into the Hub container.",
   "SETTINGS_NETWORK_TAILSCALE_CONNECT_HELP": "Click the button below to log in with your Tailscale account and connect your Hub.",
@@ -3309,11 +3310,13 @@
   "SETTINGS_NETWORK_TS_SERVICES_STEP_OAUTH_CLIENT": "Create an OAuth client with write access to Services, Devices (Core) and Auth Keys, and the tag {{tag}}.",
   "SETTINGS_NETWORK_TS_SERVICES_OPEN_TRUST_CREDENTIALS": "Open trust credentials",
   "SETTINGS_NETWORK_TS_SERVICES_STEP_PASTE": "Paste its ID and secret here.",
+  "SETTINGS_NETWORK_TS_SERVICES_SIGN_IN": "Sign in again",
+  "SETTINGS_NETWORK_TS_SERVICES_SIGNED_IN": "The Hub's Tailscale device is signed in. VPN apps move to their own addresses within a few minutes.",
   "SETTINGS_NETWORK_TS_SERVICES_SIGN_IN_NOTE": "The Hub signs its own Tailscale device in with this tag. Your computer's Tailscale login is not changed.",
   "SETTINGS_NETWORK_TS_SERVICES_BLOCKER_NOT_SET_UP": "Private VPN apps use port addresses on the Hub's address. Follow the steps below to give each one its own address.",
   "SETTINGS_NETWORK_TS_SERVICES_BLOCKER_NODE_NOT_RUNNING": "The Hub's Tailscale container isn't running. Private VPN apps keep their port addresses until it is.",
-  "SETTINGS_NETWORK_TS_SERVICES_BLOCKER_NODE_SIGNED_OUT": "The Hub's Tailscale device is signed out. Set up again to sign it back in.",
-  "SETTINGS_NETWORK_TS_SERVICES_BLOCKER_NODE_NOT_TAGGED": "The Hub's Tailscale device doesn't carry {{tag}}. Set up again to sign it in with the tag.",
+  "SETTINGS_NETWORK_TS_SERVICES_BLOCKER_NODE_SIGNED_OUT": "The Hub has a Tailscale device of its own, separate from the one on the machine it runs on, and it is signed out. Until it is signed back in, VPN apps share one address and skip the Hub login.",
+  "SETTINGS_NETWORK_TS_SERVICES_BLOCKER_NODE_NOT_TAGGED": "The Hub's Tailscale device doesn't carry {{tag}}. Sign in again to give it the tag.",
   "SETTINGS_NETWORK_TS_SERVICES_BLOCKER_NODE_TOO_OLD": "The Hub's Tailscale container is older than 1.86, which Services need. Update the Hub.",
   "SETTINGS_NETWORK_TS_SERVICES_BLOCKER_TAILNET_UNKNOWN": "Tailscale hasn't said which tailnet the Hub's device is on yet. Check again in a minute."
 }

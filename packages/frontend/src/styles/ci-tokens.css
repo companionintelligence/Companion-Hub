@@ -1,5 +1,4 @@
 /* vendored-from: @companionintelligence/tokens@1.6.0 styles/tokens/src/globals.css */
-
 /*
  * @companionintelligence/tokens — globals.css
  * ==========================================================================
@@ -255,37 +254,37 @@
   --font-heading: var(--font-sans);
 
   /* Semantic set (shadcn names) — light */
-  --background: #f3faf7;
+  --background: #e1e8e5;
   --foreground: #0a222e;
-  --card: #f0f9f5;
+  --card: #f6f8f7;
   --card-foreground: #0a222e;
-  --popover: #f4fdfa;
+  --popover: #fcfffe;
   --popover-foreground: #0a222e;
   --primary: #0a6358;
   --primary-foreground: #f0fdf4;
-  --secondary: #e8f2ec;
+  --secondary: #eff6f3;
   --secondary-foreground: #0a222e;
-  --muted: #e8f2ec;
+  --muted: #eff6f3;
   --muted-foreground: #3a524b;
-  --accent: #edf6f0;
+  --accent: #f2f8f6;
   --accent-foreground: #0a222e;
-  --destructive: #da302f;
+  --destructive: #b31319;
   --destructive-foreground: #f8fafc;
-  --border: #dfece6;
-  --input: #dfece6;
+  --border: #dfe6e3;
+  --input: #76877f;
   --ring: #0a6358;
   --chart-1: #0a6358;
-  --chart-2: #00a9a7;
-  --chart-3: #066c80;
-  --chart-4: #ffb900;
-  --chart-5: var(--heat);
-  --sidebar: #f3faf7;
+  --chart-2: #d03b74;
+  --chart-3: #4a2f26;
+  --chart-4: #7f6128;
+  --chart-5: #c43000;
+  --sidebar: #cfd5d3;
   --sidebar-foreground: #0a222e;
   --sidebar-primary: #0a6358;
   --sidebar-primary-foreground: #f0fdf4;
-  --sidebar-accent: #e8f2ec;
+  --sidebar-accent: #dae1de;
   --sidebar-accent-foreground: #0a222e;
-  --sidebar-border: #dfece6;
+  --sidebar-border: #c2c8c5;
   --sidebar-ring: #0a6358;
 
   /* Heat — theme-stable burned orange. Rare: orb, one CTA, marks. Not --primary. */
@@ -330,9 +329,9 @@
   --cta-hover: #05824c;
 
   /* Primary button (mode-independent): flat fill, soft shadow, 1px lift on hover; no gradient, glass or blur */
-  --button-primary: var(--mark-deep);
-  --button-primary-foreground: #ffffff;
-  --button-primary-hover: color-mix(in srgb, var(--mark-deep) 84%, white);
+  --button-primary: var(--primary);
+  --button-primary-foreground: var(--primary-foreground);
+  --button-primary-hover: color-mix(in srgb, var(--primary) 84%, white);
   --button-primary-shadow: var(--shadow-sm);
   --button-primary-shadow-hover: var(--shadow-md);
   --button-primary-lift-hover: translateY(-1px);
@@ -374,7 +373,7 @@
   --success-foreground: #ffffff;
   --warning: #855500;
   --warning-foreground: #ffffff;
-  --info: #0272ad;
+  --info: #03679d;
   --info-foreground: #ffffff;
   --gradient-brand: linear-gradient(135deg, #0a6358, #1fa89e);
   --gradient-hero: linear-gradient(135deg, #f3faf7, #abd4d8);
@@ -386,15 +385,15 @@
   --shadow-lg: 0 2px 4px rgba(4, 22, 32, 0.05), 0 10px 24px -8px rgba(10, 99, 88, 0.08);
 
   /* CI app-surface extension tokens (--ci-*) — light. Reserved namespace: canon only. */
-  --ci-bg: var(--mist);
-  --ci-bg-deep: #e8f2ec;
-  --ci-surface: #f4fdfa;
-  --ci-surface-recess: #e8f2ec;
-  --ci-surface-1: #dfece6;
-  --ci-surface-1-raised: #e8f3ed;
-  --ci-surface-2: #f0f9f5;
-  --ci-surface-2-hover: #e8f5ef;
-  --ci-surface-3: #f4fdfa;
+  --ci-bg: var(--background);
+  --ci-bg-deep: #f1f8f4;
+  --ci-surface: #f8fefc;
+  --ci-surface-recess: #f1f8f4;
+  --ci-surface-1: #ebf5f1;
+  --ci-surface-1-raised: #f1f9f5;
+  --ci-surface-2: #f6f8f7;
+  --ci-surface-2-hover: #f0faf6;
+  --ci-surface-3: #f8fefc;
   --ci-card: var(--ci-surface-2);
   --ci-card-hover: var(--ci-surface-2-hover);
   --ci-border-0: rgba(10, 99, 88, 0.08);
@@ -421,12 +420,12 @@
   --ci-offline: #4a5c62;
   --ci-offline-bg: #e5eaec;
   --ci-offline-border: #c8d2d6;
-  --ci-control-bg: #f7fbf9;
-  --ci-control-bg-hover: #edf6f0;
+  --ci-control-bg: #fafdfc;
+  --ci-control-bg-hover: #f4fbf6;
   --ci-panel-muted-bg: var(--ci-surface-1-raised);
   --ci-panel-bg: var(--ci-surface-3);
   --ci-icon-bg: radial-gradient(circle at 30% 20%, rgba(10, 99, 88, 0.1), transparent 62%),
-    rgba(232, 242, 236, 0.85);
+    rgba(239, 246, 243, 0.85);
   --ci-icon-border: rgba(10, 99, 88, 0.14);
   --ci-button-start: #0e766a;
   --ci-button-end: #064741;
@@ -448,7 +447,7 @@
   --shadow-elev-3: var(--shadow-lg);
 
   /* Ground-dependent roles — light: links and labels in mark-deep, hover to the foreground */
-  --link: var(--mark-deep);
+  --link: var(--primary);
   --link-hover: var(--foreground);
   --label-ink: var(--mark-deep);
   --hairline: color-mix(in srgb, var(--foreground) 12%, transparent);
@@ -493,45 +492,45 @@
 
 /*
  * Companion Intelligence brand palette — dark theme
- * Navy shell #041620; surface stack grows teal → phthalo → sage in opacity.
+ * Navy shell #020f18; surface stack grows teal → phthalo → sage in opacity.
  */
 .dark {
   /* Semantic set — dark */
-  --background: #041620;
+  --background: #020f18;
   --foreground: #e8f2f4;
-  --card: #0c323c;
+  --card: #051f26;
   --card-foreground: #e8f2f4;
   --popover: #143e48;
   --popover-foreground: #e8f2f4;
-  --primary: #c5e8dc;
+  --primary: #3ae7ba;
   --primary-foreground: #041620;
-  --secondary: #073038;
+  --secondary: #051c22;
   --secondary-foreground: #e8f2f4;
   --muted: #073038;
-  --muted-foreground: #a3babf;
+  --muted-foreground: #b6ced3;
   --accent: #0a2e38;
   --accent-foreground: #e8f2f4;
-  --destructive: #ef7070;
+  --destructive: #fe9390;
   --destructive-foreground: #041620;
-  --border: #073038;
-  --input: #0a2e38;
-  --ring: #c5e8dc;
-  --chart-1: #c5e8dc;
-  --chart-2: #409b9b;
-  --chart-3: #079d99;
-  --chart-4: #70a6af;
-  --chart-5: #066c80;
-  --sidebar: #041620;
+  --border: #00080c;
+  --input: #658986;
+  --ring: #3ae7ba;
+  --chart-1: #3ae7ba;
+  --chart-2: #dcb87a;
+  --chart-3: #5aa9f0;
+  --chart-4: #f07aa5;
+  --chart-5: #f1e7e4;
+  --sidebar: #000a13;
   --sidebar-foreground: #e8f2f4;
-  --sidebar-primary: #c5e8dc;
+  --sidebar-primary: #3ae7ba;
   --sidebar-primary-foreground: #041620;
   --sidebar-accent: #0a2e38;
   --sidebar-accent-foreground: #e8f2f4;
-  --sidebar-border: #073038;
-  --sidebar-ring: #c5e8dc;
+  --sidebar-border: #00080c;
+  --sidebar-ring: #3ae7ba;
 
   /* Semantic status + gradients + elevation — dark */
-  --success: #34d399;
+  --success: #5ace63;
   --success-foreground: #052e16;
   --warning: #fbbf24;
   --warning-foreground: #422006;
@@ -544,14 +543,14 @@
   --shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.26), 0 10px 24px -10px rgba(0, 0, 0, 0.36);
 
   /* CI app-surface extension tokens (--ci-*) — dark */
-  --ci-bg: #041620;
-  --ci-bg-deep: #021018;
+  --ci-bg: #020f18;
+  --ci-bg-deep: #010a11;
   --ci-surface: #143e48;
-  --ci-surface-recess: #021018;
+  --ci-surface-recess: #010a11;
   --ci-surface-1: #073038;
   --ci-surface-1-raised: #0a2e38;
-  --ci-surface-2: #0c323c;
-  --ci-surface-2-hover: #103a44;
+  --ci-surface-2: #051f26;
+  --ci-surface-2-hover: #07242b;
   --ci-surface-3: #143e48;
   --ci-card: var(--ci-surface-2);
   --ci-card-hover: var(--ci-surface-2-hover);
@@ -562,9 +561,9 @@
   --ci-border: var(--ci-border-1);
   --ci-border-strong: var(--ci-border-2);
   --ci-text: #e8f2f4;
-  --ci-text-muted: #a3babf;
+  --ci-text-muted: #b6ced3;
   --ci-text-soft: #b5cdc2;
-  --ci-accent: #c5e8dc;
+  --ci-accent: #3ae7ba;
   --ci-accent-2: #daf2ea;
   --ci-accent-glow: rgba(200, 230, 217, 0.14);
   --ci-success: var(--success);
@@ -606,7 +605,7 @@
   --shadow-elev-3: var(--shadow-lg), inset 0 1px 0 rgba(255, 255, 255, 0.04);
 
   /* Ground-dependent roles — dark: links and labels in mark-light, hover to the foreground */
-  --link: var(--mark-light);
+  --link: var(--primary);
   --link-hover: var(--foreground);
   --label-ink: var(--mark-light);
   --hairline: color-mix(in srgb, var(--foreground) 12%, transparent);

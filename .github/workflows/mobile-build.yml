@@ -89,6 +89,21 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
 
+      # Maven Central sometimes answers GitHub's runners with "429 Too Many Requests". A build that
+      # has to download every library then fails. Downloads only, not Gradle's build output: the
+      # repository's caches already fill GitHub's 10 GB. Cargo.lock is in the key because the Tauri
+      # plugins bring Android libraries of their own.
+      - name: Cache Gradle downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-android-debug-${{ hashFiles('packages/mobile/src-tauri/Cargo.lock', 'packages/mobile/src-tauri/gen/android/**/*.gradle', 'packages/mobile/src-tauri/gen/android/**/*.gradle.kts', 'packages/mobile/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-android-debug-
+            gradle-android-release-
+
       # The Android Rust build (multi-ABI) + gradle + the Rust cache save can
       # exceed the ~14 GB free on the ubuntu runner. Reclaim ~15-20 GB of
       # preinstalled toolchains we don't use so the cache save doesn't ENOSPC.

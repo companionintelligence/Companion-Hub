@@ -1,25 +1,53 @@
 #!/usr/bin/env node
-// Sign a desktop release's manifest.json, writing manifest.json.sig beside it.
+// Sign a desktop release's manifest.json twice, writing manifest.json.sig and
+// manifest.json.slh-dsa.sig beside it.
 //
-// The desktop app downloads an installer only from a manifest one of its pinned keys signed
-// (packages/desktop/src-tauri/src/update_signature.rs). The signature is Ed25519 over
-// SIGNED_MESSAGE_PREFIX followed by the manifest's exact bytes, written as 128 hex characters.
+// The desktop app downloads an installer only from a manifest its pinned keys signed, and it needs
+// both signatures (packages/desktop/src-tauri/src/update_signature.rs,
+// docs/adr/003-post-quantum-update-signing.md):
+//   - Ed25519 over 'companion-hub desktop update manifest v1\n' followed by the manifest's exact
+//     bytes, written as 128 hex characters.
+//   - SLH-DSA-SHA2-128s, empty context, over
+//     'companion-hub desktop update manifest slh-dsa-sha2-128s v1\n' followed by the manifest's
+//     exact bytes, written as 15,712 hex characters.
 //
 // Refuses to sign with a key that file does not list for the environment: the binaries of this
 // release were built from the same source, so they would refuse the manifest, and every desktop on
-// the release would be stuck on it.
+// the release would be stuck on it. Writes neither file unless both signatures verify.
 //
 // Usage: sign-desktop-manifest.mjs <manifest.json> <production|dev> [update_signature.rs]
 // Env:   DESKTOP_UPDATE_SIGNING_KEY: the Ed25519 private key, PKCS#8 PEM
 //        (`openssl genpkey -algorithm ed25519`).
+//        DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA: the SLH-DSA-SHA2-128s private key, PKCS#8 PEM
+//        (docs/DESKTOP-RELEASE-SIGNING.md says how to make one).
+// Needs Node 26 or newer: older Node cannot make SLH-DSA signatures.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SIGNED_MESSAGE_PREFIX = 'companion-hub desktop update manifest v1\n';
+/** The two signatures, in the order the app checks them. */
+export const ALGORITHMS = [
+  {
+    name: 'Ed25519',
+    keyType: 'ed25519',
+    secret: 'DESKTOP_UPDATE_SIGNING_KEY',
+    lists: { production: 'PRODUCTION_UPDATE_KEYS', dev: 'DEV_UPDATE_KEYS' },
+    prefix: 'companion-hub desktop update manifest v1\n',
+    suffix: '.sig',
+    spkiPrefix: '302a300506032b6570032100',
+  },
+  {
+    name: 'SLH-DSA-SHA2-128s',
+    keyType: 'slh-dsa-sha2-128s',
+    secret: 'DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA',
+    lists: { production: 'PRODUCTION_UPDATE_KEYS_SLH_DSA', dev: 'DEV_UPDATE_KEYS_SLH_DSA' },
+    prefix: 'companion-hub desktop update manifest slh-dsa-sha2-128s v1\n',
+    suffix: '.slh-dsa.sig',
+    spkiPrefix: '3030300b0609608648016503040314032100',
+  },
+];
 const DEFAULT_KEYS_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../packages/desktop/src-tauri/src/update_signature.rs');
-const KEY_LISTS = { production: 'PRODUCTION_UPDATE_KEYS', dev: 'DEV_UPDATE_KEYS' };
 
 function fail(message) {
   console.error(`::error::${message}`);
@@ -33,62 +61,94 @@ export function listedKeys(source, constName) {
   return [...match[1].matchAll(/"([0-9a-fA-F]{64})"/g)].map(([, key]) => key.toLowerCase());
 }
 
-/** The signing key's public half, as the 64 hex characters update_signature.rs lists. */
+/** The signing key's public half, as the 64 hex characters update_signature.rs lists. Both
+ * algorithms' public keys are 32 bytes, at the end of the SPKI encoding. */
 export function publicKeyHex(privateKey) {
   const der = crypto.createPublicKey(privateKey).export({ format: 'der', type: 'spki' });
   return der.subarray(der.length - 32).toString('hex');
 }
 
+function algorithmFor(key) {
+  const algorithm = ALGORITHMS.find(({ keyType }) => keyType === key.asymmetricKeyType);
+  if (!algorithm) throw new Error(`no update signature uses ${key.asymmetricKeyType} keys`);
+  return algorithm;
+}
+
+/** The signature `privateKey` makes over `manifest`, as hex. The prefix follows the key's type. */
 export function signManifest(manifest, privateKey) {
-  const message = Buffer.concat([Buffer.from(SIGNED_MESSAGE_PREFIX), manifest]);
+  const message = Buffer.concat([Buffer.from(algorithmFor(privateKey).prefix), manifest]);
   return crypto.sign(null, message, privateKey).toString('hex');
+}
+
+/** Whether `signatureHex` is the signature of the listed public key `publicHex` over `manifest`. */
+export function verifyManifest(manifest, signatureHex, publicHex, algorithm) {
+  const publicKey = crypto.createPublicKey({
+    key: Buffer.concat([Buffer.from(algorithm.spkiPrefix, 'hex'), Buffer.from(publicHex, 'hex')]),
+    format: 'der',
+    type: 'spki',
+  });
+  const message = Buffer.concat([Buffer.from(algorithm.prefix), manifest]);
+  return crypto.verify(null, message, publicKey, Buffer.from(signatureHex, 'hex'));
+}
+
+function canSignSlhDsa() {
+  try {
+    crypto.generateKeyPairSync('slh-dsa-sha2-128s');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function main() {
   const [manifestPath, environment, keysFile = DEFAULT_KEYS_FILE] = process.argv.slice(2);
-  if (!manifestPath || !KEY_LISTS[environment]) {
+  if (!manifestPath || !['production', 'dev'].includes(environment)) {
     fail('usage: sign-desktop-manifest.mjs <manifest.json> <production|dev> [update_signature.rs]');
   }
-  const { DESKTOP_UPDATE_SIGNING_KEY: pem } = process.env;
-  if (!pem?.trim()) {
-    fail(
-      `DESKTOP_UPDATE_SIGNING_KEY is not set on the '${environment}-update-signing' GitHub Environment. ` +
-        'Desktop apps install no update from an unsigned manifest; see docs/DESKTOP-RELEASE-SIGNING.md.',
-    );
+  if (!canSignSlhDsa()) {
+    fail(`Node ${process.version} cannot make SLH-DSA signatures. Sign with Node 26 or newer.`);
   }
-  let privateKey;
-  try {
-    privateKey = crypto.createPrivateKey(pem);
-  } catch (error) {
-    fail(`DESKTOP_UPDATE_SIGNING_KEY is not a PEM private key: ${error.message}`);
-  }
-  if (privateKey.asymmetricKeyType !== 'ed25519') {
-    fail(`DESKTOP_UPDATE_SIGNING_KEY is an ${privateKey.asymmetricKeyType} key; it must be Ed25519.`);
-  }
-
-  const publicHex = publicKeyHex(privateKey);
-  const listed = listedKeys(fs.readFileSync(keysFile, 'utf8'), KEY_LISTS[environment]);
-  if (!listed.includes(publicHex)) {
-    fail(
-      `The ${environment} signing key (public key ${publicHex}) is not in ${KEY_LISTS[environment]} in ` +
-        "update_signature.rs, so this release's own binaries would refuse its manifest. Add the key there first.",
-    );
-  }
-
+  const source = fs.readFileSync(keysFile, 'utf8');
   const manifest = fs.readFileSync(manifestPath);
-  const signature = signManifest(manifest, privateKey);
-  // Checked as the app checks it, against the listed public key, before anything is uploaded.
-  const publicKey = crypto.createPublicKey({
-    key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(publicHex, 'hex')]),
-    format: 'der',
-    type: 'spki',
-  });
-  const message = Buffer.concat([Buffer.from(SIGNED_MESSAGE_PREFIX), manifest]);
-  if (!crypto.verify(null, message, publicKey, Buffer.from(signature, 'hex'))) {
-    fail('The manifest signature did not verify against its own public key.');
+  const signed = [];
+  for (const algorithm of ALGORITHMS) {
+    const { name, keyType, secret, lists, suffix } = algorithm;
+    const pem = process.env[secret];
+    if (!pem?.trim()) {
+      fail(
+        `${secret} is not set on the '${environment}-update-signing' GitHub Environment. ` +
+          'Desktop apps install no update without both signatures; see docs/DESKTOP-RELEASE-SIGNING.md.',
+      );
+    }
+    let privateKey;
+    try {
+      privateKey = crypto.createPrivateKey(pem);
+    } catch (error) {
+      fail(`${secret} is not a PEM private key: ${error.message}`);
+    }
+    if (privateKey.asymmetricKeyType !== keyType) {
+      fail(`${secret} is an ${privateKey.asymmetricKeyType} key; it must be ${name}.`);
+    }
+
+    const publicHex = publicKeyHex(privateKey);
+    const list = lists[environment];
+    if (!listedKeys(source, list).includes(publicHex)) {
+      fail(
+        `The ${environment} ${name} signing key (public key ${publicHex}) is not in ${list} in ` +
+          "update_signature.rs, so this release's own binaries would refuse its manifest. Add the key there first.",
+      );
+    }
+    const signature = signManifest(manifest, privateKey);
+    // Checked as the app checks it, against the listed public key, before anything is written.
+    if (!verifyManifest(manifest, signature, publicHex, algorithm)) {
+      fail(`The manifest's ${name} signature did not verify against its own public key.`);
+    }
+    signed.push({ name, publicHex, file: `${manifestPath}${suffix}`, signature });
   }
-  fs.writeFileSync(`${manifestPath}.sig`, `${signature}\n`);
-  console.log(`Signed ${manifestPath} with the ${environment} key ${publicHex}.`);
+  for (const { name, publicHex, file, signature } of signed) {
+    fs.writeFileSync(file, `${signature}\n`);
+    console.log(`Signed ${manifestPath} with the ${environment} ${name} key ${publicHex}: ${file}`);
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

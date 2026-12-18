@@ -1,0 +1,5 @@
+- Add a Hub, Turn on pooling and Pool settings now open the Hub Pool card. They used to open the AI settings.
+- Updating app stores now tells you when CI Portal can't be reached. It used to say the stores were updated.
+- A failed model download says why and you can dismiss it.
+- Models your Hub's Ollama is too old to download are no longer offered.
+- More fixes from Hub 0.3.20 to 0.3.22.

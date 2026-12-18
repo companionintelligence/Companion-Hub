@@ -12,6 +12,7 @@
 @config '../../tailwind.config.ts';
 
 @import './ci-tokens.css';
+@import './colorway-themes/ci-colorways.css';
 
 /*
  * Short desktop windows. The window opens 800px tall and can be dragged down to 600px

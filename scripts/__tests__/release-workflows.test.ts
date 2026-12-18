@@ -49,12 +49,25 @@ describe('desktop-release.yml', () => {
   // The build job runs in the production Environment (the signing credentials) whatever the target.
   it('refuses a production release off dev, and a tag that is not a release tag, before any job with secrets', () => {
     const guard = desktopReleaseJob('check-release-inputs');
-    expect(guard).toContain('permissions: {}');
+    expect(guard).toMatch(/\n {4}permissions:\n {6}contents: read\n {4}steps:\n/);
+    expect(guard).not.toContain('secrets.');
     expect(guard).toContain('[ "$RELEASE_ENVIRONMENT" = "production" ] && [ "$RELEASE_REF" != "refs/heads/dev" ]');
     expect(guard).toMatch(/RELEASE_TAG: \$\{\{ inputs\.tag \}\}/);
     // Read from the environment, never interpolated into the script.
-    expect(guard.slice(guard.indexOf('run: |'))).not.toContain('${{');
+    const scripts = [...guard.matchAll(/\n {8}run: (?:\|\n(?: {10}[^\n]*\n)+|[^\n]+\n)/g)].map((match) => match[0]);
+    expect(scripts).toHaveLength(2);
+    for (const script of scripts) expect(script).not.toContain('${{');
     expect(desktopReleaseJob('build-container')).toMatch(/needs:\s*check-release-inputs/);
+  });
+
+  it('asks for the Play release notes first, whenever the run will send the phone app to Play', () => {
+    // phone-android runs last: without this the release is public before the missing notes stop it.
+    const guard = desktopReleaseJob('check-release-inputs');
+    const condition = "if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone\n";
+    expect(desktopReleaseJob('phone-android')).toContain(condition);
+    const step = guard.slice(guard.indexOf('- name: Check the Play release notes'));
+    expect(step).toContain(condition);
+    expect(step).toContain('run: node packages/mobile/scripts/play-notes.mjs "$RELEASE_TAG"');
   });
 
   it('runs the guard as the only job with no dependency', () => {
@@ -154,12 +167,23 @@ describe('desktop-release.yml update manifest', () => {
     const step = desktopRelease.indexOf('- name: Require an update signing key in the app');
     expect(step).toBeGreaterThan(-1);
     expect(step).toBeLessThan(desktopRelease.search(/tauri-apps\/cli@[\d.]+ build/));
-    expect(desktopRelease.slice(step, step + 900)).toContain('listedKeys(source, list).length === 0');
+    const check = desktopRelease.slice(step, step + 1200);
+    expect(check).toContain('listedKeys(source, list).length === 0');
+    expect(check).toContain('PRODUCTION_UPDATE_KEYS_SLH_DSA');
+    expect(check).toContain('DEV_UPDATE_KEYS_SLH_DSA');
   });
 
-  it('gives the signing key to no other job', () => {
-    expect(desktopRelease.split('DESKTOP_UPDATE_SIGNING_KEY').length - 1).toBe(2);
-    expect(desktopReleaseJob('sign-manifest').split('DESKTOP_UPDATE_SIGNING_KEY').length - 1).toBe(2);
+  it('gives the signing keys to no other job', () => {
+    // Each key is named twice: the environment variable and the secret it comes from.
+    for (const secret of [/DESKTOP_UPDATE_SIGNING_KEY\b(?!_)/g, /DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA\b/g]) {
+      expect(desktopRelease.match(secret)).toHaveLength(2);
+      expect(desktopReleaseJob('sign-manifest').match(secret)).toHaveLength(2);
+    }
+  });
+
+  // Node 22 cannot make the SLH-DSA signature the app requires (docs/adr/003-post-quantum-update-signing.md).
+  it('signs on Node 26', () => {
+    expect(desktopReleaseJob('sign-manifest')).toMatch(/uses: actions\/setup-node@[0-9a-f]{40} # v[\d.]+\n\s+with:\n\s+node-version: '26'/);
   });
 });
 
