@@ -5,11 +5,11 @@
 Proposed (2026-12-18). The algorithm is chosen: ML-DSA-65 alone. The rest is open for review.
 
 Built, not merged:
-- Step 1, and rule 2's report: CI-Server `feat/accept-ml-dsa-portal-tokens`.
-- Step 1 on Hub, and rule 2's report: CI-Hub `feat/ml-dsa-portal-tokens`.
-- Step 2, rules 1, 2 and 3: CI-Portal `feat/ml-dsa-token-signer`.
+- CI-Portal `feat/ml-dsa-token-signer`: step 2, all four rules, and the confirmations decision 4 starts from.
+- CI-Hub `feat/ml-dsa-portal-tokens`: step 1, rule 2's report, and decision 4.
+- CI-Server `feat/accept-ml-dsa-portal-tokens`: the same, for a self-hosted Memory.
 
-Rule 4 (registration metadata) and decision 4 (requiring ML-DSA-65) are not built yet.
+Not covered yet: the unaddressed tokens of capture clients (see "What this does not cover").
 
 ## Context
 
@@ -78,7 +78,7 @@ An old verifier refuses an ML-DSA-65 token, so Portal cannot simply switch. It s
 
    Several programs can check one token on a Hub. A Memory inside a Hub shares the Hub's device id, and every request to it passes the Hub's gateway first, which checks the token too. So Portal signs ML-DSA-65 only when every program that checks that client's token has reported it. That is the Hub alone for the Hub's own apps and Hub access tokens, and the Hub and its Memory for the Memory app and device apps. A client whose token some other program checks stays Ed25519: Companion Scan's, which the Hub's Scan app checks itself.
 3. **A partner client** (Scan, Mentra, Even, Photo Time Machine): a per-client setting in `oidcClients.ts`, switched on once that partner's server is released.
-4. **Any other OIDC client**: Ed25519, unless its registration says `id_token_signed_response_alg: "ML-DSA-65"` (OIDC Dynamic Client Registration metadata).
+4. **Any other OIDC client**: Ed25519, unless its registration says `id_token_signed_response_alg: "ML-DSA-65"` (OIDC Dynamic Client Registration metadata). Portal checks the value when the client registers (`invalid_client_metadata` for one it does not sign with), keeps it in the client's metadata, and signs that client's id_tokens ML-DSA-65 while it has a key. Discovery lists ML-DSA-65 among the id_token algorithms while it has a key.
 
 Every token goes through one Portal step last, `TokenSigner.finish` (`mlDsaTokens.ts`). It applies rules 1, 3 and 2, in that order, and re-signs with `resignWithMlDsa`. It is used by the id_token after-hook, by `jwtAccessTokenPlugin` and `deviceAccessTokenPlugin` (which store the ML-DSA form, so that userinfo and revocation still find the token), and by `signHubAccessToken`. Without a key, Portal signs Ed25519. It logs a warning only when rule 1 or 3 asked.
 
@@ -86,11 +86,17 @@ Every token goes through one Portal step last, `TokenSigner.finish` (`mlDsaToken
 
 Accepting ML-DSA-65 on top of Ed25519 protects nothing: someone who can forge Ed25519 just sends an Ed25519 token. So a verifier moves through three states:
 
-- **Accepts both.** It has been released but cannot yet count on getting ML-DSA-65. It still asks for ML-DSA-65 (rules 3.1 and 3.2).
-- **Requires ML-DSA-65.** Two conditions must both hold. First, Portal's JWKS lists an ML-DSA-65 key. Second, Portal has confirmed it signs for this verifier: for rule 3.1 the JWKS key is enough; for rule 3.2, Portal's check-in response says so. From then on, an Ed25519 token is refused with the same 401 as any bad signature, and the refusal is logged.
-- **Sticky.** Once a verifier has required ML-DSA-65, it keeps the setting persisted. A later JWKS without the key does not quietly bring Ed25519 back; the operator has to change it explicitly (`auth.portal.tokenAlgs` on Memory, the matching setting on Hub). This is the defence against someone who can tamper with the JWKS fetch.
+- **Accepts both.** It has been released, and has told Portal so (rule 3.2), but Portal has not yet said it signs ML-DSA-65 for it.
+- **Requires ML-DSA-65.** Portal says, explicitly, which tokens it now signs ML-DSA-65 for this appliance, and says it only while it has a key. A Hub hears it in the check-in answer, `ml_dsa_token_clients`: the clients whose tokens addressed to it are ML-DSA-65. A self-hosted Memory hears it on the add callback, `token_alg=ML-DSA-65`: every client's token addressed to it, except Companion Scan's. From then on:
+  - an Ed25519 token addressed to the appliance from one of those clients is refused, like any bad signature, and the refusal is logged;
+  - so is any token without Portal's addressing stamp (`ci_appliance_binding`). Only a Portal from before addressing made one, and someone who can forge Ed25519 could otherwise leave the stamp off and be taken for such a Portal. A Hub access token carries no stamp by design, and is covered by the first rule.
+
+  A Memory inside a Hub keeps no state of its own: every request to it passes the Hub's gateway, which applies the rule for Memory's clients too.
+- **Sticky.** What Portal confirmed is kept, and only ever added to: in the Hub's settings.json (`portalMlDsaClients`), and on the Memory's registration (`ml_dsa_required`). A later answer without it, or a key set without the ML-DSA key, does not bring Ed25519 back. Undoing it is an operator's act: `PORTAL_ML_DSA_REQUIRED=off` on a Hub, and removing then adding the Memory again on a self-hosted Memory. Both refusals log how. Start fresh on a Hub forgets it, with the Portal it was confirmed by.
 
 Tokens issued just before the switch are Ed25519, and are refused from then on. That costs one refresh or one sign-in, once.
+
+One way back to Ed25519 stays on Portal's side: a Hub report counts for an hour, so a Hub whose check-ins fail for longer gets Ed25519 tokens, which it then refuses. Its Memory's last answer is kept and reported while the Memory cannot answer, so a busy or restarting Memory does not cause this. A Hub that cannot check in for an hour is already failing, and the refusal says what to do.
 
 ### 5. Hub verifies with noble
 
@@ -111,6 +117,8 @@ The order of steps 1 and 2 does not matter for rule 2: Portal signs ML-DSA-65 fo
 - **Hub's own session tokens and Memory's API keys.** Each appliance signs and checks these itself. They need their own decision.
 - **The TLS that carries the tokens.** Cloudflare already uses hybrid post-quantum key exchange. The certificate chain is tracked separately: hub.ci.computer chains to a P-256 CA, and Cloudflare is due to reissue by 2027-01-15.
 - **Peer and device keys** (SLH-DSA identity keys, ML-DSA device keys). Those are a separate design.
+- **The unaddressed tokens of capture clients** (the browser extension, the applet, Even, Mentra, Atlas). A Memory and a Hub still take them with Ed25519, at capture scope: Portal does not know which appliance will check one, so decision 4 cannot cover them. Someone who can forge Ed25519 can still add captures to a person's Memory, and no more. The fix is rule 3.1 in each client: read the Memory's `GET /api/health` (`portalTokenAlgs`), and send `ci_token_alg=ML-DSA-65` on its token requests. Then the Memory can require it for that client. That is work in each client's repository.
+- **Atlas history tokens on their own**, and other tokens addressed to no appliance, stay Ed25519 for the same reason.
 
 ## Consequences
 
@@ -124,6 +132,8 @@ The order of steps 1 and 2 does not matter for rule 2: Portal signs ML-DSA-65 fo
 
 - **Portal**:
   - A token signed for each rule in decision 3 carries the expected `alg` and `kid`.
+  - The check-in answer and the add callback name ML-DSA-65 only with a key and a fresh report.
+  - A registration with an `id_token_signed_response_alg` Portal does not sign with is refused before anything is made.
   - An addressed token is ML-DSA-65 only when every program that checks it reported ML-DSA-65, and a Hub's report older than an hour no longer counts.
   - A malformed report never refuses a check-in or an add.
   - An unknown `ci_token_alg` value is refused, never silently downgraded.
@@ -134,6 +144,8 @@ The order of steps 1 and 2 does not matter for rule 2: Portal signs ML-DSA-65 fo
   - In the accepts-both state, both algorithms pass.
   - In the required state, Ed25519 is refused, ML-DSA-65 passes, and any other algorithm is refused.
   - The required state persists across a restart and across a JWKS without the ML-DSA key.
+  - Only Portal's explicit answer starts it; a later answer without it does not end it; the operator's setting does.
+  - A token without the addressing stamp is refused once anything is required.
   - A JWKS with an AKP key does not break Ed25519 verification.
   - Tokens made by Portal's noble signer verify, checked with a test vector, as ADR 003 does.
   - Hub's check-in reports its own algorithms and its Memory's, and leaves the Memory out when it cannot say.
