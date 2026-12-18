@@ -31,6 +31,7 @@ jobs:
             src/modules/app-lifecycle/commands/__tests__/update-app-command.test.ts \
             src/modules/app-lifecycle/commands/__tests__/update-app-command.rollback-permissions.test.ts \
             src/modules/docker/__tests__/docker.service.snapshot-permissions.test.ts \
+            src/modules/docker/__tests__/docker.service.test.ts \
             src/modules/app-lifecycle/__tests__/app-install-validator.service.test.ts \
             src/modules/app-lifecycle/planning/__tests__/install-plan.test.ts \
             src/modules/app-lifecycle/__tests__/app-operation-registry.test.ts \

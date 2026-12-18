@@ -282,7 +282,7 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
     const removeContainer = () => {
       if (useDocker) {
         const id = execFileSync(containerCli, ['ps', '-aq', '--filter', `name=^/${name}$`], { encoding: 'utf8' }).trim();
-        if (id) execFileSync(containerCli, ['rm', '-f', id]);
+        if (id) execFileSync(containerCli, ['rm', '-f', ...(containerCli === 'podman' ? ['-t', '0'] : []), id]);
       }
     };
     runtime.composeApp.mockImplementation(async (_urn, command) => {
