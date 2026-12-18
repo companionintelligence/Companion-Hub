@@ -1092,35 +1092,40 @@ describe('TailscaleService', () => {
     });
   });
 
-  it('disconnect uses docker sidecar when host unavailable', async () => {
-    execFileMock.mockImplementation(
-      (cmd: string, args: string[], _opts: unknown, cb: (err: Error | null, stdout?: string, stderr?: string) => void) => {
-        if (cmd === 'docker' && args[1] === 'hub-tailscale' && args[3] === 'version') {
-          process.nextTick(() => cb(null, '1.82.0', ''));
-          return;
-        }
-        if (cmd === 'docker' && args[2] === 'sh' && args[3] === '-c') {
-          process.nextTick(() => cb(null, '', ''));
-          return;
-        }
-        process.nextTick(() => cb(new Error('unexpected'), '', ''));
-      },
-    );
+  describe('disconnect on the sidecar', () => {
+    type ExecCallback = (err: Error | null, stdout?: string, stderr?: string) => void;
+    /** The sidecar answers `version`, so the strategy is sidecar; `logout` answers as given. */
+    const sidecar = (logoutError: Error | null) => {
+      execFileMock.mockImplementation((cmd: string, args: string[], _opts: unknown, cb: ExecCallback) => {
+        if (cmd === 'docker' && args[0] === 'exec' && args[3] === 'version') return process.nextTick(() => cb(null, '1.106.6', ''));
+        if (cmd === 'docker' && args[0] === 'exec' && args[3] === 'logout')
+          return process.nextTick(() => cb(logoutError, '', logoutError ? 'timeout' : ''));
+        if (cmd === 'docker' && (args[0] === 'restart' || (args[0] === 'exec' && args[2] === 'rm'))) return process.nextTick(() => cb(null, '', ''));
+        process.nextTick(() => cb(new Error(`unexpected ${cmd} ${args.join(' ')}`), '', ''));
+      });
+    };
+    const dockerCalls = () => execFileMock.mock.calls.filter((call) => call[0] === 'docker').map((call) => (call[1] as string[]).join(' '));
 
-    await service.disconnect();
+    it("signs the device out, since tailscaled is the container's main process and survives a kill", async () => {
+      sidecar(null);
 
-    expect(execFileMock).toHaveBeenCalledWith(
-      'docker',
-      [
-        'exec',
-        'hub-tailscale',
-        'sh',
-        '-c',
-        'kill -9 $(pidof tailscaled 2>/dev/null) >/dev/null 2>&1 || true; rm -f /var/lib/tailscale/tailscaled.state',
-      ],
-      expect.any(Object),
-      expect.any(Function),
-    );
+      await service.disconnect();
+
+      expect(dockerCalls()).toContain('exec hub-tailscale tailscale logout');
+      expect(dockerCalls().some((call) => call.startsWith('restart') || call.includes('kill'))).toBe(false);
+    });
+
+    it('removes the login and restarts the container when the logout fails', async () => {
+      sidecar(new Error('exit status 1'));
+      vi.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+
+      await service.disconnect();
+
+      const calls = dockerCalls();
+      const removed = calls.indexOf('exec hub-tailscale rm -f /var/lib/tailscale/tailscaled.state');
+      expect(removed).toBeGreaterThan(-1);
+      expect(calls.indexOf('restart hub-tailscale')).toBeGreaterThan(removed);
+    });
   });
 
   it('disconnect uses host strategy (tailscale down)', async () => {
