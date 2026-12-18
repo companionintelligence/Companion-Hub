@@ -1,7 +1,10 @@
 /**
- * The desktop update manifest: built from the release artifacts, signed by a key the app pins, and
- * uploaded as it was signed. The app refuses anything else (update_signature.rs), so a slip in any
- * of the three leaves every desktop on its release.
+ * The desktop update manifest: built from the release artifacts, signed by two keys the app pins
+ * (Ed25519 and SLH-DSA), and uploaded as it was signed. The app refuses anything else
+ * (update_signature.rs), so a slip in any of the three leaves every desktop on its release.
+ *
+ * Making an SLH-DSA signature needs Node 26 or newer. On older Node the tests that make one are
+ * skipped, except where CI_REQUIRE_SLH_DSA is set: CI runs this file on Node 26 with it.
  */
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -9,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { listedKeys, publicKeyHex, signManifest } from '../../.github/scripts/sign-desktop-manifest.mjs';
+import { ALGORITHMS, listedKeys, publicKeyHex, signManifest } from '../../.github/scripts/sign-desktop-manifest.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '../..');
 const BUILD = path.join(repoRoot, '.github/scripts/build-desktop-manifest.mjs');
@@ -17,6 +20,47 @@ const SIGN = path.join(repoRoot, '.github/scripts/sign-desktop-manifest.mjs');
 const UPLOAD = path.join(repoRoot, '.github/scripts/upload-desktop-r2.sh');
 const KEYS_FILE = path.join(repoRoot, 'packages/desktop/src-tauri/src/update_signature.rs');
 const PREFIX = 'companion-hub desktop update manifest v1\n';
+const SLH_DSA_PREFIX = 'companion-hub desktop update manifest slh-dsa-sha2-128s v1\n';
+/** The SLH-DSA test vector, a signature `signManifest` made; update_signature.rs checks it too. */
+const SLH_DSA_VECTOR = path.join(repoRoot, 'packages/desktop/src-tauri/testdata/update-manifest-vector.slh-dsa.sig');
+const VECTOR_MANIFEST = '{"version":"0.3.14","platforms":{}}';
+
+const canSignSlhDsa = (() => {
+  try {
+    crypto.generateKeyPairSync('slh-dsa-sha2-128s');
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+/** The SLH-DSA test key update_signature.rs's `test_key` derives from seeds 7, 8 and 9: its secret
+ * key is those three 16-byte seeds and the public root. */
+const SLH_DSA_TEST_SECRET = `${'07'.repeat(16)}${'08'.repeat(16)}${'09'.repeat(16)}44edf54d899bbbe92b1f041eb358f860`;
+const SLH_DSA_TEST_PUBLIC = `${'09'.repeat(16)}44edf54d899bbbe92b1f041eb358f860`;
+
+function slhDsaTestKey() {
+  return crypto.createPrivateKey({
+    key: Buffer.concat([Buffer.from('3052020100300b06096086480165030403140440', 'hex'), Buffer.from(SLH_DSA_TEST_SECRET, 'hex')]),
+    format: 'der',
+    type: 'pkcs8',
+  });
+}
+
+function slhDsaKey() {
+  return crypto.generateKeyPairSync('slh-dsa-sha2-128s').privateKey;
+}
+
+function verifySlhDsa(manifest: Buffer, signatureHex: string, publicHex: string) {
+  const publicKey = crypto.createPublicKey({
+    key: Buffer.concat([Buffer.from('3030300b0609608648016503040314032100', 'hex'), Buffer.from(publicHex, 'hex')]),
+    format: 'der',
+    type: 'spki',
+  });
+  return crypto.verify(null, Buffer.concat([Buffer.from(SLH_DSA_PREFIX), manifest]), publicKey, Buffer.from(signatureHex, 'hex'));
+}
+
+const pem = (key: crypto.KeyObject) => key.export({ format: 'pem', type: 'pkcs8' }).toString();
 
 /** An Ed25519 key from a 32-byte seed, as the Rust tests make theirs. */
 function seededKey(seedByte: number) {
@@ -59,19 +103,20 @@ function buildManifest() {
   return path.join(dir, 'manifest.json');
 }
 
-/** update_signature.rs with `key` as the only production key. */
-function keysFileListing(publicHex: string) {
+/** update_signature.rs with `ed25519` and `slhDsa` as the only production keys. */
+function keysFileListing(ed25519: string, slhDsa: string) {
   const file = path.join(dir, 'update_signature.rs');
   fs.writeFileSync(
     file,
-    `pub(crate) const PRODUCTION_UPDATE_KEYS: &[&str] = &[\n    "${publicHex}",\n];\npub(crate) const DEV_UPDATE_KEYS: &[&str] = &[];\n`,
+    `pub(crate) const PRODUCTION_UPDATE_KEYS: &[&str] = &[\n    "${ed25519}",\n];\npub(crate) const DEV_UPDATE_KEYS: &[&str] = &[];\n` +
+      `pub(crate) const PRODUCTION_UPDATE_KEYS_SLH_DSA: &[&str] = &["${slhDsa}"];\npub(crate) const DEV_UPDATE_KEYS_SLH_DSA: &[&str] = &[];\n`,
   );
   return file;
 }
 
-function sign(manifest: string, environment: string, keysFile: string, pem: string | undefined) {
-  return spawnSync('node', [SIGN, manifest, environment, keysFile], {
-    env: { ...process.env, DESKTOP_UPDATE_SIGNING_KEY: pem ?? '' },
+function sign(manifest: string, environment: string, keysFile: string, keys: { ed25519?: string; slhDsa?: string }) {
+  return spawnSync(process.execPath, [SIGN, manifest, environment, keysFile], {
+    env: { ...process.env, DESKTOP_UPDATE_SIGNING_KEY: keys.ed25519 ?? '', DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA: keys.slhDsa ?? '' },
     encoding: 'utf8',
   });
 }
@@ -97,73 +142,122 @@ describe('build-desktop-manifest.mjs', () => {
   });
 });
 
-describe('sign-desktop-manifest.mjs', () => {
-  it('signs with a key update_signature.rs lists, as the app verifies it', () => {
-    writeArtifact('release-x86_64-unknown-linux-gnu/hub.deb', 'deb bytes');
-    const manifest = buildManifest();
-    const key = seededKey(1);
-    const publicHex = publicKeyHex(key);
-
-    const result = sign(manifest, 'production', keysFileListing(publicHex), key.export({ format: 'pem', type: 'pkcs8' }).toString());
-
-    expect(result.status, result.stderr).toBe(0);
-    const signature = fs.readFileSync(`${manifest}.sig`, 'utf8');
-    expect(signature).toMatch(/^[0-9a-f]{128}\n$/);
-    expect(verify(fs.readFileSync(manifest), signature.trim(), publicHex)).toBe(true);
+describe('sign-desktop-manifest.mjs on this Node', () => {
+  it('can make an SLH-DSA signature where CI requires it', () => {
+    if (process.env.CI_REQUIRE_SLH_DSA) {
+      expect(canSignSlhDsa, `Node ${process.version} cannot make SLH-DSA signatures`).toBe(true);
+    }
   });
 
-  it("refuses a key the environment's list lacks, so a release never ships a manifest its own app refuses", () => {
+  it('refuses to sign on a Node that cannot make SLH-DSA signatures', () => {
+    if (canSignSlhDsa) return;
+    writeArtifact('release-x86_64-unknown-linux-gnu/hub.deb', 'deb bytes');
+    const result = sign(buildManifest(), 'production', keysFileListing('a'.repeat(64), 'b'.repeat(64)), {});
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Sign with Node 26 or newer');
+  });
+});
+
+describe.runIf(canSignSlhDsa)('sign-desktop-manifest.mjs', () => {
+  /** A manifest, the two keys it is signed with, and an update_signature.rs that lists them. */
+  function setUp() {
     writeArtifact('release-x86_64-unknown-linux-gnu/hub.deb', 'deb bytes');
     const manifest = buildManifest();
-    const listed = seededKey(1);
-    const keysFile = keysFileListing(publicKeyHex(listed));
-    const pem = (key: crypto.KeyObject) => key.export({ format: 'pem', type: 'pkcs8' }).toString();
+    const ed25519 = seededKey(1);
+    const slhDsa = slhDsaTestKey();
+    const keysFile = keysFileListing(publicKeyHex(ed25519), publicKeyHex(slhDsa));
+    return { manifest, ed25519, slhDsa, keysFile, pems: { ed25519: pem(ed25519), slhDsa: pem(slhDsa) } };
+  }
 
-    // Another key, and the production key used for dev.
-    for (const [environment, key] of [
-      ['production', seededKey(2)],
-      ['dev', listed],
+  it('signs with both keys update_signature.rs lists, as the app verifies them', () => {
+    const { manifest, ed25519, slhDsa, keysFile, pems } = setUp();
+
+    const result = sign(manifest, 'production', keysFile, pems);
+
+    expect(result.status, result.stderr).toBe(0);
+    const bytes = fs.readFileSync(manifest);
+    const signature = fs.readFileSync(`${manifest}.sig`, 'utf8');
+    expect(signature).toMatch(/^[0-9a-f]{128}\n$/);
+    expect(verify(bytes, signature.trim(), publicKeyHex(ed25519))).toBe(true);
+    const slhDsaSignature = fs.readFileSync(`${manifest}.slh-dsa.sig`, 'utf8');
+    expect(slhDsaSignature).toMatch(/^[0-9a-f]{15712}\n$/);
+    expect(verifySlhDsa(bytes, slhDsaSignature.trim(), publicKeyHex(slhDsa))).toBe(true);
+    // Neither is valid as the other's message.
+    expect(verify(bytes, slhDsaSignature.trim(), publicKeyHex(ed25519))).toBe(false);
+  });
+
+  it("refuses a key the environment's list lacks, for either signature, and writes neither file", () => {
+    const { manifest, keysFile, pems } = setUp();
+
+    // Another key, and the production keys used for dev.
+    for (const [environment, keys] of [
+      ['production', { ...pems, ed25519: pem(seededKey(2)) }],
+      ['production', { ...pems, slhDsa: pem(slhDsaKey()) }],
+      ['dev', pems],
     ] as const) {
-      const result = sign(manifest, environment, keysFile, pem(key));
+      const result = sign(manifest, environment, keysFile, keys);
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('is not in');
     }
     expect(fs.existsSync(`${manifest}.sig`)).toBe(false);
+    expect(fs.existsSync(`${manifest}.slh-dsa.sig`)).toBe(false);
   });
 
-  it('refuses to run without a key, or with a key that is not Ed25519', () => {
-    writeArtifact('release-x86_64-unknown-linux-gnu/hub.deb', 'deb bytes');
-    const manifest = buildManifest();
-    const keysFile = keysFileListing(publicKeyHex(seededKey(1)));
+  it('refuses to run without both keys, or with a key of the wrong type', () => {
+    const { manifest, keysFile, pems } = setUp();
 
-    expect(sign(manifest, 'production', keysFile, undefined).stderr).toContain('DESKTOP_UPDATE_SIGNING_KEY is not set');
+    expect(sign(manifest, 'production', keysFile, { slhDsa: pems.slhDsa }).stderr).toContain('DESKTOP_UPDATE_SIGNING_KEY is not set');
+    expect(sign(manifest, 'production', keysFile, { ed25519: pems.ed25519 }).stderr).toContain('DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA is not set');
     const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const ec = sign(manifest, 'production', keysFile, privateKey.export({ format: 'pem', type: 'pkcs8' }).toString());
+    const ec = sign(manifest, 'production', keysFile, { ...pems, ed25519: pem(privateKey) });
     expect(ec.status).toBe(1);
     expect(ec.stderr).toContain('must be Ed25519');
+    // The two keys each in the other's secret.
+    const swapped = sign(manifest, 'production', keysFile, { ed25519: pems.slhDsa, slhDsa: pems.ed25519 });
+    expect(swapped.status).toBe(1);
+    expect(swapped.stderr).toContain('must be Ed25519');
+    const mlDsa = sign(manifest, 'production', keysFile, { ...pems, slhDsa: pem(crypto.generateKeyPairSync('ml-dsa-65').privateKey) });
+    expect(mlDsa.stderr).toContain('must be SLH-DSA-SHA2-128s');
+    expect(fs.existsSync(`${manifest}.sig`)).toBe(false);
   });
 
-  it('makes the signature the Rust tests check (update_signature.rs, matches_the_release_workflow_signer)', () => {
+  it('makes the SLH-DSA signature the Rust tests check (update_signature.rs, matches_the_release_workflow_signer)', () => {
+    const key = slhDsaTestKey();
+    expect(publicKeyHex(key)).toBe(SLH_DSA_TEST_PUBLIC);
+    const manifest = Buffer.from(VECTOR_MANIFEST);
+    // SLH-DSA signing is randomized, so the vector is one signature this signer made, not the only one.
+    expect(verifySlhDsa(manifest, signManifest(manifest, key), SLH_DSA_TEST_PUBLIC)).toBe(true);
+    expect(verifySlhDsa(manifest, fs.readFileSync(SLH_DSA_VECTOR, 'utf8').trim(), SLH_DSA_TEST_PUBLIC)).toBe(true);
+  });
+});
+
+describe('sign-desktop-manifest.mjs key lists and the Ed25519 vector', () => {
+  it('makes the Ed25519 signature the Rust tests check (update_signature.rs, matches_the_release_workflow_signer)', () => {
     const key = seededKey(7);
     expect(publicKeyHex(key)).toBe('ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c');
-    expect(signManifest(Buffer.from('{"version":"0.3.14","platforms":{}}'), key)).toBe(
+    expect(signManifest(Buffer.from(VECTOR_MANIFEST), key)).toBe(
       '14247a3a3e967fd14ed154b28a750a59f48f2aa80332a87b17c3751298b220e05038e6c87e358473d94017bc28b088dda8bb1cfc5dc8147af1ca5bc7cf31e60c',
     );
   });
 
-  it('reads both key lists from the real update_signature.rs', () => {
+  it('reads all four key lists from the real update_signature.rs, one key in each', () => {
     const source = fs.readFileSync(KEYS_FILE, 'utf8');
-    for (const list of ['PRODUCTION_UPDATE_KEYS', 'DEV_UPDATE_KEYS']) {
-      expect(listedKeys(source, list)).toHaveLength(1);
+    for (const { lists } of ALGORITHMS) {
+      for (const list of Object.values(lists)) {
+        expect(listedKeys(source, list), list).toHaveLength(1);
+      }
     }
   });
 
-  it('reads a list rustfmt has wrapped onto several lines, or with several keys', () => {
+  it('reads a list rustfmt has wrapped onto several lines, or with several keys, and not a longer name', () => {
     const [a, b] = ['a'.repeat(64), 'B'.repeat(64)];
     const wrapped = `pub(crate) const PRODUCTION_UPDATE_KEYS: &[&str] =\n    &["${a}"];\n`;
     expect(listedKeys(wrapped, 'PRODUCTION_UPDATE_KEYS')).toEqual([a]);
     const several = `pub(crate) const DEV_UPDATE_KEYS: &[&str] = &[\n    "${a}",\n    "${b}",\n];\n`;
     expect(listedKeys(several, 'DEV_UPDATE_KEYS')).toEqual([a, b.toLowerCase()]);
+    // PRODUCTION_UPDATE_KEYS must not read the SLH-DSA list that starts with the same name.
+    const onlySlhDsa = `pub(crate) const PRODUCTION_UPDATE_KEYS_SLH_DSA: &[&str] = &["${a}"];\n`;
+    expect(() => listedKeys(onlySlhDsa, 'PRODUCTION_UPDATE_KEYS')).toThrow('not found');
   });
 });
 
@@ -221,17 +315,20 @@ echo '{"success":true,"result":{"id":"${TOKEN_ID}","status":"${verifyStatus}"}}'
     return { result, paths, keyId, secret, region, endpoint };
   }
 
-  it('uploads the signed manifest as it is, its signature before it', () => {
+  it('uploads the signed manifest as it is, its signatures before it', () => {
     writeArtifact('release-x86_64-unknown-linux-gnu/hub.deb', 'deb bytes');
     const manifest = buildManifest();
     fs.writeFileSync(`${manifest}.sig`, `${'ab'.repeat(64)}\n`);
+    fs.writeFileSync(`${manifest}.slh-dsa.sig`, `${'ab'.repeat(7856)}\n`);
 
     const { result, paths } = upload();
 
     expect(result.status, result.stderr).toBe(0);
     const signatureAt = paths.indexOf('dl-dev/v0.3.14/manifest.json.sig');
     expect(signatureAt).toBeGreaterThan(-1);
-    expect(paths.indexOf('dl-dev/v0.3.14/manifest.json')).toBeGreaterThan(signatureAt);
+    const slhDsaAt = paths.indexOf('dl-dev/v0.3.14/manifest.json.slh-dsa.sig');
+    expect(slhDsaAt).toBeGreaterThan(-1);
+    expect(paths.indexOf('dl-dev/v0.3.14/manifest.json')).toBeGreaterThan(Math.max(signatureAt, slhDsaAt));
     expect(paths.at(-1)).toBe('dl-dev/latest.json');
   });
 
@@ -245,6 +342,13 @@ echo '{"success":true,"result":{"id":"${TOKEN_ID}","status":"${verifyStatus}"}}'
     expect(unsigned.paths).toEqual([]);
 
     fs.writeFileSync(`${manifest}.sig`, `${'ab'.repeat(64)}\n`);
+    const ed25519Only = upload();
+    expect(ed25519Only.result.status).toBe(1);
+    expect(ed25519Only.result.stdout + ed25519Only.result.stderr).toContain('need both signatures');
+    expect(ed25519Only.paths).toEqual([]);
+
+    fs.writeFileSync(`${manifest}.sig`, `${'ab'.repeat(64)}\n`);
+    fs.writeFileSync(`${manifest}.slh-dsa.sig`, `${'ab'.repeat(7856)}\n`);
     writeArtifact('release-x86_64-unknown-linux-gnu/hub.deb', 'different bytes');
     const mismatched = upload();
     expect(mismatched.result.status).toBe(1);
@@ -256,6 +360,7 @@ echo '{"success":true,"result":{"id":"${TOKEN_ID}","status":"${verifyStatus}"}}'
     writeArtifact('release-x86_64-unknown-linux-gnu/hub.deb', 'deb bytes');
     const manifest = buildManifest();
     fs.writeFileSync(`${manifest}.sig`, `${'ab'.repeat(64)}\n`);
+    fs.writeFileSync(`${manifest}.slh-dsa.sig`, `${'ab'.repeat(7856)}\n`);
 
     const { result, keyId, secret, region, endpoint } = upload();
 
@@ -272,6 +377,7 @@ echo '{"success":true,"result":{"id":"${TOKEN_ID}","status":"${verifyStatus}"}}'
     writeArtifact('release-x86_64-unknown-linux-gnu/hub.deb', 'deb bytes');
     const manifest = buildManifest();
     fs.writeFileSync(`${manifest}.sig`, `${'ab'.repeat(64)}\n`);
+    fs.writeFileSync(`${manifest}.slh-dsa.sig`, `${'ab'.repeat(7856)}\n`);
 
     const { result, keyId, secret } = upload({
       CLOUDFLARE_API_TOKEN: '',
@@ -288,6 +394,7 @@ echo '{"success":true,"result":{"id":"${TOKEN_ID}","status":"${verifyStatus}"}}'
     writeArtifact('release-x86_64-unknown-linux-gnu/hub.deb', 'deb bytes');
     const manifest = buildManifest();
     fs.writeFileSync(`${manifest}.sig`, `${'ab'.repeat(64)}\n`);
+    fs.writeFileSync(`${manifest}.slh-dsa.sig`, `${'ab'.repeat(7856)}\n`);
 
     const rejected = upload({ CLOUDFLARE_API_TOKEN: 'some-other-token' });
     expect(rejected.result.status).toBe(1);

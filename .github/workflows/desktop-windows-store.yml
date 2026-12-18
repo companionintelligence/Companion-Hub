@@ -141,10 +141,13 @@ jobs:
           node --input-type=module -e "
             import fs from 'node:fs';
             import { listedKeys } from './.github/scripts/sign-desktop-manifest.mjs';
-            const list = process.argv[1] === 'production' ? 'PRODUCTION_UPDATE_KEYS' : 'DEV_UPDATE_KEYS';
+            const lists = process.argv[1] === 'production'
+              ? ['PRODUCTION_UPDATE_KEYS', 'PRODUCTION_UPDATE_KEYS_SLH_DSA']
+              : ['DEV_UPDATE_KEYS', 'DEV_UPDATE_KEYS_SLH_DSA'];
             const source = fs.readFileSync('packages/desktop/src-tauri/src/update_signature.rs', 'utf8');
-            if (listedKeys(source, list).length === 0) {
-              console.error('::error::' + list + ' in update_signature.rs is empty: this build would refuse every update. See docs/DESKTOP-RELEASE-SIGNING.md.');
+            const empty = lists.filter((list) => listedKeys(source, list).length === 0);
+            if (empty.length > 0) {
+              console.error('::error::' + empty.join(' and ') + ' in update_signature.rs ' + (empty.length > 1 ? 'are' : 'is') + ' empty: this build would refuse every update. See docs/DESKTOP-RELEASE-SIGNING.md.');
               process.exit(1);
             }
           " "$TARGET_ENVIRONMENT"

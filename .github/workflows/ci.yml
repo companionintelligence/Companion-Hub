@@ -95,6 +95,21 @@ jobs:
           CI_REQUIRE_MARKETPLACE: ${{ steps.marketplace.outputs.require }}
         run: pnpm run test
 
+      # Node 22 cannot make the desktop update manifest's SLH-DSA signature, so the tests that make
+      # one skip above. Here they run on Node 26, the version the release's sign-manifest job uses,
+      # and CI_REQUIRE_SLH_DSA makes a Node that cannot sign a failure, not a skip.
+      - name: Set up Node 26 for the update signing tests
+        if: ${{ !cancelled() && steps.bun.outcome == 'success' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+
+      - name: Run the update signing tests on Node 26
+        if: ${{ !cancelled() && steps.bun.outcome == 'success' }}
+        env:
+          CI_REQUIRE_SLH_DSA: "1"
+        run: pnpm exec vitest run --config scripts/vitest.config.ts desktop-update-manifest
+
   build:
     runs-on: ubuntu-latest
     steps:
