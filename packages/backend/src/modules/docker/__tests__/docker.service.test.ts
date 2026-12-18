@@ -2594,6 +2594,24 @@ describe('DockerService', () => {
       expect(result.containers[0].state).toBe('running');
     });
 
+    it.each([
+      { state: 'running', exitCode: 0, check: undefined, healthy: true },
+      { state: 'exited', exitCode: 42, check: undefined, healthy: false },
+      { state: 'running', exitCode: 0, check: ['CMD', 'true'], healthy: false },
+    ])('interprets an empty health record for $state with check $check', async ({ state, exitCode, check, healthy }) => {
+      dockerode.listContainers.mockResolvedValue([{ Id: 'rootless', Names: ['/fixture'], State: state } as any]);
+      dockerode.getContainer.mockReturnValue({
+        inspect: vi.fn().mockResolvedValue({
+          State: { Status: state, Running: state === 'running', ExitCode: exitCode, Health: { Status: '', FailingStreak: 0, Log: null } },
+          Config: { Healthcheck: check ? { Test: check } : undefined },
+        }),
+      } as any);
+      const result = await service.verifyContainerHealthProbe(testUrn);
+      expect(result.healthy).toBe(healthy);
+      expect(result.containers[0].healthStatus).toBeNull();
+      expect(result.containers[0].hasHealthCheck).toBe(Boolean(check));
+    });
+
     it('considers containers without a health check unhealthy if they are exited/stopped', async () => {
       dockerode.listContainers.mockResolvedValue([
         {

@@ -3646,8 +3646,11 @@ export class DockerService {
         const name = container.Names?.[0]?.replace(/^\//, '') || container.Id.slice(0, 12);
         const state = inspect?.State?.Status || container.State || 'unknown';
         const health = inspect?.State?.Health;
-        const hasHealthCheck = Boolean(health);
-        const healthStatus = health?.Status ?? null;
+        // Podman's Docker-compatible API returns an empty Health record even when no
+        // health check is configured. A configured check with unavailable status still fails.
+        const configuredHealthCheck = inspect?.Config?.Healthcheck?.Test?.[0];
+        const hasHealthCheck = Boolean(health?.Status) || (configuredHealthCheck != null && configuredHealthCheck !== 'NONE');
+        const healthStatus = health?.Status || null;
         const failingStreak = health?.FailingStreak;
         const log = health?.Log?.map((entry) => entry.Output || '').filter(Boolean);
         const status = container.Status || state;
