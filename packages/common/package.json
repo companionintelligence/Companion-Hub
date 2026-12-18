@@ -65,9 +65,9 @@
   "author": "",
   "license": "PolyForm-Noncommercial-1.0.0",
   "devDependencies": {
-    "@arethetypeswrong/cli": "^0.18.5",
-    "@changesets/cli": "^3.1.0",
-    "@types/node": "^26.6.11",
+    "@arethetypeswrong/cli": "^0.18.6",
+    "@changesets/cli": "^3.2.0",
+    "@types/node": "^26.6.12",
     "@types/validator": "^13.15.11",
     "vitest": "^5.1.2"
   },

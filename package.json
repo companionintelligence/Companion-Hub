@@ -78,15 +78,15 @@
   "author": "",
   "license": "PolyForm-Noncommercial-1.0.0",
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
+    "@biomejs/biome": "2.6.11",
     "@hey-api/openapi-ts": "0.99.0",
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "dotenv-cli": "^11.1.0",
     "drizzle-orm": "^0.45.4",
     "husky": "^9.1.7",
-    "knip": "^6.55.0",
+    "knip": "^6.56.0",
     "lint-staged": "^17.7.0",
-    "openai": "^7.72.0",
+    "openai": "^7.74.1",
     "pg": "^8.23.1",
     "pixelmatch": "^8.0.0",
     "pngjs": "^7.0.0",
@@ -107,6 +107,6 @@
     "access": "public"
   },
   "dependencies": {
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.16"
   }
 }
