@@ -103,3 +103,48 @@ pure def alwaysUnverifiedExcluded(p: PeerGateState): bool =
 pure def alwaysUnservableExcluded(p: PeerGateState): bool =
   not(p.servable) or (p.connected and p.enabled)
 ```
+
+## Story: Explicit context-tier model listings
+
+> As an OpenAI-compatible client user, I want separate model IDs for supported context tiers so I can choose a larger window deliberately, and the pool must route that request only to a node that advertises enough context.
+
+### Rule: Publish only supported aliases
+
+The pooled `GET /v1/models` and `GET /api/tags` listings and the editor `GET /api/inference/v1/models` listing publish an `@ctx-64k`, `@ctx-128k`, `@ctx-256k`, `@ctx-512k`, or `@ctx-1m` alias only when the model's own context window and a servable Ollama cap support it. A node-wide cap on Lemonade or another backend does not establish that it can honor `options.num_ctx`. A tracked editor row names its catalog ID, but its tier alias names the Ollama engine ID that inference routing accepts. The catalog's model window applies to both implicit and explicit `:latest` engine spellings.
+
+```quint
+type ContextTierListing = {
+  modelWindow: int,
+  availableCap: int,
+  requestedTier: int,
+  canHonorTier: bool,
+  advertised: bool,
+}
+
+pure def canAdvertiseTier(s: ContextTierListing): bool =
+  s.modelWindow >= s.requestedTier and s.availableCap >= s.requestedTier and s.canHonorTier
+
+pure def alwaysAdvertisedTierSupported(s: ContextTierListing): bool =
+  not(s.advertised) or canAdvertiseTier(s)
+```
+
+### Rule: Preserve the requested tier when routing
+
+A request using an alias sends the base model ID with `options.num_ctx` set to the tier. The pool admits only Ollama candidates whose advertised `maxNumCtx` is at least the selected tier. A known base model window below the tier rejects a directly typed alias. On `/v1/chat/completions`, a request Ollama's native chat adapter cannot translate is rejected before dispatch, because an OpenAI-compatible fallback would drop `num_ctx`. If no node can serve the tier, the request fails with a context-tier error. Untiered model IDs keep their existing routing behavior.
+
+```quint
+type ContextTierRoute = {
+  selectedTier: int,
+  candidateCap: int,
+  canHonorTier: bool,
+  routed: bool,
+  failedClosed: bool,
+}
+
+pure def canRouteTier(s: ContextTierRoute): bool =
+  s.candidateCap >= s.selectedTier and s.canHonorTier
+
+pure def alwaysNoTierDowngrade(s: ContextTierRoute): bool =
+  (not(s.routed) or canRouteTier(s)) and
+  (canRouteTier(s) or s.failedClosed)
+```

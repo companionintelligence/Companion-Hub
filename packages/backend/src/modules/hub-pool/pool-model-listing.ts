@@ -214,3 +214,89 @@ export function mergeModelListing(path: string, localBody: unknown, peerOnly: re
   const existing = isRecord(localBody) && Array.isArray(localBody.models) ? localBody.models : [];
   return { ...(isRecord(localBody) ? localBody : {}), models: [...existing, ...rows] };
 }
+
+/** Stable, explicit context choices exposed as model IDs to OpenAI-compatible clients. */
+export const CONTEXT_MODEL_TIERS = [
+  { label: '64k', tokens: 65_536 },
+  { label: '128k', tokens: 131_072 },
+  { label: '256k', tokens: 262_144 },
+  { label: '512k', tokens: 524_288 },
+  { label: '1m', tokens: 1_048_576 },
+] as const;
+
+export interface ContextTierModelId {
+  baseModelId: string;
+  contextLength: (typeof CONTEXT_MODEL_TIERS)[number]['tokens'];
+}
+
+/** `qwen4:35b-a3b@ctx-512k` → the engine id and window the alias requests. */
+export function parseContextTierModelId(modelId: string): ContextTierModelId | null {
+  const match = /^(.*)@ctx-(64k|128k|256k|512k|1m)$/i.exec(modelId);
+  if (!match?.[1] || match[1] === 'auto') return null;
+  const tier = CONTEXT_MODEL_TIERS.find((candidate) => candidate.label === match[2]?.toLowerCase());
+  return tier ? { baseModelId: match[1], contextLength: tier.tokens } : null;
+}
+
+/** Match both catalog ids and Ollama's implicit/explicit `:latest` engine spellings. */
+export function knownContextWindow(
+  modelId: string,
+  catalog: readonly { id: string; backend: string; backendModelId: string; modality: string; runtime: { contextWindow: number } }[],
+  backend: string,
+): number | null {
+  const windows = catalog
+    .filter((entry) => entry.backend === backend && entry.modality === 'llm' && (entry.id === modelId || sameModelId(entry.backendModelId, modelId)))
+    .map((entry) => entry.runtime.contextWindow)
+    .filter((window) => Number.isInteger(window) && window > 0);
+  return windows.length > 0 ? Math.min(...windows) : null;
+}
+
+/**
+ * Add one model ID per tier that both the model and at least one reachable Hub can support. Model
+ * windows for Ollama's terse listings come from the catalog callback; an unknown model gets no
+ * speculative context aliases.
+ */
+export function addContextTierModels(
+  path: string,
+  body: unknown,
+  contextWindowOf: (modelId: string) => number | null,
+  contextCapOf: (modelId: string, row: Record<string, unknown>) => number | null,
+): Record<string, unknown> {
+  if (!MERGED_LISTING_PATHS.has(path) || !isRecord(body)) {
+    return isRecord(body) ? body : {};
+  }
+  const key = path === '/v1/models' ? 'data' : 'models';
+  const sourceRows = Array.isArray(body[key]) ? (body[key] as unknown[]) : [];
+  const ids = new Set(listedModelIds(path, body));
+  const variants: Record<string, unknown>[] = [];
+
+  for (const source of sourceRows) {
+    const modelId = path === '/v1/models' ? stringField(source, 'id') : stringField(source, 'model', 'name');
+    if (!modelId || parseContextTierModelId(modelId) || !isRecord(source)) continue;
+    // The editor listing names a tracked model by catalog id but routing accepts its engine id.
+    const baseModelId = stringField(source, 'backend_model_id') ?? modelId;
+    const modality = source.modality;
+    if (Array.isArray(modality) && !modality.includes('text')) continue;
+    if (source.state === 'available' || source.backend === 'cloud') continue;
+    const rowWindow = source.context_window;
+    const statedWindow = typeof rowWindow === 'number' && Number.isInteger(rowWindow) && rowWindow > 0 ? rowWindow : null;
+    const catalogWindow = contextWindowOf(baseModelId);
+    const modelWindow = statedWindow === null ? catalogWindow : catalogWindow === null ? statedWindow : Math.min(statedWindow, catalogWindow);
+    if (modelWindow === null) continue;
+    const maxNumCtx = contextCapOf(baseModelId, source);
+    if (maxNumCtx === null) continue;
+
+    for (const tier of CONTEXT_MODEL_TIERS) {
+      if (tier.tokens > maxNumCtx || tier.tokens > modelWindow) continue;
+      const id = `${baseModelId}@ctx-${tier.label}`;
+      if (ids.has(id)) continue;
+      ids.add(id);
+      variants.push(
+        path === '/v1/models'
+          ? { ...source, id, base_model_id: baseModelId, context_tier: tier.tokens, context_window: tier.tokens }
+          : { ...source, model: id, name: id, base_model_id: baseModelId, context_tier: tier.tokens, context_window: tier.tokens },
+      );
+    }
+  }
+
+  return { ...body, [key]: [...sourceRows, ...variants] };
+}

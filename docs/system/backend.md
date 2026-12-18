@@ -5,7 +5,7 @@
 > **Key paths:** `packages/backend/src/modules/`, `packages/backend/src/database/`, `packages/backend/src/queue/`
 > **Commands:** `cd packages/backend && pnpm test`, `pnpm run test:integration` (root)
 > **Owner persona:** maintainability + security (see REVIEW_PERSONAS.md)
-> **Last updated:** 2026-12-16 (Public web app sync reports each installed store URN to Portal; earlier: Atlas history bearer grants pass forward auth to official Memory hosts; earlier: the Hub says why it cannot reach tailscaled: `socketProblem` on the Tailscale status and `tailscaleProblem` on the pool status's local node; earlier: forward auth passes a Companion Scan device token, and a CORS preflight, to this Hub's Scan app; earlier: the check-in says which devices a Hub is pooled with, by Portal device id and link state, and which models it offers them; earlier: the check-in carries one reading of the host's CPU load, storage and GPU memory for Portal's Home meters; earlier: the check-in carries the host's operating system when the Hub can tell it from its image's; earlier: uninstall with Delete all data removes the app's user config; earlier: the Hub downloads oMLX models through oMLX's admin API with a saved oMLX key; earlier: a Private VPN app the Hub is refused at reads as available when the target Serve forwards to answers; earlier: oMLX models match by the names oMLX lists; sign in with a DID, off unless `CI_HUB_DID_AUTH=true`; uninstall removes only the images an app pulled; reset and uninstall reach the `_user` store; backup archives are owner-only)
+> **Last updated:** 2026-12-16 (Public web app sync reports each installed store URN to Portal and pool model listings include explicit context tiers; earlier: Atlas history bearer grants pass forward auth to official Memory hosts; earlier: the Hub says why it cannot reach tailscaled: `socketProblem` on the Tailscale status and `tailscaleProblem` on the pool status's local node; earlier: forward auth passes a Companion Scan device token, and a CORS preflight, to this Hub's Scan app; earlier: the check-in says which devices a Hub is pooled with, by Portal device id and link state, and which models it offers them; earlier: the check-in carries one reading of the host's CPU load, storage and GPU memory for Portal's Home meters; earlier: the check-in carries the host's operating system when the Hub can tell it from its image's; earlier: uninstall with Delete all data removes the app's user config; earlier: the Hub downloads oMLX models through oMLX's admin API with a saved oMLX key; earlier: a Private VPN app the Hub is refused at reads as available when the target Serve forwards to answers; earlier: oMLX models match by the names oMLX lists; sign in with a DID, off unless `CI_HUB_DID_AUTH=true`; uninstall removes only the images an app pulled; reset and uninstall reach the `_user` store; backup archives are owner-only)
 > **Related:** docs/system/e2e.md, docs/ARCHITECTURE.md
 
 ---
@@ -349,6 +349,13 @@ Two traps in this module:
 - **Two things are called a pin.** `hub-pool-pairing-pin.service.ts` holds the six-digit pairing
   secret; `hub-pool-pin.service.ts` holds operator routing preferences. They are unrelated.
 - **Discovery is not pollable.** Every leg probes the network, so `getPoolStatus` must never call it.
+
+The OpenAI-compatible listings gain suffixed context-tier model IDs in
+`hub-pool/pool-model-listing.ts`. `PoolProxyService.routeRequest()` strips the suffix, sets
+`options.num_ctx`, and uses strict candidate caps for the explicit tier; when no reachable candidate
+advertises that window, the request returns `context_tier_unavailable`. The single-node
+`InferenceController.v1Models()` shares the listing builder and advertises tiers only for tracked,
+local chat models.
 
 The `cihub pool` CLI mirrors these routes in `scripts/hub-pool-cli.ts` (API calls plus pure
 formatters) and `scripts/lib/cli-pool.ts` (arg parsing and confirmation). The response types there

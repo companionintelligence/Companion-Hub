@@ -365,6 +365,12 @@ afterwards: a `0.0.0.0` with no guard is the exposure this mode exists to avoid.
 status probe reads the guard as `systemctl is-active` — no sudo — which for a `RemainAfterExit`
 oneshot is evidence, not a hint: rules that failed leave the unit `failed`, not `active`.
 
+An operator who keeps Ollama tailnet-only can set `OLLAMA_URL=http://<this-node-tailnet-ip>:11434`
+in the host's `.env.prod` instead. The compose default is overridable for this case; first confirm
+that the Hub container can reach that address with `GET /api/version`. This keeps Ollama's existing
+listener scope and avoids opening it on the Docker bridge. Use the guarded `--bind all` path when the
+container cannot route to the node's tailnet address.
+
 Two kinds of node are deliberately not touched by this path. The first runs Ollama as a user-scope
 unit (`ollama-local.service` under a login user's `systemd --user`) with the system unit disabled;
 enabling the system unit there would start a second daemon on the same port, so the installer refuses

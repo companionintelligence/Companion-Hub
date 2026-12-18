@@ -170,6 +170,7 @@ describe('curated-models (TOON catalog)', () => {
   // The 2026-12-13 note above CATALOG_TOON: `qwen4:35b-a3b` is the explicit q4_K_M build and carries the MTP head, the Apple route is
   // oMLX, and the four Q4-class rows are the curators' preferred defaults. Sizes, the window, `requires` and the head were read from the
   // registry's manifest and a ranged read of the GGUF header; the oMLX repo's size and tensors from the Hugging Face API.
+  // The installed Ollama model's /api/show reports qwen4exp.context_length=1_048_576 on core-2 (2026-12-16).
   it('lists Qwen 4 once on Ollama (the q4_K_M build, which holds the MTP head) and its MLX builds on oMLX', () => {
     const ollama = byId.get('qwen4-35b');
     expect(ollama).toMatchObject({
@@ -177,7 +178,7 @@ describe('curated-models (TOON catalog)', () => {
       backendModelId: 'qwen4:35b-a3b',
       parameterScale: 35,
       activeParameterScale: 3,
-      runtime: { quantization: 'q4_K_M', contextWindow: 1_000_000, speculativeDecoding: 'mtp' },
+      runtime: { quantization: 'q4_K_M', contextWindow: 1_048_576, speculativeDecoding: 'mtp' },
       requirements: { minEngineVersion: '0.40.21' },
       metadata: { creator: 'Alibaba', preferredDefault: true, capabilities: { reasoning: true, vision: true, tools: true } },
     });
@@ -648,6 +649,9 @@ describe('curated-models (TOON catalog)', () => {
       expect(byId.get(id)?.requirements.minEngineVersion, id).toBe('0.30.9');
     }
     expect(byId.get('qwen4-35b')?.requirements.minEngineVersion).toBe('0.40.21');
+    for (const id of ['qwen4-35b', 'qwen4-35b-lemonade', 'qwen4-35b-vllm', 'qwen4-35b-mlx']) {
+      expect(byId.get(id)?.runtime.contextWindow, id).toBe(1_048_576);
+    }
     expect(byId.get('k2-horizon-0-9b')?.requirements.minEngineVersion).toBe('0.40.4');
     // A build whose config names no `requires` pulls on any Ollama.
     expect(byId.get('llama3-2-3b')?.requirements.minEngineVersion).toBeUndefined();
