@@ -4,6 +4,12 @@
 
 Proposed (2026-12-18). The algorithm is chosen: ML-DSA-65 alone. The rest is open for review.
 
+Built, not merged:
+- Step 1: CI-Server `feat/accept-ml-dsa-portal-tokens`.
+- Step 2, rules 1 and 3: CI-Portal `feat/ml-dsa-token-signer`.
+
+Rule 2 (addressed tokens) and rule 4 (registration metadata) are not built yet.
+
 ## Context
 
 Companion Portal signs every login token it issues, and the services that receive one check that signature against Portal's public keys at `/api/auth/jwks`. Those tokens are:
@@ -55,20 +61,21 @@ Why, and what was given up:
 
 ### 2. Portal signs with noble, and keeps Ed25519 beside it
 
-- Portal makes one ML-DSA-65 key per environment, stored like the `jwks` table's keys (encrypted private seed). It signs with `@noble/post-quantum` until Workers can sign ML-DSA natively.
-- `/api/auth/jwks` lists the ML-DSA-65 key beside the Ed25519 key. better-auth's jwt plugin cannot make or use an ML-DSA key, so Portal adds this key to the JWKS response and does the signing itself.
+- Portal holds one ML-DSA-65 key per environment as a Worker secret, `PORTAL_ML_DSA_SIGNING_KEY`: the 32-byte seed, base64url. It is not a `jwks` row, because better-auth's jwt plugin signs with the newest row and cannot use an ML-DSA key; as a secret, it also stays out of D1 exports. `PORTAL_ML_DSA_SIGNING_KEY_PREVIOUS` is published but never signs, for a rotation. The `kid` is the key's RFC 7638 thumbprint.
+- `/api/auth/jwks` lists the ML-DSA-65 key beside the Ed25519 key, added by an after-hook.
+- better-auth still mints every token with Ed25519. For a token that should be ML-DSA-65, Portal signs the same payload segment again, byte for byte, under an ML-DSA-65 header. The claims cannot differ between the two forms. Signing uses `@noble/post-quantum` until Workers can sign ML-DSA natively.
 - The Ed25519 key stays. Many verifiers will not understand ML-DSA for a long time, and some never will.
 
 ### 3. Each token is signed for its recipient
 
 An old verifier refuses an ML-DSA-65 token, so Portal cannot simply switch. It signs ML-DSA-65 only when it knows the service that will check the token accepts it, and Ed25519 otherwise. It knows this in one of four ways:
 
-1. **The verifier started the sign-in.** For a Memory's or a Hub's own sign-in, or a partner server's web sign-in, the authorization request carries `ci_token_alg=ML-DSA-65`. Portal keeps the value with the code and the grant, and applies it to the id_token, the access token, and every refresh of that grant.
+1. **The verifier exchanges the code.** For a Memory's or a Hub's own sign-in, or a partner server's web sign-in, the party that exchanges the code is also the one that checks the token. It sends `ci_token_alg=ML-DSA-65` on the token request: the code exchange and every refresh. Nothing is stored with the grant. Portal answers any other value with `invalid_request`, before the code is spent. Asking for Ed25519 is not a downgrade attack, because a verifier that requires ML-DSA-65 refuses the token either way.
 2. **The token is addressed to an appliance** (`aud` includes `urn:ci:device:<id>`; see `applianceAudience.ts`). The appliance tells Portal which algorithms it accepts: a Hub at check-in (`CheckIn.ts`), a Memory inside a Hub through the Hub, and a self-hosted Memory through its own Portal connection. Portal signs for that appliance accordingly. *To check while building: how a self-hosted Memory can report this.*
 3. **A partner client** (Scan, Mentra, Even, Photo Time Machine): a per-client setting in `oidcClients.ts`, switched on once that partner's server is released.
 4. **Any other OIDC client**: Ed25519, unless its registration says `id_token_signed_response_alg: "ML-DSA-65"` (OIDC Dynamic Client Registration metadata).
 
-Signing goes through one Portal function, used by the id_token after-hook (the same approach `jwtAccessTokenPlugin` already takes for access tokens), by `signAccessToken`, by `deviceAccessToken.ts` and by `hubAccessToken.ts`.
+Signing goes through one Portal function, `resignWithMlDsa`. It is used by the id_token after-hook (`mlDsaTokens.ts`) and by `jwtAccessTokenPlugin`, which stores the ML-DSA form so that userinfo and revocation still find the token. `deviceAccessToken.ts` and `hubAccessToken.ts` are addressed tokens, and come with rule 2.
 
 ### 4. Updated verifiers stop accepting Ed25519
 
@@ -113,7 +120,7 @@ Hub's Portal-token checks run on Node 22, where jose cannot verify ML-DSA. Hub m
   - An unknown `ci_token_alg` value is refused, never silently downgraded.
   - A refresh keeps its grant's algorithm.
   - The JWKS lists both keys.
-  - `id_token_hint` and the other places Portal checks its own tokens accept an ML-DSA-65 token. better-auth checks a hint with jose, and jose on Workers cannot verify ML-DSA.
+  - An ML-DSA-65 `id_token_hint` at `/oauth2/endsession` gets the same answer as an Ed25519 one. Today better-auth ignores every hint: it checks the hint against Portal's own URL as the audience, and no id_token has that audience. Portal checks no other token of its own by signature.
 - **Memory and Hub**:
   - In the accepts-both state, both algorithms pass.
   - In the required state, Ed25519 is refused, ML-DSA-65 passes, and any other algorithm is refused.
