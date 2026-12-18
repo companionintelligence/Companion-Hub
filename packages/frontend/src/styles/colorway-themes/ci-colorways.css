@@ -1,0 +1,340 @@
+/* vendored-from: @companionintelligence/tokens@1.6.0 styles/tokens/src/colorways.css */
+/*
+ * ── CI COLORWAYS ───────────────────────────────────────────────────────────
+ *
+ * Four colour schemes, each with a light and a dark mode: Slate, Phthalo, Walnut
+ * and Cocoa. A scheme is the `data-colorway` attribute on <html>, beside the
+ * `.dark` class that sets the mode. Phthalo is the canon in tokens.json and needs
+ * no attribute in Hub; Slate is the Portal's own neutrals and needs none in the
+ * Portal. The Phthalo block below repeats the canon so a test can read all eight.
+ *
+ * A scheme gives new values to the canon's own names, so components keep reading
+ * the same variables. Hub vendors this file; the Portal keeps its copy of the
+ * palettes in src/styles/colorway-themes until it takes the token release that
+ * ships this file. colorways.test.ts holds every scheme to WCAG 2 AA.
+ */
+
+/* What every scheme derives from its own palette. */
+:root:root[data-colorway] {
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --accent: var(--muted);
+  --accent-foreground: var(--foreground);
+  --destructive-foreground: var(--background);
+  --ring: var(--primary);
+  --link: var(--primary);
+  --link-hover: var(--foreground);
+  --label-ink: var(--foreground);
+  --hairline: color-mix(in srgb, var(--foreground) 12%, transparent);
+  --button-primary: var(--primary);
+  --button-primary-foreground: var(--primary-foreground);
+  --button-primary-hover: color-mix(in srgb, var(--primary) 84%, white);
+  --button-ghost-foreground: var(--foreground);
+  --button-ghost-border: color-mix(in srgb, var(--foreground) 45%, transparent);
+  --button-ghost-border-hover: var(--foreground);
+  --button-ghost-hover: color-mix(in srgb, var(--foreground) 8%, transparent);
+  --sidebar-accent-foreground: var(--sidebar-foreground);
+  --sidebar-primary-foreground: var(--sidebar);
+  --sidebar-ring: var(--sidebar-primary);
+
+  --ci-bg: var(--background);
+  --ci-bg-deep: var(--secondary);
+  --ci-surface: var(--card);
+  --ci-surface-recess: var(--secondary);
+  --ci-surface-1: var(--secondary);
+  --ci-surface-1-raised: var(--secondary);
+  --ci-surface-2: var(--card);
+  --ci-surface-2-hover: var(--muted);
+  --ci-surface-3: var(--card);
+  --ci-card: var(--card);
+  --ci-card-hover: var(--muted);
+  --ci-border-0: color-mix(in srgb, var(--border) 60%, transparent);
+  --ci-border-1: var(--border);
+  --ci-border-2: var(--border);
+  --ci-border-3: var(--input);
+  --ci-border: var(--border);
+  --ci-border-strong: var(--input);
+  --ci-text: var(--foreground);
+  --ci-text-muted: var(--muted-foreground);
+  --ci-text-soft: var(--foreground);
+  --ci-accent: var(--primary);
+  --ci-accent-2: var(--primary);
+  --ci-accent-glow: transparent;
+  --ci-link: var(--primary);
+  --ci-success-bg: color-mix(in srgb, var(--success) 14%, transparent);
+  --ci-success-border: color-mix(in srgb, var(--success) 30%, transparent);
+  --ci-warning-bg: color-mix(in srgb, var(--warning) 14%, transparent);
+  --ci-warning-border: color-mix(in srgb, var(--warning) 30%, transparent);
+  --ci-offline: var(--muted-foreground);
+  --ci-offline-bg: var(--muted);
+  --ci-offline-border: var(--border);
+  --ci-control-bg: var(--card);
+  --ci-control-bg-hover: var(--muted);
+  --ci-panel-muted-bg: var(--secondary);
+  --ci-panel-bg: var(--card);
+  --ci-icon-bg: var(--card);
+  --ci-icon-border: var(--border);
+  --ci-button-start: var(--button-primary);
+  --ci-button-end: var(--button-primary);
+  --ci-button-border: var(--button-primary);
+  --ci-button-foreground: var(--button-primary-foreground);
+  --gradient-button: linear-gradient(var(--button-primary), var(--button-primary));
+  --gradient-brand: linear-gradient(var(--button-primary), var(--button-primary));
+}
+
+/* ── Slate: neutral black and white, brand green as the one colour ── */
+:root:root[data-colorway='slate'] {
+  --background: #f6f8f7;
+  --foreground: #0f1719;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --secondary: #edf7f3;
+  --muted: #edf7f3;
+  --muted-foreground: #56635f;
+  --border: #dde6e3;
+  --input: #7d8a86;
+  --primary: #066c80;
+  --primary-foreground: #ffffff;
+  --destructive: #b31319;
+  --sidebar: #e2e4e3;
+  --sidebar-foreground: #0f1719;
+  --sidebar-primary: #066c80;
+  --sidebar-accent: #eff1f0;
+  --sidebar-border: #d4d5d4;
+  --chart-1: #066c80;
+  --chart-2: #d03b74;
+  --chart-3: #4a2f26;
+  --chart-4: #7f6128;
+  --chart-5: #ff3f00;
+  --success: #0f5132;
+  --success-foreground: #ffffff;
+  --warning: #855500;
+  --warning-foreground: #ffffff;
+  --info: #03679d;
+  --info-foreground: #ffffff;
+}
+
+:root:root.dark[data-colorway='slate'] {
+  --background: #0c1012;
+  --foreground: #e7ecea;
+  --card: #13191b;
+  --popover: #181f22;
+  --secondary: #181f22;
+  --muted: #161d20;
+  --muted-foreground: #97a4a2;
+  --border: #1f292c;
+  --input: #6f7d7a;
+  --primary: #3ae7ba;
+  --primary-foreground: #041620;
+  --destructive: #fe9390;
+  --sidebar: #070b0d;
+  --sidebar-foreground: #e7ecea;
+  --sidebar-primary: #3ae7ba;
+  --sidebar-accent: #1a2225;
+  --sidebar-border: #1f292c;
+  --chart-1: #3ae7ba;
+  --chart-2: #dcb87a;
+  --chart-3: #5aa9f0;
+  --chart-4: #f07aa5;
+  --chart-5: #f1e7e4;
+  --success: #5ace63;
+  --success-foreground: #052e16;
+  --warning: #fbbf24;
+  --warning-foreground: #422006;
+  --info: #38bdf8;
+  --info-foreground: #082f49;
+}
+
+/* ── Phthalo: the canon, phthalo green on mist and navy ── */
+:root:root[data-colorway='phthalo'] {
+  --background: #e1e8e5;
+  --foreground: #0a222e;
+  --card: #f6f8f7;
+  --popover: #fcfffe;
+  --secondary: #eff6f3;
+  --muted: #eff6f3;
+  --muted-foreground: #3a524b;
+  --border: #dfe6e3;
+  --input: #76877f;
+  --primary: #0a6358;
+  --primary-foreground: #f0fdf4;
+  --destructive: #b31319;
+  --sidebar: #cfd5d3;
+  --sidebar-foreground: #0a222e;
+  --sidebar-primary: #0a6358;
+  --sidebar-accent: #dae1de;
+  --sidebar-border: #c2c8c5;
+  --chart-1: #0a6358;
+  --chart-2: #d03b74;
+  --chart-3: #4a2f26;
+  --chart-4: #7f6128;
+  --chart-5: #c43000;
+  --success: #0f5132;
+  --success-foreground: #ffffff;
+  --warning: #855500;
+  --warning-foreground: #ffffff;
+  --info: #03679d;
+  --info-foreground: #ffffff;
+}
+
+:root:root.dark[data-colorway='phthalo'] {
+  --background: #020f18;
+  --foreground: #e8f2f4;
+  --card: #051f26;
+  --popover: #143e48;
+  --secondary: #00151a;
+  --muted: #073038;
+  --muted-foreground: #b6ced3;
+  --border: #00080c;
+  --input: #658986;
+  --primary: #3ae7ba;
+  --primary-foreground: #041620;
+  --destructive: #fe9390;
+  --sidebar: #000a13;
+  --sidebar-foreground: #e8f2f4;
+  --sidebar-primary: #3ae7ba;
+  --sidebar-accent: #0a2e38;
+  --sidebar-border: #00080c;
+  --chart-1: #3ae7ba;
+  --chart-2: #dcb87a;
+  --chart-3: #5aa9f0;
+  --chart-4: #f07aa5;
+  --chart-5: #f1e7e4;
+  --success: #5ace63;
+  --success-foreground: #052e16;
+  --warning: #fbbf24;
+  --warning-foreground: #422006;
+  --info: #38bdf8;
+  --info-foreground: #082f49;
+}
+
+/* ── Walnut Lounge: wood panelling, cream, tangerine and petrol ── */
+:root:root[data-colorway='walnut'] {
+  --background: #f2e8d6;
+  --foreground: #2a1b11;
+  --card: #fffaef;
+  --popover: #fffdf6;
+  --secondary: #eee2cb;
+  --muted: #e8ddc5;
+  --muted-foreground: #66503c;
+  --border: #dfcca8;
+  --input: #8f775a;
+  --primary: #9a4210;
+  --primary-foreground: #fff7e9;
+  --destructive: #a4032b;
+  --sidebar: #dfd5c5;
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-accent: #ebe1d0;
+  --sidebar-border: #d0c8b8;
+  --chart-1: #1d6a66;
+  --chart-2: #d9622b;
+  --chart-3: #a67303;
+  --chart-4: #77872a;
+  --chart-5: #7a3f8f;
+  --success: #4c6312;
+  --success-foreground: #ffffff;
+  --warning: #805000;
+  --warning-foreground: #ffffff;
+  --info: #03679d;
+  --info-foreground: #ffffff;
+}
+
+:root:root.dark[data-colorway='walnut'] {
+  --background: #17100b;
+  --foreground: #f5e9d1;
+  --card: #241812;
+  --popover: #2f2017;
+  --secondary: #2b1d15;
+  --muted: #34241b;
+  --muted-foreground: #bfa78b;
+  --border: #432f22;
+  --input: #8a6c52;
+  --primary: #f08c4c;
+  --primary-foreground: #1f0f06;
+  --destructive: #ff7d86;
+  --sidebar: #110a06;
+  --sidebar-foreground: #f5e9d1;
+  --sidebar-primary: #f2b441;
+  --sidebar-accent: #35241a;
+  --sidebar-border: #2f2018;
+  --chart-1: #7cc2b4;
+  --chart-2: #e56f35;
+  --chart-3: #e8a824;
+  --chart-4: #8f9f3c;
+  --chart-5: #c59bd8;
+  --success: #b3c65c;
+  --success-foreground: #052e16;
+  --warning: #f4bd3f;
+  --warning-foreground: #422006;
+  --info: #38bdf8;
+  --info-foreground: #082f49;
+}
+
+/* ── Cocoa Brand: the logo's teals on cocoa grey-brown ── */
+:root:root[data-colorway='cocoa'] {
+  --background: #e9e3df;
+  --foreground: #251d1a;
+  --card: #faf7f5;
+  --popover: #ffffff;
+  --secondary: #f0ebe7;
+  --muted: #e3dcd7;
+  --muted-foreground: #594c46;
+  --border: #d6ccc5;
+  --input: #7f7069;
+  --primary: #0a6358;
+  --primary-foreground: #ffffff;
+  --button-primary: var(--mark-deep);
+  --button-primary-foreground: #ffffff;
+  --destructive: #9f0810;
+  --sidebar: #d6d1cd;
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-accent: #e2dcd8;
+  --sidebar-border: #c8c3c0;
+  --chart-1: var(--mark-deep);
+  --chart-2: #7f6128;
+  --chart-3: #d03b74;
+  --chart-4: #05824c;
+  --chart-5: #4a2f26;
+  --success: #0f5132;
+  --success-foreground: #ffffff;
+  --warning: #7a4e00;
+  --warning-foreground: #ffffff;
+  --info: #03679d;
+  --info-foreground: #ffffff;
+}
+
+:root:root.dark[data-colorway='cocoa'] {
+  --background: #1f1a18;
+  --foreground: #f2ede9;
+  --card: #282220;
+  --popover: #322b29;
+  --secondary: #2e2825;
+  --muted: #352e2b;
+  --muted-foreground: #bfb3ac;
+  --border: #403833;
+  --input: #7c6f68;
+  --primary: #3ae7ba;
+  --primary-foreground: #041620;
+  --button-primary: var(--mark-deep);
+  --button-primary-foreground: #ffffff;
+  --destructive: #fe9390;
+  --sidebar: #171211;
+  --sidebar-foreground: #f2ede9;
+  --sidebar-primary: var(--mark-mid);
+  --sidebar-accent: #2f2825;
+  --sidebar-border: #2b2421;
+  --chart-1: var(--primary);
+  --chart-2: #dcb87a;
+  --chart-3: #5aa9f0;
+  --chart-4: #f07aa5;
+  --chart-5: #f1e7e4;
+  --success: #34d399;
+  --success-foreground: #052e16;
+  --warning: #fbbf24;
+  --warning-foreground: #422006;
+  --info: #38bdf8;
+  --info-foreground: #082f49;
+}

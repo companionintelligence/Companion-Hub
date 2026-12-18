@@ -1,5 +1,6 @@
 import { syncTauriWindowBackground } from '@/lib/tauri-window-theme';
-import { createContext, useContext, useEffect, useState } from 'react';
+import { applyColorway, type Colorway, COLORWAY_STORAGE_KEY, parseColorway } from '@/lib/colorways';
+import { createContext, useContext, useEffect, useLayoutEffect, useState } from 'react';
 
 export type Theme = 'dark' | 'light' | 'system';
 
@@ -12,14 +13,38 @@ type ThemeProviderProps = {
 type ThemeProviderState = {
   theme: Theme;
   setTheme: (theme: Theme) => void;
+  colorway: Colorway;
+  setColorway: (colorway: Colorway) => void;
 };
 
 const initialState: ThemeProviderState = {
   theme: 'system',
   setTheme: () => null,
+  colorway: 'phthalo',
+  setColorway: () => null,
 };
 
 const ThemeProviderContext = createContext<ThemeProviderState>(initialState);
+
+function readStoredColorway(): Colorway {
+  if (typeof window === 'undefined') return parseColorway(null);
+
+  try {
+    return parseColorway(localStorage.getItem(COLORWAY_STORAGE_KEY));
+  } catch {
+    return parseColorway(null);
+  }
+}
+
+function readStoredColorway(): Colorway {
+  if (typeof window === 'undefined') return parseColorway(null);
+
+  try {
+    return parseColorway(localStorage.getItem(COLORWAY_STORAGE_KEY));
+  } catch {
+    return parseColorway(null);
+  }
+}
 
 function readStoredTheme(storageKey: string, defaultTheme: Theme): Theme {
   if (typeof window === 'undefined') return defaultTheme;
@@ -34,6 +59,13 @@ function readStoredTheme(storageKey: string, defaultTheme: Theme): Theme {
 
 export function ThemeProvider({ children, defaultTheme = 'system', storageKey = 'vite-ui-theme' }: ThemeProviderProps) {
   const [theme, setTheme] = useState<Theme>(() => readStoredTheme(storageKey, defaultTheme));
+  const [colorway, setColorway] = useState<Colorway>(readStoredColorway);
+
+  // Before paint, so a chosen scheme does not flash Phthalo first.
+  useLayoutEffect(() => {
+    applyColorway(window.document.documentElement, colorway);
+    void syncTauriWindowBackground();
+  }, [colorway]);
 
   useEffect(() => {
     const root = window.document.documentElement;
@@ -70,6 +102,15 @@ export function ThemeProvider({ children, defaultTheme = 'system', storageKey = 
         }
       }
       setTheme(nextTheme);
+    },
+    colorway,
+    setColorway: (next: Colorway) => {
+      try {
+        localStorage.setItem(COLORWAY_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage write failures so the choice still applies in memory.
+      }
+      setColorway(next);
     },
   };
 

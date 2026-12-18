@@ -1,12 +1,20 @@
-import { Moon, Sun } from 'lucide-react';
+import { Check, Moon, Sun } from 'lucide-react';
 
 import { Button } from '@/components/ui/Button';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/DropdownMenu';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/DropdownMenu';
 import { useTheme } from '@/components/providers/theme/theme-provider';
+import { COLORWAYS } from '@/lib/colorways';
 import { useTranslation } from 'react-i18next';
 
 export function ModeToggle() {
-  const { setTheme } = useTheme();
+  const { setTheme, colorway, setColorway } = useTheme();
   const { t } = useTranslation();
 
   return (
@@ -22,6 +30,14 @@ export function ModeToggle() {
         <DropdownMenuItem onClick={() => setTheme('light')}>{t('THEME_LIGHT')}</DropdownMenuItem>
         <DropdownMenuItem onClick={() => setTheme('dark')}>{t('THEME_DARK')}</DropdownMenuItem>
         <DropdownMenuItem onClick={() => setTheme('system')}>{t('COMMON_SYSTEM')}</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>{t('THEME_COLORWAY', { defaultValue: 'Colorway' })}</DropdownMenuLabel>
+        {COLORWAYS.map((entry) => (
+          <DropdownMenuItem key={entry.id} onClick={() => setColorway(entry.id)} aria-current={entry.id === colorway}>
+            <span className="flex-1">{entry.label}</span>
+            {entry.id === colorway ? <Check className="size-4" aria-hidden /> : null}
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );

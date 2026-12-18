@@ -1776,6 +1776,7 @@
   "THEME_TOGGLE_SR": "Toggle theme",
   "THEME_LIGHT": "Light",
   "THEME_DARK": "Dark",
+  "THEME_COLORWAY": "Colorway",
   "APP_STORE_TABLE_URL": "URL",
   "SETTINGS_NETWORK_TAILSCALE_HOST_NOTE": "You can also install Tailscale on the host and mount tailscaled.sock into the Hub container.",
   "SETTINGS_NETWORK_TAILSCALE_CONNECT_HELP": "Click the button below to log in with your Tailscale account and connect your Hub.",
