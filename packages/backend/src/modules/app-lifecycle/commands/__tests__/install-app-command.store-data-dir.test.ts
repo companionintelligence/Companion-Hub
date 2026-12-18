@@ -361,6 +361,7 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
       expect(healthy).toBe(true);
       if (useDocker) expect((await snapshots.verifyContainerHealthProbe(appUrn)).healthy).toBe(true);
       await update.afterReply();
+      if (connectedPortal) console.info(`CONNECTED_INSTALL_OK ${useDocker ? 'container' : 'simulated'}`);
     } finally {
       removeContainer();
     }
