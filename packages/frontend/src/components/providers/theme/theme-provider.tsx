@@ -36,16 +36,6 @@ function readStoredColorway(): Colorway {
   }
 }
 
-function readStoredColorway(): Colorway {
-  if (typeof window === 'undefined') return parseColorway(null);
-
-  try {
-    return parseColorway(localStorage.getItem(COLORWAY_STORAGE_KEY));
-  } catch {
-    return parseColorway(null);
-  }
-}
-
 function readStoredTheme(storageKey: string, defaultTheme: Theme): Theme {
   if (typeof window === 'undefined') return defaultTheme;
 
