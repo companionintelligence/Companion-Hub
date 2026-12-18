@@ -303,6 +303,14 @@ const fileOnlySettingsSchema = z.object({
   portalPushKeyPending: z.string().trim().optional(),
   portalPushKeyDeliveredAt: z.string().trim().optional(),
   /**
+   * The post-quantum login-token requirement, as `PortalTokenAlgsService` keeps it (ADR 004, decision
+   * 4): the Portal clients whose tokens addressed to this Hub Portal has confirmed it signs ML-DSA-65,
+   * comma-separated, from which this Hub refuses Ed25519; and the Memory's last answer about the
+   * signatures it accepts (JSON `{ url, algs }`), reported for it while it cannot answer.
+   */
+  portalMlDsaClients: z.string().trim().optional(),
+  portalMemoryAlgs: z.string().trim().optional(),
+  /**
    * The zone Portal assigned this Hub when it paired (`ci0.pw` and the rest of the `.pw` pool),
    * which its own address `hub-<slug>.<zone>` is built on. Written by `ConfigurationService.setDomain`
    * and read at boot by `resolveHubDomain`, where it wins over the `DOMAIN` the container inherited.

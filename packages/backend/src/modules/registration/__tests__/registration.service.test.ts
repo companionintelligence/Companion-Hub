@@ -21,6 +21,7 @@ import { TailscaleService } from '../../tailscale/tailscale.service';
 import { HOST_OS_READER, type HostOsReader } from '@/common/helpers/host-os';
 import { HOST_RESOURCES_READER, type HostResourcesReader } from '@/common/helpers/host-resources';
 import { HUB_POOL_REPORT_READER, type HubPoolReportReader } from '@/common/helpers/hub-pool-report';
+import { PORTAL_TOKEN_ALGS_READER, type PortalTokenAlgsReader } from '@/common/helpers/portal-token-algs';
 import { mock, MockProxy } from 'vitest-mock-extended';
 import { vi, describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import * as si from 'systeminformation';
@@ -2187,6 +2188,45 @@ describe('RegistrationService', () => {
       const body = mockedAxios.post.mock.calls[0]?.[1];
       expect(body).toEqual({ device_id: 'test-device', phase: 'locally_ready' });
       expect(service.getRegistrationStatus().phase).toBe('locally_ready');
+    });
+
+    describe("Portal's post-quantum token answer", () => {
+      const withTokenAlgs = (reader: Partial<PortalTokenAlgsReader>) => {
+        const moduleRef = (service as unknown as { moduleRef: { get: (token: unknown, options?: unknown) => unknown } }).moduleRef;
+        const get = moduleRef.get.bind(moduleRef);
+        moduleRef.get = (token, options) => (token === PORTAL_TOKEN_ALGS_READER ? reader : get(token, options));
+      };
+
+      beforeEach(async () => {
+        await service.setPhase('paired');
+        await service.setPhase('provisioning');
+        await service.setPhase('locally_ready');
+        vi.spyOn(service as any, 'hasTunnelToken').mockReturnValue(true);
+      });
+
+      it("hands Portal's answer to the reader, which keeps what Portal confirmed", async () => {
+        const acknowledgeCheckIn = vi.fn(async () => {});
+        withTokenAlgs({ readAcceptedTokenAlgs: async () => ({ 'ci-hub': ['EdDSA', 'ML-DSA-65'] }), acknowledgeCheckIn });
+        const answer = { status: 'OK', ml_dsa_token_clients: ['ci-hub'] };
+        mockedAxios.post.mockResolvedValue({ status: 200, data: answer } as any);
+
+        await expect((service as any).validateRegistrationWithCloud()).resolves.toBe('active');
+
+        expect(acknowledgeCheckIn).toHaveBeenCalledWith(answer);
+      });
+
+      it('still counts the check-in when the answer cannot be saved', async () => {
+        withTokenAlgs({
+          readAcceptedTokenAlgs: async () => ({ 'ci-hub': ['EdDSA', 'ML-DSA-65'] }),
+          acknowledgeCheckIn: async () => {
+            throw new Error('settings.json is read-only');
+          },
+        });
+        mockedAxios.post.mockResolvedValue({ status: 200, data: { status: 'OK' } } as any);
+
+        await expect((service as any).validateRegistrationWithCloud()).resolves.toBe('active');
+        expect(service.getRegistrationStatus().phase).toBe('locally_ready');
+      });
     });
 
     describe("the host's system", () => {

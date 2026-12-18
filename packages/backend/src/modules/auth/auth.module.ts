@@ -19,6 +19,8 @@ import { ForwardAuthSecretResolver } from './forward-auth-secret.resolver';
 import { BearerOrgMembershipCache } from './bearer-org-membership.cache';
 import { MemoryApiKeyCheck } from './memory-api-key.check';
 import { MemoryProviderResolver } from '@/modules/memory-connect/memory-provider.resolver';
+import { PORTAL_TOKEN_ALGS_READER } from '@/common/helpers/portal-token-algs';
+import { PortalTokenAlgsService } from './portal-token-algs.service';
 import { SessionManager } from './session.manager';
 
 @Module({
@@ -41,7 +43,10 @@ import { SessionManager } from './session.manager';
     MemoryApiKeyCheck,
     DidAuthService,
     PoolAccessService,
+    PortalTokenAlgsService,
+    // What the check-in reports in `accepted_token_algs`, read lazily by RegistrationService.
+    { provide: PORTAL_TOKEN_ALGS_READER, useExisting: PortalTokenAlgsService },
   ],
-  exports: [AuthService, SessionManager, BearerOrgMembershipCache],
+  exports: [AuthService, SessionManager, BearerOrgMembershipCache, PORTAL_TOKEN_ALGS_READER],
 })
 export class AuthModule {}

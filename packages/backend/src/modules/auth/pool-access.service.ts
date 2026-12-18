@@ -21,12 +21,12 @@ import { RegistrationService } from '@/modules/registration/registration.service
 import { UserRepository } from '@/modules/user/user.repository';
 import { AuthService } from './auth.service';
 import { type POOL_ACCESS_ERROR_CODES, PoolAccessKeyBody, type PoolAccessKeyDto } from './dto/pool-access.dto';
-import { applianceAudienceFor, isIssuedToClient, verifyPortalIdToken } from './portal-token';
+import { applianceAudienceFor, HUB_ACCESS_TOKEN_USE, isIssuedToClient, verifyPortalIdToken } from './portal-token';
 
 /** The Portal app whose tokens are exchanged for a pool key. */
 export const HUB_ACCESS_CLIENT_ID = 'companion-hub-client';
-/** `ci_use` on a token Portal issued for this exchange. */
-export const HUB_ACCESS_TOKEN_USE = 'hub-access';
+/** `ci_use` on a token Portal issued for this exchange. Defined beside the verifier, which reads it too. */
+export { HUB_ACCESS_TOKEN_USE };
 export const POOL_KEY_LIFETIME_DAYS = 180;
 /** Where on this Hub the key is used. */
 export const POOL_API_PATH = '/api/inference/pool';

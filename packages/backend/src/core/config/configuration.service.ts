@@ -152,6 +152,8 @@ type PersistedSettingsValues = {
   portalPushKeyPrefix: string | null;
   portalPushKeyPending: string | null;
   portalPushKeyDeliveredAt: string | null;
+  portalMlDsaClients: string | null;
+  portalMemoryAlgs: string | null;
   allowErrorMonitoring?: boolean;
   defaultAppCpuLimit?: string;
   defaultAppMemoryLimit?: string;
@@ -200,6 +202,8 @@ const EMPTY_PERSISTED_SETTINGS: PersistedSettingsValues = {
   portalPushKeyPrefix: null,
   portalPushKeyPending: null,
   portalPushKeyDeliveredAt: null,
+  portalMlDsaClients: null,
+  portalMemoryAlgs: null,
   allowErrorMonitoring: undefined,
   defaultAppCpuLimit: undefined,
   defaultAppMemoryLimit: undefined,
@@ -417,6 +421,8 @@ export class ConfigurationService {
       portalPushKeyPrefix: settings.portalPushKeyPrefix || null,
       portalPushKeyPending: settings.portalPushKeyPending || null,
       portalPushKeyDeliveredAt: settings.portalPushKeyDeliveredAt || null,
+      portalMlDsaClients: settings.portalMlDsaClients || null,
+      portalMemoryAlgs: settings.portalMemoryAlgs || null,
       allowErrorMonitoring: settings.allowErrorMonitoring,
       defaultAppCpuLimit: settings.defaultAppCpuLimit?.trim() || undefined,
       defaultAppMemoryLimit: settings.defaultAppMemoryLimit?.trim() || undefined,
@@ -524,6 +530,8 @@ export class ConfigurationService {
       portalPushKeyPrefix: settingsValues.portalPushKeyPrefix,
       portalPushKeyPending: settingsValues.portalPushKeyPending,
       portalPushKeyDeliveredAt: settingsValues.portalPushKeyDeliveredAt,
+      portalMlDsaClients: settingsValues.portalMlDsaClients,
+      portalMemoryAlgs: settingsValues.portalMemoryAlgs,
       architecture: env.data.ARCHITECTURE,
       demoMode: env.data.DEMO_MODE,
       rootFolderHost: env.data.ROOT_FOLDER_HOST,
@@ -714,6 +722,8 @@ export class ConfigurationService {
         'portalPushKeyPrefix',
         'portalPushKeyPending',
         'portalPushKeyDeliveredAt',
+        'portalMlDsaClients',
+        'portalMemoryAlgs',
         'ciHubApiKey',
         'ciHubMoveKey',
       ] as const) {
