@@ -215,8 +215,7 @@ type LoadPlan = {
  * memory is not the reason: this node's `inferenceMaxNumCtx` caps the window below the floor.
  */
 type FloorShortfall =
-  | { kind: 'empty'; window: number | null }
-  | { kind: 'held'; heldMb: number; freedMb: number; scope: EvictionScope; busy: string[] };
+  { kind: 'empty'; window: number | null } | { kind: 'held'; heldMb: number; freedMb: number; scope: EvictionScope; busy: string[] };
 
 /**
  * `Authorization` for a backend that authenticates its requests (its `getApiKey()`: VLLM_API_KEY,

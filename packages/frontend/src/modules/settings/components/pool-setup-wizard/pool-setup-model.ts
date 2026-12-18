@@ -246,15 +246,7 @@ export function messageOf(error: unknown): string | undefined {
 /* ── Waiting and verifying ──────────────────────────────────────────────────────────────── */
 
 export type PeerProgress =
-  | 'incoming'
-  | 'waiting'
-  | 'verifying'
-  | 'verified'
-  | 'disabled'
-  | 'unreachable'
-  | 'needs_repair'
-  | 'needs_credentials'
-  | 'half_paired';
+  'incoming' | 'waiting' | 'verifying' | 'verified' | 'disabled' | 'unreachable' | 'needs_repair' | 'needs_credentials' | 'half_paired';
 
 /**
  * The states that waiting never clears, so the guide offers Unpair on them. `unreachable` is left out

@@ -256,14 +256,7 @@ export function buildSignedPoolHeaders(
 }
 
 export type PoolVerifyFailure =
-  | 'missing_headers'
-  | 'bad_nonce'
-  | 'bad_signature_encoding'
-  | 'bad_timestamp'
-  | 'expired'
-  | 'replayed'
-  | 'nonce_cache_full'
-  | 'bad_signature';
+  'missing_headers' | 'bad_nonce' | 'bad_signature_encoding' | 'bad_timestamp' | 'expired' | 'replayed' | 'nonce_cache_full' | 'bad_signature';
 
 export type PoolVerifyResult = { ok: true } | { ok: false; reason: PoolVerifyFailure };
 

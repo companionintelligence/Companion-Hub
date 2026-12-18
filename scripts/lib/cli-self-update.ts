@@ -27,8 +27,7 @@ import { type CliInstallChannel, cliUpdateInstructions, normalizeVersion } from 
 import { assetNameForPlatform, GITHUB_TOKEN_ENV_VARS, parseCihubVersionOutput } from './fleet-cihub-binary.js';
 
 export type SelfUpdatePlan =
-  | { ok: true; assetName: string; version: string; target: string; token?: string; reason: string }
-  | { ok: false; why: string; fix: string[] };
+  { ok: true; assetName: string; version: string; target: string; token?: string; reason: string } | { ok: false; why: string; fix: string[] };
 
 export interface SelfUpdatePlanInput {
   channel: CliInstallChannel;

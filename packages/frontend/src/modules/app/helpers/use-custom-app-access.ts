@@ -3,17 +3,7 @@ import { apiFetch } from '@/lib/api-fetch';
 
 /** A Hub verb, as `GET /api/custom-apps/access` names it. */
 export type CustomAppAction =
-  | 'view'
-  | 'start'
-  | 'stop'
-  | 'restart'
-  | 'install'
-  | 'update'
-  | 'uninstall'
-  | 'reset'
-  | 'backup'
-  | 'restore'
-  | 'configure';
+  'view' | 'start' | 'stop' | 'restart' | 'install' | 'update' | 'uninstall' | 'reset' | 'backup' | 'restore' | 'configure';
 
 /** The organization role the Hub stored at sign-in, for saying why an action is withheld. */
 export type OrganizationRole = 'owner' | 'admin' | 'member';

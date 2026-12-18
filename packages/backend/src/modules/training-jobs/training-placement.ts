@@ -72,13 +72,7 @@ export const DEFAULT_PLACEMENT_OPTIONS: PlacementOptions = {
 };
 
 export type RejectReason =
-  | 'not_accepting'
-  | 'framework_unsupported'
-  | 'no_compatible_image'
-  | 'no_gpu'
-  | 'memory_unknown'
-  | 'insufficient_memory'
-  | 'data_pinned';
+  'not_accepting' | 'framework_unsupported' | 'no_compatible_image' | 'no_gpu' | 'memory_unknown' | 'insufficient_memory' | 'data_pinned';
 
 export interface RankedNode {
   key: string;

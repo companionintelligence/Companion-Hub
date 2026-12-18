@@ -12,8 +12,7 @@ import { scrubString } from '@/core/error-reporting/sentry-scrubber';
  * - `failed`: anything else — 5xx, a rate limit, or a page from something in front of Portal.
  */
 export type CheckInVerdict =
-  | { kind: 'accepted'; code: null; error: null }
-  | { kind: 'rejected' | 'refused_body' | 'failed'; code: string | null; error: string };
+  { kind: 'accepted'; code: null; error: null } | { kind: 'rejected' | 'refused_body' | 'failed'; code: string | null; error: string };
 
 /**
  * The one coded answer the Hub acts on by clearing its own registration: Portal says this device row

@@ -54,8 +54,7 @@ export function resolveDesktopDir(options: { home?: string; xdgLookup?: () => st
 }
 
 export type StatusDeliveryResult =
-  | { ok: true; target: string; onDesktop: boolean; generatedAt: string | null; ageMinutes: number | null }
-  | { ok: false; reason: string };
+  { ok: true; target: string; onDesktop: boolean; generatedAt: string | null; ageMinutes: number | null } | { ok: false; reason: string };
 
 /** Read the `_Generated <iso> by ...` line the renderer writes, so staleness is reportable. */
 export function parseGeneratedAt(markdown: string): string | null {

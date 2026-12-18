@@ -553,8 +553,7 @@ export interface InstallOptions {
 }
 
 export type ResolvedBinary =
-  | { path: string; sha256: string; label: string; version?: string; digest?: AssetDigestCheck }
-  | { why: string; fix: string[] };
+  { path: string; sha256: string; label: string; version?: string; digest?: AssetDigestCheck } | { why: string; fix: string[] };
 
 /**
  * The file to stream to this node, for its architecture. Downloads happen at most once per asset

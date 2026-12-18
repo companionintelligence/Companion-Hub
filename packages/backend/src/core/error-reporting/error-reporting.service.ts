@@ -20,17 +20,7 @@ import { scrubString } from './sentry-scrubber';
 import { currentUserConsent, resolveTelemetryDecision } from './telemetry-consent';
 
 export type AppFailurePhase =
-  | 'install'
-  | 'start'
-  | 'restart'
-  | 'stop'
-  | 'uninstall'
-  | 'update'
-  | 'reset'
-  | 'backup'
-  | 'restore'
-  | 'post_start'
-  | 'crash';
+  'install' | 'start' | 'restart' | 'stop' | 'uninstall' | 'update' | 'reset' | 'backup' | 'restore' | 'post_start' | 'crash';
 
 export interface AppFailureContext {
   appUrn: AppUrn | string;

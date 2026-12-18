@@ -7,6 +7,9 @@ import { mock } from 'vitest-mock-extended';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
+import { MarketplaceWhoIsService } from '@/core/portal/marketplace-whois.service';
+import { RegistrationService } from '@/modules/registration/registration.service';
+import { ReposHelpers } from '@/modules/app-stores/repos.helpers';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { AppHelpers } from '@/modules/apps/app.helpers';
 import { DockerReadFacade } from '@/modules/docker/docker-read.facade';
@@ -166,7 +169,12 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
   it('installs, rejects a running bad update and restores the previous app and user data', async () => {
     const useDocker = process.env.HUB_CRITICAL_DOCKER === '1';
     if (useDocker && process.env.CI !== 'true') throw new Error('The Docker fixture requires an isolated CI runner');
-    const image = 'busybox:1.36.1';
+    const connectedPortal = process.env.HUB_CRITICAL_PORTAL_URL;
+    const publisher = process.env.HUB_CRITICAL_PUBLISH_SCRIPT;
+    if (connectedPortal && (!publisher || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(connectedPortal)))
+      throw new Error('Connected fixture requires a loopback Portal and Marketplace publisher');
+    const containerCli = process.env.HUB_CRITICAL_CONTAINER_CLI || 'docker';
+    const image = connectedPortal ? 'docker.io/library/busybox:1.36.1' : 'busybox:1.36.1';
     const name = `hub-critical-install-${process.pid}`;
     const appData = path.join(appDataDir, 'data', 'config.yml');
     const repo = path.join(scratch, 'candidate');
@@ -175,7 +183,7 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
       name: 'Critical install fixture',
       available: true,
       short_desc: 'CI fixture',
-      author: 'CI',
+      author: 'Companion Intelligence',
       source: 'https://github.com/companionintelligence/Companion-Hub',
       version: '1.0.0',
     };
@@ -197,7 +205,58 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
     const logger = services.get(LoggerService) as LoggerService;
     const configuration = services.get(ConfigurationService) as ConfigurationService;
     const files = services.get(AppFilesManager) as InstanceType<typeof AppFilesManager>;
-    const docker = useDocker ? new Dockerode({ socketPath: '/var/run/docker.sock' }) : mock<Dockerode>();
+    const filesystem = new FilesystemService(logger);
+    const storeFiles = new AppStoreFilesManager(configuration, filesystem, logger, { slug: 'ci' } as never);
+    const registration = mock<RegistrationService>();
+    registration.getDeviceId.mockResolvedValue('connected-ci-device');
+    const whois = mock<MarketplaceWhoIsService>();
+    configuration.getConfig.mockReturnValue({ ...configuration.getConfig(), ciHubApiKey: 'connected-ci-device-key' } as never);
+    const downloader = new ReposHelpers(logger, configuration, filesystem, registration, whois);
+    const connectedCatalog = path.join(scratch, 'catalog');
+    const publishAndDownload = async (version: string, invalid = false) => {
+      if (!publisher || !connectedPortal) throw new Error('Missing connected fixture inputs');
+      const listing = path.join(connectedCatalog, 'apps', 'blocky');
+      await fs.promises.mkdir(path.join(listing, 'data'), { recursive: true });
+      const manifest = {
+        ...compose,
+        services: [
+          {
+            ...compose.services[0],
+            command: ['sh', '-c', version === '2.0.0' ? 'printf migrated > /payload/config.yml; exit 42' : 'sleep 300'],
+            volumes: [{ hostPath: '${APP_DATA_DIR}/data', containerPath: '/payload' }],
+            ...(invalid ? { privileged: true } : {}),
+          },
+        ],
+      };
+      await fs.promises.writeFile(path.join(listing, 'config.json'), JSON.stringify({ ...config, version }));
+      await fs.promises.writeFile(path.join(listing, 'docker-compose.json'), JSON.stringify(manifest));
+      await fs.promises.writeFile(path.join(listing, 'data', 'config.yml'), 'seeded by Marketplace');
+      const list = path.join(connectedCatalog, 'slugs.txt');
+      await fs.promises.writeFile(list, 'blocky\n');
+      const run = () =>
+        execFileSync(process.execPath, [publisher, list], {
+          cwd: connectedCatalog,
+          env: {
+            ...process.env,
+            TARGET_ENV: 'dev',
+            PORTAL_API_URL: connectedPortal,
+            STORE_ADMIN_API_KEY: 'connected-ci-admin-key',
+            ORGANIZATION_SLUG: 'companion-intelligence',
+          },
+          encoding: 'utf8',
+          timeout: 30_000,
+        });
+      if (invalid) expect(run).toThrow(/sync failed HTTP 400/);
+      else expect(run()).toContain('reconcile removed');
+      expect(await downloader.downloadAppFiles(`${connectedPortal}/api`, 'ci', 'blocky')).toMatchObject({ success: true });
+      if (!invalid) expect((await storeFiles.getAppInfoFromAppStoreLite(appUrn))?.version).toBe(version);
+    };
+    if (connectedPortal) {
+      marketplace.getDockerComposeJson.mockImplementation(() => storeFiles.getDockerComposeJson(appUrn));
+      marketplace.copyAppFromRepoToInstalled.mockImplementation(() => storeFiles.copyAppFromRepoToInstalled(appUrn));
+      await publishAndDownload('1.0.0');
+    }
+    const docker = useDocker ? new Dockerode({ socketPath: process.env.HUB_CRITICAL_CONTAINER_SOCKET || '/var/run/docker.sock' }) : mock<Dockerode>();
     if (!useDocker) {
       const stub = docker as ReturnType<typeof mock<Dockerode>>;
       stub.listContainers.mockResolvedValue([]);
@@ -222,8 +281,8 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
     let candidateStarted = false;
     const removeContainer = () => {
       if (useDocker) {
-        const id = execFileSync('docker', ['ps', '-aq', '--filter', `name=^/${name}$`], { encoding: 'utf8' }).trim();
-        if (id) execFileSync('docker', ['rm', '-f', id]);
+        const id = execFileSync(containerCli, ['ps', '-aq', '--filter', `name=^/${name}$`], { encoding: 'utf8' }).trim();
+        if (id) execFileSync(containerCli, ['rm', '-f', id]);
       }
     };
     runtime.composeApp.mockImplementation(async (_urn, command) => {
@@ -234,9 +293,11 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
       if (command.startsWith('up')) {
         const current = JSON.parse(await fs.promises.readFile(path.join(installed, 'config.json'), 'utf8'));
         const bad = current.version === '2.0.0';
+        const installedCompose = JSON.parse(await fs.promises.readFile(path.join(installed, 'docker-compose.json'), 'utf8'));
+        const service = installedCompose.services[0];
         if (useDocker) {
           // The fixture runs non-root, with no ports, network or host mounts except its scratch data.
-          execFileSync('docker', [
+          execFileSync(containerCli, [
             'run',
             '-d',
             '--pull=never',
@@ -246,16 +307,15 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
             'com.docker.compose.project=blocky_ci',
             '--network',
             'none',
+            ...(containerCli === 'podman' ? ['--userns=keep-id'] : []),
             '--user',
             `${process.getuid?.()}:${process.getgid?.()}`,
             '-v',
             `${path.join(appDataDir, 'data')}:/payload`,
-            image,
-            'sh',
-            '-c',
-            bad ? 'printf migrated > /payload/config.yml; exit 42' : 'sleep 300',
+            service.image,
+            ...(connectedPortal ? service.command : ['sh', '-c', bad ? 'printf migrated > /payload/config.yml; exit 42' : 'sleep 300']),
           ]);
-          if (bad) expect(execFileSync('docker', ['wait', name], { encoding: 'utf8' }).trim()).toBe('42');
+          if (bad) expect(execFileSync(containerCli, ['wait', name], { encoding: 'utf8' }).trim()).toBe('42');
         } else if (bad) {
           await fs.promises.writeFile(appData, 'migrated');
         }
@@ -280,8 +340,17 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
       expect(first).toMatchObject({ success: true });
       expect(healthy).toBe(true);
       if (useDocker) expect((await snapshots.verifyContainerHealthProbe(appUrn)).healthy).toBe(true);
+      if (connectedPortal) expect(await fs.promises.readFile(appData, 'utf8')).toBe('seeded by Marketplace');
       await fs.promises.writeFile(appData, 'user data before update');
-      await fs.promises.writeFile(path.join(repo, 'config.json'), JSON.stringify({ ...config, version: '2.0.0' }));
+      if (connectedPortal) {
+        const previousCompose = (await storeFiles.getDockerComposeJson(appUrn)).content;
+        await publishAndDownload('9.0.0', true);
+        expect((await storeFiles.getAppInfoFromAppStoreLite(appUrn))?.version).toBe('1.0.0');
+        expect((await storeFiles.getDockerComposeJson(appUrn)).content).toEqual(previousCompose);
+        await publishAndDownload('2.0.0');
+      } else {
+        await fs.promises.writeFile(path.join(repo, 'config.json'), JSON.stringify({ ...config, version: '2.0.0' }));
+      }
       const update = new UpdateAppCommand(moduleRef, docker, false, true);
       const failed = await update.execute(appUrn, form);
       expect(candidateStarted).toBe(true);
@@ -292,10 +361,11 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
       expect(healthy).toBe(true);
       if (useDocker) expect((await snapshots.verifyContainerHealthProbe(appUrn)).healthy).toBe(true);
       await update.afterReply();
+      if (connectedPortal) console.info(`CONNECTED_INSTALL_OK ${useDocker ? 'container' : 'simulated'}`);
     } finally {
       removeContainer();
     }
-  }, 60_000);
+  }, 120_000);
 
   // A failed install leaves the app's files behind with its data folder not yet copied. The Settings
   // save, memory-connect and a stop can then run generate-env or stop before any retry copies the data.
