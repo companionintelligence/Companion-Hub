@@ -60,7 +60,7 @@ fn required_startup_images() -> Vec<String> {
     // The cached check: the uncached one starts a throwaway container to look for saved
     // Tailscale state, and this runs on every startup-progress poll.
     if is_private_vpn_enabled() {
-        out.push("tailscale/tailscale:v1.82.5".to_string());
+        out.push("tailscale/tailscale:v1.106.6".to_string());
     }
     out
 }
