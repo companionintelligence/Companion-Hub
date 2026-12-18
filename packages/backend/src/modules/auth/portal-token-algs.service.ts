@@ -1,45 +1,146 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import axios from 'axios';
 
 import type { AcceptedPortalTokenAlgs, PortalTokenAlgsReader } from '@/common/helpers/portal-token-algs';
+import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { GATEWAY_API_PREFIX } from '@/modules/memory-connect/memory-exchange.client';
 import { MemoryProviderResolver } from '@/modules/memory-connect/memory-provider.resolver';
 
-import { HUB_ACCEPTED_PORTAL_TOKEN_ALGS } from './portal-token';
+import { HUB_ACCEPTED_PORTAL_TOKEN_ALGS, type PortalTokenRequirement, setPortalTokenRequirement } from './portal-token';
 
 /** Memory's liveness route answers at once; anything slower is Memory in trouble. */
 const REQUEST_TIMEOUT_MS = 2_000;
 
-/**
- * How long Memory's last answer stands in for one it could not give. Longer than a check-in or two, so a
- * Memory that misses one check-in does not flip its tokens back to Ed25519, and short enough that an
- * answer from before Memory was moved back to an older build does not outlive it by much.
- */
-const LAST_ANSWER_TTL_MS = 60 * 60 * 1000;
-
 /** Names a Memory may give; anything else in its answer is dropped. */
 const ALG_NAME = /^[A-Za-z0-9-]{1,32}$/;
 
+/** Portal client ids Portal may name in `ml_dsa_token_clients`; anything else is dropped. */
+const CLIENT_ID = /^[A-Za-z0-9._-]{1,64}$/;
+
+/** At most this many clients are kept: Portal names a handful. */
+const MAX_CLIENTS = 32;
+
 /**
- * What the check-in reports in `accepted_token_algs` ({@link PortalTokenAlgsReader}): this Hub's own
- * signatures ({@link HUB_ACCEPTED_PORTAL_TOKEN_ALGS}), and those its Companion Memory lists in
- * `GET /api/health` (`portalTokenAlgs`). A Memory that answers without the field is from before
- * post-quantum tokens and accepts Ed25519 alone. No Memory installed: `ci-server` is left out.
+ * `PORTAL_ML_DSA_REQUIRED=off` turns the requirement off and forgets what Portal confirmed: the
+ * operator's way back when Portal stops signing ML-DSA-65 for this Hub (its key was removed, or the
+ * Memory was replaced by an older one). Remove the setting again to go back to requiring it.
+ */
+export const PORTAL_ML_DSA_REQUIRED_ENV = 'PORTAL_ML_DSA_REQUIRED';
+
+/** How often one client's refused Ed25519 tokens are logged, at most. */
+const REFUSAL_LOG_INTERVAL_MS = 60_000;
+
+/**
+ * The post-quantum login tokens on this Hub (docs/adr/004-post-quantum-login-tokens.md).
+ *
+ * - What the check-in reports in `accepted_token_algs` ({@link PortalTokenAlgsReader}): this Hub's own
+ *   signatures ({@link HUB_ACCEPTED_PORTAL_TOKEN_ALGS}), and those its Companion Memory lists in
+ *   `GET /api/health` (`portalTokenAlgs`). A Memory that answers without the field is from before
+ *   post-quantum tokens and accepts Ed25519 alone. No Memory installed: `ci-server` is left out.
+ * - What Portal answers (`ml_dsa_token_clients`): the clients whose tokens addressed to this Hub it signs
+ *   ML-DSA-65. Kept in settings.json, and only ever added to, so a later answer without them, or a
+ *   forged key set, cannot bring Ed25519 back (decision 4). `verifyPortalIdToken` reads it.
+ *
+ * Memory's last answer is kept in settings.json too, and reported while Memory cannot answer (it is
+ * starting, or busy): once Memory's tokens must be ML-DSA-65, a check-in that left Memory out would let
+ * Portal go back to Ed25519 for them, which this Hub then refuses.
  */
 @Injectable()
-export class PortalTokenAlgsService implements PortalTokenAlgsReader {
-  private lastMemoryAnswer: { url: string; algs: string[]; at: number } | null = null;
+export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleInit, OnModuleDestroy {
+  private parsed: { raw: string | null; clients: ReadonlySet<string> } = { raw: null, clients: new Set() };
+  private readonly refusalsLoggedAt = new Map<string, number>();
 
   constructor(
     private readonly providers: MemoryProviderResolver,
+    private readonly config: ConfigurationService,
     private readonly logger: LoggerService,
   ) {}
+
+  onModuleInit(): void {
+    setPortalTokenRequirement(() => this.requirement());
+    if (this.requirementOff()) {
+      this.logger.warn(`[PortalTokenAlgs] ${PORTAL_ML_DSA_REQUIRED_ENV}=off: Ed25519 Portal tokens are accepted for every client`);
+    } else if (this.mlDsaClients().size > 0) {
+      this.logger.info(`[PortalTokenAlgs] Portal tokens addressed to this Hub must be ML-DSA-65 for: ${[...this.mlDsaClients()].join(', ')}`);
+    }
+  }
+
+  onModuleDestroy(): void {
+    setPortalTokenRequirement(null);
+  }
 
   async readAcceptedTokenAlgs(): Promise<AcceptedPortalTokenAlgs> {
     const memory = await this.memoryAlgs();
 
     return { 'ci-hub': [...HUB_ACCEPTED_PORTAL_TOKEN_ALGS], ...(memory ? { 'ci-server': memory } : {}) };
+  }
+
+  async acknowledgeCheckIn(body: unknown): Promise<void> {
+    if (this.requirementOff()) {
+      if (this.config.get('portalMlDsaClients')) {
+        await this.config.setFileOnlySettings({ portalMlDsaClients: '' });
+      }
+      return;
+    }
+
+    const confirmed = confirmedClients(body);
+    if (!confirmed) {
+      return;
+    }
+
+    const held = this.mlDsaClients();
+    const added = confirmed.filter((client) => !held.has(client));
+    if (added.length === 0) {
+      return;
+    }
+
+    const clients = [...held, ...added].slice(0, MAX_CLIENTS);
+    await this.config.setFileOnlySettings({ portalMlDsaClients: clients.join(',') });
+    this.logger.info(
+      `[PortalTokenAlgs] Portal signs ML-DSA-65 for ${added.join(', ')}: Ed25519 tokens addressed to this Hub are refused for them from now on`,
+    );
+  }
+
+  async forget(): Promise<void> {
+    if (this.config.get('portalMlDsaClients') || this.config.get('portalMemoryAlgs')) {
+      await this.config.setFileOnlySettings({ portalMlDsaClients: '', portalMemoryAlgs: '' });
+    }
+  }
+
+  private requirementOff(): boolean {
+    return (process.env[PORTAL_ML_DSA_REQUIRED_ENV] ?? '').trim().toLowerCase() === 'off';
+  }
+
+  private mlDsaClients(): ReadonlySet<string> {
+    const raw = this.config.get('portalMlDsaClients') || null;
+    if (raw !== this.parsed.raw) {
+      this.parsed = { raw, clients: new Set((raw ?? '').split(',').filter((client) => CLIENT_ID.test(client))) };
+    }
+    return this.parsed.clients;
+  }
+
+  private requirement(): PortalTokenRequirement | null {
+    if (this.requirementOff()) {
+      return null;
+    }
+    return {
+      mlDsaClients: this.mlDsaClients(),
+      onRefused: ({ reason, client, alg }) => {
+        const key = `${reason}:${client ?? ''}`;
+        const now = Date.now();
+        if (now - (this.refusalsLoggedAt.get(key) ?? 0) < REFUSAL_LOG_INTERVAL_MS) {
+          return;
+        }
+        this.refusalsLoggedAt.set(key, now);
+        this.logger.warn(
+          reason === 'unstamped'
+            ? '[PortalTokenAlgs] Refused a Portal token without the addressing stamp: no current Portal makes one'
+            : `[PortalTokenAlgs] Refused a ${alg ?? 'unsigned'} Portal token for ${client ?? '(no client)'}: Portal confirmed it signs ML-DSA-65 for it. ` +
+                `If Portal stopped (no key, or the check-in has failed for an hour), set ${PORTAL_ML_DSA_REQUIRED_ENV}=off`,
+        );
+      },
+    };
   }
 
   private async memoryAlgs(): Promise<string[] | null> {
@@ -52,7 +153,6 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader {
 
     if (!url) {
       // Not installed, or its gateway is not running: nothing here checks a Memory token.
-      this.lastMemoryAnswer = null;
       return null;
     }
 
@@ -63,7 +163,7 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader {
         const algs = Array.isArray(listed)
           ? [...new Set(listed.filter((alg): alg is string => typeof alg === 'string' && ALG_NAME.test(alg)))].slice(0, 8)
           : ['EdDSA'];
-        this.lastMemoryAnswer = { url, algs, at: Date.now() };
+        await this.rememberMemoryAnswer(url, algs);
         return algs;
       }
       this.logger.debug(`[PortalTokenAlgs] Memory health answered ${response.status}`);
@@ -71,7 +171,48 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader {
       this.logger.debug(`[PortalTokenAlgs] Memory health unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
 
-    const last = this.lastMemoryAnswer;
-    return last && last.url === url && Date.now() - last.at < LAST_ANSWER_TTL_MS ? last.algs : null;
+    // The same Memory answers as it last did until it says otherwise: only a new build changes that,
+    // and a new build answers.
+    const last = this.lastMemoryAnswer();
+    return last && last.url === url ? last.algs : null;
   }
+
+  private lastMemoryAnswer(): { url: string; algs: string[] } | null {
+    const raw = this.config.get('portalMemoryAlgs');
+    if (!raw) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(raw) as { url?: unknown; algs?: unknown };
+      return typeof parsed.url === 'string' && Array.isArray(parsed.algs)
+        ? { url: parsed.url, algs: parsed.algs.filter((alg): alg is string => typeof alg === 'string' && ALG_NAME.test(alg)) }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async rememberMemoryAnswer(url: string, algs: string[]): Promise<void> {
+    const last = this.lastMemoryAnswer();
+    if (last && last.url === url && last.algs.join(',') === algs.join(',')) {
+      return;
+    }
+    try {
+      await this.config.setFileOnlySettings({ portalMemoryAlgs: JSON.stringify({ url, algs }) });
+    } catch {
+      // Logged by setFileOnlySettings; the answer is still reported this time.
+    }
+  }
+}
+
+/** Portal's `ml_dsa_token_clients`: its client ids, or null when the answer has none (an older Portal). */
+function confirmedClients(body: unknown): string[] | null {
+  if (!body || typeof body !== 'object') {
+    return null;
+  }
+  const listed = (body as { ml_dsa_token_clients?: unknown }).ml_dsa_token_clients;
+  if (!Array.isArray(listed)) {
+    return null;
+  }
+  return [...new Set(listed.filter((client): client is string => typeof client === 'string' && CLIENT_ID.test(client)))].slice(0, MAX_CLIENTS);
 }

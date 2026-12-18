@@ -17,4 +17,11 @@ export type AcceptedPortalTokenAlgs = Partial<Record<'ci-hub' | 'ci-server', str
 
 export interface PortalTokenAlgsReader {
   readAcceptedTokenAlgs(): Promise<AcceptedPortalTokenAlgs>;
+  /**
+   * Read Portal's answer to a check-in: `ml_dsa_token_clients` names the clients whose tokens addressed
+   * to this Hub Portal signs ML-DSA-65 from now on. This Hub refuses Ed25519 for them from then on.
+   */
+  acknowledgeCheckIn(body: unknown): Promise<void>;
+  /** This Hub left its Portal: what that Portal confirmed no longer holds. */
+  forget(): Promise<void>;
 }

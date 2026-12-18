@@ -67,6 +67,8 @@ const ONE_OF_EVERY_KEY: Required<PersistedSettings> = {
   portalPushKeyPrefix: 'abcdef01',
   portalPushKeyPending: `abcdef01${'b'.repeat(56)}`,
   portalPushKeyDeliveredAt: '2026-09-25T12:00:00.000Z',
+  portalMlDsaClients: 'ci-hub,companion-hub-client',
+  portalMemoryAlgs: '{"url":"http://gateway:8642","algs":["EdDSA","ML-DSA-65"]}',
   portalDomain: 'ci0.pw',
   ciHubOrganizationId: 'org-1',
   ciHubOrganizationSlug: 'acme',

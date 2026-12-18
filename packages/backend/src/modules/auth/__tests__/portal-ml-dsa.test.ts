@@ -1,9 +1,9 @@
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { createLocalJWKSet, exportJWK, generateKeyPair, type JSONWebKeySet, type JWK, SignJWT } from 'jose';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PORTAL_ML_DSA_ALG, type PortalKeySource, portalTokenAlg, verifyPortalMlDsaJwt } from '../portal-ml-dsa';
-import { resetPortalJwksCacheForTests, verifyPortalIdToken } from '../portal-token';
+import { resetPortalJwksCacheForTests, setPortalTokenRequirement, verifyPortalIdToken } from '../portal-token';
 import portalVector from './fixtures/portal-ml-dsa-65-token.json';
 
 const ISSUER = 'https://hub.test';
@@ -206,7 +206,15 @@ describe('verifyPortalIdToken with ML-DSA-65', () => {
       .setIssuedAt()
       .setExpirationTime('1h')
       .sign(ed.privateKey);
-    return { createJwks: vi.fn().mockReturnValue(remote), edToken };
+    const signEd = (payload: Record<string, unknown>) =>
+      new SignJWT(payload)
+        .setProtectedHeader({ alg: 'EdDSA', kid: 'ed-1' })
+        .setIssuer(ISSUER)
+        .setSubject('portal-sub-1')
+        .setIssuedAt()
+        .setExpirationTime('1h')
+        .sign(ed.privateKey);
+    return { createJwks: vi.fn().mockReturnValue(remote), edToken, signEd };
   }
 
   const verifyOptions = (createJwks: unknown) => ({
@@ -238,5 +246,51 @@ describe('verifyPortalIdToken with ML-DSA-65', () => {
     await expect(
       verifyPortalIdToken(`${b64({ alg: 'ML-DSA-65', kid: 'pq-1' })}.${payload}.${signature}`, verifyOptions(createJwks)),
     ).resolves.toBeNull();
+  });
+
+  describe('once Portal has confirmed it signs ML-DSA-65 for a client (ADR 004, decision 4)', () => {
+    const addressed = { aud: ['ci-hub', 'urn:ci:device:hub-1'], azp: 'ci-hub', ci_appliance_binding: 2, email: 'mia@example.com' };
+    const refused: unknown[] = [];
+
+    beforeEach(() => {
+      refused.length = 0;
+      setPortalTokenRequirement(() => ({ mlDsaClients: new Set(['ci-hub']), onRefused: (refusal) => refused.push(refusal) }));
+    });
+
+    afterEach(() => {
+      setPortalTokenRequirement(null);
+    });
+
+    it('refuses an Ed25519 token addressed to an appliance for that client, and says why', async () => {
+      const { createJwks, signEd } = await portalJwks();
+
+      await expect(verifyPortalIdToken(await signEd(addressed), verifyOptions(createJwks))).resolves.toBeNull();
+      expect(refused).toEqual([{ reason: 'ed25519-after-ml-dsa', client: 'ci-hub', alg: 'EdDSA' }]);
+    });
+
+    it('takes the same token signed ML-DSA-65, and says which signature it carried', async () => {
+      const { createJwks } = await portalJwks();
+
+      await expect(verifyPortalIdToken(sign(claims(addressed)), verifyOptions(createJwks))).resolves.toMatchObject({
+        sub: 'portal-sub-1',
+        alg: 'ML-DSA-65',
+      });
+      expect(refused).toEqual([]);
+    });
+
+    it('refuses a token without the addressing stamp, which only a Portal from before addressing made', async () => {
+      const { createJwks, edToken } = await portalJwks();
+
+      await expect(verifyPortalIdToken(edToken, verifyOptions(createJwks))).resolves.toBeNull();
+      expect(refused).toEqual([{ reason: 'unstamped', client: 'ci-hub', alg: 'EdDSA' }]);
+    });
+
+    it('still takes an Ed25519 token Portal has confirmed nothing for', async () => {
+      const { createJwks, signEd } = await portalJwks();
+
+      await expect(verifyPortalIdToken(await signEd({ aud: 'ci-hub', ci_appliance_binding: 2 }), verifyOptions(createJwks))).resolves.toMatchObject({
+        alg: 'EdDSA',
+      });
+    });
   });
 });

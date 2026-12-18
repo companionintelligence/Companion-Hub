@@ -479,6 +479,15 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
     }
   }
 
+  /** Never fails the check-in: a requirement not saved now is saved by the next answer. */
+  private async acknowledgeTokenAlgs(body: unknown): Promise<void> {
+    try {
+      await this.tokenAlgsReader()?.acknowledgeCheckIn(body);
+    } catch (error) {
+      this.logger.warn(`Could not save Portal's post-quantum token answer: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   private portalAxiosConfig() {
     const { ciCloudUrl } = this.config.getConfig();
     return buildPortalAxiosConfig(ciCloudUrl, readPortalInternalUrlOverride());
@@ -1311,6 +1320,8 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
       this.reconcileOperatorMembershipsAfterCheckIn();
       // Portal's answer names the push key it holds; this is what retires the device key as a bearer.
       await pushKeyService?.acknowledge(response.data);
+      // And the clients whose tokens it signs ML-DSA-65 for this Hub, from which Ed25519 is refused.
+      await this.acknowledgeTokenAlgs(response.data);
 
       // A successful check-in restores a registration degraded by remote failures.
       if (this._currentPhase === 'degraded') {
@@ -1601,6 +1612,12 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
     // push key is delivered. `setPhase` above leaves the row as it is when the phase was already
     // `unregistered`, which it is in a process that has not restored its phase yet.
     await this.portalPushKey()?.forget();
+    // What that Portal confirmed about post-quantum tokens does not hold for the next one.
+    try {
+      await this.tokenAlgsReader()?.forget();
+    } catch (error) {
+      this.logger.warn(`Could not forget the post-quantum token requirement: ${error instanceof Error ? error.message : String(error)}`);
+    }
     // Grants are cached without an organization id. Once this device has none,
     // WhoIs stops asking Portal and would keep serving those rows for a day.
     await this.forgetCachedGrants();

@@ -111,8 +111,10 @@ describe('check-in token signature wiring', () => {
     expect(exports).toContain(PORTAL_TOKEN_ALGS_READER);
   });
 
-  it('is satisfied by the service having the method the check-in calls', () => {
+  it('is satisfied by the service having the methods the check-in and Start fresh call', () => {
     expect(typeof PortalTokenAlgsService.prototype.readAcceptedTokenAlgs).toBe('function');
+    expect(typeof PortalTokenAlgsService.prototype.acknowledgeCheckIn).toBe('function');
+    expect(typeof PortalTokenAlgsService.prototype.forget).toBe('function');
   });
 });
 

@@ -26,6 +26,55 @@ import { PORTAL_ML_DSA_ALG, portalTokenAlg, verifyPortalMlDsaJwt } from './porta
  */
 export const HUB_ACCEPTED_PORTAL_TOKEN_ALGS = ['EdDSA', PORTAL_ML_DSA_ALG] as const;
 
+/** `ci_use` on a Hub access token (Portal's hubAccessToken.ts), which `PoolAccessService` exchanges. */
+export const HUB_ACCESS_TOKEN_USE = 'hub-access';
+
+/**
+ * Which Portal tokens this Hub no longer accepts with Ed25519 (docs/adr/004-post-quantum-login-tokens.md,
+ * decision 4), as `PortalTokenAlgsService` keeps it from Portal's check-in answers.
+ *
+ * Accepting ML-DSA-65 beside Ed25519 protects nothing on its own: someone who can forge Ed25519 just
+ * sends an Ed25519 token. So once Portal has said it signs a client's tokens addressed to this Hub with
+ * ML-DSA-65, an Ed25519 token from that client addressed to an appliance is refused, and so is any token
+ * without Portal's addressing stamp (only a Portal from before addressing made one, and such a token
+ * could otherwise stand in for one of them).
+ */
+export type PortalTokenRequirement = {
+  /** The clients whose addressed tokens must be ML-DSA-65. Empty: nothing is required yet. */
+  mlDsaClients: ReadonlySet<string>;
+  /** Told about each token refused for its signature, to log it. */
+  onRefused?: (refusal: PortalTokenRequirementRefusal) => void;
+};
+
+export type PortalTokenRequirementRefusal = { reason: 'ed25519-after-ml-dsa' | 'unstamped'; client: string | null; alg: string | null };
+
+let readRequirement: (() => PortalTokenRequirement | null) | null = null;
+
+/** Installed by `PortalTokenAlgsService` at start, read on every {@link verifyPortalIdToken}. */
+export function setPortalTokenRequirement(read: (() => PortalTokenRequirement | null) | null): void {
+  readRequirement = read;
+}
+
+/** Why a verified token is refused for its signature under `requirement`, or null when it is not. */
+export function portalTokenRequirementRefusal(
+  requirement: PortalTokenRequirement | null,
+  token: { alg: string | null; client: string | null; audiences: string[]; applianceBinding: number | null; use: unknown },
+): PortalTokenRequirementRefusal['reason'] | null {
+  if (!requirement || requirement.mlDsaClients.size === 0) {
+    return null;
+  }
+  const addressed = token.audiences.some((aud) => aud.startsWith(APPLIANCE_AUDIENCE_PREFIX));
+  if (addressed && token.client && requirement.mlDsaClients.has(token.client) && token.alg !== PORTAL_ML_DSA_ALG) {
+    return 'ed25519-after-ml-dsa';
+  }
+  // A Hub access token carries no stamp by design (Portal's hubAccessToken.ts); it is addressed, so the
+  // rule above covers it.
+  if (token.applianceBinding === null && token.use !== HUB_ACCESS_TOKEN_USE) {
+    return 'unstamped';
+  }
+  return null;
+}
+
 /** First-party Portal client audiences that may pass Traefik with a Bearer JWT. */
 export const DEFAULT_PORTAL_BEARER_AUDIENCES = ['ci-applet', 'ci-hub', 'ci-browser-extension', 'ci-server', 'ci-import-tools', 'ci-even'] as const;
 
@@ -83,6 +132,8 @@ export type PortalIdTokenClaims = {
    * on a token it addresses to an appliance, beside `aud: [client, urn:ci:device:<id>]`.
    */
   authorizedParty?: string | null;
+  /** The JWS `alg` the token was signed with: `EdDSA` or `ML-DSA-65`. */
+  alg?: string | null;
 };
 
 /**
@@ -267,6 +318,20 @@ export async function verifyPortalIdToken(token: string, options: PortalTokenVer
     // Kept exactly as signed, not trimmed: a client id decides which app a token may reach.
     const authorizedParty = typeof payload.azp === 'string' && payload.azp ? payload.azp : null;
 
+    const alg = portalTokenAlg(token);
+    const requirement = readRequirement?.() ?? null;
+    const refusal = portalTokenRequirementRefusal(requirement, {
+      alg,
+      client: authorizedParty ?? client,
+      audiences,
+      applianceBinding,
+      use: payload.ci_use,
+    });
+    if (refusal) {
+      requirement?.onRefused?.({ reason: refusal, client: authorizedParty ?? client, alg });
+      return null;
+    }
+
     return {
       sub,
       email,
@@ -279,6 +344,7 @@ export async function verifyPortalIdToken(token: string, options: PortalTokenVer
       client,
       applianceBinding,
       authorizedParty,
+      alg,
     };
   } catch {
     return null;
