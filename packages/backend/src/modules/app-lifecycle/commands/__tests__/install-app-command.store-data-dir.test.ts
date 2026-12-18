@@ -1,13 +1,15 @@
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import type { ModuleRef } from '@nestjs/core';
-import type Dockerode from 'dockerode';
+import Dockerode from 'dockerode';
 import { mock } from 'vitest-mock-extended';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { AppHelpers } from '@/modules/apps/app.helpers';
+import { DockerReadFacade } from '@/modules/docker/docker-read.facade';
 import { AppVolumeArchiveService } from '@/modules/docker/app-volume-archive.service';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { MarketplaceService } from '@/modules/marketplace/marketplace.service';
@@ -160,6 +162,140 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
     // The template is rendered with the app's secrets (the writer ends the file with its own newline).
     expect((await fs.promises.readFile(path.join(appDataDir, 'data', 'secrets.env'), 'utf8')).trim()).toBe('API_KEY=s3cret');
   });
+
+  it('installs, rejects a running bad update and restores the previous app and user data', async () => {
+    const useDocker = process.env.HUB_CRITICAL_DOCKER === '1';
+    if (useDocker && process.env.CI !== 'true') throw new Error('The Docker fixture requires an isolated CI runner');
+    const image = 'busybox:1.36.1';
+    const name = `hub-critical-install-${process.pid}`;
+    const appData = path.join(appDataDir, 'data', 'config.yml');
+    const repo = path.join(scratch, 'candidate');
+    const config = {
+      id: 'blocky',
+      name: 'Critical install fixture',
+      available: true,
+      short_desc: 'CI fixture',
+      author: 'CI',
+      source: 'https://github.com/companionintelligence/Companion-Hub',
+      version: '1.0.0',
+    };
+    // The test uses an isolated synthetic listing rather than the real Marketplace catalog.
+    const compose = JSON.parse(await fs.promises.readFile(path.join(installed, 'docker-compose.json'), 'utf8'));
+    compose.services[0].image = image;
+    await fs.promises.writeFile(path.join(installed, 'docker-compose.json'), JSON.stringify(compose));
+    await fs.promises.writeFile(path.join(installed, 'config.json'), JSON.stringify(config));
+    await fs.promises.cp(installed, repo, { recursive: true });
+    const marketplace = services.get(MarketplaceService) as {
+      getDockerComposeJson: ReturnType<typeof vi.fn>;
+      copyAppFromRepoToInstalled: ReturnType<typeof vi.fn>;
+    };
+    marketplace.getDockerComposeJson.mockResolvedValue({ content: compose });
+    marketplace.copyAppFromRepoToInstalled.mockImplementation(async () => {
+      await fs.promises.cp(repo, installed, { recursive: true });
+    });
+
+    const logger = services.get(LoggerService) as LoggerService;
+    const configuration = services.get(ConfigurationService) as ConfigurationService;
+    const files = services.get(AppFilesManager) as InstanceType<typeof AppFilesManager>;
+    const docker = useDocker ? new Dockerode({ socketPath: '/var/run/docker.sock' }) : mock<Dockerode>();
+    if (!useDocker) {
+      const stub = docker as ReturnType<typeof mock<Dockerode>>;
+      stub.listContainers.mockResolvedValue([]);
+      stub.listVolumes.mockResolvedValue({ Volumes: [], Warnings: [] });
+      stub.pruneContainers.mockResolvedValue({ ContainersDeleted: [], SpaceReclaimed: 0 });
+    }
+    const snapshots = new DockerService(
+      logger,
+      configuration,
+      files,
+      new FilesystemService(logger),
+      services.get(AppsRepository) as AppsRepository,
+      docker,
+      new DockerReadFacade(logger, docker),
+    );
+    const runtime = mock<InstanceType<typeof DockerService>>();
+    runtime.createPreUpdateVolumeSnapshot.mockImplementation(snapshots.createPreUpdateVolumeSnapshot.bind(snapshots));
+    runtime.pullImages.mockResolvedValue(undefined as never);
+    runtime.imageIdLocally.mockResolvedValue(null);
+    runtime.waitForManagedAppContainersReady.mockResolvedValue({ ok: true, message: 'fixture ready' });
+    let healthy = false;
+    let candidateStarted = false;
+    const removeContainer = () => {
+      if (useDocker) {
+        const id = execFileSync('docker', ['ps', '-aq', '--filter', `name=^/${name}$`], { encoding: 'utf8' }).trim();
+        if (id) execFileSync('docker', ['rm', '-f', id]);
+      }
+    };
+    runtime.composeApp.mockImplementation(async (_urn, command) => {
+      if (command.startsWith('down')) {
+        removeContainer();
+        healthy = false;
+      }
+      if (command.startsWith('up')) {
+        const current = JSON.parse(await fs.promises.readFile(path.join(installed, 'config.json'), 'utf8'));
+        const bad = current.version === '2.0.0';
+        if (useDocker) {
+          // The fixture runs non-root, with no ports, network or host mounts except its scratch data.
+          execFileSync('docker', [
+            'run',
+            '-d',
+            '--pull=never',
+            '--name',
+            name,
+            '--label',
+            'com.docker.compose.project=blocky_ci',
+            '--network',
+            'none',
+            '--user',
+            `${process.getuid?.()}:${process.getgid?.()}`,
+            '-v',
+            `${path.join(appDataDir, 'data')}:/payload`,
+            image,
+            'sh',
+            '-c',
+            bad ? 'printf migrated > /payload/config.yml; exit 42' : 'sleep 300',
+          ]);
+          if (bad) expect(execFileSync('docker', ['wait', name], { encoding: 'utf8' }).trim()).toBe('42');
+        } else if (bad) {
+          await fs.promises.writeFile(appData, 'migrated');
+        }
+        if (bad) {
+          candidateStarted = true;
+          expect(await fs.promises.readFile(appData, 'utf8')).toBe('migrated');
+        }
+        healthy = !bad;
+      }
+      return undefined as never;
+    });
+    runtime.verifyContainerHealthProbe.mockImplementation(async (urn, options) =>
+      useDocker
+        ? snapshots.verifyContainerHealthProbe(urn, options)
+        : { ok: healthy, healthy, containers: [], message: healthy ? 'running' : 'fixture exited' },
+    );
+    services.set(DockerService, runtime);
+    services.set(FilesystemService, new FilesystemService(logger));
+    const form = { openPort: true, exposureMode: 'local' } as unknown as AppEventFormInput;
+    try {
+      const first = await new InstallAppCommand(moduleRef, docker).execute(appUrn, form);
+      expect(first).toMatchObject({ success: true });
+      expect(healthy).toBe(true);
+      if (useDocker) expect((await snapshots.verifyContainerHealthProbe(appUrn)).healthy).toBe(true);
+      await fs.promises.writeFile(appData, 'user data before update');
+      await fs.promises.writeFile(path.join(repo, 'config.json'), JSON.stringify({ ...config, version: '2.0.0' }));
+      const update = new UpdateAppCommand(moduleRef, docker, false, true);
+      const failed = await update.execute(appUrn, form);
+      expect(candidateStarted).toBe(true);
+      expect(failed).toMatchObject({ success: false, rolledBack: true });
+      expect(failed.message).toContain('health probe');
+      expect((await files.getInstalledAppInfo(appUrn))?.version).toBe('1.0.0');
+      expect(await fs.promises.readFile(appData, 'utf8')).toBe('user data before update');
+      expect(healthy).toBe(true);
+      if (useDocker) expect((await snapshots.verifyContainerHealthProbe(appUrn)).healthy).toBe(true);
+      await update.afterReply();
+    } finally {
+      removeContainer();
+    }
+  }, 60_000);
 
   // A failed install leaves the app's files behind with its data folder not yet copied. The Settings
   // save, memory-connect and a stop can then run generate-env or stop before any retry copies the data.
