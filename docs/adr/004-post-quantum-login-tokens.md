@@ -9,7 +9,7 @@ Built, not merged:
 - CI-Hub `feat/ml-dsa-portal-tokens`: step 1, rule 2's report, and decision 4.
 - CI-Server `feat/accept-ml-dsa-portal-tokens`: the same, for a self-hosted Memory.
 
-Not covered yet: the unaddressed tokens of capture clients (see "What this does not cover").
+Not built yet: decision 6, for the unaddressed tokens of capture clients.
 
 ## Context
 
@@ -102,6 +102,30 @@ One way back to Ed25519 stays on Portal's side: a Hub report counts for an hour,
 
 Hub's Portal-token checks run on Node 22, where jose cannot verify ML-DSA. So Hub checks ML-DSA-65 with `@noble/post-quantum` (`portal-ml-dsa.ts`), as Memory does, and keeps jose for key selection and claim checks. Every Portal-token check in Hub goes through `verifyPortalIdToken`, so one change covers them all. Moving to Node 24.7 or later, due anyway before Node 22 leaves maintenance in April 2027, would let jose do the signature too, but nothing waits on it.
 
+### 6. Capture clients ask for ML-DSA-65 themselves
+
+Proposed 2026-12-18, not built.
+
+The capture clients that send a Portal token to a Memory are the browser extension (`ci-browser-extension`), Companion Capture (`ci-applet`), Companion Scan Quest (`ci-meta`) and Atlas (`companion-atlas`). When one sends to a Memory that runs in a Hub, its token is addressed to no appliance. Portal cannot tell who will check it, so rule 2 and decision 4 do not reach it. (When the extension or Companion Capture names the person's own self-hosted Memory, the token is addressed, and rule 2 already covers it.)
+
+Even (`ci-even`) and Mentra (`ci-mentra`) are also in Memory's `auth.portal.captureClients`, but their apps send the Portal token only to their own server: the Glasses Bridge and the Mentra server. Those servers reach Memory with their own API key. The same rule applies with that server in the Memory's place: it lists `portalTokenAlgs` in its own health answer, and the app reads it there.
+
+**Asking.** Each client uses rule 1 itself:
+
+1. Before it signs in, and again when it refreshes after a restart, the client reads the health answer of the server that checks its token: `GET /api/health` on a Memory. If `portalTokenAlgs` lists `ML-DSA-65`, it sends `ci_token_alg=ML-DSA-65` on the code exchange and on every refresh. A server that does not list it, or does not answer, gets an Ed25519 token, as today. A client first learns which Memory it sends to from Portal, after it signs in, so a first sign-in is Ed25519.
+2. A Memory in a Hub is reached through the Hub's gateway, which checks the token too. An older Hub refuses an ML-DSA-65 token even when its Memory lists ML-DSA-65, and the health answer cannot show that: the gateway passes `/api/health` through without looking at it. So if a fresh ML-DSA-65 token is refused with 401, the client marks that Memory Ed25519-only for 24 hours and gets an Ed25519 token. Portal's refresh grant does not issue a new id_token, and the id_token is what most of these clients send, so in practice the Ed25519 token comes from the next sign-in or silent code exchange, not from a refresh.
+
+Falling back is not a downgrade attack, for the reason in rule 1: a verifier that requires ML-DSA-65 refuses the Ed25519 token anyway. It only stops a client from cutting itself off from an older Hub.
+
+Atlas and Scan Quest read the health answer from a web page on their own origin. So Memory lets any page read `GET /api/health`. It needs no sign-in and says nothing about anyone; its other routes keep the narrow CORS list.
+
+**Requiring.** Each verifier gets a list of capture clients whose Ed25519 tokens it refuses:
+
+- **Memory:** `auth.portal.mlDsaCaptureClients` (env `PORTAL_OIDC_ML_DSA_CAPTURE_CLIENTS`), beside `captureClients`. It applies to a self-hosted Memory, and to a Memory in a Hub as a second check behind the gateway.
+- **Hub:** the same list for its gateway, `PORTAL_ML_DSA_CAPTURE_CLIENTS`, read with the rest of decision 4. Like `PORTAL_ML_DSA_REQUIRED=off`, setting it empty is the way back.
+
+Both default to empty. A client goes on the default list in a release of Memory and Hub only after the version of that client that asks has shipped, and most installs have updated to it. Each one released that way cuts off that client's older versions, which can no longer send captures until they update. That is the cost, and it is why the list grows one client at a time instead of following decision 4's confirmation.
+
 ### Rollout
 
 1. **Verifiers accept ML-DSA-65.** Memory and Hub check it with noble, and report it (rule 2). Partners update their verifiers. Nothing is required yet, and with nothing signed in ML-DSA, nothing changes.
@@ -117,7 +141,7 @@ The order of steps 1 and 2 does not matter for rule 2: Portal signs ML-DSA-65 fo
 - **Hub's own session tokens and Memory's API keys.** Each appliance signs and checks these itself. They need their own decision.
 - **The TLS that carries the tokens.** Cloudflare already uses hybrid post-quantum key exchange. The certificate chain is tracked separately: hub.ci.computer chains to a P-256 CA, and Cloudflare is due to reissue by 2027-01-15.
 - **Peer and device keys** (SLH-DSA identity keys, ML-DSA device keys). Those are a separate design.
-- **The unaddressed tokens of capture clients** (the browser extension, the applet, Even, Mentra, Atlas). A Memory and a Hub still take them with Ed25519, at capture scope: Portal does not know which appliance will check one, so decision 4 cannot cover them. Someone who can forge Ed25519 can still add captures to a person's Memory, and no more. The fix is rule 3.1 in each client: read the Memory's `GET /api/health` (`portalTokenAlgs`), and send `ci_token_alg=ML-DSA-65` on its token requests. Then the Memory can require it for that client. That is work in each client's repository.
+- **The unaddressed tokens of capture clients**, until decision 6 is built and each client is on the required list. Until then a Memory and a Hub take them with Ed25519, at capture scope. Someone who can forge Ed25519 can still add captures to a person's Memory, and no more.
 - **Atlas history tokens on their own**, and other tokens addressed to no appliance, stay Ed25519 for the same reason.
 
 ## Consequences
