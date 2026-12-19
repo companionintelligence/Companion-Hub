@@ -346,3 +346,21 @@ describe('buildCheckInPayload ai_pool', () => {
     expect(wire?.models?.[0]).toBe('y'.repeat(160));
   });
 });
+
+describe('buildCheckInPayload accepted_token_algs', () => {
+  const withAlgs = (acceptedTokenAlgs: CheckInFacts['acceptedTokenAlgs']) =>
+    buildCheckInPayload({ deviceId: 'device-1', phase: 'locally_ready', acceptedTokenAlgs });
+
+  it('sends what this Hub and its Memory accept, under the names Portal knows them by', () => {
+    expect(withAlgs({ 'ci-hub': ['EdDSA', 'ML-DSA-65'], 'ci-server': ['EdDSA'] }).accepted_token_algs).toEqual({
+      'ci-hub': ['EdDSA', 'ML-DSA-65'],
+      'ci-server': ['EdDSA'],
+    });
+  });
+
+  it('omits a report that could not be read or names nothing', () => {
+    expect(withAlgs(null)).not.toHaveProperty('accepted_token_algs');
+    expect(withAlgs(undefined)).not.toHaveProperty('accepted_token_algs');
+    expect(withAlgs({})).not.toHaveProperty('accepted_token_algs');
+  });
+});

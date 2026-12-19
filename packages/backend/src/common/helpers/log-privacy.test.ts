@@ -72,6 +72,8 @@ describe('redactSecretsForLog', () => {
   it.each([
     'portalPushKeyPrefix',
     'portalPushKeyDeliveredAt',
+    'portalMlDsaClients',
+    'portalMemoryAlgs',
     'ciHubOrganizationId',
     'forwardAuthUrl',
     'envFilePath',

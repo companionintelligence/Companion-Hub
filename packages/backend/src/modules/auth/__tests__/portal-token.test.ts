@@ -154,6 +154,7 @@ describe('verifyPortalIdToken', () => {
       client: 'ci-applet',
       applianceBinding: null,
       authorizedParty: null,
+      alg: null,
     });
     expect(verify).toHaveBeenCalledWith(
       'tok',
