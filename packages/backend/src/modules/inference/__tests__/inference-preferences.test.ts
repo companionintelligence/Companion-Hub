@@ -99,6 +99,28 @@ describe('InferenceController — preferences', () => {
     router = moduleRef.get(InferenceRouterService);
   });
 
+  it('lists only Ollama context tiers and uses a tracked model engine id for editor clients', async () => {
+    configService.getInferencePreferences.mockReturnValue({ maxNumCtx: 1_048_576 } as never);
+    router.listModels.mockResolvedValue([
+      { id: 'lemonade-model', backend: 'lemonade', state: 'loaded', modality: ['text'], context_window: 1_048_576 },
+      { id: 'qwen4-35b', backend_model_id: 'qwen4:35b-a3b', backend: 'ollama', state: 'loaded', modality: ['text'], context_window: 1_048_576 },
+    ] as never);
+    modelRegistry.getCatalog.mockReturnValue([
+      { id: 'lemonade-id', backend: 'lemonade', backendModelId: 'lemonade-model', modality: 'llm', runtime: { contextWindow: 1_048_576 } },
+      { id: 'qwen4-35b', backend: 'ollama', backendModelId: 'qwen4:35b-a3b', modality: 'llm', runtime: { contextWindow: 1_048_576 } },
+    ] as never);
+    const response = { json: vi.fn() };
+
+    await controller.v1Models(response as never);
+
+    const body = response.json.mock.calls[0]?.[0] as { data: Array<{ id: string }> } | undefined;
+    expect(body).toBeDefined();
+    const ids = body?.data.map((row) => row.id) ?? [];
+    expect(ids).toContain('qwen4:35b-a3b@ctx-1m');
+    expect(ids).not.toContain('qwen4-35b@ctx-1m');
+    expect(ids).not.toContain('lemonade-model@ctx-1m');
+  });
+
   it('returns nulls when global preferences are unset', async () => {
     configService.getInferencePreferences.mockReturnValue({
       preferredBackend: null,

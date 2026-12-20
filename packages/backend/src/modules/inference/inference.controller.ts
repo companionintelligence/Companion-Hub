@@ -46,6 +46,8 @@ import { AuthGuard } from '@/modules/auth/auth.guard';
 import { InferenceAccessGuard } from '@/modules/auth/inference-access.guard';
 import { HubManagerGuard } from '@/modules/auth/hub-manager.guard';
 import { ConfigurationService } from '@/core/config/configuration.service';
+import { clampContextCap } from '@/common/helpers/inference-context-cap';
+import { addContextTierModels, knownContextWindow, parseContextTierModelId } from '@/modules/hub-pool/pool-model-listing';
 import type { CloudProviderStatus, CloudProviderType, ModelContextPlan } from '@ci-hub/common/types';
 import {
   CancelModelPullBody,
@@ -190,7 +192,7 @@ export class InferenceController {
   @HttpCode(200)
   async v1ChatCompletions(@Body() body: Record<string, unknown>, @Res() res: Response, @Headers(POOL_SESSION_HEADER) session?: string | string[]) {
     const model = (body.model as string) || 'auto';
-    if (await this.poolPeers.hasConnectedPeers()) {
+    if (parseContextTierModelId(model) || (await this.poolPeers.hasConnectedPeers())) {
       // The session header rides through so an app on this route gets prefix affinity too — see
       // `hub-pool-prefix-affinity.ts`. The peerless path below serves locally and needs no hint.
       return this.poolProxy.proxyRequest({ path: '/v1/chat/completions', method: 'POST', body, model, res, sessionHeader: session });
@@ -222,7 +224,7 @@ export class InferenceController {
   @HttpCode(200)
   async v1Completions(@Body() body: Record<string, unknown>, @Res() res: Response) {
     const model = (body.model as string) || 'auto';
-    if (await this.poolPeers.hasConnectedPeers()) {
+    if (parseContextTierModelId(model) || (await this.poolPeers.hasConnectedPeers())) {
       return this.poolProxy.proxyRequest({ path: '/v1/completions', method: 'POST', body, model, res });
     }
     const clientClosed = abortWhenClientCloses(res);
@@ -252,7 +254,7 @@ export class InferenceController {
   @HttpCode(200)
   async v1Embeddings(@Body() body: Record<string, unknown>, @Res() res: Response) {
     const model = (body.model as string) || '';
-    if (await this.poolPeers.hasConnectedPeers()) {
+    if (parseContextTierModelId(model) || (await this.poolPeers.hasConnectedPeers())) {
       return this.poolProxy.proxyRequest({ path: '/v1/embeddings', method: 'POST', body, model, res });
     }
     const clientClosed = abortWhenClientCloses(res);
@@ -270,7 +272,14 @@ export class InferenceController {
   async v1Models(@Res() res: Response) {
     try {
       const models = await this.router.listModels();
-      res.json({ object: 'list', data: models });
+      const catalog = this.modelRegistry.getCatalog();
+      const contextWindowOf = (modelId: string) => knownContextWindow(modelId, catalog, 'ollama');
+      const localContextCap = clampContextCap(this.configurationService.getInferencePreferences().maxNumCtx);
+      res.json(
+        addContextTierModels('/v1/models', { object: 'list', data: models }, contextWindowOf, (_modelId, row) =>
+          row.backend === 'ollama' ? localContextCap : null,
+        ),
+      );
     } catch (err) {
       await sendRouteError(res, err);
     }
