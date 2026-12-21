@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-12-21). Nothing built.
+Proposed (2026-12-21). Nothing built. Decided 2026-12-21: both signatures are required (decision 1). Open: how existing pins move (decision 4).
 
 Covers Companion Hub (this repo) and Companion Memory (CI-Server). ADR 003 covered update signing, and ADR 004 covered Portal's login tokens and found that the credentials an appliance issues itself need no change. This ADR covers what is left: the key pairs two appliances use to trust each other.
 
