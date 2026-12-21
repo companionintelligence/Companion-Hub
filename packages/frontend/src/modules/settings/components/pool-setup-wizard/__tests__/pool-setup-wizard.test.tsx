@@ -1274,6 +1274,25 @@ describe('approve step', () => {
       expect(screen.queryByTestId('pool-setup-success')).not.toBeInTheDocument();
     });
 
+    it('tells the operator to re-pair a pairing made before key sets on both Hubs, and offers Unpair', async () => {
+      fixtures.pool = poolWith([
+        poolPeer({
+          id: 'p-retired',
+          displayName: 'old-hub',
+          status: 'unreachable',
+          probeFailure: { kind: 'key_retired', action: 'Unpair on both Hubs, then pair again.' },
+        }),
+      ]);
+      renderWizard();
+
+      expect(
+        await screen.findByText(
+          'old-hub was paired before Hub Pool keys gained post-quantum signatures. Unpair it here and on old-hub, then pair again.',
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId('pool-setup-success')).not.toBeInTheDocument();
+    });
+
     it('half paired tells the operator to unpair here first, then clean up the other Hub, in that order', async () => {
       fixtures.pool = brokenPool();
       renderWizard();

@@ -229,6 +229,9 @@ describe('peerProgress', () => {
     expect(peerProgress(poolPeer({ enabled: false }))).toBe('disabled');
     expect(peerProgress(poolPeer({ status: 'unreachable' }))).toBe('unreachable');
     expect(peerProgress(poolPeer({ status: 'unreachable', probeFailure: { kind: 'identity_changed', action: 'Unpair it.' } }))).toBe('needs_repair');
+    expect(peerProgress(poolPeer({ status: 'unreachable', probeFailure: { kind: 'key_retired', action: 'Unpair it on both.' } }))).toBe(
+      'needs_repair',
+    );
     expect(peerProgress(poolPeer({ status: 'unreachable', probeFailure: { kind: 'unauthorized', action: 'Re-pair.', httpStatus: 401 } }))).toBe(
       'needs_credentials',
     );

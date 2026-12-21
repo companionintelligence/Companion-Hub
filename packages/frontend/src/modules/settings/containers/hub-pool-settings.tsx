@@ -164,7 +164,7 @@ const PeerStatusBadge = ({
     // Distinct from plain "Unreachable": this one will never clear on its own, unlike every other
     // reason a probe fails (see HUB_POOL_UNREACHABLE_HINT) — an operator needs to see that at a glance,
     // not only after reading the hint text underneath.
-    if (probeFailureKind === 'identity_changed') {
+    if (probeFailureKind === 'identity_changed' || probeFailureKind === 'key_retired') {
       return (
         <span
           data-testid="hub-pool-peer-needs-repair-badge"

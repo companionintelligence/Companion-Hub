@@ -433,9 +433,15 @@ describe('A3 pool protocol', () => {
   });
 
   it('reports the protocol number when the field is present', () => {
-    const check = checkPoolProtocol(probe({ body: JSON.stringify({ isCiHub: true, poolProtocol: 2 }) }), 'http://127.0.0.1:5002');
+    const check = checkPoolProtocol(probe({ body: JSON.stringify({ isCiHub: true, poolProtocol: 3 }) }), 'http://127.0.0.1:5002');
     expect(check.verdict).toBe('ok');
-    expect(check.detail).toBe('pool protocol 2');
+    expect(check.detail).toBe('pool protocol 3');
+  });
+
+  it('warns about a protocol-2 build, from before Hub Pool key sets, which cannot be paired with', () => {
+    const check = checkPoolProtocol(probe({ body: JSON.stringify({ isCiHub: true, poolProtocol: 2 }) }), 'http://127.0.0.1:5002');
+    expect(check.verdict).not.toBe('ok');
+    expect(check.detail).toContain('pool protocol 2');
   });
 
   it('does not claim a build has no Hub Pool when the Hub simply did not answer', () => {
@@ -1954,7 +1960,7 @@ describe('F1 peers accept this node', () => {
           text: async () => JSON.stringify({ peers: [{ nodeFqdn: RECREATED, status: 'unreachable', probeFailure: failure('identity_changed') }] }),
         };
       }
-      return { ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 2 }) };
+      return { ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 3 }) };
     });
     vi.stubGlobal('fetch', fetchMock);
     spawnSync.mockReturnValue({ status: 1, stdout: '', stderr: '' });
@@ -2402,9 +2408,9 @@ describe('runPoolDoctorSection', () => {
         serveAttempts += 1;
         // First attempt blocks on cert issuance; the second is the real answer.
         if (serveAttempts === 1) throw new Error('TimeoutError: The operation was aborted due to timeout');
-        return { ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 2 }) };
+        return { ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 3 }) };
       }
-      return { ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 2, data: [] }) };
+      return { ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 3, data: [] }) };
     });
     parseEnvFile.mockReturnValue({ API_PORT: '5002', ROOT_FOLDER_HOST: '/data/hub' });
     existsSync.mockReturnValue(true);
@@ -2452,7 +2458,7 @@ describe('runPoolDoctorSection', () => {
     spawnSync.mockReturnValue({ status: 1, stdout: '', stderr: '' });
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 2, data: [] }) }),
+      vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 3, data: [] }) }),
     );
 
     const section = await runPoolDoctorSection('.env.prod', { env: 'prod', cliSubcommands: ['status', 'peers', 'discover', 'log', 'enable'] });
@@ -2494,7 +2500,7 @@ describe('runPoolDoctorSection', () => {
     spawnSync.mockReturnValue({ status: 1, stdout: '', stderr: '' });
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 2, data: [] }) }),
+      vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 3, data: [] }) }),
     );
 
     const section = await runPoolDoctorSection('.env.prod', { env: 'prod', cliSubcommands: ['status', 'peers', 'discover', 'log', 'enable'] });
@@ -2519,7 +2525,7 @@ describe('runPoolDoctorSection', () => {
     spawnSync.mockReturnValue({ status: 1, stdout: '', stderr: '' });
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 2, data: [] }) }),
+      vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 3, data: [] }) }),
     );
 
     const section = await runPoolDoctorSection('.env.prod', { env: 'prod', cliSubcommands: ['status', 'peers', 'discover', 'log', 'enable'] });
@@ -2544,7 +2550,7 @@ describe('runPoolDoctorSection', () => {
     const fetchMock = vi.fn(async (url: string) => ({
       ok: true,
       status: 200,
-      text: async () => JSON.stringify(String(url).includes('/v1/models') ? models : { isCiHub: true, poolProtocol: 2 }),
+      text: async () => JSON.stringify(String(url).includes('/v1/models') ? models : { isCiHub: true, poolProtocol: 3 }),
     }));
     parseEnvFile.mockReturnValue({ API_PORT: '5002', ROOT_FOLDER_HOST: '/data/hub' });
     existsSync.mockReturnValue(true);
@@ -2585,7 +2591,7 @@ describe('runPoolDoctorSection', () => {
         await new Promise((resolve) => setTimeout(resolve, 5));
         inFlight.splice(inFlight.indexOf(backend), 1);
       }
-      return { ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 2, models: [], data: [] }) };
+      return { ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 3, models: [], data: [] }) };
     });
     readHubApiKey.mockReturnValue('cihub_super_secret_device_key');
     parseEnvFile.mockReturnValue({ API_PORT: '5002', ROOT_FOLDER_HOST: '/data/hub' });
@@ -2664,7 +2670,7 @@ describe('runPoolDoctorSection', () => {
     probeHostPort.mockResolvedValue(true);
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 2, data: [] }) }),
+      vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify({ isCiHub: true, poolProtocol: 3, data: [] }) }),
     );
     spawnSync.mockReturnValue({ status: 1, stdout: '' });
 

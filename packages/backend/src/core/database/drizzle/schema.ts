@@ -586,6 +586,14 @@ export const hubPoolPeer = pgTable(
     /** The peer's Ed25519 public key (SPKI DER, base64). Public data, so unlike the token columns it is stored in the clear. */
     peerPublicKey: text('peer_public_key'),
     /**
+     * The peer's ML-DSA-65 public key (raw, base64), the other half of its key set. Both halves are
+     * required. A row with {@link peerPublicKey} and not this one pins an Ed25519 key alone, from a
+     * build before key sets: nothing it signs is accepted, and it has to be paired again.
+     */
+    peerMlDsaPublicKey: text('peer_ml_dsa_public_key'),
+    /** The algorithms of the pinned key set, `ed25519+ml-dsa-65` (`POOL_KEY_ALGORITHM`). Null with no key set pinned. */
+    peerKeyAlgorithm: varchar('peer_key_algorithm'),
+    /**
      * While set and in the future, a row that has moved to signed requests still accepts the legacy
      * bearer token, so a lost upgrade response self-heals instead of stranding the pairing.
      */
@@ -629,11 +637,16 @@ export const hubPoolIdentity = pgTable(
   {
     id: varchar('id').primaryKey().default('self').notNull(),
     nodeUuid: uuid('node_uuid').notNull().unique(),
-    /** SPKI DER, base64. */
+    /** Ed25519 SPKI DER, base64. */
     publicKey: text('public_key').notNull(),
-    /** PKCS8 DER, base64, through `EncryptionService`. */
+    /** Ed25519 PKCS8 DER, base64, through `EncryptionService`. */
     privateKeyEncrypted: text('private_key_encrypted').notNull(),
-    algorithm: varchar('algorithm').default('ed25519').notNull(),
+    /** ML-DSA-65 public key, raw, base64. Null only on an identity minted before key sets, until its first load. */
+    mlDsaPublicKey: text('ml_dsa_public_key'),
+    /** The 32-byte ML-DSA-65 seed, base64, through `EncryptionService` with the same salt as {@link privateKeyEncrypted}. */
+    mlDsaSeedEncrypted: text('ml_dsa_seed_encrypted'),
+    /** `ed25519+ml-dsa-65` once the identity holds both keys; `ed25519` on one minted before key sets. */
+    algorithm: varchar('algorithm').default('ed25519+ml-dsa-65').notNull(),
     createdAt: timestamp('created_at', { mode: 'string' }).defaultNow().notNull(),
     /** Set when the keypair was replaced; the `nodeUuid` deliberately survives a rotation. */
     rotatedAt: timestamp('rotated_at', { mode: 'string' }),

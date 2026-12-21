@@ -15403,11 +15403,17 @@
             "type": "string",
             "minLength": 32,
             "maxLength": 256
+          },
+          "mlDsaPublicKey": {
+            "type": "string",
+            "minLength": 2604,
+            "maxLength": 2604
           }
         },
         "required": [
           "nodeUuid",
-          "publicKey"
+          "publicKey",
+          "mlDsaPublicKey"
         ],
         "additionalProperties": false
       },

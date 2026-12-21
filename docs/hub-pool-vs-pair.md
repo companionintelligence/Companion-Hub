@@ -72,15 +72,15 @@ records feed membership, and ours are information only.
 Neither is strictly better. PAIR's is more self-contained; ours reaches machines PAIR cannot, and a
 broadcast domain is not one of its requirements.
 
-### 2. Trust bootstrap — PIN/mTLS vs PIN + pinned Ed25519 identity
+### 2. Trust bootstrap — PIN/mTLS vs PIN + pinned key-set identity
 
 PAIR: six-digit PIN bootstraps **mutual TLS**; each node holds a stable UUID and self-signed leaf
 certificate, and "pairing pins each side's certificate against the other's UUID". It multiplexes
 plaintext loopback and TLS on one port by sniffing the first byte (`0x16` = TLS handshake).
 
 Hub Pool now has **the same identity model on a different carrier**: a six-digit PIN authenticates the
-pairing request, each node holds a stable pool UUID and an Ed25519 keypair, and pairing pins each
-side's *public key* against the other's UUID. Requests carry a signature over method, path, both
+pairing request, each node holds a stable pool UUID and a key set (Ed25519 + ML-DSA-65), and pairing
+pins each side's *public keys* against the other's UUID. Requests carry two signatures over method, path, both
 UUIDs, the sender's claimed name, a timestamp and a single-use nonce, rather than a bearer token. The
 gap that remains is a carrier difference, not a model difference: PAIR authenticates the transport,
 we authenticate the request. See [`hub-pool.md` → Peer identity](hub-pool.md#peer-identity-pin-pairing-and-signed-requests).
@@ -101,7 +101,7 @@ needs the trick because it owns its listener; we do not own ours.
 
 One point in our favour throughout: PAIR's telemetry surface is "plaintext HTTP, not authenticated".
 Hub Pool has two unauthenticated peer routes, and neither serves telemetry. `GET /identify` answers
-`{ isCiHub: true, poolProtocol: 2 }` and nothing else. `POST /pair/request` is the pairing request
+`{ isCiHub: true, poolProtocol: 3 }` and nothing else. `POST /pair/request` is the pairing request
 itself, which a would-be peer sends before it has any credential. It is the only unauthenticated
 write: it can create a pending row, with or without a PIN, and an operator still has to approve that
 row. [`hub-pool.md`](hub-pool.md) describes what the route accepts.

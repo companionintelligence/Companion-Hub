@@ -2258,6 +2258,23 @@ describe('hub-pool-cli peers refusing this Hub', () => {
     expect(formatPoolStatusLines(status()).join('\n')).not.toContain('refusing');
   });
 
+  it('calls a pairing from before key sets an old pairing, in the list and in the table, with no HTTP status', () => {
+    const retired = {
+      ...identityChanged,
+      kind: 'key_retired' as const,
+      httpStatus: null,
+      attempts: 1,
+      action: `The pairing with ${PEER_A} was made before Hub Pool keys gained an ML-DSA-65 key. Also unpair on ${PEER_A}.`,
+    };
+
+    const text = formatPeerRefusalLines([peer({ status: 'unreachable', probeFailure: retired })]).join('\n');
+    const [, , row] = formatPoolPeerTable([peer({ status: 'unreachable', consecutiveFailures: 1, probeFailure: retired })]);
+
+    expect(text).toContain(`✗ ${PEER_A}  old pairing · 1 probe(s) since`);
+    expect(text).not.toContain('HTTP');
+    expect(row).toContain('old pairing');
+  });
+
   it('calls a bare 401 refused credentials, not a changed identity', () => {
     const unauthorized = { ...identityChanged, kind: 'unauthorized' as const, action: 'check the far side' };
 

@@ -68,7 +68,7 @@ core$ curl -s https://<beta-node>/api/inference/pool/identify
 beta$ curl -s https://<core-node>/api/inference/pool/identify
 ```
 
-**Expected** — `{"isCiHub":true,"poolProtocol":2}` in both directions. There is deliberately no name in
+**Expected** — `{"isCiHub":true,"poolProtocol":3}` in both directions. There is deliberately no name in
 that answer: `/identify` is unauthenticated and published through the Cloudflare tunnel, so it
 discloses no MagicDNS name, no node UUID, and no public key.
 

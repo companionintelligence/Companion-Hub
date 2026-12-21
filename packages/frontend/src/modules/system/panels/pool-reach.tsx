@@ -78,6 +78,7 @@ const PROBE_KEY: Record<string, string> = {
   unreachable: 'DASHBOARD_REACH_PROBE_UNREACHABLE',
   unauthorized: 'DASHBOARD_REACH_PROBE_UNAUTHORIZED',
   identity_changed: 'DASHBOARD_REACH_PROBE_IDENTITY',
+  key_retired: 'DASHBOARD_REACH_PROBE_KEY_RETIRED',
 };
 
 /** Why a spoke is not drawn as carrying work, when the reason is the Hub's and not the peer's. */

@@ -49,7 +49,7 @@ import { HubPoolDiscoveryService } from '../hub-pool-discovery.service';
 import { HubPoolController } from '../hub-pool.controller';
 import { PoolPeerGuard } from '../guards/pool-peer.guard';
 import type { PoolPeerCapabilities } from '../hub-pool.types';
-import { publicKeyFingerprint } from '../hub-pool-peer-auth';
+import { keySetFingerprint } from '../hub-pool-peer-auth';
 
 /**
  * The pairing handshake is the one part of Hub Pool whose correctness lives *between* two machines:
@@ -639,9 +639,16 @@ describe('Hub Pool across two nodes', () => {
       expect(betaRow).toMatchObject({ status: 'pending', direction: 'inbound' });
       // …but the claim IS authenticated now, so the confirm screen can show a real fingerprint.
       expect(betaRow.peerNodeUuid).toBe((await core.service.identitySummary()).nodeUuid);
-      expect(publicKeyFingerprint(betaRow.peerPublicKey)).toBe((await core.service.identitySummary()).publicKeyFingerprint);
+      expect(keySetFingerprint({ publicKey: betaRow.peerPublicKey ?? undefined, mlDsaPublicKey: betaRow.peerMlDsaPublicKey ?? undefined })).toBe(
+        (await core.service.identitySummary()).publicKeyFingerprint,
+      );
       // And core learned beta's identity from beta's answer, inside the TLS session core opened.
-      expect(publicKeyFingerprint(core.repo.only().peerPublicKey)).toBe((await beta.service.identitySummary()).publicKeyFingerprint);
+      expect(
+        keySetFingerprint({
+          publicKey: core.repo.only().peerPublicKey ?? undefined,
+          mlDsaPublicKey: core.repo.only().peerMlDsaPublicKey ?? undefined,
+        }),
+      ).toBe((await beta.service.identitySummary()).publicKeyFingerprint);
 
       await beta.service.approvePairing(betaRow.id);
       expect(beta.repo.only().status).toBe('connected');
@@ -779,7 +786,7 @@ describe('Hub Pool across two nodes', () => {
     it('does not disclose this node’s name, UUID or key on the unauthenticated identify probe', async () => {
       await pairNodes();
 
-      expect(await core.controller.identify()).toEqual({ isCiHub: true, poolProtocol: 2 });
+      expect(await core.controller.identify()).toEqual({ isCiHub: true, poolProtocol: 3 });
 
       // The UUID lives on the guarded capabilities route instead — beta had to authenticate for it.
       await beta.poll();

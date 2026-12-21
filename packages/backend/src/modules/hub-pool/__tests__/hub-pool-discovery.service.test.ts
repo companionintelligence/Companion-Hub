@@ -225,7 +225,7 @@ describe('HubPoolDiscoveryService', () => {
 
       const result = await service.probeAddress('192.168.1.42');
 
-      expect(result).toEqual({ address: '192.168.1.42', isCiHub: true, poolProtocol: 2, pairable: true, reason: null });
+      expect(result).toEqual({ address: '192.168.1.42', isCiHub: true, poolProtocol: 3, pairable: true, reason: null });
     });
 
     it('does not require a name, because `/identify` no longer discloses one', async () => {
@@ -319,6 +319,15 @@ describe('HubPoolDiscoveryService', () => {
       const result = await service.probeAddress('192.168.1.42');
 
       expect(result).toMatchObject({ isCiHub: true, poolProtocol: null, pairable: false, reason: 'protocol_too_old' });
+    });
+
+    it('reports a protocol-2 Hub, from before key sets, as found but not pairable', async () => {
+      // It would answer the PIN, but with an Ed25519 key alone, which this build does not pin.
+      vi.mocked(global.fetch).mockResolvedValue(jsonResponse({ isCiHub: true, poolProtocol: 2 }));
+
+      const result = await service.probeAddress('192.168.1.42');
+
+      expect(result).toMatchObject({ isCiHub: true, poolProtocol: 2, pairable: false, reason: 'protocol_too_old' });
     });
   });
 

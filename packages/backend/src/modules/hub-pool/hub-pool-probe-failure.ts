@@ -12,12 +12,15 @@ import { POOL_REFUSAL_IDENTITY_MISMATCH } from './hub-pool-peer-auth';
  * - `identity_changed`: the peer answered 401 AND said the pool identity we addressed is not its
  *   own (`X-Hub-Pool-Refusal: identity-mismatch`). The machine at that name is a different pool node
  *   now. In practice its Hub database was recreated.
+ * - `key_retired`: no probe was sent. This pairing pins the peer's Ed25519 key alone, from a release
+ *   before key sets, and this build neither signs for nor accepts such a pairing (ADR 005). Both Hubs
+ *   have to unpair and pair again. Decided locally, so it is the same on every poll until they do.
  *
  * `identity_changed` is kept apart from `unauthorized` because it is the one verdict with a single
  * remedy. It is also the one this node must never "fix" by itself: re-pinning a key because the far
  * end says it changed is exactly what an impostor at that name would ask for.
  */
-export type PoolPeerProbeFailureKind = 'unreachable' | 'unauthorized' | 'identity_changed';
+export type PoolPeerProbeFailureKind = 'unreachable' | 'unauthorized' | 'identity_changed' | 'key_retired';
 
 /** A peer's current run of failed probes, as `/pool/status` reports it. Absent (`null`) while probes succeed. */
 export interface PoolPeerProbeFailure {
@@ -49,11 +52,25 @@ export class PoolProbeHttpError extends Error {
   }
 }
 
+/**
+ * Thrown instead of signing for a pairing that pins an Ed25519 key alone. The probe is classified as
+ * `key_retired` without going on the wire, because the peer could not verify anything this node sends.
+ */
+export class PoolKeyRetiredError extends Error {
+  constructor(peerFqdn: string) {
+    super(`the pairing with ${peerFqdn} pins an Ed25519 key alone, from a release before key sets`);
+    this.name = 'PoolKeyRetiredError';
+  }
+}
+
 /** Bound on {@link PoolPeerProbeFailure.detail}. The text can come from a network stack, and it ends up on a status screen. */
 const MAX_DETAIL_LENGTH = 300;
 
 export function classifyProbeFailure(error: unknown): Pick<PoolPeerProbeFailure, 'kind' | 'httpStatus' | 'detail'> {
   const detail = (error instanceof Error ? error.message : String(error)).slice(0, MAX_DETAIL_LENGTH);
+  if (error instanceof PoolKeyRetiredError) {
+    return { kind: 'key_retired', httpStatus: null, detail };
+  }
   if (!(error instanceof PoolProbeHttpError)) {
     return { kind: 'unreachable', httpStatus: null, detail };
   }
@@ -108,6 +125,8 @@ export function rePairSteps(peerFqdn: string, selfFqdn: string | null): string {
 /** The operator-facing next step for a failure kind. `null` for `unreachable`, which needs none. */
 export function probeFailureAction(kind: PoolPeerProbeFailureKind, peerFqdn: string, selfFqdn: string | null): string | null {
   switch (kind) {
+    case 'key_retired':
+      return `The pairing with ${peerFqdn} was made before Hub Pool keys gained an ML-DSA-65 key, and it has to be made again once both Hubs run this release. Also unpair on ${peerFqdn} (cihub pool unpair ${selfFqdn ?? '<this Hub>'}), then: ${rePairSteps(peerFqdn, selfFqdn)}.`;
     case 'identity_changed':
       return `${peerFqdn} is now a different Hub Pool identity than the one paired here, so its Hub database was probably recreated. This Hub will not trust the new key by itself. Re-pair: ${rePairSteps(peerFqdn, selfFqdn)}.`;
     case 'unauthorized':
