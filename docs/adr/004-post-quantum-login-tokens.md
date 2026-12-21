@@ -179,9 +179,9 @@ Everything an appliance issues and checks for itself uses a secret only that app
 
 A quantum computer breaks the public-key signatures this ADR replaces (Shor's algorithm). Against a random secret, a hash or an HMAC it gains only a square-root speed-up (Grover's algorithm): a 256-bit secret keeps about 128 bits of security, which is enough. So none of these change.
 
-What they do depend on is the secret staying secret on the wire. An API key or a session token travels in a request, and a recording of that traffic could be decrypted later if its key exchange was classical. That is covered by the transport, not here: Cloudflare's edge already uses a hybrid post-quantum key exchange, and Tailscale does from 1.106. Outside that is a Memory or Hub reached over TLS that negotiates a classical key exchange: an old client, or an operator's own reverse proxy. (Plain HTTP on a LAN is not encrypted at all, quantum computer or not.)
+What they do depend on is the secret staying secret on the wire. An API key or a session token travels in a request, and a recording of that traffic could be decrypted later if its key exchange was classical. That is covered by the transport, not here: Cloudflare's edge already uses a hybrid post-quantum key exchange, Tailscale does from 1.106, and so does Node's own TLS in both apps. On 2026-12-21, Memory (Node 26.15, OpenSSL 3.5.10) negotiated `X25519MLKEM768` with hub.ci.computer by default, and the Hub (Node 22.21.1, OpenSSL 3.5.4) connected when `X25519MLKEM768` was the only group it was allowed. Outside that is a Memory or Hub reached over TLS that negotiates a classical key exchange: an old client, or an operator's own reverse proxy. (Plain HTTP on a LAN is not encrypted at all, quantum computer or not.)
 
-Ed25519 is still used by an appliance for its own identity, in the Hub's pool identity key and its sign-in with a DID, and Memory's DIDComm agrees keys with X25519 and P-256. Those are key pairs and are vulnerable. They are a separate decision: ADR 005, post-quantum identity and key agreement.
+Ed25519 is still used by an appliance for its own identity, in the Hub's pool identity key and its sign-in with a DID, and Memory's DIDComm agrees keys with X25519 and P-256. Those are key pairs and are vulnerable. They are a separate decision: [ADR 005](005-post-quantum-identity-keys.md).
 
 ## Consequences
 
