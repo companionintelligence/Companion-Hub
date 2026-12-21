@@ -163,11 +163,25 @@ The order of steps 1 and 2 does not matter for rule 2: Portal signs ML-DSA-65 fo
 ## What this does not cover
 
 - **Refresh tokens and session cookies.** These are random strings that Portal looks up in its database, not signatures, so they have nothing to switch.
-- **Hub's own session tokens and Memory's API keys.** Each appliance signs and checks these itself. They need their own decision.
+- **Hub's own session tokens and Memory's API keys.** These need no change (decided 2026-12-21, see **Credentials an appliance issues itself** below).
 - **The TLS that carries the tokens.** Cloudflare already uses hybrid post-quantum key exchange. The certificate chain is tracked separately: hub.ci.computer chains to a P-256 CA, and Cloudflare is due to reissue by 2027-01-15.
 - **Peer and device keys** (SLH-DSA identity keys, ML-DSA device keys). Those are a separate design.
 - **The unaddressed tokens of capture clients on a Memory or Hub from before decision 6's required lists**, or where an operator has emptied them. Those take them with Ed25519, at capture scope: someone who can forge Ed25519 can add captures to a person's Memory there, and no more.
 - **Atlas history tokens on their own**, and other tokens addressed to no appliance, stay Ed25519 for the same reason.
+
+### Credentials an appliance issues itself
+
+Everything an appliance issues and checks for itself uses a secret only that appliance holds, not a key pair:
+
+- **Memory's API keys** are 32 random bytes, stored only as a SHA-256 hash (`ApiKeyService`).
+- **Memory's session, refresh, device-access and service tokens** are HS256 JWTs under `AUTH_TOKEN_SECRET`, a random secret each install provides (its secrets file, or the Hub's generated passwords). In production Memory refuses to start with the repository's placeholder (`committedSecrets.ts`).
+- **Hub session tokens** (`<id>.<HMAC-SHA256>`, `session-token.ts`) and **forward-auth identity headers** (`forward-auth-signing.ts`) are keyed from the Hub's `JWT_SECRET`, 64 random bytes generated at install.
+
+A quantum computer breaks the public-key signatures this ADR replaces (Shor's algorithm). Against a random secret, a hash or an HMAC it gains only a square-root speed-up (Grover's algorithm): a 256-bit secret keeps about 128 bits of security, which is enough. So none of these change.
+
+What they do depend on is the secret staying secret on the wire. An API key or a session token travels in a request, and a recording of that traffic could be decrypted later if its key exchange was classical. That is covered by the transport, not here: Cloudflare's edge already uses a hybrid post-quantum key exchange, Tailscale does from 1.106, and so does Node's own TLS in both apps. On 2026-12-21, Memory (Node 26.15, OpenSSL 3.5.10) negotiated `X25519MLKEM768` with hub.ci.computer by default, and the Hub (Node 22.21.1, OpenSSL 3.5.4) connected when `X25519MLKEM768` was the only group it was allowed. Outside that is a Memory or Hub reached over TLS that negotiates a classical key exchange: an old client, or an operator's own reverse proxy. (Plain HTTP on a LAN is not encrypted at all, quantum computer or not.)
+
+Ed25519 is still used by an appliance for its own identity, in the Hub's pool identity key and its sign-in with a DID, and Memory's DIDComm agrees keys with X25519 and P-256. Those are key pairs and are vulnerable. They are a separate decision: [ADR 005](005-post-quantum-identity-keys.md).
 
 ## Consequences
 
