@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-12-21). Nothing built. Decided 2026-12-21: both signatures are required (decision 1). Open: how existing pins move (decision 4).
+Proposed (2026-12-21). Nothing built. Decided 2026-12-21: both signatures are required (decision 1), and existing pairings and links are made again rather than upgraded (decision 4).
 
 Covers Companion Hub (this repo) and Companion Memory (CI-Server). ADR 003 covered update signing, and ADR 004 covered Portal's login tokens and found that the credentials an appliance issues itself need no change. This ADR covers what is left: the key pairs two appliances use to trust each other.
 
@@ -75,21 +75,21 @@ A `did:key` for ML-DSA-65 would be about 2.7 kB, longer than an invite code may 
 - **Hub pool:** `X-Hub-Pool-Signature: v2.ed25519+ml-dsa-65.<ed25519 signature>.<ml-dsa signature>`, over the same signed text with a new preamble (`ci-hub-pool-v2`). Changes:
   - `hub_pool_peer` gains an algorithm column and the ML-DSA public key.
   - `hub_pool_identity.algorithm` becomes `ed25519+ml-dsa-65`.
-  - A v2 Hub refuses v1 from a peer it has paired with on v2.
+  - A v2 Hub signs and accepts v2 only.
 - **Memory peers:** each request carries two RFC 9421 signatures, labelled `sig-ed` with `alg="ed25519"` and `sig-pq` with `alg="ml-dsa-65"`, over the same covered components. RFC 9421 allows several signatures on one message. It has no registered ML-DSA algorithm, but its `alg` parameter is free-form. Changes:
   - The identity proof and rotation notices are signed by both keys.
-  - Once a link's pinned key is a key set, a request missing either signature is refused.
+  - A request missing either signature is refused.
 
-### 4. Existing pins move by an upgrade signed with the old key
+### 4. Existing pairings and links are made again, not upgraded
 
-Both apps already have a step that moves a pin under the old key's signature. It is reused, so a link moves without being re-made:
+The release that brings key sets is a clean break. Nothing pinned under an Ed25519 key alone is carried over:
 
-- **Memory:** moving to a key set is a key rotation. The request is signed by the old Ed25519 key, and the proof inside it by both new keys. `rotate()` and the rotation notice learn to carry a key set.
-- **Hub pool:** `/pair/upgrade`, which today moves a pairing from the bearer token to signatures, also moves a v1 pairing to v2. The request is signed by the old key and carries the new key set, signed by it.
+- **Hub pool:** on its first start with the release, a Hub makes its key set and drops every pairing that pins a v1 key. The pool settings list those peers as needing to be paired again, which is the PIN prompt pairing already has. A Hub on an older release can no longer pair with it. Protocol 1's bearer tokens, kept only for such Hubs, go too.
+- **Memory peers:** each person's Ed25519 key is retired and a key set made in its place. Links that pin an Ed25519 key stop being used, and the links page says to link again with a new invite code. Invites still open from before the release are cancelled, because they carry a `did:key`.
 
-Each box makes its key set on its first start with the new release, and sends the upgrade to every link or pairing. A peer that has not updated yet keeps receiving v1 until it does. A box never sends v1 again to a peer that has moved.
+**Why:** on 2026-12-21 there were no installs of either app outside development, no pool between real users' Hubs and no link between people on separate Memories. A clean break then costs only re-pairing dev boxes. In exchange, neither app has a time when it must check both formats, nothing has to be built to move a pin, and the Ed25519-only signing paths are deleted outright.
 
-With no installs, re-pairing would do. The upgrade is built anyway, because it is little more than what is already there, and the dev Hub's pairings use it.
+**Later key changes still have a path.** Memory's ordinary key rotation moves a link from one key set to another: the request is signed by the old key set, and the proof inside it by the new one. So the next change of keys or algorithms, once real links exist, moves them without re-linking. The Hub pool has no rotation that keeps pairings, and re-pairing stays its way, since a pool is one owner's own Hubs.
 
 ### 5. Push notifications stop carrying content
 
@@ -108,8 +108,8 @@ None of these may be turned on by default, or recommended to operators, until it
 
 ### Rollout
 
-1. **Hub pool first.** Ship v2 signing and the upgrade in one Hub release. Pool peers are always Hubs, so nothing else needs to change.
-2. **Memory peers next:** key sets, `ck1:` ids, the two signatures, invite and safety codes on the new id, and the rotation that upgrades a link.
+1. **Hub pool first.** Ship v2 signing in one Hub release, and re-pair the dev Hubs' pools. Pool peers are always Hubs, so nothing else needs to change.
+2. **Memory peers next:** key sets, `ck1:` ids, the two signatures, invite and safety codes on the new id, and rotation between key sets. Re-link any dev links.
 3. **The push change.** It is independent and can ship any time.
 4. **Deleting the unused code.** Any time.
 
@@ -126,7 +126,8 @@ Each step ships in its own app's release. Neither depends on Portal.
 
 - Pool and peer requests grow by about 4.5 kB of headers. Each one takes an ML-DSA-65 sign and verify in noble (single-digit milliseconds), small next to forwarded inference.
 - A pinned key set is about 2 kB, not 32 bytes.
-- `did:key` stops being how a person's peer identity is shown. Older boxes still send and accept it until they upgrade, and code that compares ids must accept both forms for that time.
+- `did:key` stops being how a person's peer identity is shown, for links made from this release on.
+- Every existing pool pairing and peer link has to be made again once, and an updated box cannot pool or link with one that has not updated.
 - Push notifications need a fetch before they can show text. If the app cannot reach Memory, they say only that a reminder is due.
 
 ## Tests
@@ -134,9 +135,9 @@ Each step ships in its own app's release. Neither depends on Portal.
 To be written with the code. At least:
 
 - A v2 message with either signature missing, or with either one wrong, is refused.
-- A pin moves only under the old key's signature, and only to a key set that signed its own proof.
+- A rotation moves a pin only under the old key set's signatures, and only to a key set that signed its own proof.
 - An identity proof whose keys do not hash to the `ck1:` id is refused.
-- After moving, a v1 message from that peer is refused.
+- A v1 message, or a pairing or link that pins an Ed25519 key alone, is refused after the release.
 - Invite codes stay under 2,000 characters.
 - A push payload carries no reminder text.
 
@@ -146,7 +147,7 @@ To be written with the code. At least:
 - **SLH-DSA for identity keys.** Too slow and too large for signing every request.
 - **A post-quantum `did:key`.** Too long for invite codes, and its multicodec is not final.
 - **Waiting for the standards** (an RFC 9421 algorithm, Data Integrity cryptosuites). Their wire formats are not final. But the cost of changing pinned keys only grows with the number of links, and today there are none.
-- **Re-pairing instead of an upgrade.** It would do while there are no installs, but the upgrade reuses steps that already exist.
+- **Moving existing pins by an upgrade signed with the old key,** reusing Memory's rotation and the Hub's `/pair/upgrade`. Links would survive, but both apps would have to accept both formats for a while, and the Hub's upgrade step would need real changes. With nothing real to carry over, it was not worth it.
 
 ## Related
 
