@@ -44,8 +44,8 @@ export type PortalTokenRequirement = {
   mlDsaClients: ReadonlySet<string>;
   /**
    * Capture clients whose tokens must be ML-DSA-65, addressed or not (decision 6,
-   * `PORTAL_ML_DSA_CAPTURE_CLIENTS`). Only ever {@link PORTAL_CAPTURE_CLIENTS}. Empty or absent:
-   * capture tokens are taken with Ed25519.
+   * `PORTAL_ML_DSA_CAPTURE_CLIENTS`, every one of {@link PORTAL_CAPTURE_CLIENTS} unless the operator
+   * says otherwise). Empty or absent: capture tokens are taken with Ed25519.
    */
   mlDsaCaptureClients?: ReadonlySet<string>;
   /** Told about each token refused for its signature, to log it. */

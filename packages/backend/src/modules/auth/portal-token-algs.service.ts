@@ -30,10 +30,10 @@ export const PORTAL_ML_DSA_REQUIRED_ENV = 'PORTAL_ML_DSA_REQUIRED';
 
 /**
  * `PORTAL_ML_DSA_CAPTURE_CLIENTS`: comma-separated capture clients whose Ed25519 Portal tokens this Hub
- * refuses, addressed or not (docs/adr/004-post-quantum-login-tokens.md, decision 6). Empty by default.
- * List a client only once its version that asks for ML-DSA-65 has shipped and most installs have it:
- * every older version is cut off until it updates. Empty again is the way back, and
- * `PORTAL_ML_DSA_REQUIRED=off` turns it off with the rest.
+ * refuses, addressed or not (docs/adr/004-post-quantum-login-tokens.md, decision 6). Unset means every
+ * capture client ({@link PORTAL_CAPTURE_CLIENTS}): a requirement, not a rollout. Set empty, it takes
+ * Ed25519 from all of them again, for a Portal that signs no ML-DSA-65 (one without its key) or a test
+ * setup. `PORTAL_ML_DSA_REQUIRED=off` turns it off with the rest of decision 4.
  */
 export const PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV = 'PORTAL_ML_DSA_CAPTURE_CLIENTS';
 
@@ -58,7 +58,7 @@ const REFUSAL_LOG_INTERVAL_MS = 60_000;
 @Injectable()
 export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleInit, OnModuleDestroy {
   private parsed: { raw: string | null; clients: ReadonlySet<string> } = { raw: null, clients: new Set() };
-  private parsedCapture: { raw: string; clients: ReadonlySet<string> } = { raw: '', clients: new Set() };
+  private parsedCapture: { raw: string | null; clients: ReadonlySet<string> } = { raw: null, clients: new Set() };
   private readonly refusalsLoggedAt = new Map<string, number>();
 
   constructor(
@@ -144,7 +144,7 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleIn
 
   /** {@link PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV}, read on every token so a restart is all a change needs. */
   private mlDsaCaptureClients(): ReadonlySet<string> {
-    const raw = process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV] ?? '';
+    const raw = process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV] ?? PORTAL_CAPTURE_CLIENTS.join(',');
     if (raw !== this.parsedCapture.raw) {
       this.parsedCapture = { raw, clients: new Set(listedClients(raw).filter((client) => PORTAL_CAPTURE_CLIENTS.includes(client))) };
     }

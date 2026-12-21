@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigurationService } from '@/core/config/configuration.service';
 import type { LoggerService } from '@/core/logger/logger.service';
 import type { MemoryProviderResolver } from '@/modules/memory-connect/memory-provider.resolver';
-import { portalTokenRequirementRefusal, setPortalTokenRequirement, type PortalTokenRequirement } from '../portal-token';
+import { PORTAL_CAPTURE_CLIENTS, portalTokenRequirementRefusal, setPortalTokenRequirement, type PortalTokenRequirement } from '../portal-token';
 import { PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV, PORTAL_ML_DSA_REQUIRED_ENV, PortalTokenAlgsService } from '../portal-token-algs.service';
 
 vi.mock('axios', () => ({ default: { get: vi.fn() } }));
@@ -194,15 +194,23 @@ describe('PortalTokenAlgsService', () => {
         expect(String(logger.warn.mock.calls[0]?.[0])).toContain('ci-hub');
       });
 
-      it('requires nothing of them while unset, or empty again', () => {
+      it('requires it of every capture client while unset, and of none once set empty', () => {
         const { service } = setup();
         const requirement = requirementOf(service);
-        expect(requirement?.mlDsaCaptureClients?.size).toBe(0);
+        expect([...(requirement?.mlDsaCaptureClients ?? [])].sort()).toEqual([...PORTAL_CAPTURE_CLIENTS].sort());
 
         process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV] = 'ci-applet';
         expect([...(installed?.()?.mlDsaCaptureClients ?? [])]).toEqual(['ci-applet']);
         process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV] = '';
         expect(installed?.()?.mlDsaCaptureClients?.size).toBe(0);
+      });
+
+      it('says at start which capture clients it requires it of', () => {
+        const { service, logger } = setup();
+
+        requirementOf(service);
+
+        expect(String(logger.info.mock.calls.at(-1)?.[0])).toContain('ci-browser-extension');
       });
 
       it('is turned off with the rest by PORTAL_ML_DSA_REQUIRED=off', () => {
