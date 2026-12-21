@@ -4,12 +4,17 @@
 
 Proposed (2026-12-18). The algorithm is chosen: ML-DSA-65 alone. The rest is open for review.
 
-Built, not merged:
-- CI-Portal `feat/ml-dsa-token-signer`: step 2, all four rules, and the confirmations decision 4 starts from.
-- CI-Hub `feat/ml-dsa-portal-tokens`: step 1, rule 2's report, and decision 4.
-- CI-Server `feat/accept-ml-dsa-portal-tokens`: the same, for a self-hosted Memory.
+Merged:
+- CI-Portal #1159: step 2, rules 1 to 4, and the confirmations decision 4 starts from.
+- CI-Hub #2810: step 1, rule 2's report, and decision 4.
+- CI-Server #3976: the same, for a self-hosted Memory.
+- The six capture clients' asking half of decision 6 (CI-Browser-Extension #159, CI-Applet #116, Companion-Atlas #131, CI-Spatial-Web-Meta #34, CI-Even-Realities #84, CI-Mentra #48).
 
-Not built yet: decision 6, for the unaddressed tokens of capture clients.
+Built, not merged: rule 5 (amendment of 2026-12-21), CI-Portal `feat/ml-dsa-capture-tokens`.
+
+Not built yet: decision 6's required lists.
+
+Checked end to end on a dev Hub on 2026-12-21: Hub and Memory sign-ins are ML-DSA-65; a real Ed25519 token Portal signed for the Hub is refused, also with the ML-DSA key taken out of a mocked JWKS and across a restart; two ML-DSA-65 tokens in headers (about 10 KB) pass the Cloudflare tunnel, whose limit there is Node's 16 KB of headers; the browser extension sends ML-DSA-65 tokens to a Memory in a Hub once it renews its id_token.
 
 ## Context
 
@@ -69,7 +74,7 @@ Why, and what was given up:
 
 ### 3. Each token is signed for its recipient
 
-An old verifier refuses an ML-DSA-65 token, so Portal cannot simply switch. It signs ML-DSA-65 only when it knows the service that will check the token accepts it, and Ed25519 otherwise. It knows this in one of four ways:
+An old verifier refuses an ML-DSA-65 token, so Portal cannot simply switch. It signs ML-DSA-65 only when it knows the service that will check the token accepts it, and Ed25519 otherwise. It knows this in one of five ways:
 
 1. **The verifier exchanges the code.** For a Memory's or a Hub's own sign-in, or a partner server's web sign-in, the party that exchanges the code is also the one that checks the token. It sends `ci_token_alg=ML-DSA-65` on the token request: the code exchange and every refresh. Nothing is stored with the grant. Portal answers any other value with `invalid_request`, before the code is spent. Asking for Ed25519 is not a downgrade attack, because a verifier that requires ML-DSA-65 refuses the token either way.
 2. **The token is addressed to an appliance** (`aud` includes `urn:ci:device:<id>`; see `applianceAudience.ts`). These are the tokens a Memory or a Hub checks offline: phone and desktop sign-ins, device-app access tokens and Hub access tokens. The app that brings one does not know what the appliance accepts, so the appliance tells Portal:
@@ -79,8 +84,9 @@ An old verifier refuses an ML-DSA-65 token, so Portal cannot simply switch. It s
    Several programs can check one token on a Hub. A Memory inside a Hub shares the Hub's device id, and every request to it passes the Hub's gateway first, which checks the token too. So Portal signs ML-DSA-65 only when every program that checks that client's token has reported it. That is the Hub alone for the Hub's own apps and Hub access tokens, and the Hub and its Memory for the Memory app and device apps. A client whose token some other program checks stays Ed25519: Companion Scan's, which the Hub's Scan app checks itself.
 3. **A partner client** (Scan, Mentra, Even, Photo Time Machine): a per-client setting in `oidcClients.ts`, switched on once that partner's server is released.
 4. **Any other OIDC client**: Ed25519, unless its registration says `id_token_signed_response_alg: "ML-DSA-65"` (OIDC Dynamic Client Registration metadata). Portal checks the value when the client registers (`invalid_client_metadata` for one it does not sign with), keeps it in the client's metadata, and signs that client's id_tokens ML-DSA-65 while it has a key. Discovery lists ML-DSA-65 among the id_token algorithms while it has a key.
+5. **A capture client's unaddressed token** (amendment of 2026-12-21; see decision 6): the browser extension's and Companion Capture's. Portal signs ML-DSA-65 when every Memory the person can send captures to has reported it under rule 2: each Hub in their organizations that runs a Memory app (the Hub and its Memory, as for a token addressed to that Memory) and each self-hosted Memory they added. A person with no Memory, or one Memory that has not reported, or a Hub whose report is over an hour old, gets Ed25519. Portal finds the Memories by the same app names `/me/apps` answers the client with (`MEMORY_APP_SLUGS`).
 
-Every token goes through one Portal step last, `TokenSigner.finish` (`mlDsaTokens.ts`). It applies rules 1, 3 and 2, in that order, and re-signs with `resignWithMlDsa`. It is used by the id_token after-hook, by `jwtAccessTokenPlugin` and `deviceAccessTokenPlugin` (which store the ML-DSA form, so that userinfo and revocation still find the token), and by `signHubAccessToken`. Without a key, Portal signs Ed25519. It logs a warning only when rule 1 or 3 asked.
+Every token goes through one Portal step last, `TokenSigner.finish` (`mlDsaTokens.ts`). It applies rules 1, 3, 4, 2 and 5, in that order, and re-signs with `resignWithMlDsa`. Rule 5 reads the person's Memories only with a key, and a failed read signs Ed25519 rather than failing the sign-in. It is used by the id_token after-hook, by `jwtAccessTokenPlugin` and `deviceAccessTokenPlugin` (which store the ML-DSA form, so that userinfo and revocation still find the token), and by `signHubAccessToken`. Without a key, Portal signs Ed25519. It logs a warning only when rule 1 or 3 asked.
 
 ### 4. Updated verifiers stop accepting Ed25519
 
@@ -104,7 +110,7 @@ Hub's Portal-token checks run on Node 22, where jose cannot verify ML-DSA. So Hu
 
 ### 6. Capture clients ask for ML-DSA-65 themselves
 
-Proposed 2026-12-18, not built.
+Proposed 2026-12-18. Asking built and merged 2026-12-20. Amended 2026-12-21: Portal signs the first token for two of them (rule 5). Requiring not built.
 
 The capture clients that send a Portal token to a Memory are the browser extension (`ci-browser-extension`), Companion Capture (`ci-applet`), Companion Scan Quest (`ci-meta`) and Atlas (`companion-atlas`). When one sends to a Memory that runs in a Hub, its token is addressed to no appliance. Portal cannot tell who will check it, so rule 2 and decision 4 do not reach it. (When the extension or Companion Capture names the person's own self-hosted Memory, the token is addressed, and rule 2 already covers it.)
 
@@ -112,12 +118,18 @@ Even (`ci-even`) and Mentra (`ci-mentra`) are also in Memory's `auth.portal.capt
 
 **Asking.** Each client uses rule 1 itself:
 
-1. Before it signs in, and again when it refreshes after a restart, the client reads the health answer of the server that checks its token: `GET /api/health` on a Memory. If `portalTokenAlgs` lists `ML-DSA-65`, it sends `ci_token_alg=ML-DSA-65` on the code exchange and on every refresh. A server that does not list it, or does not answer, gets an Ed25519 token, as today. A client first learns which Memory it sends to from Portal, after it signs in, so a first sign-in is Ed25519.
+1. Before it signs in, and again when it refreshes after a restart, the client reads the health answer of the server that checks its token: `GET /api/health` on a Memory. If `portalTokenAlgs` lists `ML-DSA-65`, it sends `ci_token_alg=ML-DSA-65` on the code exchange and on every refresh. A server that does not list it, or does not answer, gets an Ed25519 token, as today. A client first learns which Memory it sends to from Portal, after it signs in, so it cannot ask at its first sign-in (see **Amendment** below).
 2. A Memory in a Hub is reached through the Hub's gateway, which checks the token too. An older Hub refuses an ML-DSA-65 token even when its Memory lists ML-DSA-65, and the health answer cannot show that: the gateway passes `/api/health` through without looking at it. So if a fresh ML-DSA-65 token is refused with 401, the client marks that Memory Ed25519-only for 24 hours and gets an Ed25519 token. Portal's refresh grant does not issue a new id_token, and the id_token is what most of these clients send, so in practice the Ed25519 token comes from the next sign-in or silent code exchange, not from a refresh.
 
 Falling back is not a downgrade attack, for the reason in rule 1: a verifier that requires ML-DSA-65 refuses the Ed25519 token anyway. It only stops a client from cutting itself off from an older Hub.
 
 Atlas and Scan Quest read the health answer from a web page on their own origin. So Memory lets any page read `GET /api/health`. It needs no sign-in and says nothing about anyone; its other routes keep the narrow CORS list.
+
+**Amendment (2026-12-21): Portal signs the first token.** A client that cannot ask at sign-in got Ed25519 until its id_token was renewed, and signing out clears the Memory it learned, so every sign-in started Ed25519. The extension showed it on a dev Hub: its first id_token was Ed25519, and only after a silent renewal did it send ML-DSA-65. Once a client is on a required list, its first captures after each sign-in would be refused. Portal knows the person's Memories and what each reported, so it signs that first token itself: rule 5 in decision 3.
+
+Rule 5 covers the extension and Companion Capture, whose tokens go only to the person's Memories. It does not cover Atlas or Scan Quest: their tokens also reach their own servers, which do not report, so they keep asking for themselves. Asking stays in every client: it covers a Memory Portal does not know of yet, and the 401 fallback still covers an older Hub gateway, which a Hub's report rules out but a stale record of an application might not.
+
+The safety argument is rule 2's: capture tokens go only to the person's own Memories, and each one, Hub gateway included, has said it checks ML-DSA-65. One that has not said keeps every capture token Ed25519, which all of them accept. Rule 5 errs toward more Memories, never fewer. The cost is one D1 read per capture-client token, only when Portal has a key.
 
 **Requiring.** Each verifier gets a list of capture clients whose Ed25519 tokens it refuses:
 
@@ -141,7 +153,7 @@ The order of steps 1 and 2 does not matter for rule 2: Portal signs ML-DSA-65 fo
 - **Hub's own session tokens and Memory's API keys.** Each appliance signs and checks these itself. They need their own decision.
 - **The TLS that carries the tokens.** Cloudflare already uses hybrid post-quantum key exchange. The certificate chain is tracked separately: hub.ci.computer chains to a P-256 CA, and Cloudflare is due to reissue by 2027-01-15.
 - **Peer and device keys** (SLH-DSA identity keys, ML-DSA device keys). Those are a separate design.
-- **The unaddressed tokens of capture clients**, until decision 6 is built and each client is on the required list. Until then a Memory and a Hub take them with Ed25519, at capture scope. Someone who can forge Ed25519 can still add captures to a person's Memory, and no more.
+- **The unaddressed tokens of capture clients**, until each client is on decision 6's required list (not built). Until then a Memory and a Hub take them with Ed25519, at capture scope. Someone who can forge Ed25519 can still add captures to a person's Memory, and no more.
 - **Atlas history tokens on their own**, and other tokens addressed to no appliance, stay Ed25519 for the same reason.
 
 ## Consequences
