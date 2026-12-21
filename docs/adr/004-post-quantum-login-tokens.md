@@ -10,9 +10,12 @@ Merged:
 - CI-Server #3976: the same, for a self-hosted Memory.
 - The six capture clients' asking half of decision 6 (CI-Browser-Extension #159, CI-Applet #116, Companion-Atlas #131, CI-Spatial-Web-Meta #34, CI-Even-Realities #84, CI-Mentra #48).
 
-Built, not merged: rule 5 (amendment of 2026-12-21), CI-Portal `feat/ml-dsa-capture-tokens`.
+Built, not merged:
 
-Not built yet: decision 6's required lists.
+- Rule 5 (amendment of 2026-12-21), CI-Portal `feat/ml-dsa-capture-tokens`.
+- Decision 6's required lists, empty by default: CI-Hub and CI-Server `feat/ml-dsa-capture-clients-required`.
+
+No client is on either list yet.
 
 Checked end to end on a dev Hub on 2026-12-21: Hub and Memory sign-ins are ML-DSA-65; a real Ed25519 token Portal signed for the Hub is refused, also with the ML-DSA key taken out of a mocked JWKS and across a restart; two ML-DSA-65 tokens in headers (about 10 KB) pass the Cloudflare tunnel, whose limit there is Node's 16 KB of headers; the browser extension sends ML-DSA-65 tokens to a Memory in a Hub once it renews its id_token.
 
@@ -110,7 +113,7 @@ Hub's Portal-token checks run on Node 22, where jose cannot verify ML-DSA. So Hu
 
 ### 6. Capture clients ask for ML-DSA-65 themselves
 
-Proposed 2026-12-18. Asking built and merged 2026-12-20. Amended 2026-12-21: Portal signs the first token for two of them (rule 5). Requiring not built.
+Proposed 2026-12-18. Asking built and merged 2026-12-20. Amended 2026-12-21: Portal signs the first token for two of them (rule 5). Requiring built, with both lists empty.
 
 The capture clients that send a Portal token to a Memory are the browser extension (`ci-browser-extension`), Companion Capture (`ci-applet`), Companion Scan Quest (`ci-meta`) and Atlas (`companion-atlas`). When one sends to a Memory that runs in a Hub, its token is addressed to no appliance. Portal cannot tell who will check it, so rule 2 and decision 4 do not reach it. (When the extension or Companion Capture names the person's own self-hosted Memory, the token is addressed, and rule 2 already covers it.)
 
@@ -153,7 +156,7 @@ The order of steps 1 and 2 does not matter for rule 2: Portal signs ML-DSA-65 fo
 - **Hub's own session tokens and Memory's API keys.** Each appliance signs and checks these itself. They need their own decision.
 - **The TLS that carries the tokens.** Cloudflare already uses hybrid post-quantum key exchange. The certificate chain is tracked separately: hub.ci.computer chains to a P-256 CA, and Cloudflare is due to reissue by 2027-01-15.
 - **Peer and device keys** (SLH-DSA identity keys, ML-DSA device keys). Those are a separate design.
-- **The unaddressed tokens of capture clients**, until each client is on decision 6's required list (not built). Until then a Memory and a Hub take them with Ed25519, at capture scope. Someone who can forge Ed25519 can still add captures to a person's Memory, and no more.
+- **The unaddressed tokens of capture clients**, until each client is on decision 6's required list (built, empty by default). Until then a Memory and a Hub take them with Ed25519, at capture scope. Someone who can forge Ed25519 can still add captures to a person's Memory, and no more.
 - **Atlas history tokens on their own**, and other tokens addressed to no appliance, stay Ed25519 for the same reason.
 
 ## Consequences

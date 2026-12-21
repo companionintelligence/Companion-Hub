@@ -5,7 +5,7 @@ import type { ConfigurationService } from '@/core/config/configuration.service';
 import type { LoggerService } from '@/core/logger/logger.service';
 import type { MemoryProviderResolver } from '@/modules/memory-connect/memory-provider.resolver';
 import { portalTokenRequirementRefusal, setPortalTokenRequirement, type PortalTokenRequirement } from '../portal-token';
-import { PORTAL_ML_DSA_REQUIRED_ENV, PortalTokenAlgsService } from '../portal-token-algs.service';
+import { PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV, PORTAL_ML_DSA_REQUIRED_ENV, PortalTokenAlgsService } from '../portal-token-algs.service';
 
 vi.mock('axios', () => ({ default: { get: vi.fn() } }));
 
@@ -66,6 +66,7 @@ describe('PortalTokenAlgsService', () => {
   afterEach(() => {
     vi.useRealTimers();
     delete process.env[PORTAL_ML_DSA_REQUIRED_ENV];
+    delete process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV];
     setPortalTokenRequirement(null);
     installed = null;
   });
@@ -181,6 +182,46 @@ describe('PortalTokenAlgsService', () => {
       expect(settings).toEqual({ portalMlDsaClients: null, portalMemoryAlgs: null });
     });
 
+    describe('capture clients the operator lists (PORTAL_ML_DSA_CAPTURE_CLIENTS, decision 6)', () => {
+      it('requires ML-DSA-65 of the capture clients listed, and of nothing else', () => {
+        process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV] = ' ci-browser-extension, ci-applet ,ci-hub,,bad name';
+        const { service, logger } = setup();
+
+        const requirement = requirementOf(service);
+
+        expect([...(requirement?.mlDsaCaptureClients ?? [])]).toEqual(['ci-browser-extension', 'ci-applet']);
+        expect(requirement?.mlDsaClients.size).toBe(0);
+        expect(String(logger.warn.mock.calls[0]?.[0])).toContain('ci-hub');
+      });
+
+      it('requires nothing of them while unset, or empty again', () => {
+        const { service } = setup();
+        const requirement = requirementOf(service);
+        expect(requirement?.mlDsaCaptureClients?.size).toBe(0);
+
+        process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV] = 'ci-applet';
+        expect([...(installed?.()?.mlDsaCaptureClients ?? [])]).toEqual(['ci-applet']);
+        process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV] = '';
+        expect(installed?.()?.mlDsaCaptureClients?.size).toBe(0);
+      });
+
+      it('is turned off with the rest by PORTAL_ML_DSA_REQUIRED=off', () => {
+        process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV] = 'ci-applet';
+        process.env[PORTAL_ML_DSA_REQUIRED_ENV] = 'off';
+
+        expect(requirementOf(setup().service)).toBeNull();
+      });
+
+      it('names the setting when it refuses one', () => {
+        process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV] = 'ci-applet';
+        const { service, logger } = setup();
+
+        requirementOf(service)?.onRefused?.({ reason: 'ed25519-capture-client', client: 'ci-applet', alg: 'EdDSA' });
+
+        expect(String(logger.warn.mock.calls.at(-1)?.[0])).toContain(PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV);
+      });
+    });
+
     it('is what verifyPortalIdToken applies, and logs a refusal once a minute per client', () => {
       const { service, logger } = setup('http://gateway:8642', { portalMlDsaClients: 'ci-hub' });
       const requirement = requirementOf(service);
@@ -216,6 +257,28 @@ describe('portalTokenRequirementRefusal', () => {
   it('leaves other clients, and unaddressed tokens, as they were', () => {
     expect(portalTokenRequirementRefusal(requirement, token({ client: 'ci-server' }))).toBeNull();
     expect(portalTokenRequirementRefusal(requirement, token({ audiences: ['ci-hub'] }))).toBeNull();
+  });
+
+  describe('capture clients that must sign ML-DSA-65 (decision 6)', () => {
+    const capture: PortalTokenRequirement = { mlDsaClients: new Set(), mlDsaCaptureClients: new Set(['ci-browser-extension']) };
+    const extension = (over: Partial<Parameters<typeof portalTokenRequirementRefusal>[1]> = {}) =>
+      token({ client: 'ci-browser-extension', audiences: ['ci-browser-extension'], ...over });
+
+    it('refuses an Ed25519 token from a listed capture client, addressed or not', () => {
+      expect(portalTokenRequirementRefusal(capture, extension())).toBe('ed25519-capture-client');
+      expect(portalTokenRequirementRefusal(capture, extension({ audiences: ['ci-browser-extension', 'urn:ci:device:hub-1'] }))).toBe(
+        'ed25519-capture-client',
+      );
+    });
+
+    it('takes its ML-DSA-65 token, and Ed25519 from clients not listed', () => {
+      expect(portalTokenRequirementRefusal(capture, extension({ alg: 'ML-DSA-65' }))).toBeNull();
+      expect(portalTokenRequirementRefusal(capture, extension({ client: 'ci-applet', audiences: ['ci-applet'] }))).toBeNull();
+    });
+
+    it('does not start decision 4 by itself: an unstamped token from another client still passes', () => {
+      expect(portalTokenRequirementRefusal(capture, token({ applianceBinding: null, audiences: ['ci-hub'] }))).toBeNull();
+    });
   });
 
   it('refuses an unstamped token once anything is required, except a Hub access token', () => {

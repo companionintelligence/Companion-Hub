@@ -11,6 +11,7 @@ import {
   isIssuedToClient,
   portalClaimsIdentity,
   resetPortalJwksCacheForTests,
+  setPortalTokenRequirement,
   verifyPortalIdToken,
 } from '../portal-token';
 
@@ -66,6 +67,38 @@ describe('portalClaimsIdentity', () => {
 });
 
 describe('verifyPortalIdToken', () => {
+  describe('with capture clients that must sign ML-DSA-65 (decision 6)', () => {
+    const b64 = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const signedWith = (alg: string) => `${b64({ alg, kid: 'k1' })}.${b64({})}.sig`;
+    const extensionToken = { sub: 'user-1', aud: 'ci-browser-extension', azp: 'ci-browser-extension', ci_appliance_binding: 2 };
+
+    afterEach(() => setPortalTokenRequirement(null));
+
+    async function verifyAs(alg: string, onRefused = vi.fn()) {
+      setPortalTokenRequirement(() => ({ mlDsaClients: new Set(), mlDsaCaptureClients: new Set(['ci-browser-extension']), onRefused }));
+      const claims = await verifyPortalIdToken(signedWith(alg), {
+        publicCiCloudUrl: 'https://hub.ci.computer',
+        verify: vi.fn().mockResolvedValue({ payload: extensionToken }) as never,
+        createJwks: vi.fn().mockReturnValue({}) as never,
+      });
+      return { claims, onRefused };
+    }
+
+    it("refuses the listed client's Ed25519 token, and says why", async () => {
+      const { claims, onRefused } = await verifyAs('EdDSA');
+
+      expect(claims).toBeNull();
+      expect(onRefused).toHaveBeenCalledWith({ reason: 'ed25519-capture-client', client: 'ci-browser-extension', alg: 'EdDSA' });
+    });
+
+    it('takes its ML-DSA-65 token', async () => {
+      const { claims, onRefused } = await verifyAs('ML-DSA-65');
+
+      expect(claims).toMatchObject({ sub: 'user-1', client: 'ci-browser-extension' });
+      expect(onRefused).not.toHaveBeenCalled();
+    });
+  });
+
   it('excludes device grant clients from the default audiences even when configured', async () => {
     vi.stubEnv('PORTAL_OIDC_AUDIENCE', 'ci-applet,companion-atlas-history');
     const verify = vi.fn().mockResolvedValue({ payload: { sub: 'user-1', aud: 'ci-applet' } });
