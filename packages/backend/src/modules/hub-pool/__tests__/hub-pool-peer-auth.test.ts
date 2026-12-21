@@ -1,9 +1,14 @@
 import { randomUUID, sign } from 'node:crypto';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { describe, expect, it } from 'vitest';
 import {
   buildPoolMessage,
   buildSignedPoolHeaders,
   generatePoolKeyPair,
+  isUsableKeySet,
+  keySetFingerprint,
+  ML_DSA_65_SIGNATURE_BYTES,
+  mlDsaSecretKeyFromSeed,
   normalizePath,
   PeerNonceCache,
   PEER_NONCE_CACHE_MAX,
@@ -16,8 +21,8 @@ import {
   POOL_SIGNATURE_PREFIX,
   POOL_TIMESTAMP_HEADER,
   poolRequestSignsBody,
+  pinsEd25519Alone,
   privateKeyFromBase64,
-  publicKeyFingerprint,
   verifyPoolSignature,
   type PoolKeyPairMaterial,
   type PoolMessageParts,
@@ -29,6 +34,16 @@ const CONTROL_PATH = '/api/inference/pool/pair/upgrade';
 const FORWARD_PATH = '/api/inference/pool/local/v1/chat/completions';
 
 const keys = generatePoolKeyPair();
+
+/** Both private keys of a generated key set, parsed the way the identity service holds them. */
+function signingKeys(material: PoolKeyPairMaterial) {
+  return { ed25519: privateKeyFromBase64(material.privateKey), mlDsa: mlDsaSecretKeyFromSeed(material.mlDsaSeed) };
+}
+
+/** The public half a peer pins. */
+function peerKeys(material: PoolKeyPairMaterial) {
+  return { publicKey: material.publicKey, mlDsaPublicKey: material.mlDsaPublicKey };
+}
 
 function parts(overrides: Partial<PoolMessageParts> = {}): Omit<PoolMessageParts, 'timestampMs' | 'nonce'> {
   return {
@@ -44,7 +59,7 @@ function parts(overrides: Partial<PoolMessageParts> = {}): Omit<PoolMessageParts
 
 /** Sign (by default as PEER_UUID's key), then hand the pieces back in the shape the verifier takes them. */
 function signed(overrides: Partial<PoolMessageParts> = {}, now = Date.now(), signer: PoolKeyPairMaterial = keys) {
-  const built = buildSignedPoolHeaders(privateKeyFromBase64(signer.privateKey), parts(overrides), now);
+  const built = buildSignedPoolHeaders(signingKeys(signer), parts(overrides), now);
   const source = parts(overrides);
   return {
     method: source.method,
@@ -56,20 +71,26 @@ function signed(overrides: Partial<PoolMessageParts> = {}, now = Date.now(), sig
     timestamp: built[POOL_TIMESTAMP_HEADER] as string,
     nonce: built[POOL_NONCE_HEADER] as string,
     signature: built[POOL_SIGNATURE_HEADER] as string,
-    peerPublicKey: signer.publicKey,
+    peerKeys: peerKeys(signer),
     headers: built,
   };
 }
 
 /** {@link signed}, but with a nonce of the caller's choosing, which `buildSignedPoolHeaders` never takes. */
 function signedWithNonce(nonce: string, now = Date.now()) {
-  const message = buildPoolMessage({ ...parts(), timestampMs: now, nonce });
-  const signature = sign(null, Buffer.from(message, 'utf8'), privateKeyFromBase64(keys.privateKey)).toString('base64url');
-  return { ...signed({}, now), timestamp: String(now), nonce, signature: `${POOL_SIGNATURE_PREFIX}${signature}` };
+  const message = Buffer.from(buildPoolMessage({ ...parts(), timestampMs: now, nonce }), 'utf8');
+  return { ...signed({}, now), timestamp: String(now), nonce, signature: signatureHeader(message) };
 }
 
-/** A signature header in the versioned form that no key produced. */
-const JUNK_SIGNATURE = `${POOL_SIGNATURE_PREFIX}AAAA`;
+/** The signature header over `message`, made by hand: each half can be left out or swapped for another key's. */
+function signatureHeader(message: Buffer, ed25519Signer: PoolKeyPairMaterial = keys, mlDsaSigner: PoolKeyPairMaterial = keys): string {
+  const ed25519 = sign(null, message, privateKeyFromBase64(ed25519Signer.privateKey)).toString('base64url');
+  const mlDsa = Buffer.from(ml_dsa65.sign(message, mlDsaSecretKeyFromSeed(mlDsaSigner.mlDsaSeed))).toString('base64url');
+  return `${POOL_SIGNATURE_PREFIX}${ed25519}.${mlDsa}`;
+}
+
+/** A signature header in the versioned form, each half the right size, that no key produced. */
+const JUNK_SIGNATURE = `${POOL_SIGNATURE_PREFIX}${Buffer.alloc(64).toString('base64url')}.${Buffer.alloc(ML_DSA_65_SIGNATURE_BYTES).toString('base64url')}`;
 
 describe('hub pool peer signing', () => {
   describe('the canonical message', () => {
@@ -126,9 +147,62 @@ describe('hub pool peer signing', () => {
     it('rejects a signature made by a different key', () => {
       const other = generatePoolKeyPair();
 
-      expect(verifyPoolSignature({ ...signed(), peerPublicKey: other.publicKey }, new PeerNonceCache())).toEqual({
+      expect(verifyPoolSignature({ ...signed(), peerKeys: peerKeys(other) }, new PeerNonceCache())).toEqual({
         ok: false,
         reason: 'bad_signature',
+      });
+    });
+
+    it('requires both signatures: either one from another key set is refused', () => {
+      const other = generatePoolKeyPair();
+      const now = Date.now();
+      const nonce = 'n'.repeat(22);
+      const message = Buffer.from(buildPoolMessage({ ...parts(), timestampMs: now, nonce }), 'utf8');
+      const base = { ...signed({}, now), timestamp: String(now), nonce };
+
+      expect(verifyPoolSignature({ ...base, signature: signatureHeader(message, other, keys) }, new PeerNonceCache(), now)).toEqual({
+        ok: false,
+        reason: 'bad_signature',
+      });
+      expect(verifyPoolSignature({ ...base, signature: signatureHeader(message, keys, other) }, new PeerNonceCache(), now)).toEqual({
+        ok: false,
+        reason: 'bad_signature',
+      });
+      // Both halves from the pinned key set: the two refusals above are the swapped halves'.
+      expect(verifyPoolSignature({ ...base, signature: signatureHeader(message) }, new PeerNonceCache(), now)).toEqual({ ok: true });
+    });
+
+    it('refuses a signature with either half missing, before checking either', () => {
+      const [ed25519, mlDsa] = signed().signature.slice(POOL_SIGNATURE_PREFIX.length).split('.');
+      for (const signature of [
+        `${POOL_SIGNATURE_PREFIX}${ed25519}`,
+        `${POOL_SIGNATURE_PREFIX}${ed25519}.`,
+        `${POOL_SIGNATURE_PREFIX}.${mlDsa}`,
+        `${POOL_SIGNATURE_PREFIX}${mlDsa}.${ed25519}`,
+        `${POOL_SIGNATURE_PREFIX}${ed25519}.${mlDsa}.${ed25519}`,
+      ]) {
+        expect(verifyPoolSignature({ ...signed(), signature }, new PeerNonceCache())).toEqual({ ok: false, reason: 'bad_signature_encoding' });
+      }
+    });
+
+    it('refuses the v1 form, a lone Ed25519 signature, even one the pinned Ed25519 key made', () => {
+      const now = Date.now();
+      const nonce = 'v'.repeat(22);
+      const v1Message = buildPoolMessage({ ...parts(), timestampMs: now, nonce }).replace(/^ci-hub-pool-v2/, 'ci-hub-pool-v1');
+      const v1 = `v1.ed25519.${sign(null, Buffer.from(v1Message, 'utf8'), privateKeyFromBase64(keys.privateKey)).toString('base64url')}`;
+
+      expect(verifyPoolSignature({ ...signed({}, now), timestamp: String(now), nonce, signature: v1 }, new PeerNonceCache(), now)).toEqual({
+        ok: false,
+        reason: 'bad_signature_encoding',
+      });
+    });
+
+    it('verifies nothing against a pinned Ed25519 key alone', () => {
+      const request = signed();
+
+      expect(verifyPoolSignature({ ...request, peerKeys: { publicKey: keys.publicKey, mlDsaPublicKey: '' } }, new PeerNonceCache())).toEqual({
+        ok: false,
+        reason: 'bad_signature_encoding',
       });
     });
 
@@ -194,7 +268,7 @@ describe('hub pool peer signing', () => {
       // replay: it gets as far as the signature, which covers the sender's own nonce, not this one.
       const other = generatePoolKeyPair();
       const otherUuid = randomUUID();
-      const otherHeaders = buildSignedPoolHeaders(privateKeyFromBase64(other.privateKey), parts({ senderNodeUuid: otherUuid }));
+      const otherHeaders = buildSignedPoolHeaders(signingKeys(other), parts({ senderNodeUuid: otherUuid }));
       expect(
         verifyPoolSignature(
           {
@@ -202,7 +276,7 @@ describe('hub pool peer signing', () => {
             timestamp: otherHeaders[POOL_TIMESTAMP_HEADER] as string,
             nonce: request.nonce,
             signature: otherHeaders[POOL_SIGNATURE_HEADER] as string,
-            peerPublicKey: other.publicKey,
+            peerKeys: peerKeys(other),
           },
           nonces,
         ),
@@ -271,7 +345,8 @@ describe('hub pool peer signing', () => {
       const { headers } = signed();
 
       expect(headers[POOL_NODE_HEADER]).toBe(PEER_UUID);
-      expect(headers[POOL_SIGNATURE_HEADER]).toMatch(new RegExp(`^${POOL_SIGNATURE_PREFIX.replace(/\./g, '\\.')}`));
+      expect(POOL_SIGNATURE_PREFIX).toBe('v2.ed25519+ml-dsa-65.');
+      expect(headers[POOL_SIGNATURE_HEADER]?.startsWith(POOL_SIGNATURE_PREFIX)).toBe(true);
       // The bearer credential must never ride along with a signature.
       expect(headers).not.toHaveProperty('Authorization');
     });
@@ -335,18 +410,50 @@ describe('hub pool peer signing', () => {
   });
 
   describe('fingerprints', () => {
-    it('renders a stable colon-separated short hash of the key, never the key itself', () => {
-      const fingerprint = publicKeyFingerprint(keys.publicKey);
+    it('renders a stable colon-separated short hash of the key set, never a key itself', () => {
+      const fingerprint = keySetFingerprint(peerKeys(keys));
 
       expect(fingerprint).toMatch(/^([0-9a-f]{2}:){7}[0-9a-f]{2}$/);
-      expect(fingerprint).toBe(publicKeyFingerprint(keys.publicKey));
-      expect(fingerprint).not.toBe(publicKeyFingerprint(generatePoolKeyPair().publicKey));
+      expect(fingerprint).toBe(keySetFingerprint(peerKeys(keys)));
+      expect(fingerprint).not.toBe(keySetFingerprint(peerKeys(generatePoolKeyPair())));
     });
 
-    it('answers null for absent or unparseable material rather than throwing a status page over', () => {
-      expect(publicKeyFingerprint(null)).toBeNull();
-      expect(publicKeyFingerprint(undefined)).toBeNull();
-      expect(publicKeyFingerprint('not-a-key')).toBeNull();
+    it('changes when either key does', () => {
+      const other = generatePoolKeyPair();
+      const fingerprint = keySetFingerprint(peerKeys(keys));
+
+      expect(keySetFingerprint({ publicKey: other.publicKey, mlDsaPublicKey: keys.mlDsaPublicKey })).not.toBe(fingerprint);
+      expect(keySetFingerprint({ publicKey: keys.publicKey, mlDsaPublicKey: other.mlDsaPublicKey })).not.toBe(fingerprint);
+    });
+
+    it('answers null for absent or unparseable material, or an Ed25519 key alone, rather than throwing a status page over', () => {
+      expect(keySetFingerprint(null)).toBeNull();
+      expect(keySetFingerprint(undefined)).toBeNull();
+      expect(keySetFingerprint({ publicKey: 'not-a-key', mlDsaPublicKey: keys.mlDsaPublicKey })).toBeNull();
+      expect(keySetFingerprint({ publicKey: keys.publicKey })).toBeNull();
+      expect(keySetFingerprint({ publicKey: keys.publicKey, mlDsaPublicKey: keys.mlDsaPublicKey.slice(0, -4) })).toBeNull();
+      // Non-canonical base64 of the right length: the same bytes must not be pinnable under two spellings.
+      expect(keySetFingerprint({ publicKey: keys.publicKey, mlDsaPublicKey: `${keys.mlDsaPublicKey.slice(0, -2)}=x` })).toBeNull();
+    });
+  });
+
+  describe('key sets', () => {
+    it('generates both keys, and the ML-DSA-65 seed reproduces the public key', () => {
+      const material = generatePoolKeyPair();
+
+      expect(isUsableKeySet(peerKeys(material))).toBe(true);
+      expect(Buffer.from(material.mlDsaSeed, 'base64')).toHaveLength(32);
+      expect(Buffer.from(ml_dsa65.getPublicKey(mlDsaSecretKeyFromSeed(material.mlDsaSeed))).toString('base64')).toBe(material.mlDsaPublicKey);
+    });
+
+    it('refuses a seed of the wrong size', () => {
+      expect(() => mlDsaSecretKeyFromSeed(Buffer.alloc(31).toString('base64'))).toThrow(/32 bytes/);
+    });
+
+    it('marks a row that pins an Ed25519 key alone, and only that row', () => {
+      expect(pinsEd25519Alone({ peerPublicKey: keys.publicKey, peerMlDsaPublicKey: null })).toBe(true);
+      expect(pinsEd25519Alone({ peerPublicKey: keys.publicKey, peerMlDsaPublicKey: keys.mlDsaPublicKey })).toBe(false);
+      expect(pinsEd25519Alone({ peerPublicKey: null, peerMlDsaPublicKey: null })).toBe(false);
     });
   });
 });

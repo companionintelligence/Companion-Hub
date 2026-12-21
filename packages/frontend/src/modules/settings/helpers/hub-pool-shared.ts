@@ -15,7 +15,7 @@ export interface PoolBackendCapability {
  * own, so "is action present" is what actually distinguishes "wait" from "go do something."
  */
 export interface PoolPeerProbeFailureSummary {
-  kind: 'unreachable' | 'unauthorized' | 'identity_changed';
+  kind: 'unreachable' | 'unauthorized' | 'identity_changed' | 'key_retired';
   action: string | null;
   /** The HTTP status the failed probe got back, when it got one. The backend serializes it; `null` for a network-level failure. */
   httpStatus?: number | null;

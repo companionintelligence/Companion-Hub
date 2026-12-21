@@ -4,7 +4,7 @@ import { LoggerService } from '@/core/logger/logger.service';
 import { EncryptionService } from '@/core/encryption/encryption.service';
 import { HubPoolIdentityRepository, type HubPoolIdentityRow } from '../hub-pool-identity.repository';
 import { HubPoolIdentityService } from '../hub-pool-identity.service';
-import { publicKeyFingerprint } from '../hub-pool-peer-auth';
+import { generatePoolKeyPair, keySetFingerprint } from '../hub-pool-peer-auth';
 
 /** In-memory `hub_pool_identity`, with `insertIfAbsent` genuinely no-op'ing when the row is taken. */
 class FakeIdentityRepository {
@@ -20,9 +20,18 @@ class FakeIdentityRepository {
     this.row ??= { id: 'self', createdAt: new Date().toISOString(), rotatedAt: null, ...values };
   }
 
-  async replaceKeys(publicKey: string, privateKeyEncrypted: string, nodeUuid?: string): Promise<void> {
+  async replaceKeys(keys: Parameters<HubPoolIdentityRepository['replaceKeys']>[0], nodeUuid?: string): Promise<void> {
     if (this.row && (nodeUuid === undefined || this.row.nodeUuid === nodeUuid)) {
-      this.row = { ...this.row, publicKey, privateKeyEncrypted, rotatedAt: new Date().toISOString() };
+      this.row = { ...this.row, ...keys, rotatedAt: new Date().toISOString() };
+    }
+  }
+
+  mlDsaAdds = 0;
+
+  async addMlDsaKeyIfAbsent(keys: Parameters<HubPoolIdentityRepository['addMlDsaKeyIfAbsent']>[0], nodeUuid: string): Promise<void> {
+    this.mlDsaAdds += 1;
+    if (this.row && this.row.nodeUuid === nodeUuid && !this.row.mlDsaPublicKey) {
+      this.row = { ...this.row, ...keys };
     }
   }
 }
@@ -186,9 +195,87 @@ describe('HubPoolIdentityService', () => {
 
     expect(after.nodeUuid).toBe(before?.nodeUuid);
     expect(after.publicKey).not.toBe(before?.publicKey);
-    expect(publicKeyFingerprint(after.publicKey)).not.toBe(publicKeyFingerprint(before?.publicKey));
+    expect(after.mlDsaPublicKey).not.toBe(before?.mlDsaPublicKey);
+    expect(keySetFingerprint(after)).not.toBe(keySetFingerprint(before));
+    expect(repo.row?.algorithm).toBe('ed25519+ml-dsa-65');
     expect(repo.row?.rotatedAt).not.toBeNull();
     await expect(service.summary()).resolves.toMatchObject({ nodeUuid: after.nodeUuid, identityError: null });
+  });
+
+  it('mints a whole key set, and can sign with both keys', async () => {
+    const identity = await build().get();
+
+    expect(keySetFingerprint(identity)).not.toBeNull();
+    expect(identity?.privateKey?.ed25519).toBeDefined();
+    expect(identity?.privateKey?.mlDsa).toBeInstanceOf(Uint8Array);
+    expect(repo.row).toMatchObject({ algorithm: 'ed25519+ml-dsa-65', mlDsaSeedEncrypted: expect.stringMatching(/^ENC\(/) });
+  });
+
+  describe('an identity minted before key sets', () => {
+    function ed25519Only(): HubPoolIdentityRow {
+      const material = generatePoolKeyPair();
+      const nodeUuid = '33333333-3333-4333-8333-333333333333';
+      return {
+        id: 'self',
+        nodeUuid,
+        publicKey: material.publicKey,
+        privateKeyEncrypted: `ENC(${nodeUuid}):${material.privateKey}`,
+        mlDsaPublicKey: null,
+        mlDsaSeedEncrypted: null,
+        algorithm: 'ed25519',
+        createdAt: new Date().toISOString(),
+        rotatedAt: null,
+      };
+    }
+
+    it('gets its ML-DSA-65 key on its first load, keeping its UUID and Ed25519 key', async () => {
+      const old = ed25519Only();
+      repo.row = old;
+
+      const identity = await build().get();
+
+      expect(identity?.nodeUuid).toBe(old.nodeUuid);
+      expect(identity?.publicKey).toBe(old.publicKey);
+      expect(identity?.privateKey?.mlDsa).toBeInstanceOf(Uint8Array);
+      expect(repo.row).toMatchObject({ algorithm: 'ed25519+ml-dsa-65', mlDsaPublicKey: identity?.mlDsaPublicKey });
+      expect(keySetFingerprint(identity)).not.toBeNull();
+    });
+
+    it('uses the key another boot added first, never its own', async () => {
+      const old = ed25519Only();
+      repo.row = old;
+      const winner = generatePoolKeyPair();
+      // The other boot's write lands between this one's read and its conditional update.
+      const get = repo.get.bind(repo);
+      vi.spyOn(repo, 'get').mockImplementationOnce(async () => {
+        const row = await get();
+        repo.row = {
+          ...old,
+          mlDsaPublicKey: winner.mlDsaPublicKey,
+          mlDsaSeedEncrypted: `ENC(${old.nodeUuid}):${winner.mlDsaSeed}`,
+          algorithm: 'ed25519+ml-dsa-65',
+        };
+        return row;
+      });
+
+      const identity = await build().get();
+
+      expect(identity?.mlDsaPublicKey).toBe(winner.mlDsaPublicKey);
+      expect(repo.row?.mlDsaPublicKey).toBe(winner.mlDsaPublicKey);
+    });
+
+    it('is left alone when its Ed25519 key does not decrypt: verify-only, and no half key set minted', async () => {
+      const old = { ...ed25519Only(), privateKeyEncrypted: 'ENC(some-other-secret):garbage' };
+      repo.row = old;
+      const service = build();
+
+      const identity = await service.get();
+
+      expect(identity?.privateKey).toBeNull();
+      expect(repo.mlDsaAdds).toBe(0);
+      expect(repo.row?.mlDsaPublicKey).toBeNull();
+      await expect(service.canSign()).resolves.toBe(false);
+    });
   });
 
   it('refuses to rotate a node that has no identity yet', async () => {
@@ -273,9 +360,9 @@ describe('HubPoolIdentityService', () => {
       release = resolve;
     });
     const replaceKeys = repo.replaceKeys.bind(repo);
-    vi.spyOn(repo, 'replaceKeys').mockImplementationOnce(async (publicKey: string, privateKeyEncrypted: string, nodeUuid?: string) => {
+    vi.spyOn(repo, 'replaceKeys').mockImplementationOnce(async (keys: Parameters<HubPoolIdentityRepository['replaceKeys']>[0], nodeUuid?: string) => {
       await held;
-      await replaceKeys(publicKey, privateKeyEncrypted, nodeUuid);
+      await replaceKeys(keys, nodeUuid);
     });
 
     const rotating = service.rotate();
@@ -297,9 +384,9 @@ describe('HubPoolIdentityService', () => {
       release = resolve;
     });
     const replaceKeys = repo.replaceKeys.bind(repo);
-    vi.spyOn(repo, 'replaceKeys').mockImplementationOnce(async (publicKey: string, privateKeyEncrypted: string, nodeUuid?: string) => {
+    vi.spyOn(repo, 'replaceKeys').mockImplementationOnce(async (keys: Parameters<HubPoolIdentityRepository['replaceKeys']>[0], nodeUuid?: string) => {
       await held;
-      await replaceKeys(publicKey, privateKeyEncrypted, nodeUuid);
+      await replaceKeys(keys, nodeUuid);
     });
 
     const rotating = service.rotate();

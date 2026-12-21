@@ -34,9 +34,26 @@ export interface PoolEnabledState {
 /** How a peer authenticates to this node. `signed` is the pinned-Ed25519 path; `bearer` is the legacy token. */
 export type PoolPeerAuthMode = 'bearer' | 'signed';
 
+/**
+ * A refusal kind in a few words. `key_retired` is decided on this Hub without a probe: the pairing pins
+ * the peer's Ed25519 key alone, from a release before Hub Pool key sets, so both Hubs have to pair again.
+ */
+export function probeFailureVerdict(kind: PoolPeerProbeFailure['kind']): string {
+  switch (kind) {
+    case 'identity_changed':
+      return 'identity changed';
+    case 'key_retired':
+      return 'old pairing';
+    case 'unreachable':
+      return 'unreachable';
+    default:
+      return 'credentials refused';
+  }
+}
+
 /** Mirrors `PoolPeerProbeFailure` in `hub-pool-probe-failure.ts`: why a peer's health probes fail, and the operator's next step. */
 export interface PoolPeerProbeFailure {
-  kind: 'unreachable' | 'unauthorized' | 'identity_changed';
+  kind: 'unreachable' | 'unauthorized' | 'identity_changed' | 'key_retired';
   httpStatus: number | null;
   detail: string;
   since: string;
@@ -921,8 +938,8 @@ export function formatPoolPeerTable(peers: PoolPeerRow[]): string[] {
     // A changed identity replaces the strike count too. The count only runs up (it reached 3,169 on
     // beta-max's peers), and "unreachable 3169/3" reads as a network fault on a node that answered.
     const status =
-      peer.probeFailure?.kind === 'identity_changed'
-        ? 'identity changed'
+      peer.probeFailure?.kind === 'identity_changed' || peer.probeFailure?.kind === 'key_retired'
+        ? probeFailureVerdict(peer.probeFailure.kind)
         : peer.consecutiveFailures > 0
           ? `${lifecycle} ${peer.consecutiveFailures}/3`
           : lifecycle;
@@ -1431,7 +1448,7 @@ export function formatPeerRefusalLines(peers: PoolPeerRow[]): string[] {
   const lines = ['', 'Peers refusing this Hub'];
   for (const peer of refusing) {
     const failure = peer.probeFailure as PoolPeerProbeFailure;
-    const verdict = failure.kind === 'identity_changed' ? 'identity changed' : 'credentials refused';
+    const verdict = probeFailureVerdict(failure.kind);
     const nextProbe = failure.nextProbeAt ? ` · next probe ${formatPoolTimestamp(failure.nextProbeAt)}` : '';
     lines.push(
       `  ${FAIL} ${sanitizeForBox(peer.nodeFqdn)}  ${verdict}${failure.httpStatus === null ? '' : ` (HTTP ${failure.httpStatus})`} · ${failure.attempts} probe(s) since ${formatPoolTimestamp(failure.since)}${nextProbe}`,

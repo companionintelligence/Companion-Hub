@@ -1,9 +1,17 @@
-import { type KeyObject, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { EncryptionService } from '@/core/encryption/encryption.service';
 import { LoggerService } from '@/core/logger/logger.service';
-import { HubPoolIdentityRepository } from './hub-pool-identity.repository';
-import { generatePoolKeyPair, privateKeyFromBase64, publicKeyFingerprint } from './hub-pool-peer-auth';
+import { HubPoolIdentityRepository, type HubPoolIdentityRow } from './hub-pool-identity.repository';
+import {
+  generateMlDsaKeyPair,
+  generatePoolKeyPair,
+  keySetFingerprint,
+  mlDsaSecretKeyFromSeed,
+  POOL_KEY_ALGORITHM,
+  type PoolSigningKeys,
+  privateKeyFromBase64,
+} from './hub-pool-peer-auth';
 import type { PoolIdentitySummary } from './hub-pool.types';
 
 /**
@@ -25,14 +33,16 @@ const IDENTITY_RETRY_MS = 60_000;
  */
 export interface LoadedPoolIdentity {
   nodeUuid: string;
-  /** SPKI DER, base64. */
+  /** Ed25519 SPKI DER, base64. */
   publicKey: string;
-  /** `null` when `private_key_encrypted` could not be decrypted — verify still works, signing does not. */
-  privateKey: KeyObject | null;
+  /** ML-DSA-65 public key, base64. Every identity has one after its first load on a build with key sets. */
+  mlDsaPublicKey: string;
+  /** `null` when either private key could not be decrypted — verify still works, signing does not. */
+  privateKey: PoolSigningKeys | null;
 }
 
 /**
- * Owns `hub_pool_identity`: this node's stable UUID and its Ed25519 keypair, plus the "identity
+ * Owns `hub_pool_identity`: this node's stable UUID and its key set (Ed25519 + ML-DSA-65), plus the "identity
  * beats address" bookkeeping that goes with them.
  *
  * THE LOAD CONTRACT, which is the single most consequential rule in this service: **establishing an
@@ -161,7 +171,7 @@ export class HubPoolIdentityService {
     const identity = await this.get();
     return {
       nodeUuid: identity?.nodeUuid ?? null,
-      publicKeyFingerprint: publicKeyFingerprint(identity?.publicKey),
+      publicKeyFingerprint: keySetFingerprint(identity),
       identityError: identity?.privateKey ? null : this.lastError,
     };
   }
@@ -179,7 +189,7 @@ export class HubPoolIdentityService {
   }
 
   /**
-   * Replace the keypair, keeping the UUID.
+   * Replace the key set, both keys, keeping the UUID.
    *
    * Destructive by design, and the caller (`HubPoolPeerService.rotateIdentity`) is responsible for
    * telling every peer *before* this runs — once the key is gone there is no way to sign the
@@ -192,11 +202,21 @@ export class HubPoolIdentityService {
       throw new Error('This node has no pool identity to rotate');
     }
     const material = generatePoolKeyPair();
-    await this.repo.replaceKeys(material.publicKey, this.encryption.encrypt(material.privateKey, existing.nodeUuid), existing.nodeUuid);
+    await this.repo.replaceKeys(
+      {
+        publicKey: material.publicKey,
+        privateKeyEncrypted: this.encryption.encrypt(material.privateKey, existing.nodeUuid),
+        mlDsaPublicKey: material.mlDsaPublicKey,
+        mlDsaSeedEncrypted: this.encryption.encrypt(material.mlDsaSeed, existing.nodeUuid),
+        algorithm: POOL_KEY_ALGORITHM,
+      },
+      existing.nodeUuid,
+    );
     const rotated: LoadedPoolIdentity = {
       nodeUuid: existing.nodeUuid,
       publicKey: material.publicKey,
-      privateKey: privateKeyFromBase64(material.privateKey),
+      mlDsaPublicKey: material.mlDsaPublicKey,
+      privateKey: { ed25519: privateKeyFromBase64(material.privateKey), mlDsa: mlDsaSecretKeyFromSeed(material.mlDsaSeed) },
     };
     // A rotation that a factory reset overtook would cache the node UUID the reset forgot.
     if (generation === this.generation) {
@@ -223,7 +243,7 @@ export class HubPoolIdentityService {
   private async load(): Promise<LoadedPoolIdentity> {
     const existing = await this.repo.get();
     if (existing) {
-      return this.materialize(existing.nodeUuid, existing.publicKey, existing.privateKeyEncrypted);
+      return this.materialize(await this.withMlDsaKey(existing));
     }
 
     const nodeUuid = randomUUID();
@@ -235,7 +255,9 @@ export class HubPoolIdentityService {
       nodeUuid,
       publicKey: material.publicKey,
       privateKeyEncrypted: this.encryption.encrypt(material.privateKey, nodeUuid),
-      algorithm: 'ed25519',
+      mlDsaPublicKey: material.mlDsaPublicKey,
+      mlDsaSeedEncrypted: this.encryption.encrypt(material.mlDsaSeed, nodeUuid),
+      algorithm: POOL_KEY_ALGORITHM,
     });
 
     // Re-read rather than trusting the insert: under the ON CONFLICT race the row that survived may
@@ -247,14 +269,61 @@ export class HubPoolIdentityService {
     if (stored.nodeUuid === nodeUuid) {
       this.logger.info(`[HubPool] minted this node's pool identity (${nodeUuid})`);
     }
-    return this.materialize(stored.nodeUuid, stored.publicKey, stored.privateKeyEncrypted);
+    return this.materialize(stored);
   }
 
-  private materialize(nodeUuid: string, publicKey: string, privateKeyEncrypted: string): LoadedPoolIdentity {
+  /**
+   * An identity minted before key sets has its Ed25519 key only. It gets its ML-DSA-65 key here, on
+   * its first load with this build, and keeps its UUID and Ed25519 key. Every pairing made with the
+   * old identity has to be made again anyway (ADR 005, decision 4), because those peers pinned the
+   * Ed25519 key alone.
+   *
+   * Only when the Ed25519 key still decrypts: a node whose `JWT_SECRET` changed cannot sign either
+   * way, and the "never re-mint" rule below applies to half a key set as much as to a whole one.
+   */
+  private async withMlDsaKey(row: HubPoolIdentityRow): Promise<HubPoolIdentityRow> {
+    if (row.mlDsaPublicKey && row.mlDsaSeedEncrypted) {
+      return row;
+    }
     try {
-      const decrypted = this.encryption.decrypt(privateKeyEncrypted, nodeUuid);
+      this.encryption.decrypt(row.privateKeyEncrypted, row.nodeUuid);
+    } catch {
+      return row;
+    }
+    const material = generateMlDsaKeyPair();
+    await this.repo.addMlDsaKeyIfAbsent(
+      {
+        mlDsaPublicKey: material.mlDsaPublicKey,
+        mlDsaSeedEncrypted: this.encryption.encrypt(material.mlDsaSeed, row.nodeUuid),
+        algorithm: POOL_KEY_ALGORITHM,
+      },
+      row.nodeUuid,
+    );
+    const stored = await this.repo.get();
+    if (!stored) {
+      throw new Error('pool identity row disappeared while adding its ML-DSA-65 key');
+    }
+    if (stored.mlDsaPublicKey === material.mlDsaPublicKey) {
+      this.logger.info(
+        `[HubPool] added an ML-DSA-65 key to this node's pool identity (${row.nodeUuid}). Pairings made before this release have to be made again.`,
+      );
+    }
+    return stored;
+  }
+
+  private materialize(row: HubPoolIdentityRow): LoadedPoolIdentity {
+    const { nodeUuid, publicKey } = row;
+    // Empty only when the Ed25519 key would not decrypt either (see withMlDsaKey), in which case the
+    // decrypt below fails first and this node verifies but does not sign, as before.
+    const mlDsaPublicKey = row.mlDsaPublicKey ?? '';
+    try {
+      const ed25519 = privateKeyFromBase64(this.encryption.decrypt(row.privateKeyEncrypted, nodeUuid));
+      if (!row.mlDsaSeedEncrypted) {
+        throw new Error('the identity has no ML-DSA-65 key');
+      }
+      const mlDsa = mlDsaSecretKeyFromSeed(this.encryption.decrypt(row.mlDsaSeedEncrypted, nodeUuid));
       this.lastError = null;
-      return { nodeUuid, publicKey, privateKey: privateKeyFromBase64(decrypted) };
+      return { nodeUuid, publicKey, mlDsaPublicKey, privateKey: { ed25519, mlDsa } };
     } catch (error) {
       // Deliberately NOT a re-mint. The public half is what every peer pinned; replacing it here
       // would unpair the whole fleet to work around a recoverable environment problem. Verification
@@ -262,7 +331,7 @@ export class HubPoolIdentityService {
       const message = error instanceof Error ? error.message : String(error);
       this.lastError = `stored pool private key could not be decrypted (JWT_SECRET changed?): ${message}`;
       this.logger.warn(`[HubPool] ${this.lastError}; this node can verify peers but cannot sign, and falls back to the bearer token`);
-      return { nodeUuid, publicKey, privateKey: null };
+      return { nodeUuid, publicKey, mlDsaPublicKey, privateKey: null };
     }
   }
 }

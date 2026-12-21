@@ -338,7 +338,7 @@ owns what before changing any of it — deep model in [`docs/hub-pool.md`](../hu
 | `hub-pool-peer.service.ts` | Peer lifecycle: pairing, approval, health polling, capabilities, and `getPoolStatus` |
 | `hub-pool-proxy.service.ts` | The request path: candidate ranking, forwarding, and failover |
 | `hub-pool-discovery.service.ts` | Naming unpaired candidates, and the address probe |
-| `hub-pool-identity.service.ts` | This node's Ed25519 keypair and UUID |
+| `hub-pool-identity.service.ts` | This node's key set (Ed25519 + ML-DSA-65) and UUID |
 | `hub-pool-pairing-pin.service.ts` | The six-digit PIN: mint, consume, expiry, and the attempt ceiling |
 | `hub-pool-pin.service.ts` | Operator routing pins (a *different* pin — a preference, not a secret) |
 | `hub-pool-pressure.service.ts` | The GPU-pressure band sampler |

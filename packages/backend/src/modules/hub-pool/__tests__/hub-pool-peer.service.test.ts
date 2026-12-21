@@ -36,7 +36,22 @@ import { HubPoolLoadService, LOCAL_CANDIDATE_KEY } from '../hub-pool-load.servic
 import { HubPoolIdentityService } from '../hub-pool-identity.service';
 import { HubPoolPairingPinService } from '../hub-pool-pairing-pin.service';
 import { HubPoolThroughputService, THROUGHPUT_FORGET_AFTER_MS } from '../hub-pool-throughput.service';
-import { generatePoolKeyPair, privateKeyFromBase64 } from '../hub-pool-peer-auth';
+import { generatePoolKeyPair, mlDsaSecretKeyFromSeed, type PoolKeyPairMaterial, privateKeyFromBase64 } from '../hub-pool-peer-auth';
+
+/** A key set's public half, as a claim or an identity carries it. */
+function claimOf(keys: PoolKeyPairMaterial) {
+  return { publicKey: keys.publicKey, mlDsaPublicKey: keys.mlDsaPublicKey };
+}
+
+/** The key-set columns of a peer row that has pinned `keys`. */
+function pinned(keys: PoolKeyPairMaterial) {
+  return { peerPublicKey: keys.publicKey, peerMlDsaPublicKey: keys.mlDsaPublicKey, peerKeyAlgorithm: 'ed25519+ml-dsa-65' };
+}
+
+/** Both private keys, as a loaded identity holds them. */
+function signingKeysOf(keys: PoolKeyPairMaterial) {
+  return { ed25519: privateKeyFromBase64(keys.privateKey), mlDsa: mlDsaSecretKeyFromSeed(keys.mlDsaSeed) };
+}
 
 function mockPeer(overrides: Partial<HubPoolPeer> = {}): HubPoolPeer {
   return {
@@ -54,6 +69,8 @@ function mockPeer(overrides: Partial<HubPoolPeer> = {}): HubPoolPeer {
     presentTokenEncrypted: 'ENC:peer-token',
     peerNodeUuid: null,
     peerPublicKey: null,
+    peerMlDsaPublicKey: null,
+    peerKeyAlgorithm: null,
     bearerGraceUntil: null,
     signedSeenAt: null,
     createdAt: new Date().toISOString(),
@@ -368,7 +385,7 @@ describe('HubPoolPeerService', () => {
 
     /** The far side's answer to a PIN-carrying pair/request: its name and its identity. */
     function answerNaming(nodeFqdn: string): Response {
-      return new Response(JSON.stringify({ nodeFqdn, nodeUuid: '33333333-3333-4333-8333-333333333333', publicKey: keys.publicKey }), {
+      return new Response(JSON.stringify({ nodeFqdn, nodeUuid: '33333333-3333-4333-8333-333333333333', ...claimOf(keys) }), {
         status: 200,
       });
     }
@@ -408,7 +425,7 @@ describe('HubPoolPeerService', () => {
       );
       expect(repo.update).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ peerNodeUuid: '33333333-3333-4333-8333-333333333333', peerPublicKey: keys.publicKey }),
+        expect.objectContaining({ peerNodeUuid: '33333333-3333-4333-8333-333333333333', ...pinned(keys) }),
       );
     });
 
@@ -738,7 +755,7 @@ describe('HubPoolPeerService', () => {
     describe('on a row that pinned the far side’s key from its answer to a PIN request', () => {
       const PEER_UUID = '33333333-3333-4333-8333-333333333333';
       const keys = generatePoolKeyPair();
-      const claim = { fromNodeUuid: PEER_UUID, fromPublicKey: keys.publicKey };
+      const claim = { fromNodeUuid: PEER_UUID, fromPublicKey: keys.publicKey, fromMlDsaPublicKey: keys.mlDsaPublicKey };
       const pinnedPending = (overrides: Partial<HubPoolPeer> = {}) =>
         mockPeer({
           id: 'confirm-me',
@@ -747,7 +764,7 @@ describe('HubPoolPeerService', () => {
           verifyTokenHash: 'issued-token-hash',
           presentTokenEncrypted: null,
           peerNodeUuid: PEER_UUID,
-          peerPublicKey: keys.publicKey,
+          ...pinned(keys),
           ...overrides,
         });
 
@@ -765,7 +782,7 @@ describe('HubPoolPeerService', () => {
           service.confirmPairing(
             pinnedPending(),
             'new-raw-token',
-            { fromNodeUuid: '44444444-4444-4444-8444-444444444444', fromPublicKey: other.publicKey },
+            { fromNodeUuid: '44444444-4444-4444-8444-444444444444', fromPublicKey: other.publicKey, fromMlDsaPublicKey: other.mlDsaPublicKey },
             'signed',
           ),
         ).rejects.toThrow(ConflictException);
@@ -791,13 +808,13 @@ describe('HubPoolPeerService', () => {
     const keys = generatePoolKeyPair();
     const selfKeys = generatePoolKeyPair();
     const pinnedRow = (overrides: Partial<HubPoolPeer> = {}) =>
-      mockPeer({ id: 'upgrade-me', direction: 'inbound', status: 'connected', peerNodeUuid: PEER_UUID, peerPublicKey: keys.publicKey, ...overrides });
+      mockPeer({ id: 'upgrade-me', direction: 'inbound', status: 'connected', peerNodeUuid: PEER_UUID, ...pinned(keys), ...overrides });
 
     beforeEach(() => {
       identity.get.mockResolvedValue({
         nodeUuid: '11111111-1111-4111-8111-111111111111',
-        publicKey: selfKeys.publicKey,
-        privateKey: privateKeyFromBase64(selfKeys.privateKey),
+        ...claimOf(selfKeys),
+        privateKey: signingKeysOf(selfKeys),
       });
       repo.update.mockImplementation(async (_id, data) => pinnedRow(data as Partial<HubPoolPeer>));
     });
@@ -809,7 +826,7 @@ describe('HubPoolPeerService', () => {
       const other = generatePoolKeyPair();
 
       await expect(
-        service.handleUpgradeRequest(pinnedRow({ signedSeenAt }), { nodeUuid: '44444444-4444-4444-8444-444444444444', publicKey: other.publicKey }),
+        service.handleUpgradeRequest(pinnedRow({ signedSeenAt }), { nodeUuid: '44444444-4444-4444-8444-444444444444', ...claimOf(other) }),
       ).rejects.toThrow(ConflictException);
 
       expect(repo.update).not.toHaveBeenCalled();
@@ -818,19 +835,19 @@ describe('HubPoolPeerService', () => {
     it('answers the same identity without a write once the peer has been seen signing', async () => {
       const answer = await service.handleUpgradeRequest(pinnedRow({ signedSeenAt: new Date().toISOString() }), {
         nodeUuid: PEER_UUID,
-        publicKey: keys.publicKey,
+        ...claimOf(keys),
       });
 
-      expect(answer).toEqual({ nodeUuid: '11111111-1111-4111-8111-111111111111', publicKey: selfKeys.publicKey });
+      expect(answer).toEqual({ nodeUuid: '11111111-1111-4111-8111-111111111111', ...claimOf(selfKeys) });
       expect(repo.update).not.toHaveBeenCalled();
     });
 
     it('re-pins the same identity with a grace window while the peer has not been seen signing', async () => {
-      await service.handleUpgradeRequest(pinnedRow({ signedSeenAt: null }), { nodeUuid: PEER_UUID, publicKey: keys.publicKey });
+      await service.handleUpgradeRequest(pinnedRow({ signedSeenAt: null }), { nodeUuid: PEER_UUID, ...claimOf(keys) });
 
       expect(repo.update).toHaveBeenCalledWith(
         'upgrade-me',
-        expect.objectContaining({ peerNodeUuid: PEER_UUID, peerPublicKey: keys.publicKey, bearerGraceUntil: expect.any(String) }),
+        expect.objectContaining({ peerNodeUuid: PEER_UUID, ...pinned(keys), bearerGraceUntil: expect.any(String) }),
       );
     });
   });
@@ -990,6 +1007,78 @@ describe('HubPoolPeerService', () => {
       await refresh(peer);
 
       expect(repo.update).toHaveBeenCalledWith(peer.id, expect.objectContaining({ consecutiveFailures: 1, status: 'unreachable' }));
+    });
+
+    describe('a pairing that pins an Ed25519 key alone, from a release before key sets', () => {
+      const v1Keys = generatePoolKeyPair();
+      const v1Peer = (overrides: Partial<HubPoolPeer> = {}) =>
+        stalePeer({
+          peerPublicKey: v1Keys.publicKey,
+          peerMlDsaPublicKey: null,
+          peerKeyAlgorithm: null,
+          signedSeenAt: new Date().toISOString(),
+          ...overrides,
+        });
+
+      beforeEach(() => {
+        const selfKeys = generatePoolKeyPair();
+        identity.get.mockResolvedValue({
+          nodeUuid: '11111111-1111-4111-8111-111111111111',
+          ...claimOf(selfKeys),
+          privateKey: signingKeysOf(selfKeys),
+        });
+      });
+
+      it('sends no probe, reports key_retired with the steps for both Hubs, and leaves routing at once', async () => {
+        const peer = v1Peer({ consecutiveFailures: 0 });
+        repo.listAll.mockResolvedValue([peer]);
+
+        await refresh(peer);
+        const [reported] = (await service.getPoolStatus()).peers;
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(reported?.probeFailure).toMatchObject({ kind: 'key_retired', httpStatus: null, attempts: 1 });
+        // Both rows are stale, so the far side has to unpair too before a new pairing can exist.
+        expect(reported?.probeFailure?.action).toContain('on beta-max.tailxyz.ts.net (cihub pool unpair self-hub.tailxyz.ts.net)');
+        expect(reported?.probeFailure?.action).toContain('cihub pool unpair beta-max.tailxyz.ts.net');
+        expect(repo.update).toHaveBeenCalledWith(peer.id, expect.objectContaining({ consecutiveFailures: 1, status: 'unreachable' }));
+        // Kept, not deleted, so the operator can see which Hub it was.
+        expect(repo.delete).not.toHaveBeenCalled();
+      });
+
+      it('neither signs nor falls back to the bearer token for it', async () => {
+        await expect(
+          service.peerAuthHeaders(v1Peer({ presentTokenEncrypted: 'ENC:token' }), 'GET', '/api/inference/pool/capabilities'),
+        ).rejects.toThrow(/pins an Ed25519 key alone/);
+        expect(encryption.decrypt).not.toHaveBeenCalled();
+      });
+
+      it('shows no key fingerprint for it, since half a key set is not one', async () => {
+        repo.listAll.mockResolvedValue([v1Peer()]);
+
+        const [reported] = (await service.getPoolStatus()).peers;
+
+        expect(reported?.peerKeyFingerprint).toBeNull();
+        expect(reported?.authMode).toBe('bearer');
+      });
+    });
+
+    it('does not pin an identity claim that carries no ML-DSA-65 key, and says why', async () => {
+      const logger = mock<LoggerService>();
+      (service as unknown as { logger: LoggerService }).logger = logger;
+      const keys = generatePoolKeyPair();
+      repo.findByNodeFqdn.mockResolvedValue(undefined);
+      repo.create.mockImplementation(async (data) => mockPeer(data as Partial<HubPoolPeer>));
+      const { pin } = service.mintPairingPin();
+
+      await service.receivePairingRequest('requester.tailxyz.ts.net', undefined, 'raw-token-value', {
+        pin,
+        fromNodeUuid: '22222222-2222-4222-8222-222222222222',
+        fromPublicKey: keys.publicKey,
+      });
+
+      expect(repo.update).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ peerPublicKey: expect.anything() }));
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('offered an Ed25519 key alone'));
     });
 
     it('keeps a bare 401 on the three-strike rule, since one can be a restart racing its identity load', async () => {
@@ -2176,15 +2265,15 @@ describe('HubPoolPeerService', () => {
     it('reports a peer as signed only once it has been seen signing, with no grace window open', async () => {
       // `cihub pool require-signed` waits for `signed` on every peer, so a key pinned moments ago,
       // which the peer may not yet be able to answer, has to read `bearer`.
-      const pinned = { peerNodeUuid: '33333333-3333-4333-8333-333333333333', peerPublicKey: generatePoolKeyPair().publicKey };
+      const pinnedColumns = { peerNodeUuid: '33333333-3333-4333-8333-333333333333', ...pinned(generatePoolKeyPair()) };
       const seenAt = new Date().toISOString();
       repo.listAll.mockResolvedValue([
-        mockPeer({ id: 'pinned-unseen', nodeFqdn: 'a.tailxyz.ts.net', status: 'connected', ...pinned, signedSeenAt: null }),
+        mockPeer({ id: 'pinned-unseen', nodeFqdn: 'a.tailxyz.ts.net', status: 'connected', ...pinnedColumns, signedSeenAt: null }),
         mockPeer({
           id: 'seen-signing',
           nodeFqdn: 'b.tailxyz.ts.net',
           status: 'connected',
-          ...pinned,
+          ...pinnedColumns,
           peerNodeUuid: '44444444-4444-4444-8444-444444444444',
           signedSeenAt: seenAt,
           bearerGraceUntil: null,
@@ -2193,7 +2282,7 @@ describe('HubPoolPeerService', () => {
           id: 'grace-open',
           nodeFqdn: 'c.tailxyz.ts.net',
           status: 'connected',
-          ...pinned,
+          ...pinnedColumns,
           peerNodeUuid: '55555555-5555-4555-8555-555555555555',
           signedSeenAt: seenAt,
           bearerGraceUntil: new Date(Date.now() + 600_000).toISOString(),
@@ -2344,18 +2433,18 @@ describe('HubPoolPeerService', () => {
 
     /** Give this node a usable identity, as a booted Hub would have. */
     function giveSelfAnIdentity(): void {
-      identity.get.mockResolvedValue({ nodeUuid: SELF_UUID, publicKey: keys.publicKey, privateKey: privateKeyFromBase64(keys.privateKey) });
+      identity.get.mockResolvedValue({ nodeUuid: SELF_UUID, ...claimOf(keys), privateKey: signingKeysOf(keys) });
       identity.canSign.mockResolvedValue(true);
     }
 
     it('signs for a pinned peer, and never sends a bearer token alongside a signature', async () => {
       giveSelfAnIdentity();
-      const peer = mockPeer({ status: 'connected', peerNodeUuid: PEER_UUID, peerPublicKey: keys.publicKey });
+      const peer = mockPeer({ status: 'connected', peerNodeUuid: PEER_UUID, ...pinned(keys) });
 
       const headers = await service.peerAuthHeaders(peer, 'GET', '/api/inference/pool/capabilities');
 
       expect(headers['X-Hub-Pool-Node']).toBe(SELF_UUID);
-      expect(headers['X-Hub-Pool-Signature']).toMatch(/^v1\.ed25519\./);
+      expect(headers['X-Hub-Pool-Signature']).toMatch(/^v2\.ed25519\+ml-dsa-65\.[\w-]+\.[\w-]+$/);
       expect(headers).not.toHaveProperty('Authorization');
     });
 
@@ -2370,8 +2459,8 @@ describe('HubPoolPeerService', () => {
 
     it('falls back to the bearer token when this node cannot sign, which keeps a broken JWT_SECRET routing', async () => {
       // `privateKey: null` is a regenerated `.env` over a retained volume — an ordinary reinstall.
-      identity.get.mockResolvedValue({ nodeUuid: SELF_UUID, publicKey: keys.publicKey, privateKey: null });
-      const peer = mockPeer({ status: 'connected', peerNodeUuid: PEER_UUID, peerPublicKey: keys.publicKey });
+      identity.get.mockResolvedValue({ nodeUuid: SELF_UUID, ...claimOf(keys), privateKey: null });
+      const peer = mockPeer({ status: 'connected', peerNodeUuid: PEER_UUID, ...pinned(keys) });
 
       const headers = await service.peerAuthHeaders(peer, 'GET', '/api/inference/pool/capabilities');
 
@@ -2385,7 +2474,7 @@ describe('HubPoolPeerService', () => {
       const peer = mockPeer({
         status: 'connected',
         peerNodeUuid: PEER_UUID,
-        peerPublicKey: keys.publicKey,
+        ...pinned(keys),
         bearerGraceUntil: new Date(Date.now() + 600_000).toISOString(),
       });
 
@@ -2399,13 +2488,13 @@ describe('HubPoolPeerService', () => {
       const peer = mockPeer({
         status: 'connected',
         peerNodeUuid: PEER_UUID,
-        peerPublicKey: keys.publicKey,
+        ...pinned(keys),
         bearerGraceUntil: new Date(Date.now() - 1).toISOString(),
       });
 
       const headers = await service.peerAuthHeaders(peer, 'GET', '/api/inference/pool/capabilities');
 
-      expect(headers['X-Hub-Pool-Signature']).toMatch(/^v1\.ed25519\./);
+      expect(headers['X-Hub-Pool-Signature']).toMatch(/^v2\.ed25519\+ml-dsa-65\.[\w-]+\.[\w-]+$/);
     });
 
     describe('the pairing confirm callback', () => {
@@ -2417,7 +2506,7 @@ describe('HubPoolPeerService', () => {
           status: 'pending',
           presentTokenEncrypted: 'ENC:their-token',
           peerNodeUuid: PEER_UUID,
-          peerPublicKey: keys.publicKey,
+          ...pinned(keys),
           bearerGraceUntil: new Date(Date.now() + 600_000).toISOString(),
         });
       const headersOf = (call: number) =>
@@ -2437,7 +2526,7 @@ describe('HubPoolPeerService', () => {
         await service.approvePairing('approve-me');
 
         expect(global.fetch).toHaveBeenCalledTimes(1);
-        expect(headersOf(0)['X-Hub-Pool-Signature']).toMatch(/^v1\.ed25519\./);
+        expect(headersOf(0)['X-Hub-Pool-Signature']).toMatch(/^v2\.ed25519\+ml-dsa-65\.[\w-]+\.[\w-]+$/);
         expect(headersOf(0).Authorization).toBeUndefined();
       });
 
@@ -2473,13 +2562,13 @@ describe('HubPoolPeerService', () => {
       const peer = mockPeer({
         status: 'connected',
         peerNodeUuid: PEER_UUID,
-        peerPublicKey: keys.publicKey,
+        ...pinned(keys),
         bearerGraceUntil: new Date(Date.now() + 600_000).toISOString(),
       });
 
       const headers = await service.peerAuthHeaders(peer, 'POST', '/api/inference/pool/pair/confirm', { token: 'x' });
 
-      expect(headers['X-Hub-Pool-Signature']).toMatch(/^v1\.ed25519\./);
+      expect(headers['X-Hub-Pool-Signature']).toMatch(/^v2\.ed25519\+ml-dsa-65\.[\w-]+\.[\w-]+$/);
       expect(headers.Authorization).toBeUndefined();
     });
 
@@ -2519,8 +2608,8 @@ describe('HubPoolPeerService', () => {
       const keys = generatePoolKeyPair();
       identity.get.mockResolvedValue({
         nodeUuid: '11111111-1111-4111-8111-111111111111',
-        publicKey: keys.publicKey,
-        privateKey: privateKeyFromBase64(keys.privateKey),
+        ...claimOf(keys),
+        privateKey: signingKeysOf(keys),
       });
       repo.findByNodeFqdn.mockResolvedValue(undefined);
       repo.create.mockImplementation(async (data) => mockPeer(data as Partial<HubPoolPeer>));
@@ -2531,13 +2620,14 @@ describe('HubPoolPeerService', () => {
         pin,
         fromNodeUuid: '22222222-2222-4222-8222-222222222222',
         fromPublicKey: keys.publicKey,
+        fromMlDsaPublicKey: keys.mlDsaPublicKey,
       });
 
       // Pending, not connected: a PIN authenticates the request, not the operator's decision.
       expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending', direction: 'inbound' }));
       expect(repo.update).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ peerNodeUuid: '22222222-2222-4222-8222-222222222222', peerPublicKey: keys.publicKey }),
+        expect.objectContaining({ peerNodeUuid: '22222222-2222-4222-8222-222222222222', ...pinned(keys) }),
       );
       // The name is in here, and this is the only route that discloses it: `GET /identify` is
       // unauthenticated and no longer does. Without it a Hub found by address could never be named,
@@ -2545,7 +2635,7 @@ describe('HubPoolPeerService', () => {
       expect(answer).toEqual({
         nodeFqdn: 'self-hub.tailxyz.ts.net',
         nodeUuid: '11111111-1111-4111-8111-111111111111',
-        publicKey: keys.publicKey,
+        ...claimOf(keys),
       });
     });
 
@@ -2597,7 +2687,7 @@ describe('HubPoolPeerService', () => {
     }
 
     function giveSelfAnIdentity(): void {
-      identity.get.mockResolvedValue({ nodeUuid: SELF_UUID, publicKey: keys.publicKey, privateKey: privateKeyFromBase64(keys.privateKey) });
+      identity.get.mockResolvedValue({ nodeUuid: SELF_UUID, ...claimOf(keys), privateKey: signingKeysOf(keys) });
       identity.canSign.mockResolvedValue(true);
       identity.summary.mockResolvedValue({ nodeUuid: SELF_UUID, publicKeyFingerprint: 'ab:cd', identityError: null });
     }
@@ -2643,18 +2733,18 @@ describe('HubPoolPeerService', () => {
       repo.update.mockImplementation(async (_id, data) => mockPeer(data as Partial<HubPoolPeer>));
       vi.mocked(global.fetch)
         .mockResolvedValueOnce(capabilitiesResponse({ nodeUuid: PEER_UUID }))
-        .mockResolvedValue(new Response(JSON.stringify({ nodeUuid: PEER_UUID, publicKey: keys.publicKey }), { status: 200 }));
+        .mockResolvedValue(new Response(JSON.stringify({ nodeUuid: PEER_UUID, ...claimOf(keys) }), { status: 200 }));
 
       await refresh(peer);
 
       // Pinned together with the public key, which is the only shape `peer_node_uuid` ever holds:
       // the guard resolves a row by UUID and then verifies with the key beside it.
-      expect(repo.update).toHaveBeenCalledWith(peer.id, expect.objectContaining({ peerNodeUuid: PEER_UUID, peerPublicKey: keys.publicKey }));
+      expect(repo.update).toHaveBeenCalledWith(peer.id, expect.objectContaining({ peerNodeUuid: PEER_UUID, ...pinned(keys) }));
     });
 
     it('does not attempt an upgrade for a peer whose key it already holds', async () => {
       giveSelfAnIdentity();
-      const peer = mockPeer({ status: 'connected', presentTokenEncrypted: 'ENC:token', peerNodeUuid: PEER_UUID, peerPublicKey: keys.publicKey });
+      const peer = mockPeer({ status: 'connected', presentTokenEncrypted: 'ENC:token', peerNodeUuid: PEER_UUID, ...pinned(keys) });
       vi.mocked(global.fetch).mockResolvedValue(capabilitiesResponse({ nodeUuid: PEER_UUID }));
 
       await refresh(peer);
@@ -2681,7 +2771,7 @@ describe('HubPoolPeerService', () => {
       repo.update.mockImplementation(async (_id, data) => mockPeer(data as Partial<HubPoolPeer>));
       vi.mocked(global.fetch)
         .mockResolvedValueOnce(capabilitiesResponse({ nodeUuid: PEER_UUID }))
-        .mockResolvedValue(new Response(JSON.stringify({ nodeUuid: PEER_UUID, publicKey: keys.publicKey }), { status: 200 }));
+        .mockResolvedValue(new Response(JSON.stringify({ nodeUuid: PEER_UUID, ...claimOf(keys) }), { status: 200 }));
 
       await refresh(peer);
 
@@ -2702,7 +2792,7 @@ describe('HubPoolPeerService', () => {
       );
       vi.mocked(global.fetch)
         .mockResolvedValueOnce(capabilitiesResponse({ nodeUuid: PEER_UUID }))
-        .mockResolvedValue(new Response(JSON.stringify({ nodeUuid: PEER_UUID, publicKey: keys.publicKey }), { status: 200 }));
+        .mockResolvedValue(new Response(JSON.stringify({ nodeUuid: PEER_UUID, ...claimOf(keys) }), { status: 200 }));
 
       await refresh(peer);
 
@@ -2712,7 +2802,7 @@ describe('HubPoolPeerService', () => {
 
     it('keeps a peer’s name when it signs under a name off this tailnet', async () => {
       // A signed rename moves this Hub's pool traffic, so it is held to the rule pairing applies.
-      const peer = mockPeer({ status: 'connected', nodeFqdn: 'peer-hub.tailxyz.ts.net', peerNodeUuid: PEER_UUID, peerPublicKey: keys.publicKey });
+      const peer = mockPeer({ status: 'connected', nodeFqdn: 'peer-hub.tailxyz.ts.net', peerNodeUuid: PEER_UUID, ...pinned(keys) });
       identity.takeObservedPeerFqdn.mockReturnValueOnce('peer-hub.elsewhere.example');
       vi.mocked(global.fetch).mockResolvedValue(capabilitiesResponse());
 
@@ -2723,7 +2813,7 @@ describe('HubPoolPeerService', () => {
     });
 
     it('follows a peer that signs under a new name on this tailnet', async () => {
-      const peer = mockPeer({ status: 'connected', nodeFqdn: 'peer-hub.tailxyz.ts.net', peerNodeUuid: PEER_UUID, peerPublicKey: keys.publicKey });
+      const peer = mockPeer({ status: 'connected', nodeFqdn: 'peer-hub.tailxyz.ts.net', peerNodeUuid: PEER_UUID, ...pinned(keys) });
       identity.takeObservedPeerFqdn.mockReturnValueOnce('peer-hub-2.tailxyz.ts.net');
       repo.update.mockImplementation(async (_id, data) => mockPeer({ ...peer, ...(data as Partial<HubPoolPeer>) }));
       vi.mocked(global.fetch).mockResolvedValue(capabilitiesResponse());

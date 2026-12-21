@@ -291,7 +291,7 @@ export function peerProgress(peer: PoolPeer): PeerProgress {
   if (!peer.enabled) return 'disabled';
   if (isHalfPaired(peer)) return 'half_paired';
   if (peer.status === 'connected') return peer.lastSeenAt && peer.lastCapabilities ? 'verified' : 'verifying';
-  if (peer.probeFailure?.kind === 'identity_changed') return 'needs_repair';
+  if (peer.probeFailure?.kind === 'identity_changed' || peer.probeFailure?.kind === 'key_retired') return 'needs_repair';
   if (peer.probeFailure?.kind === 'unauthorized') return 'needs_credentials';
   return 'unreachable';
 }

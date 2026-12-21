@@ -28,7 +28,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isHubContainerRunning, probeHostPort, resolveHubContainerName, runBridgeDoctorSection } from './bridge-diagnostics-cli';
 import { parseEnvFile } from './env-file';
-import { CONTEXT_CAP_FLEET_COMMAND, type PoolPeerProbeFailure, showContextCap, summariseContextCaps, wrapWords } from './hub-pool-cli';
+import {
+  CONTEXT_CAP_FLEET_COMMAND,
+  type PoolPeerProbeFailure,
+  probeFailureVerdict,
+  showContextCap,
+  summariseContextCaps,
+  wrapWords,
+} from './hub-pool-cli';
 import { BIND_MOUNT_DIRS } from './lib/bind-mounts';
 import { BUNDLED_HUB_COMPOSE } from './lib/bundled-hub-assets.generated';
 import { cliFail, cliOk, colorize, dim, sanitizeForBox, STEP_ICONS, type Tone } from './lib/cli-ui';
@@ -64,7 +71,7 @@ export const OWN_INVENTORY_TTL_MS = 20_000;
  */
 export const POOL_PROXY_CONNECT_TIMEOUT_MS = 300_000;
 /** MIN_PAIR_BY_ADDRESS_PROTOCOL (hub-pool-peer-auth.ts). Below this, pairing by address cannot work. */
-export const MIN_PAIR_BY_ADDRESS_PROTOCOL = 2;
+export const MIN_PAIR_BY_ADDRESS_PROTOCOL = 3;
 /**
  * A name resolution slower than this is a budget problem, not a network hiccup.
  *
@@ -2670,6 +2677,23 @@ const PEER_NOTE_WIDTH = 92;
  * Read-only like the rest: it reads the classification the Hub's own health poll already made. It
  * never probes a peer itself, which would need the node's signing key, and it never unpairs one.
  */
+
+/**
+ * F1's headline for the peers that have to be paired again. A changed identity and a pairing from
+ * before Hub Pool key sets have the same remedy but different causes, so each is named for what it is.
+ */
+function changedDetail(changed: Array<{ nodeFqdn: string; probeFailure?: PoolPeerProbeFailure | null }>): string {
+  const names = (kind: PoolPeerProbeFailure['kind']) =>
+    changed.filter((peer) => peer.probeFailure?.kind === kind).map((peer) => sanitizeForBox(peer.nodeFqdn));
+  const moved = names('identity_changed');
+  const retired = names('key_retired');
+  return [
+    ...(moved.length > 0 ? [`${moved.length} peer(s) now answer as a different Hub Pool identity: ${moved.join(', ')}`] : []),
+    ...(retired.length > 0
+      ? [`${retired.length} peer(s) were paired before Hub Pool key sets and have to be paired again: ${retired.join(', ')}`]
+      : []),
+  ].join('; ');
+}
 export function checkPeerIdentities(peers: PeerStatusRow[] | null, reason: string | null): PoolCheck {
   const base = { id: 'F1', label: 'Peers accept this node' };
   if (peers === null) {
@@ -2688,7 +2712,8 @@ export function checkPeerIdentities(peers: PeerStatusRow[] | null, reason: strin
     };
   }
 
-  const changed = paired.filter((peer) => peer.probeFailure?.kind === 'identity_changed');
+  // A pairing from before key sets fails for the same reason as a changed identity: it has to be made again.
+  const changed = paired.filter((peer) => peer.probeFailure?.kind === 'identity_changed' || peer.probeFailure?.kind === 'key_retired');
   const refused = paired.filter((peer) => peer.probeFailure?.kind === 'unauthorized');
   if (changed.length === 0 && refused.length === 0) {
     return { ...base, verdict: 'ok', detail: `${paired.length} paired peer(s), none refusing this node` };
@@ -2697,7 +2722,7 @@ export function checkPeerIdentities(peers: PeerStatusRow[] | null, reason: strin
   const notes = [...changed, ...refused].flatMap((peer) => {
     const failure = peer.probeFailure as PoolPeerProbeFailure;
     return [
-      `${sanitizeForBox(peer.nodeFqdn)}: ${failure.kind === 'identity_changed' ? 'identity changed' : 'credentials refused'}, ${failure.attempts} probe(s) since ${sanitizeForBox(failure.since)}`,
+      `${sanitizeForBox(peer.nodeFqdn)}: ${probeFailureVerdict(failure.kind)}, ${failure.attempts} probe(s) since ${sanitizeForBox(failure.since)}`,
       ...(failure.action ? wrapWords(failure.action, PEER_NOTE_WIDTH).map((line) => `  ${line}`) : []),
     ];
   });
@@ -2706,7 +2731,7 @@ export function checkPeerIdentities(peers: PeerStatusRow[] | null, reason: strin
     return {
       ...base,
       verdict: 'fail',
-      detail: `${changed.length} peer(s) now answer as a different Hub Pool identity: ${changed.map((peer) => sanitizeForBox(peer.nodeFqdn)).join(', ')}`,
+      detail: changedDetail(changed),
       notes,
     };
   }

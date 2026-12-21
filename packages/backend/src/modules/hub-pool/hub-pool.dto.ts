@@ -26,6 +26,7 @@ import {
 } from '@/common/helpers/hub-pool';
 import { MAX_ROUTING_LOG_CAPACITY } from './hub-pool-routing-log.service';
 import { z } from 'zod';
+import { ML_DSA_65_PUBLIC_KEY_BASE64_LENGTH } from './hub-pool-peer-auth';
 
 /**
  * A peer FQDN is interpolated into `https://<fqdn>/api/...` on every handshake
@@ -59,6 +60,12 @@ const pairingPinSchema = z
  * characters. Bounded here so a caller cannot post a megabyte of "key" at an unauthenticated route.
  */
 const peerPublicKeySchema = z.string().trim().min(32).max(256);
+
+/**
+ * A peer's ML-DSA-65 public key, base64: exactly the 2,604 characters 1,952 bytes take. Whether it
+ * decodes to a key is checked where it is pinned (`isUsableKeySet`), like the Ed25519 key above.
+ */
+const peerMlDsaPublicKeySchema = z.string().trim().length(ML_DSA_65_PUBLIC_KEY_BASE64_LENGTH);
 
 /** A pool node UUID as it appears in a body. `.uuid()` because the column is `uuid`, and a non-UUID could never match a row. */
 const peerNodeUuidSchema = z.uuid();
@@ -117,6 +124,7 @@ const incomingPairingRequestSchema = z.object({
    */
   fromNodeUuid: peerNodeUuidSchema.optional(),
   fromPublicKey: peerPublicKeySchema.optional(),
+  fromMlDsaPublicKey: peerMlDsaPublicKeySchema.optional(),
   pin: pairingPinSchema.optional(),
 });
 export class IncomingPairingRequestBody extends createZodDto(incomingPairingRequestSchema) {}
@@ -127,17 +135,20 @@ const pairingConfirmSchema = z.object({
   /** Optional for the same reason as above — a protocol-1 peer's confirm body has neither field. */
   fromNodeUuid: peerNodeUuidSchema.optional(),
   fromPublicKey: peerPublicKeySchema.optional(),
+  fromMlDsaPublicKey: peerMlDsaPublicKeySchema.optional(),
 });
 export class PairingConfirmBody extends createZodDto(pairingConfirmSchema) {}
 
 /**
  * `POST /pair/upgrade`: the bearer→signed exchange, authenticated by `PoolPeerGuard` with the very
- * credential it retires. Both fields are required here — unlike the two bodies above, this route
- * exists only to carry them.
+ * credential it retires. Every field is required here — unlike the two bodies above, this route
+ * exists only to carry them. A peer from before key sets sends no ML-DSA-65 key and gets a 400:
+ * there is nothing this build could pin for it.
  */
 const pairingUpgradeSchema = z.object({
   nodeUuid: peerNodeUuidSchema,
   publicKey: peerPublicKeySchema,
+  mlDsaPublicKey: peerMlDsaPublicKeySchema,
 });
 export class PairingUpgradeBody extends createZodDto(pairingUpgradeSchema) {}
 

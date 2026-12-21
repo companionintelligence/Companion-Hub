@@ -1076,8 +1076,9 @@ Two credentials read pool status and the routing log without being operator cred
 
 ## Peer identity: PIN pairing and signed requests
 
-Each Hub has a stable **pool node UUID** and an **Ed25519 keypair**, minted once and kept in
-`hub_pool_identity` (one row, id `self`). The UUID never changes — not on a rename, a tailnet move
+Each Hub has a stable **pool node UUID** and a **key set**: one Ed25519 key and one ML-DSA-65 key
+(FIPS 204), minted once and kept in `hub_pool_identity` (one row, id `self`; the ML-DSA-65 key is
+stored as its 32-byte seed, encrypted like the Ed25519 key). The UUID never changes — not on a rename, a tailnet move
 or a re-registration — and once every pairing has moved to signatures, the private key is the only
 pool secret this Hub holds, and for each such peer it stores a public key. Until then a pairing also
 holds the encrypted token this Hub presents to that peer (`present_token_encrypted`) and a hash of
@@ -1085,18 +1086,24 @@ the one it accepts (`verify_token_hash`). Holding only public keys is the substa
 over the original directional bearer tokens, where every Hub held, for every peer, an encrypted copy
 of a secret that authenticated it to that peer.
 
-**Pairing pins the peer's UUID to its public key (trust on first use, pinned thereafter).** Once
-pinned, requests carry a signature instead of a token:
+**Why two keys** ([ADR 005](adr/005-post-quantum-identity-keys.md)): a quantum computer would break
+Ed25519, and a pinned key lives for years. Every signed request carries both signatures and is
+refused unless both verify, so it holds if either algorithm holds. ML-DSA-65 adds 3,309 bytes per
+request (the signature header is about 4.5 kB), about 1 ms to sign and 0.5 ms to verify (measured on
+Node 22, 2026-12-21). Ed25519 is checked first, so a forgery that fails it costs nothing more.
+
+**Pairing pins the peer's UUID to its key set (trust on first use, pinned thereafter).** Once
+pinned, requests carry two signatures instead of a token:
 
 ```
 X-Hub-Pool-Node:      <sender's pool node UUID>     ← the lookup key
 X-Hub-Pool-Peer:      <sender's own nodeFqdn>
 X-Hub-Pool-Timestamp: <unix ms>
 X-Hub-Pool-Nonce:     <16 random bytes, base64url>
-X-Hub-Pool-Signature: v1.ed25519.<base64url>
+X-Hub-Pool-Signature: v2.ed25519+ml-dsa-65.<Ed25519, base64url>.<ML-DSA-65, base64url>
 ```
 
-The signature covers a fixed preamble, the method, the path, the sender's UUID, the sender's claimed
+Both signatures cover the same text: a fixed preamble (`ci-hub-pool-v2`), the method, the path, the sender's UUID, the sender's claimed
 FQDN, **this node's UUID as the sender has it pinned**, the timestamp and the nonce — plus a
 canonical hash of the body on every route except `/local/*` (in practice the `/pair/*` bodies, since
 `GET /capabilities` has none). The recipient line is what makes a captured signature
@@ -1287,12 +1294,31 @@ re-pair as above. If it is listed, compare the two clocks: a signed request allo
 
 The classification is process-local and rebuilt by the next failed probe after a restart.
 
+### A pairing made before key sets
+
+Pool protocol 3 replaced Ed25519 signatures with Ed25519 + ML-DSA-65 key sets (see
+[ADR 005](adr/005-post-quantum-identity-keys.md)). A pairing made earlier pinned the peer's Ed25519
+key alone, and nothing is carried over: the release is a clean break, because there were no pools
+between real users' Hubs to keep.
+
+- On its first start with protocol 3, a Hub adds an ML-DSA-65 key to its identity and keeps its UUID
+  and its Ed25519 key.
+- A pairing whose row pins an Ed25519 key alone is not probed at all. It is reported as `key_retired`
+  (`cihub pool status` shows **old pairing**; the settings page shows **Needs re-pair**), leaves
+  routing at once, and is kept so the operator can see which Hub it was.
+- The guard refuses everything such a pairing sends: its signatures and its bearer token.
+- A Hub on protocol 2 cannot pair with one on protocol 3. A protocol-3 Hub does not pin an identity
+  claim with no ML-DSA-65 key, and `cihub pool probe` reports a protocol-2 Hub as not pairable.
+
+To pair again, update both Hubs, then run `cihub pool unpair <the other Hub>` on **both**, and pair as
+under [A peer whose identity changed](#a-peer-whose-identity-changed), from step 2.
+
 ### What `/identify` no longer says, and where the name went instead
 
 `GET /api/inference/pool/identify` is unauthenticated and reachable through the Cloudflare tunnel. It
 is the one peer-facing pool route that answers there: `pair/request`, the other `pair/*` routes,
 `capabilities` and `local/*` refuse a request that carries a Cloudflare edge header. It now answers
-`{ isCiHub: true, poolProtocol: 2 }` and nothing else. The node UUID and public key live
+`{ isCiHub: true, poolProtocol: 3 }` and nothing else. The node UUID and public keys live
 on the guard-protected `capabilities` route instead — a UUID whose whole purpose is surviving renames
 is a durable correlator, which is the last thing to publish on an open endpoint.
 

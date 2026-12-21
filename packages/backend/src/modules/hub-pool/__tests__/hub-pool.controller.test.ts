@@ -18,7 +18,7 @@ import type { PoolStatus } from '../hub-pool.types';
 import { InferenceAccessGuard } from '@/modules/auth/inference-access.guard';
 import { PoolPeerGuard } from '../guards/pool-peer.guard';
 import { PoolPeerTransportGuard } from '../guards/pool-peer-transport.guard';
-import { generatePoolKeyPair, publicKeyFingerprint } from '../hub-pool-peer-auth';
+import { generatePoolKeyPair, keySetFingerprint } from '../hub-pool-peer-auth';
 
 function poolStatus(overrides: Partial<PoolStatus> = {}): PoolStatus {
   return {
@@ -167,10 +167,10 @@ describe('HubPoolController', () => {
 
   describe('GET peers', () => {
     it('carries each row’s key fingerprint, so the CLI can show it before an approval', async () => {
-      const { publicKey } = generatePoolKeyPair();
+      const { publicKey, mlDsaPublicKey } = generatePoolKeyPair();
       peerService.listPeers.mockResolvedValue([
         { id: 'unpinned', nodeFqdn: 'hub-b.example-tailnet.ts.net', peerPublicKey: null } as HubPoolPeer,
-        { id: 'pinned', nodeFqdn: 'hub-c.example-tailnet.ts.net', peerPublicKey: publicKey } as HubPoolPeer,
+        { id: 'pinned', nodeFqdn: 'hub-c.example-tailnet.ts.net', peerPublicKey: publicKey, peerMlDsaPublicKey: mlDsaPublicKey } as HubPoolPeer,
       ]);
 
       const rows = await controller.listPeers();
@@ -178,7 +178,9 @@ describe('HubPoolController', () => {
       // No key pinned (a request that carried no PIN) reads as null, never as an empty string.
       expect(rows[0]?.peerKeyFingerprint).toBeNull();
       // The same value `/pool/status` reports, in the colon-separated form an operator compares.
-      expect(rows[1]?.peerKeyFingerprint).toBe(publicKeyFingerprint(publicKey));
+      expect(rows[1]?.peerKeyFingerprint).toBe(keySetFingerprint({ publicKey, mlDsaPublicKey }));
+      // The fingerprint covers the ML-DSA-65 key, so the 2.6 kB key itself stays off the polled list.
+      expect(rows[1]).not.toHaveProperty('peerMlDsaPublicKey');
       expect(rows[1]?.peerKeyFingerprint).toMatch(/^[0-9a-f]{2}(:[0-9a-f]{2}){7}$/);
     });
   });
@@ -715,7 +717,7 @@ describe('HubPoolController', () => {
       // Published through the Cloudflare tunnel. It used to return this node's full MagicDNS name,
       // which nothing consumed; the UUID and public key deliberately live behind PoolPeerGuard on
       // `GET capabilities`, because a UUID that survives renames is a durable correlator.
-      expect(await controller.identify()).toEqual({ isCiHub: true, poolProtocol: 2 });
+      expect(await controller.identify()).toEqual({ isCiHub: true, poolProtocol: 3 });
     });
 
     it('returns the PIN digits exactly once, alongside the fingerprint the far side will show', async () => {

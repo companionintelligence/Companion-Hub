@@ -19,6 +19,7 @@ import { PoolPeerGuard } from '../guards/pool-peer.guard';
 import {
   buildSignedPoolHeaders,
   generatePoolKeyPair,
+  mlDsaSecretKeyFromSeed,
   privateKeyFromBase64,
   POOL_RECIPIENT_HEADER,
   POOL_REFUSAL_HEADER,
@@ -62,6 +63,8 @@ function mockPeer(overrides: Partial<HubPoolPeer> = {}): HubPoolPeer {
     presentTokenEncrypted: 'encrypted',
     peerNodeUuid: null,
     peerPublicKey: null,
+    peerMlDsaPublicKey: null,
+    peerKeyAlgorithm: null,
     bearerGraceUntil: null,
     signedSeenAt: null,
     createdAt: new Date().toISOString(),
@@ -72,7 +75,13 @@ function mockPeer(overrides: Partial<HubPoolPeer> = {}): HubPoolPeer {
 
 /** A peer that has completed the identity exchange but has not yet been seen signing anything. */
 function signedPeer(overrides: Partial<HubPoolPeer> = {}): HubPoolPeer {
-  return mockPeer({ peerNodeUuid: PEER_UUID, peerPublicKey: peerKeys.publicKey, ...overrides });
+  return mockPeer({
+    peerNodeUuid: PEER_UUID,
+    peerPublicKey: peerKeys.publicKey,
+    peerMlDsaPublicKey: peerKeys.mlDsaPublicKey,
+    peerKeyAlgorithm: 'ed25519+ml-dsa-65',
+    ...overrides,
+  });
 }
 
 /**
@@ -104,7 +113,7 @@ function signedHeaders(
   now = Date.now(),
 ): Record<string, string> {
   const built = buildSignedPoolHeaders(
-    privateKeyFromBase64(peerKeys.privateKey),
+    { ed25519: privateKeyFromBase64(peerKeys.privateKey), mlDsa: mlDsaSecretKeyFromSeed(peerKeys.mlDsaSeed) },
     {
       method: parts.method ?? 'GET',
       path: parts.path ?? CAPABILITIES_PATH,
@@ -127,7 +136,7 @@ describe('PoolPeerGuard', () => {
   beforeEach(() => {
     repo = mock<HubPoolPeerRepository>();
     identity = mock<HubPoolIdentityService>();
-    identity.get.mockResolvedValue({ nodeUuid: SELF_UUID, publicKey: 'irrelevant', privateKey: null });
+    identity.get.mockResolvedValue({ nodeUuid: SELF_UUID, publicKey: 'irrelevant', mlDsaPublicKey: 'irrelevant', privateKey: null });
     configuration = mock<ConfigurationService>();
     configuration.getHubPoolPreferences.mockImplementation(() => preferences());
     repo.update.mockImplementation(async (_id, data) => ({ ...mockPeer(), ...(data as Partial<HubPoolPeer>) }));
@@ -375,6 +384,14 @@ describe('PoolPeerGuard', () => {
       await expect(guard.canActivate(createContext(signedHeaders()).context)).rejects.toThrow(UnauthorizedException);
     });
 
+    it('refuses a correctly signed request from a row that pins the Ed25519 key alone, and writes nothing', async () => {
+      // A pairing made before key sets. The request itself is valid; the pairing is what is retired.
+      repo.findByNodeUuid.mockResolvedValue(signedPeer({ peerMlDsaPublicKey: null, peerKeyAlgorithm: null }));
+
+      await expect(guard.canActivate(createContext(signedHeaders()).context)).rejects.toThrow(UnauthorizedException);
+      expect(repo.update).not.toHaveBeenCalled();
+    });
+
     it('refuses a signature over a different method, path, sender name or recipient', async () => {
       repo.findByNodeUuid.mockResolvedValue(signedPeer());
 
@@ -534,6 +551,16 @@ describe('PoolPeerGuard', () => {
       repo.findByNodeFqdn.mockResolvedValue(signedPeer({ bearerGraceUntil: new Date(Date.now() + 600_000).toISOString() }));
 
       await expect(guard.canActivate(createContext(peerHeaders('hub-b.example-tailnet.ts.net', PAIRED_TOKEN)).context)).resolves.toBe(true);
+    });
+
+    it('refuses the bearer token of a pairing that pins the Ed25519 key alone, even inside its grace window', async () => {
+      repo.findByNodeFqdn.mockResolvedValue(
+        signedPeer({ peerMlDsaPublicKey: null, peerKeyAlgorithm: null, bearerGraceUntil: new Date(Date.now() + 600_000).toISOString() }),
+      );
+
+      await expect(guard.canActivate(createContext(peerHeaders('hub-b.example-tailnet.ts.net', PAIRED_TOKEN)).context)).rejects.toThrow(
+        UnauthorizedException,
+      );
     });
 
     it('does not refuse an un-upgraded peer that has no pinned key at all', async () => {

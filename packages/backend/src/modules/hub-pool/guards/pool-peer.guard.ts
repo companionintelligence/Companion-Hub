@@ -17,6 +17,7 @@ import {
   POOL_REFUSAL_IDENTITY_MISMATCH,
   POOL_SIGNATURE_HEADER,
   POOL_TIMESTAMP_HEADER,
+  pinsEd25519Alone,
   verifyPoolSignature,
 } from '../hub-pool-peer-auth';
 
@@ -48,7 +49,7 @@ const REFUSED = 'Invalid pool peer credentials';
  * it says nothing about any pairing.
  *
  * SIGNED (the branch this build prefers). The caller names its stable pool node UUID, and proves it
- * with an Ed25519 signature over method, path, its own UUID, its own claimed FQDN, THIS node's UUID,
+ * with two signatures, Ed25519 and ML-DSA-65, both required, over method, path, its own UUID, its own claimed FQDN, THIS node's UUID,
  * a timestamp and a single-use nonce — plus a hash of the body on the control routes. The row is
  * found by UUID, so the verifier holds nothing but public data, and a rename does not break a
  * pairing.
@@ -146,6 +147,13 @@ export class PoolPeerGuard implements CanActivate, OnModuleDestroy {
     if (!peer?.peerPublicKey) {
       throw new UnauthorizedException(REFUSED);
     }
+    if (pinsEd25519Alone(peer)) {
+      this.logger.warn(
+        `[HubPool] refusing a signed request from ${peer.nodeFqdn}: this pairing pins an Ed25519 key alone, from a release before key sets. Pair again.`,
+      );
+      throw new UnauthorizedException(REFUSED);
+    }
+    const peerKeys = { publicKey: peer.peerPublicKey, mlDsaPublicKey: peer.peerMlDsaPublicKey ?? '' };
 
     const claimedFqdn = normalizePeerFqdn(request.header('x-hub-pool-peer') ?? '');
     if (!claimedFqdn) {
@@ -163,7 +171,7 @@ export class PoolPeerGuard implements CanActivate, OnModuleDestroy {
         nonce: request.header(POOL_NONCE_HEADER),
         signature: request.header(POOL_SIGNATURE_HEADER),
         body: (request as { body?: unknown }).body,
-        peerPublicKey: peer.peerPublicKey,
+        peerKeys,
       },
       this.nonces,
     );
@@ -243,7 +251,7 @@ export class PoolPeerGuard implements CanActivate, OnModuleDestroy {
  * rolls the pinning back and retries; it is not itself the refusal.
  */
 export function bearerStillAccepted(peer: HubPoolPeer): boolean {
-  return !(peer.peerPublicKey && peer.signedSeenAt);
+  return !(peer.peerPublicKey && peer.signedSeenAt) && !pinsEd25519Alone(peer);
 }
 
 /**

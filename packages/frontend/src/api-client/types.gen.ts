@@ -1717,6 +1717,7 @@ export type PairingConfirmBody = {
 export type PairingUpgradeBody = {
     nodeUuid: string;
     publicKey: string;
+    mlDsaPublicKey: string;
 };
 
 export type RehydrateStatusDto = {

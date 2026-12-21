@@ -411,7 +411,7 @@ function ProgressLine({ peer, progress }: { peer: PoolPeer; progress: PeerProgre
     progress === 'disabled'
       ? t('HUB_POOL_SETUP_PEER_DISABLED')
       : progress === 'needs_repair'
-        ? t('HUB_POOL_SETUP_NEEDS_REPAIR', { name })
+        ? t(peer.probeFailure?.kind === 'key_retired' ? 'HUB_POOL_SETUP_KEY_RETIRED' : 'HUB_POOL_SETUP_NEEDS_REPAIR', { name })
         : progress === 'needs_credentials'
           ? t('HUB_POOL_SETUP_NEEDS_CREDENTIALS', { name })
           : progress === 'half_paired'

@@ -48,7 +48,7 @@ import {
   UpdateHubPoolPreferencesBody,
   UpsertPoolPinBody,
 } from './hub-pool.dto';
-import { POOL_PROTOCOL_VERSION, publicKeyFingerprint } from './hub-pool-peer-auth';
+import { keySetFingerprint, POOL_PROTOCOL_VERSION } from './hub-pool-peer-auth';
 import { isPairingIncomplete, toPublicPeer } from './hub-pool.types';
 
 /**
@@ -245,7 +245,7 @@ export class HubPoolController {
       ...toPublicPeer(peer),
       containers: this.peerService.peerContainers(peer),
       maxNumCtx: this.peerService.peerContextCap(peer),
-      peerKeyFingerprint: publicKeyFingerprint(peer.peerPublicKey),
+      peerKeyFingerprint: keySetFingerprint({ publicKey: peer.peerPublicKey ?? undefined, mlDsaPublicKey: peer.peerMlDsaPublicKey ?? undefined }),
     }));
   }
 
@@ -402,6 +402,7 @@ export class HubPoolController {
     const identity = await this.peerService.receivePairingRequest(body.fromNodeFqdn, body.fromDisplayName, body.token, {
       fromNodeUuid: body.fromNodeUuid,
       fromPublicKey: body.fromPublicKey,
+      fromMlDsaPublicKey: body.fromMlDsaPublicKey,
       pin: body.pin,
       // `callerSourceIp`, not `req.ip`. Behind Traefik or the Cloudflare tunnel `req.ip` is the
       // proxy, so keying the PIN cooldown on it would make a "per-source" limit global — and a
@@ -427,7 +428,7 @@ export class HubPoolController {
     const identity = await this.peerService.confirmPairing(
       req.poolPeer,
       body.token,
-      { fromNodeUuid: body.fromNodeUuid, fromPublicKey: body.fromPublicKey },
+      { fromNodeUuid: body.fromNodeUuid, fromPublicKey: body.fromPublicKey, fromMlDsaPublicKey: body.fromMlDsaPublicKey },
       req.poolPeerAuth ?? 'bearer',
     );
     return { confirmed: true, ...identity };
@@ -448,7 +449,11 @@ export class HubPoolController {
     if (!req.poolPeer) {
       throw new ForbiddenException('Pool peer not resolved');
     }
-    return this.peerService.handleUpgradeRequest(req.poolPeer, { nodeUuid: body.nodeUuid, publicKey: body.publicKey });
+    return this.peerService.handleUpgradeRequest(req.poolPeer, {
+      nodeUuid: body.nodeUuid,
+      publicKey: body.publicKey,
+      mlDsaPublicKey: body.mlDsaPublicKey,
+    });
   }
 
   /** Guarded like `pair/unpair`: an anonymous caller could otherwise delete any pending outbound row by naming it, and the operator would see the pairing silently disappear. */

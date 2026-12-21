@@ -60,10 +60,20 @@ import {
   MIN_PAIR_BY_ADDRESS_PROTOCOL,
   POOL_PEER_HEADER,
   POOL_REFUSAL_HEADER,
+  POOL_KEY_ALGORITHM,
   POOL_SIGNATURE_HEADER,
-  publicKeyFingerprint,
+  isUsableKeySet,
+  keySetFingerprint,
+  pinsEd25519Alone,
 } from './hub-pool-peer-auth';
-import { classifyProbeFailure, PoolProbeHttpError, type PoolPeerProbeFailure, probeBackoffMs, probeFailureAction } from './hub-pool-probe-failure';
+import {
+  classifyProbeFailure,
+  PoolKeyRetiredError,
+  PoolProbeHttpError,
+  type PoolPeerProbeFailure,
+  probeBackoffMs,
+  probeFailureAction,
+} from './hub-pool-probe-failure';
 import { HubPoolPressureService } from './hub-pool-pressure.service';
 import { HubPoolThroughputService, readAdvertisedThroughput } from './hub-pool-throughput.service';
 import {
@@ -109,14 +119,38 @@ function originHost(origin: string): string {
   }
 }
 
+/** A pool identity as a peer claims it: its UUID and its key set. Every field optional, because an older peer sends fewer. */
+interface PoolIdentityClaim {
+  nodeUuid?: string;
+  publicKey?: string;
+  mlDsaPublicKey?: string;
+}
+
+/** {@link PoolIdentityClaim} as a request body spells it. */
+interface PoolIdentityClaimInRequest {
+  fromNodeUuid?: string;
+  fromPublicKey?: string;
+  fromMlDsaPublicKey?: string;
+}
+
+function claimFromRequest(claim: PoolIdentityClaimInRequest): PoolIdentityClaim {
+  return { nodeUuid: claim.fromNodeUuid, publicKey: claim.fromPublicKey, mlDsaPublicKey: claim.fromMlDsaPublicKey };
+}
+
 /**
- * A claimed pool identity worth acting on: both halves present and a key that parses, the same test
- * `pinPeerIdentity` applies before it writes. `null` otherwise.
+ * A claimed pool identity worth acting on: a UUID and a whole key set, both keys parsing, the same
+ * test `pinPeerIdentity` applies before it writes. `null` otherwise, which includes a claim from a
+ * release before key sets: it carries no ML-DSA-65 key, and this build pins none without one.
  */
-function usableIdentityClaim(claim: { nodeUuid?: string; publicKey?: string }): { nodeUuid: string; publicKey: string } | null {
-  return claim.nodeUuid && claim.publicKey && publicKeyFingerprint(claim.publicKey) !== null
-    ? { nodeUuid: claim.nodeUuid, publicKey: claim.publicKey }
-    : null;
+function usableIdentityClaim(claim: PoolIdentityClaim): Required<PoolIdentityClaim> | null {
+  const { nodeUuid, publicKey, mlDsaPublicKey } = claim;
+  const keys = { publicKey, mlDsaPublicKey };
+  return nodeUuid && isUsableKeySet(keys) ? { nodeUuid, ...keys } : null;
+}
+
+/** The key set a row has pinned, in the shape the fingerprint takes. */
+function pinnedKeySet(peer: HubPoolPeer): { publicKey: string | undefined; mlDsaPublicKey: string | undefined } {
+  return { publicKey: peer.peerPublicKey ?? undefined, mlDsaPublicKey: peer.peerMlDsaPublicKey ?? undefined };
 }
 
 /**
@@ -397,6 +431,11 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
     options: { preferSigned?: boolean } = {},
   ): Promise<Record<string, string>> {
     const selfStatus = await this.tailscaleService.getStatusCached();
+    if (pinsEd25519Alone(peer)) {
+      // Neither form would be accepted: the peer pinned this node's Ed25519 key alone, and this
+      // node's guard refuses that pairing's bearer token for the same reason.
+      throw new PoolKeyRetiredError(peer.nodeFqdn);
+    }
     const self = await this.identity.get();
     const requireSigned = this.configuration.getHubPoolPreferences().poolRequireSignedPeers;
     const privateKey = self?.privateKey ?? null;
@@ -438,7 +477,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
    * rule already uses (`bearerStillAccepted`). An open grace window still reads `bearer`.
    */
   private authModeOf(peer: HubPoolPeer): PoolStatusPeer['authMode'] {
-    return peer.peerNodeUuid && peer.peerPublicKey && peer.signedSeenAt && !peer.bearerGraceUntil ? 'signed' : 'bearer';
+    return peer.peerNodeUuid && peer.peerPublicKey && peer.peerMlDsaPublicKey && peer.signedSeenAt && !peer.bearerGraceUntil ? 'signed' : 'bearer';
   }
 
   /**
@@ -616,7 +655,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
         probeFailure: this.probeFailures.get(peer.id) ?? null,
         inFlightRequests: this.loadService.get(peer.id),
         authMode: this.authModeOf(peer),
-        peerKeyFingerprint: publicKeyFingerprint(peer.peerPublicKey),
+        peerKeyFingerprint: keySetFingerprint(pinnedKeySet(peer)),
         // The EFFECTIVE band the ranker would use — freshness applied, hostile values clamped, our
         // own forwarded count as a floor — not the raw jsonb. Showing the operator a number routing
         // does not believe is how a status page becomes a liability during an incident.
@@ -869,7 +908,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
         // claim it cannot authenticate, which is exactly the anonymous write the PIN exists to
         // close. A PIN with no local identity yet still goes on its own — the PIN is what
         // authenticates the request, not what the request carries.
-        ...(pin && self ? { fromNodeUuid: self.nodeUuid, fromPublicKey: self.publicKey } : {}),
+        ...(pin && self ? { fromNodeUuid: self.nodeUuid, fromPublicKey: self.publicKey, fromMlDsaPublicKey: self.mlDsaPublicKey } : {}),
       }),
       signal: AbortSignal.timeout(HANDSHAKE_TIMEOUT_MS),
     });
@@ -908,12 +947,14 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
    *
    * Returns the updated row, or `null` when the claim was absent or unusable.
    */
-  private async pinPeerIdentity(
-    peer: HubPoolPeer,
-    claim: { nodeUuid?: string; publicKey?: string },
-    options: { setGrace: boolean },
-  ): Promise<HubPoolPeer | null> {
-    if (!claim.nodeUuid || !claim.publicKey || publicKeyFingerprint(claim.publicKey) === null) {
+  private async pinPeerIdentity(peer: HubPoolPeer, rawClaim: PoolIdentityClaim, options: { setGrace: boolean }): Promise<HubPoolPeer | null> {
+    const claim = usableIdentityClaim(rawClaim);
+    if (!claim) {
+      if (rawClaim.nodeUuid && rawClaim.publicKey && !rawClaim.mlDsaPublicKey) {
+        this.logger.warn(
+          `[HubPool] not pinning ${peer.nodeFqdn}: it offered an Ed25519 key alone, so it runs a release before Hub Pool key sets. Update it, then pair again.`,
+        );
+      }
       return null;
     }
     const graceMs = bearerUpgradeGraceMs(this.configuration.getHubPoolPreferences().poolHealthPollSeconds);
@@ -933,10 +974,12 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
       const updated = await this.repo.update(peer.id, {
         peerNodeUuid: claim.nodeUuid,
         peerPublicKey: claim.publicKey,
+        peerMlDsaPublicKey: claim.mlDsaPublicKey,
+        peerKeyAlgorithm: POOL_KEY_ALGORITHM,
         bearerGraceUntil: options.setGrace ? new Date(Date.now() + graceMs).toISOString() : null,
       });
       if (updated) {
-        this.logger.info(`[HubPool] pinned ${peer.nodeFqdn} to pool identity ${claim.nodeUuid} (${publicKeyFingerprint(claim.publicKey)})`);
+        this.logger.info(`[HubPool] pinned ${peer.nodeFqdn} to pool identity ${claim.nodeUuid} (${keySetFingerprint(claim)})`);
       }
       return updated ?? null;
     } catch (error) {
@@ -958,15 +1001,15 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
    * receiving DTO's identity fields are optional by necessity, so the claim is simply dropped and
    * the pairing quietly stays on bearer tokens.
    */
-  private async ownIdentityClaim(): Promise<{ nodeUuid: string; publicKey: string } | Record<string, never>> {
+  private async ownIdentityClaim(): Promise<Required<PoolIdentityClaim> | Record<string, never>> {
     const self = await this.identity.get();
-    return self ? { nodeUuid: self.nodeUuid, publicKey: self.publicKey } : {};
+    return self?.mlDsaPublicKey ? { nodeUuid: self.nodeUuid, publicKey: self.publicKey, mlDsaPublicKey: self.mlDsaPublicKey } : {};
   }
 
   /** {@link ownIdentityClaim} in the shape a request body uses. */
-  private async ownIdentityClaimForRequest(): Promise<{ fromNodeUuid: string; fromPublicKey: string } | Record<string, never>> {
+  private async ownIdentityClaimForRequest(): Promise<Required<PoolIdentityClaimInRequest> | Record<string, never>> {
     const self = await this.identity.get();
-    return self ? { fromNodeUuid: self.nodeUuid, fromPublicKey: self.publicKey } : {};
+    return self?.mlDsaPublicKey ? { fromNodeUuid: self.nodeUuid, fromPublicKey: self.publicKey, fromMlDsaPublicKey: self.mlDsaPublicKey } : {};
   }
 
   /**
@@ -979,7 +1022,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
     rawFromNodeFqdn: string,
     fromDisplayName: string | undefined,
     token: string,
-    claim: { fromNodeUuid?: string; fromPublicKey?: string; pin?: string; source?: PinAttemptSource } = {},
+    claim: PoolIdentityClaimInRequest & { pin?: string; source?: PinAttemptSource } = {},
   ): Promise<PoolPairingAnswer> {
     const enabled = this.enabledState();
     if (!enabled.enabled) {
@@ -1055,7 +1098,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
     if (claim.pin === undefined) {
       return {};
     }
-    await this.pinPeerIdentity(row, { nodeUuid: claim.fromNodeUuid, publicKey: claim.fromPublicKey }, { setGrace: true });
+    await this.pinPeerIdentity(row, claimFromRequest(claim), { setGrace: true });
     return this.ownPairingAnswer();
   }
 
@@ -1240,7 +1283,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
         throw new Error(`confirm callback returned ${response.status}`);
       }
       // Learned from a RESPONSE, so no grace: the peer has already processed this node's key.
-      const answered = (await response.json().catch(() => ({}))) as { nodeUuid?: string; publicKey?: string };
+      const answered = (await response.json().catch(() => ({}))) as PoolIdentityClaim;
       await this.pinPeerIdentity(updated, answered, { setGrace: false });
     } catch (error) {
       // We're already connected on our side — the peer's row just stays 'pending'/'outbound'
@@ -1295,9 +1338,9 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
   async confirmPairing(
     guardedRow: HubPoolPeer,
     rawToken: string,
-    claim: { fromNodeUuid?: string; fromPublicKey?: string },
+    claim: PoolIdentityClaimInRequest,
     admittedBy: 'signed' | 'bearer',
-  ): Promise<{ nodeUuid: string; publicKey: string } | Record<string, never>> {
+  ): Promise<Required<PoolIdentityClaim> | Record<string, never>> {
     if (guardedRow.direction !== 'outbound' || guardedRow.status !== 'pending') {
       throw new ConflictException('No pending outbound pairing awaiting confirmation for this peer');
     }
@@ -1308,8 +1351,13 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
         );
         throw new UnauthorizedException('Invalid pool peer credentials');
       }
-      const claimed = usableIdentityClaim({ nodeUuid: claim.fromNodeUuid, publicKey: claim.fromPublicKey });
-      if (claimed && (claimed.nodeUuid !== guardedRow.peerNodeUuid || claimed.publicKey !== guardedRow.peerPublicKey)) {
+      const claimed = usableIdentityClaim(claimFromRequest(claim));
+      if (
+        claimed &&
+        (claimed.nodeUuid !== guardedRow.peerNodeUuid ||
+          claimed.publicKey !== guardedRow.peerPublicKey ||
+          claimed.mlDsaPublicKey !== guardedRow.peerMlDsaPublicKey)
+      ) {
         throw new ConflictException('This pairing already holds a different pool identity for that peer');
       }
       await this.repo.update(guardedRow.id, {
@@ -1323,7 +1371,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
       presentTokenEncrypted: this.encryption.encrypt(rawToken, guardedRow.nodeFqdn),
     });
     // Learned from a REQUEST, so grace: the reply below carries this node's key and may not land.
-    await this.pinPeerIdentity(updated ?? guardedRow, { nodeUuid: claim.fromNodeUuid, publicKey: claim.fromPublicKey }, { setGrace: true });
+    await this.pinPeerIdentity(updated ?? guardedRow, claimFromRequest(claim), { setGrace: true });
     return this.ownIdentityClaim();
   }
 
@@ -1622,13 +1670,14 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
    * gets a 409. The same identity is answered without a write once the peer has been seen signing,
    * and re-pinned with a fresh grace window while it has not.
    */
-  async handleUpgradeRequest(
-    guardedRow: HubPoolPeer,
-    claim: { nodeUuid?: string; publicKey?: string },
-  ): Promise<{ nodeUuid: string; publicKey: string } | Record<string, never>> {
+  async handleUpgradeRequest(guardedRow: HubPoolPeer, claim: PoolIdentityClaim): Promise<Required<PoolIdentityClaim> | Record<string, never>> {
     const claimed = usableIdentityClaim(claim);
     if (guardedRow.peerPublicKey && claimed) {
-      if (claimed.nodeUuid !== guardedRow.peerNodeUuid || claimed.publicKey !== guardedRow.peerPublicKey) {
+      if (
+        claimed.nodeUuid !== guardedRow.peerNodeUuid ||
+        claimed.publicKey !== guardedRow.peerPublicKey ||
+        claimed.mlDsaPublicKey !== guardedRow.peerMlDsaPublicKey
+      ) {
         throw new ConflictException('This pairing already holds a pinned identity. Unpair and pair again to change it.');
       }
       if (guardedRow.signedSeenAt) {
@@ -1689,7 +1738,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
       if (!response.ok) {
         throw new Error(`upgrade returned ${response.status}`);
       }
-      const answered = (await response.json()) as { nodeUuid?: string; publicKey?: string };
+      const answered = (await response.json()) as PoolIdentityClaim;
       // Learned from a RESPONSE: the peer has our key, so this side can sign immediately.
       return await this.pinPeerIdentity(peer, answered, { setGrace: false });
     } catch (error) {
@@ -1729,7 +1778,15 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(
         `[HubPool] ${peer.nodeFqdn} never presented a signed request within the upgrade window; rolling the pinned key back and retrying`,
       );
-      return (await this.repo.update(peer.id, { peerNodeUuid: null, peerPublicKey: null, bearerGraceUntil: null })) ?? null;
+      return (
+        (await this.repo.update(peer.id, {
+          peerNodeUuid: null,
+          peerPublicKey: null,
+          peerMlDsaPublicKey: null,
+          peerKeyAlgorithm: null,
+          bearerGraceUntil: null,
+        })) ?? null
+      );
     }
 
     return null;
@@ -1813,7 +1870,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
     }
     return {
       nodeUuid: rotated.nodeUuid,
-      publicKeyFingerprint: publicKeyFingerprint(rotated.publicKey),
+      publicKeyFingerprint: keySetFingerprint(rotated),
       unpaired,
       unreachable,
     };
@@ -1925,7 +1982,8 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
         // A changed identity is a definite answer, not a flaky network, so it leaves routing on the
         // first strike. The other two kinds keep the three-strike rule, since a single 401 can be a
         // restart racing its own identity load.
-        status: failures >= UNREACHABLE_THRESHOLD || failure.kind === 'identity_changed' ? 'unreachable' : peer.status,
+        status:
+          failures >= UNREACHABLE_THRESHOLD || failure.kind === 'identity_changed' || failure.kind === 'key_retired' ? 'unreachable' : peer.status,
       });
     }
   }

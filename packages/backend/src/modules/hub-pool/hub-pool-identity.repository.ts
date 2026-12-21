@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { DATABASE, type Database } from '@/core/database/database.module';
 import { hubPoolIdentity } from '@/core/database/drizzle/schema';
 
@@ -11,6 +11,8 @@ export interface HubPoolIdentityRow {
   nodeUuid: string;
   publicKey: string;
   privateKeyEncrypted: string;
+  mlDsaPublicKey: string | null;
+  mlDsaSeedEncrypted: string | null;
   algorithm: string;
   createdAt: string;
   rotatedAt: string | null;
@@ -44,11 +46,29 @@ export class HubPoolIdentityRepository {
    * Only the row of `nodeUuid`: a factory reset may have replaced it with a new identity meanwhile,
    * whose key this one (encrypted with the old UUID as salt) must not overwrite.
    */
-  async replaceKeys(publicKey: string, privateKeyEncrypted: string, nodeUuid: string): Promise<void> {
+  async replaceKeys(
+    keys: Pick<HubPoolIdentityRow, 'publicKey' | 'privateKeyEncrypted' | 'mlDsaPublicKey' | 'mlDsaSeedEncrypted' | 'algorithm'>,
+    nodeUuid: string,
+  ): Promise<void> {
     await this.db
       .update(hubPoolIdentity)
-      .set({ publicKey, privateKeyEncrypted, rotatedAt: new Date().toISOString() })
+      .set({ ...keys, rotatedAt: new Date().toISOString() })
       .where(and(eq(hubPoolIdentity.id, HUB_POOL_IDENTITY_ID), eq(hubPoolIdentity.nodeUuid, nodeUuid)))
+      .execute();
+  }
+
+  /**
+   * Give an identity minted before key sets its ML-DSA-65 half, keeping its Ed25519 key and UUID.
+   *
+   * Only while the row has none, for the same double-start race {@link insertIfAbsent} guards: two
+   * boots that both added one would leave peers pinning whichever they happened to read. The caller
+   * re-reads and uses whatever landed.
+   */
+  async addMlDsaKeyIfAbsent(keys: { mlDsaPublicKey: string; mlDsaSeedEncrypted: string; algorithm: string }, nodeUuid: string): Promise<void> {
+    await this.db
+      .update(hubPoolIdentity)
+      .set(keys)
+      .where(and(eq(hubPoolIdentity.id, HUB_POOL_IDENTITY_ID), eq(hubPoolIdentity.nodeUuid, nodeUuid), isNull(hubPoolIdentity.mlDsaPublicKey)))
       .execute();
   }
 }

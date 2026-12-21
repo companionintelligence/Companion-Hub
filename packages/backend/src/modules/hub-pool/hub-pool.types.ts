@@ -366,6 +366,8 @@ export interface PoolPairingAnswer {
   nodeFqdn?: string;
   nodeUuid?: string;
   publicKey?: string;
+  /** The other half of the key set. A Hub from before key sets omits it, and is not pinned. */
+  mlDsaPublicKey?: string;
 }
 
 /**
@@ -374,11 +376,20 @@ export interface PoolPairingAnswer {
  * should ever leave the backend process: the hash is only useful for local
  * verification, and the encrypted token exists solely so THIS Hub can decrypt
  * and present it on its own outbound calls.
+ *
+ * `peerMlDsaPublicKey` is left out too. It is public, but it is 2.6 kB per
+ * peer on a response the settings page polls, and the key fingerprint the
+ * page shows already covers it.
  */
-export type PublicHubPoolPeer = Omit<HubPoolPeer, 'verifyTokenHash' | 'presentTokenEncrypted'>;
+export type PublicHubPoolPeer = Omit<HubPoolPeer, 'verifyTokenHash' | 'presentTokenEncrypted' | 'peerMlDsaPublicKey'>;
 
 export function toPublicPeer(peer: HubPoolPeer): PublicHubPoolPeer {
-  const { verifyTokenHash: _verifyTokenHash, presentTokenEncrypted: _presentTokenEncrypted, ...publicFields } = peer;
+  const {
+    verifyTokenHash: _verifyTokenHash,
+    presentTokenEncrypted: _presentTokenEncrypted,
+    peerMlDsaPublicKey: _peerMlDsaPublicKey,
+    ...publicFields
+  } = peer;
   return publicFields;
 }
 

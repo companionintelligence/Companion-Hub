@@ -108,6 +108,8 @@ function peerRow(overrides: Partial<HubPoolPeer>): HubPoolPeer {
     presentTokenEncrypted: null,
     peerNodeUuid: null,
     peerPublicKey: null,
+    peerMlDsaPublicKey: null,
+    peerKeyAlgorithm: null,
     bearerGraceUntil: null,
     signedSeenAt: null,
     createdAt: now,
@@ -369,6 +371,8 @@ describe('TrainingController — real HTTP dispatch through the guards', () => {
         direction: 'inbound',
         peerNodeUuid: peerIdentity.nodeUuid,
         peerPublicKey: peerIdentity.publicKey,
+        peerMlDsaPublicKey: peerIdentity.mlDsaPublicKey,
+        peerKeyAlgorithm: 'ed25519+ml-dsa-65',
         verifyTokenHash: createHash('sha256').update(bearer).digest('hex'),
         ...options.onBeta,
       }),
@@ -381,6 +385,8 @@ describe('TrainingController — real HTTP dispatch through the guards', () => {
         nodeFqdn: BETA_FQDN,
         peerNodeUuid: betaIdentity.nodeUuid,
         peerPublicKey: betaIdentity.publicKey,
+        peerMlDsaPublicKey: betaIdentity.mlDsaPublicKey,
+        peerKeyAlgorithm: 'ed25519+ml-dsa-65',
         presentTokenEncrypted: `ENC(${BETA_FQDN}):${bearer}`,
         ...options.onPeer,
       }),
@@ -796,7 +802,7 @@ describe('TrainingController — real HTTP dispatch through the guards', () => {
       expect(sent?.url).toBe(`https://${BETA_FQDN}/api/training/pool/jobs`);
       expect(sent?.headers.get('x-hub-pool-node')).toBe((await identityOf(alpha)).nodeUuid);
       expect(sent?.headers.get('x-hub-pool-peer')).toBe(ALPHA_FQDN);
-      expect(sent?.headers.get('x-hub-pool-signature')).toMatch(/^v1\.ed25519\./);
+      expect(sent?.headers.get('x-hub-pool-signature')).toMatch(/^v2\.ed25519\+ml-dsa-65\.[\w-]+\.[\w-]+$/);
       expect(sent?.headers.get('authorization')).toBeNull();
     });
 
