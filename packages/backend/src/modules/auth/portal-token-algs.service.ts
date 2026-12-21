@@ -7,7 +7,7 @@ import { LoggerService } from '@/core/logger/logger.service';
 import { GATEWAY_API_PREFIX } from '@/modules/memory-connect/memory-exchange.client';
 import { MemoryProviderResolver } from '@/modules/memory-connect/memory-provider.resolver';
 
-import { HUB_ACCEPTED_PORTAL_TOKEN_ALGS, type PortalTokenRequirement, setPortalTokenRequirement } from './portal-token';
+import { HUB_ACCEPTED_PORTAL_TOKEN_ALGS, PORTAL_CAPTURE_CLIENTS, type PortalTokenRequirement, setPortalTokenRequirement } from './portal-token';
 
 /** Memory's liveness route answers at once; anything slower is Memory in trouble. */
 const REQUEST_TIMEOUT_MS = 2_000;
@@ -27,6 +27,15 @@ const MAX_CLIENTS = 32;
  * Memory was replaced by an older one). Remove the setting again to go back to requiring it.
  */
 export const PORTAL_ML_DSA_REQUIRED_ENV = 'PORTAL_ML_DSA_REQUIRED';
+
+/**
+ * `PORTAL_ML_DSA_CAPTURE_CLIENTS`: comma-separated capture clients whose Ed25519 Portal tokens this Hub
+ * refuses, addressed or not (docs/adr/004-post-quantum-login-tokens.md, decision 6). Unset means every
+ * capture client ({@link PORTAL_CAPTURE_CLIENTS}): a requirement, not a rollout. Set empty, it takes
+ * Ed25519 from all of them again, for a Portal that signs no ML-DSA-65 (one without its key) or a test
+ * setup. `PORTAL_ML_DSA_REQUIRED=off` turns it off with the rest of decision 4.
+ */
+export const PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV = 'PORTAL_ML_DSA_CAPTURE_CLIENTS';
 
 /** How often one client's refused Ed25519 tokens are logged, at most. */
 const REFUSAL_LOG_INTERVAL_MS = 60_000;
@@ -49,6 +58,7 @@ const REFUSAL_LOG_INTERVAL_MS = 60_000;
 @Injectable()
 export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleInit, OnModuleDestroy {
   private parsed: { raw: string | null; clients: ReadonlySet<string> } = { raw: null, clients: new Set() };
+  private parsedCapture: { raw: string | null; clients: ReadonlySet<string> } = { raw: null, clients: new Set() };
   private readonly refusalsLoggedAt = new Map<string, number>();
 
   constructor(
@@ -61,8 +71,20 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleIn
     setPortalTokenRequirement(() => this.requirement());
     if (this.requirementOff()) {
       this.logger.warn(`[PortalTokenAlgs] ${PORTAL_ML_DSA_REQUIRED_ENV}=off: Ed25519 Portal tokens are accepted for every client`);
-    } else if (this.mlDsaClients().size > 0) {
+      return;
+    }
+    if (this.mlDsaClients().size > 0) {
       this.logger.info(`[PortalTokenAlgs] Portal tokens addressed to this Hub must be ML-DSA-65 for: ${[...this.mlDsaClients()].join(', ')}`);
+    }
+    const capture = this.mlDsaCaptureClients();
+    if (capture.size > 0) {
+      this.logger.info(`[PortalTokenAlgs] Capture tokens must be ML-DSA-65 for: ${[...capture].join(', ')}`);
+    }
+    const ignored = listedClients(process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV]).filter((client) => !capture.has(client));
+    if (ignored.length > 0) {
+      this.logger.warn(
+        `[PortalTokenAlgs] ${PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV} lists clients that are not capture clients, ignored: ${ignored.join(', ')}`,
+      );
     }
   }
 
@@ -120,12 +142,22 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleIn
     return this.parsed.clients;
   }
 
+  /** {@link PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV}, read on every token so a restart is all a change needs. */
+  private mlDsaCaptureClients(): ReadonlySet<string> {
+    const raw = process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV] ?? PORTAL_CAPTURE_CLIENTS.join(',');
+    if (raw !== this.parsedCapture.raw) {
+      this.parsedCapture = { raw, clients: new Set(listedClients(raw).filter((client) => PORTAL_CAPTURE_CLIENTS.includes(client))) };
+    }
+    return this.parsedCapture.clients;
+  }
+
   private requirement(): PortalTokenRequirement | null {
     if (this.requirementOff()) {
       return null;
     }
     return {
       mlDsaClients: this.mlDsaClients(),
+      mlDsaCaptureClients: this.mlDsaCaptureClients(),
       onRefused: ({ reason, client, alg }) => {
         const key = `${reason}:${client ?? ''}`;
         const now = Date.now();
@@ -136,7 +168,10 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleIn
         this.logger.warn(
           reason === 'unstamped'
             ? '[PortalTokenAlgs] Refused a Portal token without the addressing stamp: no current Portal makes one'
-            : `[PortalTokenAlgs] Refused a ${alg ?? 'unsigned'} Portal token for ${client ?? '(no client)'}: Portal confirmed it signs ML-DSA-65 for it. ` +
+            : reason === 'ed25519-capture-client'
+              ? `[PortalTokenAlgs] Refused a ${alg ?? 'unsigned'} Portal token from ${client ?? '(no client)'}, a capture client this Hub takes only ML-DSA-65 from. ` +
+                `Update the client, or take it off ${PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV}`
+              : `[PortalTokenAlgs] Refused a ${alg ?? 'unsigned'} Portal token for ${client ?? '(no client)'}: Portal confirmed it signs ML-DSA-65 for it. ` +
                 `If Portal stopped (no key, or the check-in has failed for an hour), set ${PORTAL_ML_DSA_REQUIRED_ENV}=off`,
         );
       },
@@ -203,6 +238,18 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleIn
       // Logged by setFileOnlySettings; the answer is still reported this time.
     }
   }
+}
+
+/** A comma-separated list of client ids, without blanks or anything that is not a client id. */
+function listedClients(raw: string | undefined): string[] {
+  return [
+    ...new Set(
+      (raw ?? '')
+        .split(',')
+        .map((client) => client.trim())
+        .filter((client) => CLIENT_ID.test(client)),
+    ),
+  ];
 }
 
 /** Portal's `ml_dsa_token_clients`: its client ids, or null when the answer has none (an older Portal). */

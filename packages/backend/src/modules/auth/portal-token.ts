@@ -42,11 +42,28 @@ export const HUB_ACCESS_TOKEN_USE = 'hub-access';
 export type PortalTokenRequirement = {
   /** The clients whose addressed tokens must be ML-DSA-65. Empty: nothing is required yet. */
   mlDsaClients: ReadonlySet<string>;
+  /**
+   * Capture clients whose tokens must be ML-DSA-65, addressed or not (decision 6,
+   * `PORTAL_ML_DSA_CAPTURE_CLIENTS`, every one of {@link PORTAL_CAPTURE_CLIENTS} unless the operator
+   * says otherwise). Empty or absent: capture tokens are taken with Ed25519.
+   */
+  mlDsaCaptureClients?: ReadonlySet<string>;
   /** Told about each token refused for its signature, to log it. */
   onRefused?: (refusal: PortalTokenRequirementRefusal) => void;
 };
 
-export type PortalTokenRequirementRefusal = { reason: 'ed25519-after-ml-dsa' | 'unstamped'; client: string | null; alg: string | null };
+export type PortalTokenRequirementRefusal = {
+  reason: 'ed25519-after-ml-dsa' | 'ed25519-capture-client' | 'unstamped';
+  client: string | null;
+  alg: string | null;
+};
+
+/**
+ * The Portal clients that are capture agents: their unaddressed tokens record captures in the person's
+ * Memory (Companion Memory's `auth.portal.captureClients` default). Only these may be put on
+ * `PORTAL_ML_DSA_CAPTURE_CLIENTS`.
+ */
+export const PORTAL_CAPTURE_CLIENTS: readonly string[] = ['ci-browser-extension', 'ci-applet', 'ci-even', 'ci-mentra', 'companion-atlas', 'ci-meta'];
 
 let readRequirement: (() => PortalTokenRequirement | null) | null = null;
 
@@ -60,7 +77,14 @@ export function portalTokenRequirementRefusal(
   requirement: PortalTokenRequirement | null,
   token: { alg: string | null; client: string | null; audiences: string[]; applianceBinding: number | null; use: unknown },
 ): PortalTokenRequirementRefusal['reason'] | null {
-  if (!requirement || requirement.mlDsaClients.size === 0) {
+  if (!requirement) {
+    return null;
+  }
+  // Decision 6: a capture client the operator listed, addressed to an appliance or not.
+  if (token.client && requirement.mlDsaCaptureClients?.has(token.client) && token.alg !== PORTAL_ML_DSA_ALG) {
+    return 'ed25519-capture-client';
+  }
+  if (requirement.mlDsaClients.size === 0) {
     return null;
   }
   const addressed = token.audiences.some((aud) => aud.startsWith(APPLIANCE_AUDIENCE_PREFIX));
