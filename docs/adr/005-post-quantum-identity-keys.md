@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-21). Nothing built. Decided with it: both signatures are required (decision 1), and existing pairings and links are made again rather than upgraded (decision 4).
+Accepted (2026-12-21). Rollout steps 1 (the Hub pool, #2815), 2 (Memory peers, CI-Server #3989) and 3 (the push change, CI-Server #3990, and #2816 here) are merged. Step 4 deletes the unused code in both apps. Decided with it: both signatures are required (decision 1), and existing pairings and links are made again rather than upgraded (decision 4).
 
 Covers Companion Hub (this repo) and Companion Memory (CI-Server). ADR 003 covered update signing, and ADR 004 covered Portal's login tokens and found that the credentials an appliance issues itself need no change. This ADR covers what is left: the key pairs two appliances use to trust each other.
 
