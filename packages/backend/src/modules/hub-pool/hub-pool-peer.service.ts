@@ -242,6 +242,13 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
    * whole meaning is "what the last few probes saw".
    */
   private readonly probeFailures = new Map<string, PoolPeerProbeFailure>();
+  /**
+   * Approvals whose `pair/confirm` has not been seen to land, keyed by row id, with the token it
+   * carries. A resend has to carry the SAME token: a confirm that timed out here can still have
+   * landed there. In memory because the row holds only the token's hash; after a restart
+   * {@link resendPairingConfirm} issues a new one.
+   */
+  private readonly unconfirmedApprovals = new Map<string, { rawToken: string; sending: boolean }>();
 
   constructor(
     private readonly logger: LoggerService,
@@ -445,8 +452,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
     // With the bearer forbidden there is nothing to fall back to, and holding the signature back
     // only guarantees the request fails: every PIN pairing's confirm callback from a node requiring
     // signed peers was refused this way (fleet, 2026-09-23), though the peer had learned our key
-    // from the PIN response and would have verified it. The callback is never retried, so the
-    // joining node's row stayed `pending` for good.
+    // from the PIN response and would have verified it, and the joining node's row stayed `pending`.
     const holdForGrace = graceLive && Boolean(peer.presentTokenEncrypted) && !requireSigned && !options.preferSigned;
 
     if (self && privateKey && recipientNodeUuid && peer.peerPublicKey && !holdForGrace) {
@@ -1222,10 +1228,10 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
    * Both directions are swept, and the outbound half is the correction. The previous filter kept
    * only `direction === 'inbound'` on the reasoning that outbound rows "are operator-created and are
    * cleaned up by the peer's reject callback or by Unpair" — which holds only when the far side ever
-   * answers. It does not when the callback cannot land: `approvePairing` confirms back over
-   * `https://<fqdn>`, so a peer without `tailscale serve` on 443 leaves the initiator holding a
-   * `pending` row no callback will ever resolve. That row is permanent, it makes a re-pair attempt
-   * answer 409 "already paired or pairing", and Unpair was the operator's only way out.
+   * answers. It does not while the callback cannot land: `approvePairing` confirms back over
+   * `https://<fqdn>`, so an initiator without `tailscale serve` on 443 holds a `pending` row that no
+   * confirm resolves, however often {@link resendPairingConfirm} sends it. Kept for good, that row
+   * makes a re-pair attempt answer 409 "already paired or pairing", with Unpair the only way out.
    *
    * Sweeping both halves also keeps the two sides symmetric: the inbound row on the far node expires
    * on the same TTL, so an unanswered request disappears from both tables at roughly the same time
@@ -1255,26 +1261,47 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Pairing request disappeared while approving');
     }
 
+    this.unconfirmedApprovals.set(id, { rawToken, sending: false });
+    try {
+      await this.sendPairingConfirm(updated);
+    } catch (error) {
+      // We're already connected on our side, and the peer's row stays 'pending'/'outbound' until a
+      // confirm lands: the health poll sends it again (see `resendPairingConfirm`). Surfacing this
+      // as a thrown error would roll back our own approval, which is wrong: WE did approve.
+      this.logger.warn(
+        `[HubPool] pairing confirmed locally but callback to ${row.nodeFqdn} failed: ${error instanceof Error ? error.message : String(error)}. It is sent again once that Hub answers.`,
+      );
+    }
+
+    return updated;
+  }
+
+  /** Deliver an approval to the peer that asked for it. Throws when the peer did not accept it. */
+  private async sendPairingConfirm(peer: HubPoolPeer): Promise<void> {
+    const approval = this.unconfirmedApprovals.get(peer.id);
+    if (!approval) {
+      throw new Error('there is no approval to confirm');
+    }
+    approval.sending = true;
     try {
       const selfStatus = await this.tailscaleService.getStatusCached();
-      const body = { fromNodeFqdn: selfStatus.nodeFqdn, token: rawToken, ...(await this.ownIdentityClaimForRequest()) };
+      const body = { fromNodeFqdn: selfStatus.nodeFqdn, token: approval.rawToken, ...(await this.ownIdentityClaimForRequest()) };
       const path = '/api/inference/pool/pair/confirm';
       const send = async (headers: Record<string, string>) =>
-        fetch(`https://${row.nodeFqdn}${path}`, {
+        fetch(`https://${peer.nodeFqdn}${path}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...headers },
           body: JSON.stringify(body),
           signal: AbortSignal.timeout(HANDSHAKE_TIMEOUT_MS),
         });
       // Signed first. After a PIN request the joining node has already pinned this node's key from
-      // our response, so a signature verifies — and a joiner that requires signed peers refuses the
-      // bearer the grace window would otherwise send, which left it `pending` for good (this
-      // callback is never retried). Only a refused signature falls back to the bearer, and only
-      // when this node still allows one: the joiner that never received our key.
-      const signedFirst = await this.peerAuthHeaders(updated, 'POST', path, body, { preferSigned: true });
+      // our response, so a signature verifies, and a joiner that requires signed peers refuses the
+      // bearer the grace window would otherwise send. Only a refused signature falls back to the
+      // bearer, and only when this node still allows one: the joiner that never received our key.
+      const signedFirst = await this.peerAuthHeaders(peer, 'POST', path, body, { preferSigned: true });
       let response = await send(signedFirst);
-      if ((response.status === 401 || response.status === 403) && signedFirst[POOL_SIGNATURE_HEADER] && updated.presentTokenEncrypted) {
-        const fallback = await this.peerAuthHeaders(updated, 'POST', path, body).catch(() => null);
+      if ((response.status === 401 || response.status === 403) && signedFirst[POOL_SIGNATURE_HEADER] && peer.presentTokenEncrypted) {
+        const fallback = await this.peerAuthHeaders(peer, 'POST', path, body).catch(() => null);
         if (fallback && !fallback[POOL_SIGNATURE_HEADER]) {
           response = await send(fallback);
         }
@@ -1282,19 +1309,59 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
       if (!response.ok) {
         throw new Error(`confirm callback returned ${response.status}`);
       }
+      this.unconfirmedApprovals.delete(peer.id);
       // Learned from a RESPONSE, so no grace: the peer has already processed this node's key.
       const answered = (await response.json().catch(() => ({}))) as PoolIdentityClaim;
-      await this.pinPeerIdentity(updated, answered, { setGrace: false });
-    } catch (error) {
-      // We're already connected on our side — the peer's row just stays 'pending'/'outbound'
-      // until the operator retries pairing or removes it. Surfacing this as a thrown error would
-      // roll back our own approval, which is wrong: WE did approve, the callback just didn't land.
-      this.logger.warn(
-        `[HubPool] pairing confirmed locally but callback to ${row.nodeFqdn} failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      await this.pinPeerIdentity(peer, answered, { setGrace: false });
+    } finally {
+      approval.sending = false;
     }
+  }
 
-    return updated;
+  /**
+   * Send an approval again when the peer's answer to a health probe says it never got the first one.
+   * Returns whether the probe's failure is dealt with, so it is not counted against the peer.
+   *
+   * The evidence is the peer's own. It answers `/capabilities` with 403 only while it holds our
+   * pairing as `pending`, so this needs no record here and works after a restart. A 401 counts too
+   * while the approval is known to be unconfirmed: a joiner that requires signed peers refuses the
+   * bearer token the probe carries during the grace window, and the confirm is signed.
+   *
+   * Only for a row the peer asked for and this node approved (`inbound`). A row this node asked for
+   * is the peer's to confirm. It ends when a confirm lands, or when the request expires there
+   * ({@link PENDING_REQUEST_TTL_MS}) and the peer answers 401.
+   */
+  private async resendPairingConfirm(peer: HubPoolPeer, probeError: unknown): Promise<boolean> {
+    if (peer.direction !== 'inbound' || !(probeError instanceof PoolProbeHttpError)) {
+      return false;
+    }
+    const approval = this.unconfirmedApprovals.get(peer.id);
+    if (probeError.status !== 403 && !(probeError.status === 401 && approval)) {
+      return false;
+    }
+    if (approval?.sending) {
+      return true;
+    }
+    try {
+      let row = peer;
+      if (!approval) {
+        const rawToken = randomBytes(32).toString('hex');
+        const updated = await this.repo.update(peer.id, { verifyTokenHash: this.hashToken(rawToken) });
+        if (!updated) {
+          return true; // Unpaired while the probe was out.
+        }
+        this.unconfirmedApprovals.set(peer.id, { rawToken, sending: false });
+        row = updated;
+      }
+      await this.sendPairingConfirm(row);
+      this.logger.info(`[HubPool] ${peer.nodeFqdn} was still waiting for its approval; confirmed it again`);
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        `[HubPool] ${peer.nodeFqdn} is still waiting for its approval, and confirming it again failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return false;
+    }
   }
 
   async rejectPairing(id: string): Promise<void> {
@@ -1386,6 +1453,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
     const row = await this.repo.findById(id);
     await this.repo.delete(id);
     this.probeFailures.delete(id);
+    this.unconfirmedApprovals.delete(id);
     if (!row) {
       return;
     }
@@ -1409,6 +1477,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
   async handleRemoteUnpair(guardedRow: HubPoolPeer): Promise<void> {
     await this.repo.delete(guardedRow.id);
     this.probeFailures.delete(guardedRow.id);
+    this.unconfirmedApprovals.delete(guardedRow.id);
   }
 
   /**
@@ -1916,6 +1985,12 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
         this.probeFailures.delete(id);
       }
     }
+    for (const [id, approval] of this.unconfirmedApprovals) {
+      // Not one being sent: it can have been approved after this tick read the rows.
+      if (!polled.has(id) && !approval.sending) {
+        this.unconfirmedApprovals.delete(id);
+      }
+    }
     this.loadService.forgetReportsExcept(polled);
     const now = Date.now();
     await Promise.all(peers.filter((peer) => !this.probeBackedOff(peer.id, now)).map((peer) => this.refreshOnePeer(peer)));
@@ -1952,6 +2027,7 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
         lastCapabilities: capabilities as unknown as Record<string, unknown>,
       });
       this.probeFailures.delete(current.id);
+      this.unconfirmedApprovals.delete(current.id);
       this.loadService.noteReport(current.id, forwardedAtReport);
       // Both of these are deliberately SEPARATE writes, after the health write has already
       // committed. `peer_node_uuid` carries a partial UNIQUE index (migration 0059), so pinning one
@@ -1963,6 +2039,9 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
       const settled = (await this.reconcileBearerGrace(refreshed ?? current)) ?? refreshed ?? current;
       await this.upgradeToSignedIfPossible(settled, capabilities);
     } catch (error) {
+      if (await this.resendPairingConfirm(peer, error)) {
+        return; // The next poll probes a peer that now holds the pairing.
+      }
       const failures = peer.consecutiveFailures + 1;
       const failure = await this.recordProbeFailure(peer, error);
       const message = `[HubPool] capabilities probe for ${peer.nodeFqdn} failed (${failures}/${UNREACHABLE_THRESHOLD}): ${failure.detail}${
