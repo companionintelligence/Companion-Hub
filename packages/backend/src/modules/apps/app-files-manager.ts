@@ -53,6 +53,12 @@ function shellQuotePath(value: string): string {
 }
 
 /**
+ * A folder, or an entry that gives its group or others at least one bit. It is spelled with
+ * `-perm -MODE` (every bit of MODE is set), which GNU, BusyBox and BSD `find` all read the same way.
+ */
+const OPEN_TO_GROUP_OR_OTHERS = `\\( -type d -o ${['040', '020', '010', '004', '002', '001'].map((bit) => `-perm -${bit}`).join(' -o ')} \\)`;
+
+/**
  * The shell that makes an app's data tree writable by every uid, minus the
  * paths in `excluded` and everything under them. With nothing excluded it is
  * the historical `chmod -Rf a+rwx`; otherwise `find` prunes each excluded
@@ -68,6 +74,21 @@ function shellQuotePath(value: string): string {
  * only fail. Every such failure made the whole sweep report an error for an
  * app that works. A root Hub can change everything, so it gets the sweep as
  * it always was.
+ *
+ * Nor does a Hub that is not root open a file that gives its group and others
+ * nothing (`OPEN_TO_GROUP_OR_OTHERS`). Such a file is kept private on purpose,
+ * and the Hub's uid owns it only because a container running as that uid wrote
+ * it (Hermes, or Companion Scan once it has handed its data to uid 1000, which
+ * keeps its session key at 600). Everything the Hub itself puts in an app's
+ * data has the mode its umask gives, so it is still opened. Data the Hub could
+ * not read comes back from a backup or an update rollback through root with
+ * its owners, so a container of a third uid never finds its private file
+ * turned into the Hub's. Folders are opened as before, whatever their mode.
+ *
+ * A root Hub keeps opening such files. A restore or a rollback there copies
+ * the data as root, so every file comes back root's with its mode, and the
+ * sweep is what lets the app's container read its own private files again
+ * (n8n, which runs as uid 1000, cannot open its 600 settings file without it).
  *
  * Symbolic links are never handed to chmod (`! -type l`). chmod follows a
  * link named on its command line, so a link an app's container left in its
@@ -85,7 +106,7 @@ export function buildPermissionsCommand(appDataDir: string, excluded: readonly s
     return `find ${dir} \\( ${prune.join(' -o ')} \\) -prune -o ! -type l -exec chmod -f a+rwx {} +`;
   }
   prune.push(`-type d ! -user ${hubUid} ! -perm -005`);
-  return `find ${dir} \\( ${prune.join(' -o ')} \\) -prune -o ! -type l -user ${hubUid} -exec chmod -f a+rwx {} +`;
+  return `find ${dir} \\( ${prune.join(' -o ')} \\) -prune -o ! -type l -user ${hubUid} ${OPEN_TO_GROUP_OR_OTHERS} -exec chmod -f a+rwx {} +`;
 }
 
 @Injectable()

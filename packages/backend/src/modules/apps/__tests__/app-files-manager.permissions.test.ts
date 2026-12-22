@@ -48,14 +48,27 @@ describe('buildPermissionsCommand', () => {
     const cmd = buildPermissionsCommand('/app-data/store/app', ['/app-data/store/app/app.env'], 1000);
 
     expect(cmd).toBe(
-      "find '/app-data/store/app' \\( -path '/app-data/store/app/app.env' -o -type d ! -user 1000 ! -perm -005 \\) -prune -o ! -type l -user 1000 -exec chmod -f a+rwx {} +",
+      "find '/app-data/store/app' \\( -path '/app-data/store/app/app.env' -o -type d ! -user 1000 ! -perm -005 \\) -prune -o ! -type l -user 1000 \\( -type d -o -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o -perm -002 -o -perm -001 \\) -exec chmod -f a+rwx {} +",
     );
   });
 
   it('for a Hub running as a plain user with nothing excluded, still keeps to what it owns', () => {
     expect(buildPermissionsCommand('/app-data/store/app', [], 1000)).toBe(
-      "find '/app-data/store/app' \\( -type d ! -user 1000 ! -perm -005 \\) -prune -o ! -type l -user 1000 -exec chmod -f a+rwx {} +",
+      "find '/app-data/store/app' \\( -type d ! -user 1000 ! -perm -005 \\) -prune -o ! -type l -user 1000 \\( -type d -o -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o -perm -002 -o -perm -001 \\) -exec chmod -f a+rwx {} +",
     );
+  });
+
+  /*
+   * A container running as the Hub's uid writes the files it keeps private (Companion Scan's session
+   * key at 600 under uid 1000), so that uid owning a file says nothing about who it is for. The
+   * sweep for a plain-user Hub leaves a file alone when its group and others have no bit at all, and
+   * opens folders whatever their mode.
+   */
+  it('for a Hub running as a plain user, opens folders and only the files that already give others a bit', () => {
+    const cmd = buildPermissionsCommand('/app-data/store/app', [], 1000);
+
+    expect(cmd).toContain('-user 1000 \\( -type d -o -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o -perm -002 -o -perm -001 \\)');
+    expect(cmd).not.toMatch(/-perm [/+]/);
   });
 
   it.each([0, undefined])('for a Hub running as root (uid %s), is the sweep it always was', (uid) => {
@@ -232,7 +245,8 @@ describe('AppFilesManager.setAppDataDirPermissions', () => {
 
     const cmd = execAsyncMock.mock.calls[0]?.[0] as string;
     expect(cmd).toContain('-type d ! -user 1000 ! -perm -005');
-    expect(cmd).toContain('-o ! -type l -user 1000 -exec chmod -f a+rwx {} +');
+    expect(cmd).toContain('-o ! -type l -user 1000 \\( -type d -o -perm -040');
+    expect(cmd).toContain('-perm -001 \\) -exec chmod -f a+rwx {} +');
   });
 
   it('falls back to the plain sweep of everything but app.env when the manifest is unreadable', async () => {
