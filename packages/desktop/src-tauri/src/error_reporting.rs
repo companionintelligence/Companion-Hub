@@ -401,6 +401,9 @@ fn is_routine_status_message(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("should_start=false")
         || (lower.starts_with("using ") && lower.contains(" because "))
+        // The API port is not up yet while the stack starts. A Hub stuck there is
+        // reported by the start and watchdog paths.
+        || lower.ends_with("snapshot while disconnected: starting")
 }
 
 /// States the Hub reports as recoverable. The watchdog or the next start deals with them, so they
@@ -1043,6 +1046,7 @@ mod tests {
     #[test]
     fn routine_start_decisions_stay_breadcrumbs() {
         for message in [
+            "tray.health: Hub status snapshot while disconnected: starting",
             "setup: Auto-start decision: should_start=false (previous start failed — waiting for explicit user retry)",
             "using system at unix:///var/run/docker.sock because fresh install: platform fallback system Docker Engine (unix:///var/run/docker.sock)",
             "using wsl-engine at tcp://127.0.0.1:2375 because fresh install: platform fallback WSL Engine (tcp://127.0.0.1:2375)",
