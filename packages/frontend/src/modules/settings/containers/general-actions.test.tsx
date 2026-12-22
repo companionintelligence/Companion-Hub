@@ -455,6 +455,9 @@ describe('GeneralActionsContainer', () => {
 
     const download = await screen.findByTestId('hub-shell-update-btn');
     expect(download).toHaveTextContent('Download 0.2.77');
+    expect(
+      screen.getByText("A browser can't see which version of the desktop app is installed, so you may already have this one."),
+    ).toBeInTheDocument();
     expect(screen.queryByText('No download URL available for this platform.')).not.toBeInTheDocument();
 
     await userEvent.click(download);
@@ -947,7 +950,8 @@ describe('GeneralActionsContainer', () => {
       render(<GeneralActionsContainer />);
 
       const download = await screen.findByTestId('hub-shell-update-btn');
-      expect(download).toHaveTextContent('Download 0.3.6');
+      expect(download).toHaveTextContent('Download installer again');
+      expect(screen.queryByText(/A browser can't see/)).not.toBeInTheDocument();
       expect(screen.getByText('This computer is already on the latest desktop app. You can still download the installer.')).toBeInTheDocument();
       // apt skips a package of the version already installed unless told to reinstall it.
       expect(commandsIn(screen.getByTestId('manual-update-instructions'))).toEqual([
@@ -992,7 +996,7 @@ describe('GeneralActionsContainer', () => {
 
         render(<GeneralActionsContainer />);
 
-        expect(await screen.findByTestId('hub-shell-update-btn')).toHaveTextContent('Download 0.3.6');
+        expect(await screen.findByTestId('hub-shell-update-btn')).toHaveTextContent('Download installer again');
         expect(commandsIn(screen.getByTestId('manual-update-instructions'))).toEqual([
           'sudo rpm -U --replacepkgs "./Companion Hub-0.3.6-1.x86_64.rpm"',
         ]);
@@ -1091,7 +1095,7 @@ describe('GeneralActionsContainer', () => {
 
       render(<GeneralActionsContainer />);
 
-      expect(await screen.findByTestId('hub-shell-update-btn')).toHaveTextContent('Download 0.2.78');
+      expect(await screen.findByTestId('hub-shell-update-btn')).toHaveTextContent('Download installer again');
       expect(screen.getByText('This computer is already on the latest desktop app. You can still download the installer.')).toBeInTheDocument();
       expect(screen.queryByTestId('hub-shell-install-btn')).not.toBeInTheDocument();
     });
