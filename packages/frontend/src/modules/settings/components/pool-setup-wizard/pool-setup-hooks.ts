@@ -1,6 +1,7 @@
 import { poolStatusOptions, poolStatusQueryKey } from '@/api-client/@tanstack/react-query.gen';
 import { approvePeer, listDiscoverable, pairPeer, rejectPeer, removePeer, updatePoolSettings } from '@/api-client/sdk.gen';
 import { tailscaleStatusOptions } from '@/lib/api-routes/named-status-routes';
+import { useLiveSession } from '@/lib/inference/live-session';
 import { useTailscaleReadinessSync } from '@/lib/hooks/use-tailscale-readiness-sync';
 import { POLLING } from '@/lib/polling-budget';
 import { unwrapSdk } from '@/lib/sdk-unwrap';
@@ -34,9 +35,14 @@ import {
  */
 export function useTailscaleReadiness(step: SetupStep | null) {
   const onReadiness = step === 'ready';
+  const liveSession = useLiveSession();
   const query = useQuery({
     ...tailscaleStatusOptions(),
-    select: (payload) => payload as unknown as TailscaleSetupStatus,
+    select: (payload): TailscaleSetupStatus => {
+      const status = payload as unknown as TailscaleSetupStatus;
+      // A live session can't run the Hub's Tailscale container, whatever the Hub says.
+      return liveSession?.tailscaleBlocked ? { ...status, canStart: false } : status;
+    },
     refetchInterval: onReadiness ? POLLING.POOL_SETUP_READINESS_MS : false,
     refetchOnWindowFocus: onReadiness,
   });

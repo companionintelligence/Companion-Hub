@@ -8944,6 +8944,9 @@
               "socket-not-found"
             ]
           },
+          "canStart": {
+            "type": "boolean"
+          },
           "servePermission": {
             "type": "object",
             "properties": {

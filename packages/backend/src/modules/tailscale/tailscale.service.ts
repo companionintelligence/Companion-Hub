@@ -45,6 +45,8 @@ export interface TailscaleStatus {
   stableNodeId?: string | null;
   /** Why no tailscaled could be reached, when the Hub holds the host's CLI and can say. Unset whenever a tailscaled answered. */
   socketProblem?: TailscaleSocketProblem | null;
+  /** True when no tailscaled answers but signing in would start the Hub's own (`hub-tailscale`). Unset whenever one answered. */
+  canStart?: boolean;
 }
 
 export interface TailscaleServeEntry {
@@ -567,6 +569,20 @@ export class TailscaleService {
     return 'socket-not-found';
   }
 
+  /**
+   * Whether the Hub may start its own `hub-tailscale` container for a sign-in.
+   *
+   * The desktop app and the CLI leave that container out until it has a key or a saved login, so on a
+   * new or reset Hub the sign-in itself has to start it. Not on a host with a Tailscale client of its
+   * own that the Hub cannot reach: that needs its socket fixed, and a container there would join the
+   * tailnet as a second device.
+   */
+  async canStartOwnNode(): Promise<boolean> {
+    const hostCli = await stat(this.binaryPath).catch(() => null);
+    // Docker makes an empty folder in the CLI mount's place on a host without one.
+    return !hostCli?.isFile();
+  }
+
   private parseStatusJson(stdout: string, installed: boolean): TailscaleStatus {
     const notInstalled = notInstalledStatus();
 
@@ -639,7 +655,7 @@ export class TailscaleService {
 
     const strategy = await this.resolveStrategy();
     if (strategy === null) {
-      return { ...notInstalled, socketProblem: await this.diagnoseSocketProblem() };
+      return { ...notInstalled, socketProblem: await this.diagnoseSocketProblem(), canStart: await this.canStartOwnNode() };
     }
 
     return this.getStatusForStrategy(strategy);
@@ -1065,6 +1081,9 @@ export class TailscaleService {
   /** Waits for the container's tailscaled to answer, as `tailscale up` needs. */
   async waitForServicesNode(): Promise<void> {
     await this.waitForSidecarDaemon();
+    // Both may still hold "no Tailscale" from before the container started.
+    this.invalidateStrategyCache();
+    this.invalidateStatusCache();
   }
 
   /**

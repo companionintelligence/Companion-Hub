@@ -2,7 +2,7 @@
 
 Tailscale gives CI-Hub a private, encrypted way to reach the Hub and installed apps from anywhere without opening inbound ports to the public internet. It is the recommended option when you want simple remote access for operators, support staff, or a small trusted team.
 
-The **`hub-tailscale`** sidecar is **on by default** on every stack (dev, prod, Tauri desktop, docker-only). Compose starts it when **`COMPOSE_PROFILES`** includes **`private-vpn`** (the desktop app and CLI add this automatically once the sidecar has an auth key or a saved login). To turn the sidecar or the Hub's Tailscale Serve entries off, see [Turn Private VPN off](#turn-private-vpn-off). Legacy **`PRIVATE_VPN_ENABLED`** is not used for gating.
+The **`hub-tailscale`** sidecar is **on by default** on every stack (dev, prod, Tauri desktop, docker-only). Compose starts it when **`COMPOSE_PROFILES`** includes **`private-vpn`** (the desktop app and CLI add this automatically once the sidecar has an auth key or a saved login). Before that, **Log In with Tailscale** starts it, unless the computer has its own Tailscale client. To turn the sidecar or the Hub's Tailscale Serve entries off, see [Turn Private VPN off](#turn-private-vpn-off). Legacy **`PRIVATE_VPN_ENABLED`** is not used for gating.
 
 If the host already has Tailscale installed and the Hub can reach `tailscaled.sock`, CI-Hub can use the host client instead of the sidecar.
 
@@ -19,7 +19,7 @@ If the host already has Tailscale installed and the Hub can reach `tailscaled.so
 
 Use this option when you set up Tailscale from the Hub UI.
 
-1. Start CI-Hub with the default `private-vpn` profile enabled.
+1. Start CI-Hub. The sidecar doesn't have to be running: signing in starts it, which downloads its image the first time.
 2. Open the Hub onboarding flow, or go to **Settings → Network** later.
 3. In the **Tailscale** section, select **Log In with Tailscale**.
 4. Complete the sign-in flow in the browser window that opens.

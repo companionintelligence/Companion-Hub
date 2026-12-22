@@ -66,6 +66,16 @@ describe('assessReadiness', () => {
     expect(check(readiness, 'tailscale')?.action).toBeUndefined();
   });
 
+  it('offers the connect-tailscale action when signing in would start the container', () => {
+    const readiness = assessReadiness({ ts: tailscaleStatus({ installed: false, connected: false, canStart: true }), pool: poolStatus() });
+
+    expect(check(readiness, 'tailscale')).toMatchObject({
+      state: 'blocked',
+      detailKey: 'HUB_POOL_SETUP_TAILSCALE_DISCONNECTED',
+      action: 'connect-tailscale',
+    });
+  });
+
   it('blocks with the connect-tailscale action when installed but not connected', () => {
     const readiness = assessReadiness({ ts: tailscaleStatus({ connected: false }), pool: poolStatus() });
 

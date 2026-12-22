@@ -69,4 +69,33 @@ describe('POST /tailscale/auth/start', () => {
   it('keeps the plain answer for a Hub that was already connected', async () => {
     await expect(controllerFor({ authUrl: '' }).startAuth()).resolves.toEqual({ success: true, alreadyAuthenticated: true });
   });
+
+  describe('when no tailscaled answers', () => {
+    function controllerWithout(canStart: boolean) {
+      const service = new TailscaleService();
+      vi.spyOn(service, 'isCliAvailable').mockResolvedValue(false);
+      vi.spyOn(service, 'canStartOwnNode').mockResolvedValue(canStart);
+      const calls: string[] = [];
+      vi.spyOn(service, 'startAuth').mockImplementation(async () => {
+        calls.push('startAuth');
+        return { authUrl: 'https://login.tailscale.com/a/1' };
+      });
+      const services = { startNode: vi.fn(async () => void calls.push('startNode')) };
+      return { calls, services, controller: new TailscaleController(service, services as never, {} as never, {} as never) };
+    }
+
+    it("starts the Hub's own container, then signs in", async () => {
+      const { calls, controller } = controllerWithout(true);
+
+      await expect(controller.startAuth()).resolves.toEqual({ success: true, authUrl: 'https://login.tailscale.com/a/1' });
+      expect(calls).toEqual(['startNode', 'startAuth']);
+    });
+
+    it('starts nothing beside a host Tailscale client it cannot reach', async () => {
+      const { calls, controller } = controllerWithout(false);
+
+      await expect(controller.startAuth()).rejects.toThrow('TAILSCALE_ERROR_CLI_UNAVAILABLE');
+      expect(calls).toEqual([]);
+    });
+  });
 });

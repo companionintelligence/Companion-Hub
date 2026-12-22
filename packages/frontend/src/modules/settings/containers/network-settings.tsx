@@ -33,6 +33,7 @@ interface TailscaleApiStatus {
   hostname: string | null;
   backendState: string | null;
   httpsAvailable?: boolean;
+  canStart?: boolean;
   servePermission?: TailscaleStatusDto['servePermission'];
 }
 
@@ -161,8 +162,10 @@ const TailscaleSidecarSection = () => {
   }
 
   const active = data?.installed && data?.connected;
-  const cliUnavailable = data && !data.installed;
-  const canConnectFlow = data?.installed && !active;
+  // Signing in starts the Hub's own Tailscale container, except in a live session, which can't run it.
+  const canSignIn = data?.installed || (data?.canStart && !liveSession?.tailscaleBlocked);
+  const cliUnavailable = data && !canSignIn;
+  const canConnectFlow = canSignIn && !active;
 
   return (
     <Card data-testid="private-vpn-card">

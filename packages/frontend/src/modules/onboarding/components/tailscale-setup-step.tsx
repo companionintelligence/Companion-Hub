@@ -37,6 +37,7 @@ interface TailscaleApiStatus {
   hostname: string | null;
   backendState: string | null;
   httpsAvailable?: boolean;
+  canStart?: boolean;
 }
 
 interface AuthStartResponse {
@@ -102,7 +103,8 @@ export const TailscaleSetupStep = ({ onComplete, onSkip, onBack, embedded = fals
   });
 
   const isConnected = Boolean(status?.installed && status?.connected);
-  const cliAvailable = status?.installed;
+  // Signing in starts the Hub's own Tailscale container, except in a live session, which can't run it.
+  const canSignIn = status?.installed || (status?.canStart && !liveSession?.tailscaleBlocked);
 
   // Detect the disconnected → connected transition (at any point during onboarding)
   // and give the user explicit confirmation that Tailscale connected successfully.
@@ -133,7 +135,7 @@ export const TailscaleSetupStep = ({ onComplete, onSkip, onBack, embedded = fals
             </div>
           </div>
         </div>
-      ) : cliAvailable ? (
+      ) : canSignIn ? (
         isConnected ? (
           <div className="space-y-4">
             <div className="flex items-start gap-3 rounded-lg border border-success/30 bg-success/10 p-4">

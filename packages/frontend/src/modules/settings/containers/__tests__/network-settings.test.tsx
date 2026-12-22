@@ -167,7 +167,20 @@ describe('NetworkSettingsContainer', () => {
     expect(screen.getByText('SETTINGS_NETWORK_TAILSCALE_NOT_INSTALLED_DESC')).toBeTruthy();
   });
 
+  it('offers the sign-in when it would start the container, as on a new desktop Hub', async () => {
+    fixtures.tailscaleStatus = { ...fixtures.tailscaleStatus, canStart: true };
+    vi.mocked(startAuth).mockResolvedValue({ data: { success: true, authUrl: 'https://login.tailscale.com/a/1' } } as never);
+    vi.mocked(openExternal).mockResolvedValue(true);
+    renderContainer();
+
+    fireEvent.click(await screen.findByTestId('tailscale-connect-btn'));
+
+    await waitFor(() => expect(openExternal).toHaveBeenCalledWith('https://login.tailscale.com/a/1'));
+    expect(screen.queryByText('SETTINGS_NETWORK_TAILSCALE_NOT_INSTALLED_DESC')).toBeNull();
+  });
+
   it('says a live session cannot run Tailscale, in place of the compose advice', async () => {
+    fixtures.tailscaleStatus = { ...fixtures.tailscaleStatus, canStart: true };
     const tauriWindow = window as Window & { __TAURI_INTERNALS__?: { invoke: (command: string) => Promise<unknown> } };
     tauriWindow.__TAURI_INTERNALS__ = {
       invoke: vi.fn().mockResolvedValue({ live: true, ollamaBlocked: true, tailscaleBlocked: true }),
@@ -176,6 +189,7 @@ describe('NetworkSettingsContainer', () => {
       renderContainer();
 
       expect(await screen.findByText('SETTINGS_NETWORK_TAILSCALE_LIVE_SESSION')).toBeTruthy();
+      expect(screen.queryByTestId('tailscale-connect-btn')).toBeNull();
       expect(screen.queryByText('SETTINGS_NETWORK_TAILSCALE_NOT_INSTALLED_DESC')).toBeNull();
     } finally {
       delete tauriWindow.__TAURI_INTERNALS__;
