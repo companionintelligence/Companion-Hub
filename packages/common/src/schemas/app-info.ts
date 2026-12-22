@@ -937,6 +937,18 @@ export const appInfoObjectSchema = z.object({
   source: z.string(),
   website: z.string().optional(),
   force_expose: z.boolean().optional().default(false),
+  /**
+   * Have the Hub make a Web Push (VAPID) key pair for the app, passed in as `VAPID_PUBLIC_KEY`
+   * and `VAPID_PRIVATE_KEY` and kept across updates.
+   *
+   * Web Push encrypts every payload with ECDH P-256 (RFC 8291), and browsers and push services
+   * accept nothing else, so a recording of push traffic will be readable once P-256 falls to a
+   * quantum computer. Send no content in a push: send an id and a short-lived token, and have the
+   * service worker fetch the text over the app's own HTTPS connection, whose TLS already uses a
+   * hybrid post-quantum key exchange (ADR 005, docs/adr/005-post-quantum-identity-keys.md).
+   * Companion Memory's reminders do this (decision 5). What an app puts in its pushes is up to
+   * the app; the Hub only makes the keys.
+   */
   generate_vapid_keys: z.boolean().optional().default(false),
   categories: z.enum(APP_CATEGORIES).array().default(['utilities']),
   url_suffix: z.string().optional(),
