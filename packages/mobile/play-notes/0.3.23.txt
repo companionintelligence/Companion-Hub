@@ -1,0 +1,4 @@
+- Pick a colour scheme under Colorway in the theme menu: Slate, Walnut and Cocoa join Phthalo.
+- Private VPN: app addresses keep working after you sign in again, and Disconnect now signs your Hub out fully.
+- Hub Pool now uses post-quantum signatures. Hubs you paired before this stop pooling until you unpair them on both Hubs and pair again.
+- Signing in with your Companion account uses post-quantum signatures too.
