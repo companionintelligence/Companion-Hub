@@ -940,12 +940,16 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
                 {shellVersion && !shellUpdate.updateAvailable ? (
                   <p className="text-sm text-muted-foreground mb-3">{t('SETTINGS_ACTIONS_SHELL_UP_TO_DATE')}</p>
                 ) : null}
+                {desktop ? null : <p className="text-sm text-muted-foreground mb-3">{t('SETTINGS_ACTIONS_SHELL_BROWSER_VERSION_UNKNOWN')}</p>}
                 <Button onClick={handleShellUpdate} disabled={updatingShell} data-testid="hub-shell-update-btn">
                   {updatingShell ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin mr-2" />
                       {t('SETTINGS_ACTIONS_CHECKING')}
                     </>
+                  ) : shellVersion && !shellUpdate.updateAvailable ? (
+                    // A version number here would read as an update to the version already installed.
+                    t('SETTINGS_ACTIONS_DOWNLOAD_INSTALLER_AGAIN')
                   ) : (
                     t('SETTINGS_ACTIONS_DOWNLOAD_INSTALLER_VERSION', { version: shellUpdate.latestVersion })
                   )}
