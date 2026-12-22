@@ -3,6 +3,7 @@ import { mock } from 'vitest-mock-extended';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigurationService } from '@/core/config/configuration.service';
 import type { LoggerService } from '@/core/logger/logger.service';
+import type { MemoryExchangeClient } from '@/modules/memory-connect/memory-exchange.client';
 import type { MemoryProviderResolver } from '@/modules/memory-connect/memory-provider.resolver';
 import { PORTAL_CAPTURE_CLIENTS, portalTokenRequirementRefusal, setPortalTokenRequirement, type PortalTokenRequirement } from '../portal-token';
 import { PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV, PORTAL_ML_DSA_REQUIRED_ENV, PortalTokenAlgsService } from '../portal-token-algs.service';
@@ -31,7 +32,8 @@ function setup(internalUrl: string | null = 'http://gateway:8642', initial: Reco
   providers.findProvider.mockResolvedValue(internalUrl === null ? null : { appUrn: 'ci-memory:ci-marketplace' as never, internalUrl });
   const { settings, config } = fakeConfig(initial);
   const logger = mock<LoggerService>();
-  return { service: new PortalTokenAlgsService(providers, config, logger), providers, settings, config, logger };
+  const memory = mock<MemoryExchangeClient>();
+  return { service: new PortalTokenAlgsService(providers, config, logger, memory), providers, settings, config, logger, memory };
 }
 
 /** What `verifyPortalIdToken` reads, once the service has installed it. */
@@ -182,6 +184,67 @@ describe('PortalTokenAlgsService', () => {
       expect(settings).toEqual({ portalMlDsaClients: null, portalMemoryAlgs: null });
     });
 
+    describe('telling Memory, which its public paths and its own ports reach without the gateway', () => {
+      const MEMORY = { appUrn: 'ci-memory:ci-marketplace', internalUrl: 'http://gateway:8642' };
+
+      it('tells it as soon as Portal confirms its client, and again at every check-in after', async () => {
+        const { service, memory } = setup();
+
+        await service.acknowledgeCheckIn({ ml_dsa_token_clients: ['ci-hub'] });
+        expect(memory.setPortalTokenRequirement).toHaveBeenLastCalledWith(MEMORY, false);
+
+        await service.acknowledgeCheckIn({ ml_dsa_token_clients: ['ci-hub', 'ci-server'] });
+        expect(memory.setPortalTokenRequirement).toHaveBeenLastCalledWith(MEMORY, true);
+
+        // An answer without it does not take it back.
+        await service.acknowledgeCheckIn({ status: 'OK' });
+        expect(memory.setPortalTokenRequirement).toHaveBeenLastCalledWith(MEMORY, true);
+        expect(memory.setPortalTokenRequirement).toHaveBeenCalledTimes(3);
+      });
+
+      it('tells it to stop while the operator has turned the requirement off', async () => {
+        const { service, memory } = setup('http://gateway:8642', { portalMlDsaClients: 'ci-hub,ci-server' });
+        process.env[PORTAL_ML_DSA_REQUIRED_ENV] = 'off';
+
+        await service.acknowledgeCheckIn({ ml_dsa_token_clients: ['ci-hub', 'ci-server'] });
+
+        expect(memory.setPortalTokenRequirement).toHaveBeenCalledWith(MEMORY, false);
+      });
+
+      it('calls nothing while no Memory is running', async () => {
+        for (const url of [null, '']) {
+          const { service, memory } = setup(url, { portalMlDsaClients: 'ci-hub,ci-server' });
+
+          await service.acknowledgeCheckIn({ status: 'OK' });
+
+          expect(memory.setPortalTokenRequirement).not.toHaveBeenCalled();
+        }
+      });
+
+      it('does not fail the check-in when Memory cannot be told, and logs the same reason once', async () => {
+        const { service, memory, logger, settings } = setup();
+        memory.setPortalTokenRequirement.mockRejectedValue(new Error('Request failed with status code 404'));
+
+        await service.acknowledgeCheckIn({ ml_dsa_token_clients: ['ci-hub'] });
+        expect(logger.warn).not.toHaveBeenCalled();
+
+        await service.acknowledgeCheckIn({ ml_dsa_token_clients: ['ci-hub', 'ci-server'] });
+        await service.acknowledgeCheckIn({ ml_dsa_token_clients: ['ci-hub', 'ci-server'] });
+
+        expect(settings.portalMlDsaClients).toBe('ci-hub,ci-server');
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+        expect(String(logger.warn.mock.calls[0]?.[0])).toContain('404');
+      });
+    });
+
+    it("requires it of Memory's client too while no Memory has ever answered, and leaves an Ed25519-only Memory alone", () => {
+      const clientsOf = (initial: Record<string, string>) => [...(requirementOf(setup('http://gateway:8642', initial).service)?.mlDsaClients ?? [])];
+
+      expect(clientsOf({ portalMlDsaClients: 'ci-hub' })).toEqual(['ci-hub', 'ci-server']);
+      expect(clientsOf({ portalMlDsaClients: 'ci-hub', portalMemoryAlgs: '{"url":"http://gateway:8642","algs":["EdDSA"]}' })).toEqual(['ci-hub']);
+      expect(clientsOf({})).toEqual([]);
+    });
+
     describe('capture clients the operator lists (PORTAL_ML_DSA_CAPTURE_CLIENTS, decision 6)', () => {
       it('requires ML-DSA-65 of the capture clients listed, and of nothing else', () => {
         process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV] = ' ci-browser-extension, ci-applet ,ci-hub,,bad name';
@@ -247,54 +310,52 @@ describe('PortalTokenAlgsService', () => {
 
 describe('portalTokenRequirementRefusal', () => {
   const requirement: PortalTokenRequirement = { mlDsaClients: new Set(['ci-hub', 'companion-hub-client']) };
-  const addressed = ['ci-hub', 'urn:ci:device:hub-1'];
+  const accepted = ['ci-hub', 'ci-server', 'ci-applet', 'ci-browser-extension'];
   const token = (over: Partial<Parameters<typeof portalTokenRequirementRefusal>[1]> = {}) => ({
     alg: 'EdDSA',
     client: 'ci-hub',
-    audiences: addressed,
+    accepted,
     applianceBinding: 2,
     use: undefined,
     ...over,
   });
 
-  it('refuses an Ed25519 token addressed to an appliance for a required client', () => {
+  it('refuses an Ed25519 token from a required client', () => {
     expect(portalTokenRequirementRefusal(requirement, token())).toBe('ed25519-after-ml-dsa');
     expect(portalTokenRequirementRefusal(requirement, token({ alg: 'ML-DSA-65' }))).toBeNull();
   });
 
-  it('leaves other clients, and unaddressed tokens, as they were', () => {
+  it('leaves the other clients the check takes as they were, and refuses any other name', () => {
     expect(portalTokenRequirementRefusal(requirement, token({ client: 'ci-server' }))).toBeNull();
-    expect(portalTokenRequirementRefusal(requirement, token({ audiences: ['ci-hub'] }))).toBeNull();
+    expect(portalTokenRequirementRefusal(requirement, token({ client: 'made-up' }))).toBe('ed25519-unlisted-client');
+    expect(portalTokenRequirementRefusal(requirement, token({ client: null }))).toBe('ed25519-unlisted-client');
+    expect(portalTokenRequirementRefusal(requirement, token({ client: 'made-up', alg: 'ML-DSA-65' }))).toBeNull();
   });
 
   describe('capture clients that must sign ML-DSA-65 (decision 6)', () => {
     const capture: PortalTokenRequirement = { mlDsaClients: new Set(), mlDsaCaptureClients: new Set(['ci-browser-extension']) };
-    const extension = (over: Partial<Parameters<typeof portalTokenRequirementRefusal>[1]> = {}) =>
-      token({ client: 'ci-browser-extension', audiences: ['ci-browser-extension'], ...over });
+    const extension = (over: Partial<Parameters<typeof portalTokenRequirementRefusal>[1]> = {}) => token({ client: 'ci-browser-extension', ...over });
 
-    it('refuses an Ed25519 token from a listed capture client, addressed or not', () => {
+    it('refuses an Ed25519 token from a listed capture client', () => {
       expect(portalTokenRequirementRefusal(capture, extension())).toBe('ed25519-capture-client');
-      expect(portalTokenRequirementRefusal(capture, extension({ audiences: ['ci-browser-extension', 'urn:ci:device:hub-1'] }))).toBe(
-        'ed25519-capture-client',
-      );
     });
 
     it('takes its ML-DSA-65 token, and Ed25519 from clients not listed', () => {
       expect(portalTokenRequirementRefusal(capture, extension({ alg: 'ML-DSA-65' }))).toBeNull();
-      expect(portalTokenRequirementRefusal(capture, extension({ client: 'ci-applet', audiences: ['ci-applet'] }))).toBeNull();
+      expect(portalTokenRequirementRefusal(capture, extension({ client: 'ci-applet' }))).toBeNull();
     });
 
     it('does not start decision 4 by itself: an unstamped token from another client still passes', () => {
-      expect(portalTokenRequirementRefusal(capture, token({ applianceBinding: null, audiences: ['ci-hub'] }))).toBeNull();
+      expect(portalTokenRequirementRefusal(capture, token({ applianceBinding: null }))).toBeNull();
     });
   });
 
   it('refuses an unstamped token once anything is required, except a Hub access token', () => {
-    expect(portalTokenRequirementRefusal(requirement, token({ applianceBinding: null, audiences: ['ci-hub'] }))).toBe('unstamped');
+    expect(portalTokenRequirementRefusal(requirement, token({ applianceBinding: null }))).toBe('unstamped');
     expect(
       portalTokenRequirementRefusal(
         requirement,
-        token({ applianceBinding: null, alg: 'ML-DSA-65', client: 'companion-hub-client', audiences: ['urn:ci:device:hub-1'], use: 'hub-access' }),
+        token({ applianceBinding: null, alg: 'ML-DSA-65', client: 'companion-hub-client', accepted: ['urn:ci:device:hub-1'], use: 'hub-access' }),
       ),
     ).toBeNull();
   });

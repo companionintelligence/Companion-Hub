@@ -18,6 +18,7 @@ import { ForwardAuthIdentityResolver } from './forward-auth-identity.resolver';
 import { ForwardAuthSecretResolver } from './forward-auth-secret.resolver';
 import { BearerOrgMembershipCache } from './bearer-org-membership.cache';
 import { MemoryApiKeyCheck } from './memory-api-key.check';
+import { MemoryExchangeClient } from '@/modules/memory-connect/memory-exchange.client';
 import { MemoryProviderResolver } from '@/modules/memory-connect/memory-provider.resolver';
 import { PORTAL_TOKEN_ALGS_READER } from '@/common/helpers/portal-token-algs';
 import { PortalTokenAlgsService } from './portal-token-algs.service';
@@ -32,6 +33,7 @@ import { SessionManager } from './session.manager';
   controllers: [AuthController, OobiController, PoolAccessController],
   // MemoryProviderResolver is stateless (it reads the installed apps each call), so a second
   // instance here is safe, and it spares AuthModule importing MemoryConnectModule and its graph.
+  // MemoryExchangeClient, which PortalTokenAlgsService tells Memory its requirement with, is too.
   providers: [
     AuthService,
     AuthRateLimiter,
@@ -40,6 +42,7 @@ import { SessionManager } from './session.manager';
     ForwardAuthIdentityResolver,
     BearerOrgMembershipCache,
     MemoryProviderResolver,
+    MemoryExchangeClient,
     MemoryApiKeyCheck,
     DidAuthService,
     PoolAccessService,

@@ -4,7 +4,7 @@ import axios from 'axios';
 import type { AcceptedPortalTokenAlgs, PortalTokenAlgsReader } from '@/common/helpers/portal-token-algs';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
-import { GATEWAY_API_PREFIX } from '@/modules/memory-connect/memory-exchange.client';
+import { GATEWAY_API_PREFIX, MemoryExchangeClient } from '@/modules/memory-connect/memory-exchange.client';
 import { MemoryProviderResolver } from '@/modules/memory-connect/memory-provider.resolver';
 
 import { HUB_ACCEPTED_PORTAL_TOKEN_ALGS, PORTAL_CAPTURE_CLIENTS, type PortalTokenRequirement, setPortalTokenRequirement } from './portal-token';
@@ -37,6 +37,10 @@ export const PORTAL_ML_DSA_REQUIRED_ENV = 'PORTAL_ML_DSA_REQUIRED';
  */
 export const PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV = 'PORTAL_ML_DSA_CAPTURE_CLIENTS';
 
+/** The Portal client of the Hub's own sign-ins, and the one of its Memory's. */
+const HUB_CLIENT = 'ci-hub';
+const MEMORY_CLIENT = 'ci-server';
+
 /** How often one client's refused Ed25519 tokens are logged, at most. */
 const REFUSAL_LOG_INTERVAL_MS = 60_000;
 
@@ -51,6 +55,10 @@ const REFUSAL_LOG_INTERVAL_MS = 60_000;
  *   ML-DSA-65. Kept in settings.json, and only ever added to, so a later answer without them, or a
  *   forged key set, cannot bring Ed25519 back (decision 4). `verifyPortalIdToken` reads it.
  *
+ * Memory is told at every check-in whether it must require ML-DSA-65 too ({@link tellMemory}). The Hub's
+ * gateway cannot do that for it: it passes Memory's public paths, `/api/keys` among them, without looking
+ * at the token, and a LAN port or a tailnet address of Memory's own never reaches the gateway.
+ *
  * Memory's last answer is kept in settings.json too, and reported while Memory cannot answer (it is
  * starting, or busy): once Memory's tokens must be ML-DSA-65, a check-in that left Memory out would let
  * Portal go back to Ed25519 for them, which this Hub then refuses.
@@ -60,11 +68,14 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleIn
   private parsed: { raw: string | null; clients: ReadonlySet<string> } = { raw: null, clients: new Set() };
   private parsedCapture: { raw: string | null; clients: ReadonlySet<string> } = { raw: null, clients: new Set() };
   private readonly refusalsLoggedAt = new Map<string, number>();
+  /** The last reason Memory could not be told, so the same one is not logged at every check-in. */
+  private memoryNotTold: string | null = null;
 
   constructor(
     private readonly providers: MemoryProviderResolver,
     private readonly config: ConfigurationService,
     private readonly logger: LoggerService,
+    private readonly memory: MemoryExchangeClient,
   ) {}
 
   onModuleInit(): void {
@@ -99,6 +110,11 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleIn
   }
 
   async acknowledgeCheckIn(body: unknown): Promise<void> {
+    await this.keepConfirmed(body);
+    await this.tellMemory();
+  }
+
+  private async keepConfirmed(body: unknown): Promise<void> {
     if (this.requirementOff()) {
       if (this.config.get('portalMlDsaClients')) {
         await this.config.setFileOnlySettings({ portalMlDsaClients: '' });
@@ -124,6 +140,32 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleIn
     );
   }
 
+  /**
+   * Tell this Hub's Memory whether an Ed25519 token addressed to this Hub must be refused there. Told
+   * again at every check-in, whatever Portal answered: Memory may have been reinstalled or restored from
+   * a backup since. `PORTAL_ML_DSA_REQUIRED=off` reaches it the same way. Never fails the check-in.
+   */
+  private async tellMemory(): Promise<void> {
+    const required = !this.requirementOff() && this.mlDsaClients().has(MEMORY_CLIENT);
+    try {
+      const provider = await this.providers.findProvider();
+      if (!provider?.internalUrl) {
+        return;
+      }
+      await this.memory.setPortalTokenRequirement(provider, required);
+      this.memoryNotTold = null;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      // A Memory from before this route answers 404. While nothing is required, nothing is lost.
+      if (required && reason !== this.memoryNotTold) {
+        this.logger.warn(
+          `[PortalTokenAlgs] Could not tell Companion Memory to refuse Ed25519 Portal tokens (${reason}). Until it is told, it may still take them; update it if this stays`,
+        );
+        this.memoryNotTold = reason;
+      }
+    }
+  }
+
   async forget(): Promise<void> {
     if (this.config.get('portalMlDsaClients') || this.config.get('portalMemoryAlgs')) {
       await this.config.setFileOnlySettings({ portalMlDsaClients: '', portalMemoryAlgs: '' });
@@ -142,6 +184,19 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleIn
     return this.parsed.clients;
   }
 
+  /**
+   * What Portal confirmed, and Memory's client once the Hub's own is, unless a Memory here has answered.
+   * With no Memory, Portal never confirms `ci-server`, and an Ed25519 token naming it would still sign the
+   * person in to every other app behind the gateway. A Memory that has answered decides for itself: one
+   * that checks only Ed25519 gets such tokens from Portal.
+   */
+  private requiredClients(): ReadonlySet<string> {
+    const confirmed = this.mlDsaClients();
+    return confirmed.has(HUB_CLIENT) && !confirmed.has(MEMORY_CLIENT) && !this.lastMemoryAnswer()
+      ? new Set([...confirmed, MEMORY_CLIENT])
+      : confirmed;
+  }
+
   /** {@link PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV}, read on every token so a restart is all a change needs. */
   private mlDsaCaptureClients(): ReadonlySet<string> {
     const raw = process.env[PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV] ?? PORTAL_CAPTURE_CLIENTS.join(',');
@@ -156,7 +211,7 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleIn
       return null;
     }
     return {
-      mlDsaClients: this.mlDsaClients(),
+      mlDsaClients: this.requiredClients(),
       mlDsaCaptureClients: this.mlDsaCaptureClients(),
       onRefused: ({ reason, client, alg }) => {
         const key = `${reason}:${client ?? ''}`;
@@ -171,8 +226,10 @@ export class PortalTokenAlgsService implements PortalTokenAlgsReader, OnModuleIn
             : reason === 'ed25519-capture-client'
               ? `[PortalTokenAlgs] Refused a ${alg ?? 'unsigned'} Portal token from ${client ?? '(no client)'}, a capture client this Hub takes only ML-DSA-65 from. ` +
                 `Update the client, or take it off ${PORTAL_ML_DSA_CAPTURE_CLIENTS_ENV}`
-              : `[PortalTokenAlgs] Refused a ${alg ?? 'unsigned'} Portal token for ${client ?? '(no client)'}: Portal confirmed it signs ML-DSA-65 for it. ` +
-                `If Portal stopped (no key, or the check-in has failed for an hour), set ${PORTAL_ML_DSA_REQUIRED_ENV}=off`,
+              : reason === 'ed25519-unlisted-client'
+                ? `[PortalTokenAlgs] Refused a ${alg ?? 'unsigned'} Portal token from ${client ?? '(no single client)'}: not a client whose tokens are taken here`
+                : `[PortalTokenAlgs] Refused a ${alg ?? 'unsigned'} Portal token for ${client ?? '(no client)'}: Portal confirmed it signs ML-DSA-65 for it. ` +
+                  `If Portal stopped (no key, or the check-in has failed for an hour), set ${PORTAL_ML_DSA_REQUIRED_ENV}=off`,
         );
       },
     };

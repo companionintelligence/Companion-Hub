@@ -2333,7 +2333,10 @@ export class AuthController {
    *
    * Two apps on this Hub take it, and each its own clients:
    *
-   * - This Hub's own Memory (install provenance, as for Memory's API keys): the token of any device app.
+   * - This Hub's own Memory (install provenance, as for Memory's API keys): the token of any device app
+   *   but Companion Scan's, which is 403 there. Portal keeps Scan's token on Ed25519 because Scan's server
+   *   checks it, so at Memory a forged one would read the person's history
+   *   (docs/adr/004-post-quantum-login-tokens.md, decision 4). No Scan app sends its token to a Memory.
    * - This Hub's own Companion Scan (`ci-web-xr-scan`, install provenance too): ONLY a token issued to
    *   Scan's client, `companion-unity-scan` (`azp`). Compass's and Avatar's tokens are for Memory; at
    *   Scan they are 403. Scan's server checks the token itself (signature, issuer, `aud`, `azp`, a
@@ -2378,6 +2381,10 @@ export class AuthController {
     if (!isAddressedToAppliance(claims, await this.registrationService.getDeviceId())) {
       this.logger.debug('Traefik forward auth refused a device app token not addressed to this Hub');
       return 401;
+    }
+    if (forMemory && (claims.client === COMPANION_SCAN_DEVICE_CLIENT || isIssuedToClient(claims, COMPANION_SCAN_DEVICE_CLIENT))) {
+      this.logger.debug(`Traefik forward auth refused a Companion Scan token for ${forwardedHost}: Memory takes none`);
+      return 403;
     }
     if (forScan && !isIssuedToClient(claims, COMPANION_SCAN_DEVICE_CLIENT)) {
       this.logger.debug(

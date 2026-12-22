@@ -35,9 +35,15 @@ export const HUB_ACCESS_TOKEN_USE = 'hub-access';
  *
  * Accepting ML-DSA-65 beside Ed25519 protects nothing on its own: someone who can forge Ed25519 just
  * sends an Ed25519 token. So once Portal has said it signs a client's tokens addressed to this Hub with
- * ML-DSA-65, an Ed25519 token from that client addressed to an appliance is refused, and so is any token
- * without Portal's addressing stamp (only a Portal from before addressing made one, and such a token
- * could otherwise stand in for one of them).
+ * ML-DSA-65, this Hub refuses:
+ *
+ * - an Ed25519 token from that client, addressed to an appliance or not (Portal still signs a Hub's or a
+ *   Memory's own browser sign-in unaddressed, but no caller here takes one as a credential);
+ * - any token without Portal's addressing stamp: only a Portal from before addressing made one;
+ * - an Ed25519 token whose client is not one the check at hand accepts.
+ *
+ * Every one of these reads claims the sender of a forged token wrote. So no claim may lead out of the
+ * requirement: not a made-up `azp`, not a missing address, not an old stamp.
  */
 export type PortalTokenRequirement = {
   /** The clients whose addressed tokens must be ML-DSA-65. Empty: nothing is required yet. */
@@ -53,7 +59,7 @@ export type PortalTokenRequirement = {
 };
 
 export type PortalTokenRequirementRefusal = {
-  reason: 'ed25519-after-ml-dsa' | 'ed25519-capture-client' | 'unstamped';
+  reason: 'ed25519-after-ml-dsa' | 'ed25519-capture-client' | 'ed25519-unlisted-client' | 'unstamped';
   client: string | null;
   alg: string | null;
 };
@@ -72,10 +78,13 @@ export function setPortalTokenRequirement(read: (() => PortalTokenRequirement | 
   readRequirement = read;
 }
 
-/** Why a verified token is refused for its signature under `requirement`, or null when it is not. */
+/**
+ * Why a verified token is refused for its signature under `requirement`, or null when it is not.
+ * `accepted` is the audiences the check at hand takes: the clients whose tokens it is for.
+ */
 export function portalTokenRequirementRefusal(
   requirement: PortalTokenRequirement | null,
-  token: { alg: string | null; client: string | null; audiences: string[]; applianceBinding: number | null; use: unknown },
+  token: { alg: string | null; client: string | null; accepted: readonly string[]; applianceBinding: number | null; use: unknown },
 ): PortalTokenRequirementRefusal['reason'] | null {
   if (!requirement) {
     return null;
@@ -87,20 +96,31 @@ export function portalTokenRequirementRefusal(
   if (requirement.mlDsaClients.size === 0) {
     return null;
   }
-  const addressed = token.audiences.some((aud) => aud.startsWith(APPLIANCE_AUDIENCE_PREFIX));
-  if (addressed && token.client && requirement.mlDsaClients.has(token.client) && token.alg !== PORTAL_ML_DSA_ALG) {
-    return 'ed25519-after-ml-dsa';
-  }
-  // A Hub access token carries no stamp by design (Portal's hubAccessToken.ts); it is addressed, so the
-  // rule above covers it.
+  // A Hub access token carries no stamp by design (Portal's hubAccessToken.ts); the rules below cover it.
   if (token.applianceBinding === null && token.use !== HUB_ACCESS_TOKEN_USE) {
     return 'unstamped';
+  }
+  if (token.alg === PORTAL_ML_DSA_ALG) {
+    return null;
+  }
+  if (token.client && requirement.mlDsaClients.has(token.client)) {
+    return 'ed25519-after-ml-dsa';
+  }
+  // What is left is a client Portal still signs Ed25519 for here: Companion Scan's, a Memory that
+  // checks only Ed25519, a capture client the operator took off the list. Each is one the caller accepts.
+  // Any other name in `azp`, or no single client at all, is nothing Portal issued for this check.
+  if (!token.client || !token.accepted.includes(token.client)) {
+    return 'ed25519-unlisted-client';
   }
   return null;
 }
 
-/** First-party Portal client audiences that may pass Traefik with a Bearer JWT. */
-export const DEFAULT_PORTAL_BEARER_AUDIENCES = ['ci-applet', 'ci-hub', 'ci-browser-extension', 'ci-server', 'ci-import-tools', 'ci-even'] as const;
+/**
+ * First-party Portal client audiences that may pass Traefik with a Bearer JWT. Each is a client Portal
+ * signs ML-DSA-65 for, so the requirement above covers it. The retired importer (`ci-import-tools`) is
+ * not here: Portal issues no token for it, so one that names it is forged.
+ */
+export const DEFAULT_PORTAL_BEARER_AUDIENCES = ['ci-applet', 'ci-hub', 'ci-browser-extension', 'ci-server', 'ci-even'] as const;
 
 /** The Portal client id the Hub's own sign-ins use: browser SSO and the mobile app. */
 export const HUB_PORTAL_CLIENT_ID = 'ci-hub';
@@ -118,9 +138,9 @@ export const COMPANION_SCAN_DEVICE_CLIENT = 'companion-unity-scan';
  * phone, and Atlas's separately approved history reader in a browser. Portal mints their access
  * token for the one Memory the person picked on its `/device` page, addressed to the Hub that Memory
  * runs on, and Memory confines it to reading history (Companion-Memory `auth.portal.deviceReadClients`).
- * They pass the edge only to this Hub's own Memory, and only addressed to this Hub; Companion Scan's
- * client ({@link COMPANION_SCAN_DEVICE_CLIENT}) passes to this Hub's own Scan app as well
- * (`AuthController.admitDeviceAppBearer`). CI-Portal's `oidcClients.ts` holds the same list.
+ * They pass the edge only to this Hub's own Memory, and only addressed to this Hub. Companion Scan's
+ * client ({@link COMPANION_SCAN_DEVICE_CLIENT}) passes to this Hub's own Scan app instead, and never to
+ * Memory (`AuthController.admitDeviceAppBearer`). CI-Portal's `oidcClients.ts` holds the same list.
  */
 export const DEVICE_APP_BEARER_AUDIENCES = [
   'companion-unity-compass',
@@ -347,7 +367,7 @@ export async function verifyPortalIdToken(token: string, options: PortalTokenVer
     const refusal = portalTokenRequirementRefusal(requirement, {
       alg,
       client: authorizedParty ?? client,
-      audiences,
+      accepted: audience,
       applianceBinding,
       use: payload.ci_use,
     });

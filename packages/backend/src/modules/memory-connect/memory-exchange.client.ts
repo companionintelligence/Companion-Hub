@@ -18,6 +18,9 @@ export interface MemoryConnectTarget {
 /** Timeout for the server-to-server calls to CI-Server (internal docker network). */
 const REQUEST_TIMEOUT_MS = 10_000;
 
+/** The same for telling Memory which signature it requires, which the Hub's check-in waits for. */
+const TOKEN_REQUIREMENT_TIMEOUT_MS = 2_000;
+
 /**
  * CI-Server sits behind an nginx gateway that strips the `/api` prefix before
  * forwarding to the API (`rewrite ^/api/(.*)$ /$1 break`), and the API declares
@@ -131,6 +134,17 @@ export class MemoryExchangeClient {
   }
 
   /**
+   * Tell Memory whether Portal signs the tokens addressed to this Hub for it with ML-DSA-65, so Memory
+   * refuses Ed25519 ones itself (docs/adr/004-post-quantum-login-tokens.md, decision 4). Memory keeps
+   * what it was last told.
+   *
+   * @throws if Memory has no connect key of its own yet, or rejects or does not answer.
+   */
+  async setPortalTokenRequirement(provider: MemoryConnectTarget, mlDsaRequired: boolean): Promise<void> {
+    await this.post(provider, '/connect/portal-token-requirement', { mlDsaRequired }, TOKEN_REQUIREMENT_TIMEOUT_MS);
+  }
+
+  /**
    * POST a signed request to a connect endpoint and return its JSON body.
    *
    * @param apiPath the server-relative path CI-Server sees (no `/api` prefix,
@@ -138,7 +152,7 @@ export class MemoryExchangeClient {
    *   gateway strips `/api` before the guard reconstructs the path it verifies.
    *   The request is still POSTed to the `/api`-prefixed URL so nginx routes it.
    */
-  private async post<T>(provider: MemoryConnectTarget, apiPath: string, body: Record<string, unknown>): Promise<T> {
+  private async post<T>(provider: MemoryConnectTarget, apiPath: string, body: Record<string, unknown>, timeout = REQUEST_TIMEOUT_MS): Promise<T> {
     const baseUrl = provider.internalUrl;
     if (!baseUrl) {
       throw new Error("Companion Memory's gateway is not running");
@@ -159,7 +173,7 @@ export class MemoryExchangeClient {
     const url = `${this.trimTrailingSlash(baseUrl)}${GATEWAY_API_PREFIX}${apiPath}`;
     const response = await axios.post<T>(url, body, {
       headers,
-      timeout: REQUEST_TIMEOUT_MS,
+      timeout,
       // Never follow a redirect: axios does not strip the signed connect headers
       // (X-CI-Connect-Signature, derived from the forward-auth secret) on a
       // cross-origin 3xx, so a redirect could leak them. Connect endpoints answer

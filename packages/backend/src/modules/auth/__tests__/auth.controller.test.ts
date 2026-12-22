@@ -1689,6 +1689,23 @@ describe('AuthController', () => {
       // Companion Scan's apps (Unity Scan, Scan for Quest, the Capacitor and Tauri shells) sign in as
       // `companion-unity-scan` and send that token to the person's Scan server, this Hub's own
       // `ci-web-xr-scan`, which checks it itself.
+      it("refuses Companion Scan's token at Memory, by azp or by aud: Portal keeps it on Ed25519", async () => {
+        const audiences = ['companion-unity-scan', `urn:ci:device:${HUB_DEVICE_ID}`];
+        for (const claims of [
+          { audiences, authorizedParty: 'companion-unity-scan', client: 'companion-unity-scan' },
+          { audiences, authorizedParty: null, client: 'companion-unity-scan' },
+        ]) {
+          deviceAppToken({ ...claims, applianceBinding: 2 });
+          const { res, setHeader } = response();
+
+          await authController.traefik(request(), res);
+
+          expect(res.status).toHaveBeenCalledWith(403);
+          expect(setHeader).not.toHaveBeenCalled();
+        }
+        expect(authService.resolvePairedOrgMembership).not.toHaveBeenCalled();
+      });
+
       describe("this Hub's Companion Scan app", () => {
         const SCAN = 'companion-unity-scan';
         const scanToken = (claims: Partial<Awaited<ReturnType<typeof verifyPortalIdToken>>> = {}) =>
@@ -1808,16 +1825,6 @@ describe('AuthController', () => {
           expect(authService.resolvePairedOrgMembership).toHaveBeenCalledWith('portal-sub');
           expect(res.status).toHaveBeenCalledWith(403);
           expect(res.status).not.toHaveBeenCalledWith(200);
-          expect(setHeader).not.toHaveBeenCalled();
-        });
-
-        it("leaves Memory as it was: Scan's token still passes to it, as any device app's does", async () => {
-          scanToken();
-          const { res, setHeader } = response();
-
-          await authController.traefik(request(MEMORY_HOST), res);
-
-          expect(res.status).toHaveBeenCalledWith(200);
           expect(setHeader).not.toHaveBeenCalled();
         });
 

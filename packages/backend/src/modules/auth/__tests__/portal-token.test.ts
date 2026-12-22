@@ -99,6 +99,67 @@ describe('verifyPortalIdToken', () => {
     });
   });
 
+  // Someone who can forge Ed25519 writes every claim, so no claim may talk its way out of the requirement.
+  describe('an Ed25519 token once Portal signs ML-DSA-65 for this Hub (decision 4)', () => {
+    const b64 = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const signedWith = (alg: string) => `${b64({ alg, kid: 'k1' })}.${b64({})}.sig`;
+    const HUB = 'urn:ci:device:hub-1';
+
+    afterEach(() => setPortalTokenRequirement(null));
+
+    async function verifyAs(
+      payload: Record<string, unknown>,
+      { alg = 'EdDSA', audiences, onRefused = vi.fn() }: { alg?: string; audiences?: string[]; onRefused?: ReturnType<typeof vi.fn> } = {},
+    ) {
+      vi.stubEnv('PORTAL_OIDC_AUDIENCE', '');
+      setPortalTokenRequirement(() => ({
+        mlDsaClients: new Set(['ci-hub', 'companion-hub-client', 'ci-server']),
+        mlDsaCaptureClients: new Set(['ci-browser-extension', 'ci-applet', 'ci-even']),
+        onRefused,
+      }));
+      const claims = await verifyPortalIdToken(signedWith(alg), {
+        publicCiCloudUrl: 'https://hub.ci.computer',
+        audiences,
+        verify: vi.fn().mockResolvedValue({ payload: { sub: 'user-1', ci_appliance_binding: 2, ...payload } }) as never,
+        createJwks: vi.fn().mockReturnValue({}) as never,
+      });
+      return { claims, onRefused };
+    }
+
+    it.each([
+      ['names a client nobody knows in azp', { aud: ['ci-server', HUB], azp: 'made-up' }, 'ed25519-unlisted-client'],
+      ['names a client this check does not take in azp', { aud: ['ci-hub', HUB], azp: 'companion-unity-scan' }, 'ed25519-unlisted-client'],
+      ['names two accepted clients and no azp', { aud: ['ci-hub', 'ci-server', HUB] }, 'ed25519-unlisted-client'],
+      ['is addressed to no appliance', { aud: 'ci-hub' }, 'ed25519-after-ml-dsa'],
+      ['is addressed to none and stamped by an older contract', { aud: 'ci-hub', ci_appliance_binding: 1 }, 'ed25519-after-ml-dsa'],
+      ['is addressed and stamped by an older contract', { aud: ['ci-hub', HUB], ci_appliance_binding: 1 }, 'ed25519-after-ml-dsa'],
+      ['says it is a Hub access token', { aud: ['ci-hub', HUB], ci_use: 'hub-access', ci_appliance_binding: undefined }, 'ed25519-after-ml-dsa'],
+      ['carries no stamp', { aud: ['ci-hub', HUB], ci_appliance_binding: undefined }, 'unstamped'],
+    ])('is refused when it %s', async (_name, payload, reason) => {
+      const { claims, onRefused } = await verifyAs(payload);
+
+      expect(claims).toBeNull();
+      expect(onRefused).toHaveBeenCalledWith(expect.objectContaining({ reason, alg: 'EdDSA' }));
+    });
+
+    it('is refused for the retired importer, which Portal issues no token for', async () => {
+      expect(DEFAULT_PORTAL_BEARER_AUDIENCES).not.toContain('ci-import-tools');
+      expect((await verifyAs({ aud: ['ci-import-tools', HUB], azp: 'ci-import-tools' })).claims).toBeNull();
+    });
+
+    it("is still taken from Companion Scan, whose own server checks it, where the caller takes device apps' tokens", async () => {
+      const scan = { aud: ['companion-unity-scan', HUB], azp: 'companion-unity-scan' };
+
+      expect((await verifyAs(scan, { audiences: [...DEVICE_APP_BEARER_AUDIENCES] })).claims).toMatchObject({ client: 'companion-unity-scan' });
+    });
+
+    it('leaves the ML-DSA-65 tokens Portal signs alone', async () => {
+      for (const payload of [{ aud: ['ci-hub', HUB], azp: 'ci-hub' }, { aud: ['ci-server', HUB], azp: 'ci-server' }, { aud: 'ci-hub' }]) {
+        expect((await verifyAs(payload, { alg: 'ML-DSA-65' })).claims).toMatchObject({ sub: 'user-1' });
+      }
+    });
+  });
+
   it('excludes device grant clients from the default audiences even when configured', async () => {
     vi.stubEnv('PORTAL_OIDC_AUDIENCE', 'ci-applet,companion-atlas-history');
     const verify = vi.fn().mockResolvedValue({ payload: { sub: 'user-1', aud: 'ci-applet' } });
@@ -257,12 +318,11 @@ describe('verifyPortalIdToken', () => {
     expect(verify).toHaveBeenCalledWith('tok', {}, expect.objectContaining({ audience: ['ci-hub'] }));
   });
 
-  it('still accepts the ci-import-tools client by default', async () => {
-    // Kept until that Portal client is confirmed retired: dropping it would refuse its bearer tokens.
+  it('accepts, by default, only clients Portal signs ML-DSA-65 for', async () => {
     const { verify } = await verifyPayload({ aud: 'ci-hub' });
 
-    expect([...DEFAULT_PORTAL_BEARER_AUDIENCES]).toEqual(['ci-applet', 'ci-hub', 'ci-browser-extension', 'ci-server', 'ci-import-tools', 'ci-even']);
-    expect(verify).toHaveBeenCalledWith('tok', {}, expect.objectContaining({ audience: expect.arrayContaining(['ci-import-tools']) }));
+    expect([...DEFAULT_PORTAL_BEARER_AUDIENCES]).toEqual(['ci-applet', 'ci-hub', 'ci-browser-extension', 'ci-server', 'ci-even']);
+    expect(verify).toHaveBeenCalledWith('tok', {}, expect.objectContaining({ audience: [...DEFAULT_PORTAL_BEARER_AUDIENCES] }));
   });
 });
 

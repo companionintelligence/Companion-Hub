@@ -96,6 +96,33 @@ describe('MemoryExchangeClient', () => {
     expect(headers[CONNECT_SIGNATURE_HEADER]).toBe(expected);
   });
 
+  it('tells Memory its token requirement, signed over the path Memory sees, and waits only briefly', async () => {
+    const { client } = makeClient('memory-own-key');
+    vi.mocked(axios.post).mockResolvedValue({ data: { mlDsaRequired: true } });
+
+    await client.setPortalTokenRequirement(target('http://gateway:8642'), true);
+
+    const [url, body, opts] = vi.mocked(axios.post).mock.calls[0];
+    const { headers, timeout } = opts as { headers: Record<string, string>; timeout: number };
+    expect(url).toBe('http://gateway:8642/api/connect/portal-token-requirement');
+    expect(body).toEqual({ mlDsaRequired: true });
+    expect(timeout).toBeLessThanOrEqual(2_000);
+    expect(headers[CONNECT_SIGNATURE_HEADER]).toBe(
+      crypto
+        .createHmac('sha256', 'memory-own-key')
+        .update(
+          buildConnectMessage(
+            'POST',
+            '/connect/portal-token-requirement',
+            Number(headers[CONNECT_TIMESTAMP_HEADER]),
+            headers[CONNECT_NONCE_HEADER],
+            body,
+          ),
+        )
+        .digest('hex'),
+    );
+  });
+
   it('rotate posts to /api/connect/rotate and returns the new key', async () => {
     const { client } = makeClient('memory-own-key');
     vi.mocked(axios.post).mockResolvedValue({ data: { appUrn: 'ci-openclaw:local', key: 'new-key', expiresAt: '2026-10-07T00:00:00.000Z' } });
