@@ -285,12 +285,28 @@ describe('verifyPortalIdToken with ML-DSA-65', () => {
       expect(refused).toEqual([{ reason: 'unstamped', client: 'ci-hub', alg: 'EdDSA' }]);
     });
 
-    it('still takes an Ed25519 token Portal has confirmed nothing for', async () => {
+    it('still takes an Ed25519 token from an accepted client Portal has not confirmed', async () => {
       const { createJwks, signEd } = await portalJwks();
+      const token = await signEd({ ...addressed, aud: ['ci-server', 'urn:ci:device:hub-1'], azp: 'ci-server' });
 
-      await expect(verifyPortalIdToken(await signEd({ aud: 'ci-hub', ci_appliance_binding: 2 }), verifyOptions(createJwks))).resolves.toMatchObject({
+      await expect(verifyPortalIdToken(token, { ...verifyOptions(createJwks), audiences: ['ci-hub', 'ci-server'] })).resolves.toMatchObject({
         alg: 'EdDSA',
       });
+    });
+
+    it('refuses a real Ed25519 signature under a client name it does not know, or with no address', async () => {
+      const { createJwks, signEd } = await portalJwks();
+
+      for (const forged of [
+        { ...addressed, azp: 'made-up' },
+        { ...addressed, aud: 'ci-hub' },
+      ]) {
+        await expect(verifyPortalIdToken(await signEd(forged), verifyOptions(createJwks))).resolves.toBeNull();
+      }
+      expect(refused).toEqual([
+        { reason: 'ed25519-unlisted-client', client: 'made-up', alg: 'EdDSA' },
+        { reason: 'ed25519-after-ml-dsa', client: 'ci-hub', alg: 'EdDSA' },
+      ]);
     });
   });
 });
