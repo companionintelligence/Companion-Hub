@@ -288,6 +288,20 @@ sudo systemctl daemon-reload
 
 systemd reads the files of that folder in name order, and the last file to set a key wins, so an `override.conf` that sets `RuntimeDirectoryPreserve` outranks `10-runtime-dir-preserve.conf`. If the folder already holds files, read them with `systemctl cat tailscaled` first, and check the result as shown below. The setting applies from tailscaled's next stop, and a Hub that already holds a deleted folder still needs one restart. To check it, run `systemctl show tailscaled -p RuntimeDirectoryPreserve`, which prints `RuntimeDirectoryPreserve=yes`. To undo it, delete the file and run `sudo systemctl daemon-reload`.
 
+## Large packets lost on Windows
+
+This is about a Windows Hub on the Docker engine inside WSL, not on Docker Desktop. WSL can give its network a packet size (MTU) of 1280 bytes. A full-size Tailscale packet is larger than that once it is encrypted, so WSL splits it, and Windows drops the pieces. Small packets still pass, which makes the fault confusing: the Hub answers a ping and accepts a connection, but its HTTPS replies never arrive. Only a direct Tailscale connection is affected, not one through a Tailscale relay.
+
+The desktop app raises that size to 1360 at each launch and each Hub start, the value Tailscale itself uses inside WSL. WSL resets it whenever it restarts, so the app also installs a systemd service and timer in the distro, both named `companionhub-wsl-mtu`, that raise it again. They change nothing if the size is anything other than 1280, or if WSL uses mirrored networking.
+
+To check it, run this on the Windows PC, with your distro's name from `wsl -l`:
+
+```powershell
+wsl -d Ubuntu ip link show eth0
+```
+
+To turn it off, run `systemctl mask companionhub-wsl-mtu.service companionhub-wsl-mtu.timer` as root in the distro. The app leaves a masked service alone.
+
 ## Troubleshooting
 
 | Problem | What to check |
@@ -296,6 +310,7 @@ systemd reads the files of that folder in name order, and the last file to set a
 | **`cihub pool status` reads `Tailscale ✗ not connected` and `Node (unknown)`, and `tailscale status` on the host is fine** | The Hub lost tailscaled's socket, typically because tailscaled stopped or restarted, or Tailscale was upgraded, after the Hub started. A Hub that mounts `/host/run` recovers by itself once tailscaled runs. If yours stays that way, run `docker restart ci-hub` (the message in `cihub pool status` names the container). Then run `cihub pool doctor`: check **C3** says what the Hub sees, and **B3** says whether its compose file has the `/host/run` mount that prevents this. See [After tailscaled restarts on the host](#after-tailscaled-restarts-on-the-host). |
 | **Browser login opens but CI-Hub never shows connected** | Wait a few seconds for the status refresh, then revisit **Settings → Network**. Confirm the device appears in the Tailscale admin console. |
 | **Auth key login fails immediately** | Verify the key starts with `tskey-auth-` and is still valid in the Tailscale admin console. |
+| **A Windows Hub answers a ping, but its pages never load over Tailscale** | See [Large packets lost on Windows](#large-packets-lost-on-windows). Update the desktop app and start the Hub once. |
 | **Remote device cannot reach the Hub or apps** | Confirm the remote device is logged in to the same tailnet and opens the Serve URL (`https://<device-name>.<tailnet>.ts.net/` for the Hub, `:<app-port>/` for an app). Container addresses are not reachable over the tailnet. |
 | **Logs still mention `headscale:8080` after upgrading** | Reconnect Tailscale once so the device state is rewritten against `controlplane.tailscale.com`. If you override `HUB_TAILSCALE_EXTRA_ARGS`, keep an explicit `--login-server=https://controlplane.tailscale.com` unless you intentionally run your own control plane. |
 | **App URL works locally but not via Tailscale** | Confirm the Hub and client are on the same tailnet, approve the HTTPS/Serve consent link shown by Hub if needed, then re-save the app with **Tailscale** exposure mode. |

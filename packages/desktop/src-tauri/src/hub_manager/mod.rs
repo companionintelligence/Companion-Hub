@@ -41,6 +41,7 @@ mod status;
 mod windows_paths;
 mod wsl;
 mod wsl_engine_files;
+mod wsl_engine_mtu;
 mod wsl_engine_tls;
 
 #[cfg(test)]
@@ -71,6 +72,8 @@ pub(crate) use windows_paths::*;
 pub(crate) use wsl::*;
 #[allow(unused_imports)]
 pub(crate) use wsl_engine_files::*;
+#[allow(unused_imports)]
+pub(crate) use wsl_engine_mtu::*;
 #[allow(unused_imports)]
 pub(crate) use wsl_engine_tls::*;
 

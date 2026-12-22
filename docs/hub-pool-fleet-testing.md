@@ -208,8 +208,8 @@ proof that both halves of the handshake work: core can only fill that column by 
 with core's token. One side connected with an empty engines list means one direction of the handshake
 failed.
 **FAIL** either side shows `pending`. If core is still `pending` while beta says `connected`, beta's
-confirm callback did not land — beta logs `pairing confirmed locally but callback to … failed`. Unpair on
-beta and repeat from 2.2.
+confirm callback did not land — beta logs `pairing confirmed locally but callback to … failed`, and sends it
+again at its next health poll that reaches core. If it stays that way, see 2.4 under Troubleshooting.
 
 Wait one poll interval (30 seconds by default) and re-run if `LAST SEEN` is still `-`.
 
@@ -936,8 +936,10 @@ Date: ________  ·  Hub version core: ________  ·  beta: ________  ·  Tester: 
 
 **Pairing sticks at `pending` on core while beta says `connected` (2.4).** Beta's confirm callback did
 not reach core. Beta approved regardless — that is deliberate, since beta *did* approve and rolling its
-own row back would be wrong. Unpair on beta, then repeat from 2.2. Check core's TLS certificate first:
-1.2 in the beta → core direction is exactly the call that failed.
+own row back would be wrong. Check core's TLS certificate first: 1.2 in the beta → core direction is
+exactly the call that failed. Beta confirms again at its next health poll once core answers, and logs
+`was still waiting for its approval; confirmed it again`. To start over, unpair on beta and on core, then
+repeat from 2.2.
 
 **`ENGINES` stays empty on a `connected` peer (2.4).** Capabilities are only cached by a successful
 health probe. An empty column with a fresh `LAST SEEN` means the peer answered but reports no healthy

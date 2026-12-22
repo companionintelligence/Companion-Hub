@@ -195,6 +195,8 @@ interface Node {
   identity: HubPoolIdentityService;
   configuration: MockProxy<ConfigurationService>;
   setPoolEnabled(enabled: boolean): void;
+  /** Refuse bearer-authenticated peers, as `poolRequireSignedPeers` does. */
+  setRequireSigned(required: boolean): void;
   setInboundEnabled(enabled: boolean): void;
   setOutboundEnabled(enabled: boolean): void;
   /** Take one peer of this node out of the pool, as the operator switch does. */
@@ -385,6 +387,9 @@ function buildNode(fqdn: string, models: string[]): Node {
     configuration,
     setPoolEnabled(enabled: boolean) {
       preferences.poolEnabled = enabled;
+    },
+    setRequireSigned(required: boolean) {
+      preferences.poolRequireSignedPeers = required;
     },
     setInboundEnabled(enabled: boolean) {
       preferences.poolInboundEnabled = enabled;
@@ -579,6 +584,95 @@ describe('Hub Pool across two nodes', () => {
       // A pending row left behind would block the retry with a 409 once beta is switched back on.
       expect(core.repo.rows.size).toBe(0);
       expect(beta.repo.rows.size).toBe(0);
+    });
+
+    describe('when the approval does not reach the Hub that asked', () => {
+      /** Every confirm sent, in order, with the token it carried. */
+      const confirmTokens = () =>
+        vi
+          .mocked(global.fetch)
+          .mock.calls.filter(([url]) => String(url).endsWith('/pair/confirm'))
+          .map(([, init]) => (JSON.parse(init?.body as string) as { token: string }).token);
+
+      async function approveWhileCoreIsUnreachable(): Promise<void> {
+        await core.service.initiatePairing(BETA_FQDN, 'Beta Hub');
+        offline.add(CORE_FQDN);
+        await beta.service.approvePairing(beta.repo.only().id);
+        expect(core.repo.only().status).toBe('pending');
+        expect(beta.repo.only().status).toBe('connected');
+      }
+
+      async function expectWorkingPairing(): Promise<void> {
+        await core.poll();
+        await beta.poll();
+        expect(core.repo.only()).toMatchObject({ status: 'connected', consecutiveFailures: 0 });
+        expect(beta.repo.only()).toMatchObject({ status: 'connected', consecutiveFailures: 0 });
+        expect(core.repo.only().lastCapabilities).not.toBeNull();
+        expect(beta.repo.only().lastCapabilities).not.toBeNull();
+      }
+
+      it('confirms again off the health poll once it is reachable, with the same token', async () => {
+        await approveWhileCoreIsUnreachable();
+        for (let i = 0; i < 4; i += 1) await beta.poll();
+        expect(beta.repo.only().status).toBe('unreachable');
+        expect(core.repo.only().status).toBe('pending');
+
+        offline.delete(CORE_FQDN);
+        await beta.poll();
+
+        expect(core.repo.only().status).toBe('connected');
+        expect(new Set(confirmTokens()).size).toBe(1);
+        await expectWorkingPairing();
+        // Once it has landed it is never sent again.
+        const sent = confirmTokens().length;
+        await beta.poll();
+        expect(confirmTokens()).toHaveLength(sent);
+      });
+
+      it('confirms again after a restart, which forgets the token, by issuing a new one', async () => {
+        await approveWhileCoreIsUnreachable();
+        (beta.service as unknown as { unconfirmedApprovals: Map<string, unknown> }).unconfirmedApprovals.clear();
+
+        offline.delete(CORE_FQDN);
+        await beta.poll();
+
+        expect(core.repo.only().status).toBe('connected');
+        expect(new Set(confirmTokens()).size).toBe(2);
+        await expectWorkingPairing();
+      });
+
+      it('confirms a PIN pairing again, signed, for a Hub that requires signed peers', async () => {
+        const { pin } = beta.service.mintPairingPin();
+        await core.service.initiatePairing(BETA_FQDN, 'Beta Hub', pin);
+        core.setRequireSigned(true);
+        offline.add(CORE_FQDN);
+        await beta.service.approvePairing(beta.repo.only().id);
+
+        offline.delete(CORE_FQDN);
+        await beta.poll();
+
+        expect(core.repo.only().status).toBe('connected');
+      });
+
+      it('does not confirm a request that was withdrawn, and reports the refusal as before', async () => {
+        await approveWhileCoreIsUnreachable();
+        core.repo.rows.clear();
+        offline.delete(CORE_FQDN);
+
+        await beta.poll();
+
+        expect(core.repo.rows.size).toBe(0);
+        expect(beta.repo.only().consecutiveFailures).toBe(1);
+      });
+
+      it('never confirms on behalf of the Hub that has to approve', async () => {
+        await core.service.initiatePairing(BETA_FQDN, 'Beta Hub');
+        for (let i = 0; i < 3; i += 1) await core.poll();
+
+        expect(confirmTokens()).toEqual([]);
+        expect(core.repo.only().status).toBe('pending');
+        expect(beta.repo.only().status).toBe('pending');
+      });
     });
 
     it('ignores a duplicate request rather than issuing a second token for the same peer', async () => {
