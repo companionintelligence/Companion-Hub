@@ -222,6 +222,19 @@ describe('ExposureSyncService Cloudflare retry', () => {
       expect(trigger).toHaveBeenCalledTimes(5);
     });
 
+    it.each([
+      [401, true],
+      [403, false],
+    ])('marks a Portal %s as a rejected device key: %s', async (errorStatus, keyRejected) => {
+      const surface = vi.fn();
+      Object.assign(service, { surfacePublicDnsFailure: surface });
+      syncState.mockResolvedValue(failure({ errorStatus, errorMessage: 'PORTAL_REQUEST_FAILED', transient: false }));
+
+      await runPass();
+
+      expect(surface).toHaveBeenCalledWith(expect.any(String), expect.any(Array), [], { transient: false, keyRejected });
+    });
+
     it('books no retry when a step after the answer throws', async () => {
       syncState.mockResolvedValue({ ok: true, failed: [], failures: [], synced: 1 });
       Object.assign(service, {
@@ -270,6 +283,19 @@ describe('ExposureSyncService Cloudflare retry', () => {
       expect(reporting.captureWarning).not.toHaveBeenCalled();
       expect(reporting.captureMessage).toHaveBeenCalledWith(message, 'error', { failedApps: ['ci-openclaw'] });
       expect((service as any).logger.error).toHaveBeenCalledWith(message);
+    });
+
+    it('reports a rejected device key as a warning, once a day', () => {
+      (service as any).surfacePublicDnsFailure(message, ['ci-openclaw'], [], { keyRejected: true });
+
+      const reporting = (service as any).errorReportingService;
+      expect(reporting.captureMessage).not.toHaveBeenCalled();
+      expect(reporting.captureWarning).toHaveBeenCalledWith(
+        message,
+        { failedApps: ['ci-openclaw'] },
+        { debounceKey: 'cloudflare:public-dns:key-rejected', debounceMs: 24 * 60 * 60_000 },
+      );
+      expect((service as any).logger.error).not.toHaveBeenCalled();
     });
   });
 });
