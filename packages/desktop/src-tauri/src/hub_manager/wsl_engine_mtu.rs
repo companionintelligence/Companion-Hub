@@ -117,7 +117,7 @@ echo "mtu-$({path})""#,
 #[cfg(windows)]
 pub(crate) fn ensure_wsl_engine_mtu(data_dir: &Path) {
     // A unit test must never change the WSL distro of the machine running it.
-    if cfg!(test) || !is_wsl_engine_docker_backend() {
+    if cfg!(test) || hub_wsl_engine(data_dir).is_none() {
         return;
     }
     let Some(distro) = wsl_engine_distro() else {

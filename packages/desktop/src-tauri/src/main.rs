@@ -1067,7 +1067,9 @@ pub fn run() {
                         if !hub_manager::docker_available_for_launch(&data_for_decision) {
                             return Ok::<_, String>(None);
                         }
-                        // Also when the Hub is already up and isn't started below.
+                        // Both also when the Hub is already up and isn't started below.
+                        #[cfg(target_os = "windows")]
+                        hub_manager::ensure_wsl_engine_mtu(&data_for_decision);
                         hub_manager::record_update_listener_host(&data_for_decision);
 
                         let config_hash =
