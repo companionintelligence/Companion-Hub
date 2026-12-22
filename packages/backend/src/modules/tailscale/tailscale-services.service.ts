@@ -356,7 +356,7 @@ export class TailscaleServicesService {
   }
 
   /** Starts `hub-tailscale` from the Hub's compose file, as the Cloudflare setup starts `cloudflared`. */
-  private async startNode(): Promise<void> {
+  async startNode(): Promise<void> {
     const dockerService = this.moduleRef.get(DockerService, { strict: false });
     if (!dockerService) {
       throw new Error('Cannot start the Hub’s Tailscale container: the Docker service is unavailable');

@@ -38,6 +38,8 @@ const tailscaleStatusSchema = z.object({
   peers: z.array(tailscalePeerDeviceSchema).optional(),
   /** See `TailscaleSocketProblem`. Set only while no tailscaled can be reached. */
   socketProblem: z.enum(['socket-folder-replaced', 'socket-not-found']).nullable().optional(),
+  /** Signing in starts the Hub's own Tailscale container. Set only while no tailscaled can be reached. */
+  canStart: z.boolean().optional(),
   servePermission: tailscaleServePermissionSchema,
 });
 

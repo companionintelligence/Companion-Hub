@@ -88,8 +88,8 @@ describe('TailscaleSetupStep', () => {
   });
 
   describe('when the Hub has no Tailscale', () => {
-    const renderMissing = () => {
-      mockUseQuery.mockReturnValue({ data: { installed: false, connected: false }, isLoading: false, isError: false });
+    const renderMissing = (canStart = false) => {
+      mockUseQuery.mockReturnValue({ data: { installed: false, connected: false, canStart }, isLoading: false, isError: false });
       render(<TailscaleSetupStep onComplete={vi.fn()} onSkip={vi.fn()} onBack={vi.fn()} />);
     };
 
@@ -104,12 +104,19 @@ describe('TailscaleSetupStep', () => {
       expect(screen.queryByTestId('tailscale-live-session')).not.toBeInTheDocument();
     });
 
+    it('offers the sign-in when it would start the container, as on a new desktop Hub', () => {
+      renderMissing(true);
+
+      expect(screen.getByTestId('tailscale-connect-btn')).toBeInTheDocument();
+      expect(screen.queryByText('ONBOARDING_TAILSCALE_NOT_AVAILABLE')).not.toBeInTheDocument();
+    });
+
     it('says a live session cannot run it, instead of sending someone to install it', async () => {
       (window as TauriWindow).__TAURI_INTERNALS__ = {
         invoke: vi.fn().mockResolvedValue({ live: true, ollamaBlocked: true, tailscaleBlocked: true }),
       };
 
-      renderMissing();
+      renderMissing(true);
 
       expect(await screen.findByTestId('tailscale-live-session')).toHaveTextContent('SETTINGS_NETWORK_TAILSCALE_LIVE_SESSION');
       expect(screen.queryByText('ONBOARDING_TAILSCALE_NOT_AVAILABLE')).not.toBeInTheDocument();

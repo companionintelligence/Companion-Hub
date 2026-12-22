@@ -34,7 +34,9 @@ export const MAX_NAMED_DEVICES = 8;
  * reports a partial object while Tailscale is starting, and the generated type promises more than
  * that moment delivers.
  */
-export type TailscaleSetupStatus = Partial<Pick<TailscaleStatusDto, 'installed' | 'connected' | 'nodeFqdn' | 'hostname' | 'httpsAvailable'>> & {
+export type TailscaleSetupStatus = Partial<
+  Pick<TailscaleStatusDto, 'installed' | 'connected' | 'canStart' | 'nodeFqdn' | 'hostname' | 'httpsAvailable'>
+> & {
   servePermission?: Partial<TailscaleStatusDto['servePermission']>;
   peers?: TailscaleStatusDto['peers'];
 };
@@ -119,7 +121,7 @@ function assessTailscale(ts: TailscaleSetupStatus | undefined): ReadinessCheck {
   if (!ts) {
     return { id: 'tailscale', state: 'blocked', detailKey: 'HUB_POOL_SETUP_TAILSCALE_UNKNOWN' };
   }
-  if (!ts.installed) {
+  if (!ts.installed && !ts.canStart) {
     return { id: 'tailscale', state: 'blocked', detailKey: 'HUB_POOL_SETUP_TAILSCALE_MISSING' };
   }
   if (!ts.connected) {

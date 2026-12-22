@@ -33,6 +33,17 @@ export class TailscaleController {
     }
   }
 
+  /** Makes sure a tailscaled answers before a sign-in, starting the Hub's own container when nothing else does. */
+  private async ensureTailscaleRuns(): Promise<void> {
+    if (await this.tailscaleService.isCliAvailable()) {
+      return;
+    }
+    if (!(await this.tailscaleService.canStartOwnNode())) {
+      throw new TranslatableError('TAILSCALE_ERROR_CLI_UNAVAILABLE');
+    }
+    await this.tailscaleServices.startNode();
+  }
+
   @Get('status')
   @ApiResponse({ type: TailscaleStatusDto })
   async getStatus() {
@@ -53,10 +64,7 @@ export class TailscaleController {
   @UseGuards(HubManagerGuard, DemoModeGuard)
   @ApiResponse({ type: Object })
   async startAuth() {
-    const cliAvailable = await this.tailscaleService.isCliAvailable();
-    if (!cliAvailable) {
-      throw new TranslatableError('TAILSCALE_ERROR_CLI_UNAVAILABLE');
-    }
+    await this.ensureTailscaleRuns();
 
     const result = await this.tailscaleService.startAuth();
     if (result.authUrl === '') {
@@ -70,10 +78,7 @@ export class TailscaleController {
   @UseGuards(HubManagerGuard, DemoModeGuard)
   @ApiResponse({ type: Object })
   async connectWithAuthKey(@Body() body: { authKey?: string }) {
-    const cliAvailable = await this.tailscaleService.isCliAvailable();
-    if (!cliAvailable) {
-      throw new TranslatableError('TAILSCALE_ERROR_CLI_UNAVAILABLE');
-    }
+    await this.ensureTailscaleRuns();
 
     await this.tailscaleService.connectWithAuthKey(body?.authKey || '');
     await this.triggerTailscaleExposureSync();

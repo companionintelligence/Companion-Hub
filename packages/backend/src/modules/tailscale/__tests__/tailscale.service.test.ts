@@ -235,6 +235,8 @@ describe('TailscaleService', () => {
       const status = await service.getStatus();
 
       expect(status).toMatchObject({ installed: false, connected: false, nodeFqdn: null, socketProblem: 'socket-folder-replaced' });
+      // Its own container would join the tailnet as a second device beside the host's.
+      expect(status.canStart).toBe(false);
     });
 
     it('says only that the socket is missing when the folder was never deleted', async () => {
@@ -262,7 +264,7 @@ describe('TailscaleService', () => {
     it('has nothing to say on a host with no Tailscale CLI', async () => {
       statSays({ [SOCKET_FOLDER]: { nlink: 0 } });
 
-      expect((await service.getStatus()).socketProblem).toBeNull();
+      expect(await service.getStatus()).toMatchObject({ installed: false, socketProblem: null, canStart: true });
     });
 
     it("has nothing to say where Docker made an empty folder in the CLI mount's place", async () => {
@@ -270,7 +272,7 @@ describe('TailscaleService', () => {
       // A folder passes an executable check, so only its type shows there is no CLI.
       statSays({ [CLI_PATH]: { file: false, nlink: 2 }, [SOCKET_FOLDER]: { nlink: 0 } });
 
-      expect((await service.getStatus()).socketProblem).toBeNull();
+      expect(await service.getStatus()).toMatchObject({ installed: false, socketProblem: null, canStart: true });
     });
 
     it('reports no problem while a socket answers, whichever folder it is in', async () => {
