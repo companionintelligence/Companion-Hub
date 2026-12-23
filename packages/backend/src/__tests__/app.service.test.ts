@@ -529,6 +529,25 @@ describe('AppService', () => {
   });
 
   describe('bootstrap', () => {
+    // Docker refuses to pull, for an app or for an MCP server's `docker run`, while the config names a helper it cannot run.
+    it('takes a credential helper the image does not have out of the Docker config', async () => {
+      const configDir = path.join(DATA_DIR, '.docker');
+      (fs as unknown as FsMock).__applyMockFiles({
+        [path.join(configDir, 'config.json')]: JSON.stringify({ auths: { 'registry.example': { auth: 'dXNlcjpwYXNz' } }, credsStore: 'desktop.exe' }),
+      });
+      vi.stubEnv('DOCKER_CONFIG', configDir);
+
+      try {
+        await appService.bootstrap();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      expect(JSON.parse(await fs.promises.readFile(path.join(configDir, 'config.json'), 'utf8'))).toEqual({
+        auths: { 'registry.example': { auth: 'dXNlcjpwYXNz' } },
+      });
+    });
+
     it('continues bootstrap when docker socket access is denied during network prune', async () => {
       const error = Object.assign(new Error('connect EACCES /var/run/docker.sock'), { code: 'EACCES' });
       dockerode.listNetworks.mockRejectedValue(error);

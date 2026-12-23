@@ -21,6 +21,7 @@ import { AppStoreService } from './modules/app-stores/app-store.service';
 import { MarketplaceService } from './modules/marketplace/marketplace.service';
 import { RepoEventsQueue } from './modules/queue/entities/repo-events';
 import { SystemEventsQueue } from './modules/queue/entities/system-events';
+import { repairHubDockerConfig } from './modules/docker/docker-credential-helpers';
 import { DOCKERODE } from './modules/docker/docker.module';
 import { listContainersMatchingAnyLabelSets, managedAppLabelSets } from './modules/docker/hub-container-query';
 import Dockerode from 'dockerode';
@@ -104,6 +105,7 @@ export class AppService implements OnApplicationShutdown {
   public async bootstrap() {
     try {
       this.logger.info('Starting bootstrap...');
+      await repairHubDockerConfig(this.logger);
       // #933: wait for Postgres before touching it. `depends_on: service_healthy` only gates the
       // FIRST stack start — a Hub container restarting alone (update, crash, OOM) races a DB that
       // may itself be restarting or waiting on Docker DNS. Bounded wait, then fail loudly.

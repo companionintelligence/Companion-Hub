@@ -50,12 +50,18 @@ type SpawnCall = [string, string[], { env: NodeJS.ProcessEnv }];
 
 /**
  * The Docker CLI as the Hub container sees it: `inspect` answers with a recorded fleet container, every
- * other command succeeds unless `failing` names it. What is under test is the service, not Docker.
+ * other command succeeds unless `failing` names it. `noPullWith` is a config folder that names a credential
+ * helper the image does not have, which Docker CLI 29 refuses to pull with. What is under test is the
+ * service, not Docker.
  */
-async function installDocker(container: DockerContainerInspect, options: { failing?: string; stderr?: string; repoTags?: string[] } = {}) {
+async function installDocker(
+  container: DockerContainerInspect,
+  options: { failing?: string; noPullWith?: string; stderr?: string; repoTags?: string[] } = {},
+) {
   const { spawn } = await import('node:child_process');
-  vi.mocked(spawn).mockImplementation(((_bin: string, args: string[]) => {
-    const failing = args[0] === options.failing;
+  vi.mocked(spawn).mockImplementation(((_bin: string, args: string[], spawnOptions: { env: NodeJS.ProcessEnv }) => {
+    const refused = args[0] === 'pull' && options.noPullWith !== undefined && spawnOptions.env.DOCKER_CONFIG === options.noPullWith;
+    const failing = refused || args[0] === options.failing;
     const stdout =
       args[0] === 'inspect'
         ? JSON.stringify([container])
@@ -547,6 +553,19 @@ describe('SystemUpdateService', () => {
 
       await expect(service.performUpdate('0.2.71')).rejects.toThrow(/docker exited with code 125/);
       expect(fs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    // Refused, the Hub stayed on its release for good: the fix could only have come as another update.
+    it('updates although the Docker config names a credential helper the image does not have', async () => {
+      insideHubContainer(PINNED_ENV);
+      const calls = await installDocker(core6Appliance(RELEASE_PIN), { noPullWith: '/data/.docker' });
+
+      await expect(service.performUpdate('0.2.71')).resolves.toMatchObject({ success: true, stack: 'updating' });
+
+      // The recreate still reads the config: Compose takes the containers' proxy settings from it.
+      const [, runArgs] = calls.at(-1) as SpawnCall;
+      expect(runArgs[0]).toBe('run');
+      expect(runArgs.at(-1)).toContain("'DOCKER_CONFIG=/data/.docker'");
     });
 
     it('updates to the newest release when no target is given', async () => {

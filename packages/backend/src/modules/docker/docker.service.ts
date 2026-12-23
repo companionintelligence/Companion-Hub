@@ -41,6 +41,7 @@ import { APP_CAME_UP_TIMING, AppCameUpWatch, type AppCameUpTiming } from './mana
 import { appUrnLabelSets, listContainersMatchingAnyLabelSets, managedAppLabelSets } from './hub-container-query';
 import { removeComposeProjectVolumes, removeContainers } from './app-container-removal';
 import { appComposeEnvironment } from './app-compose-environment';
+import { repairHubDockerConfig } from './docker-credential-helpers';
 import {
   applyLayerEvent,
   type DockerPullLayerSnapshot,
@@ -1330,7 +1331,8 @@ export class DockerService {
    * Arguments must already be split so no value receives shell interpretation.
    * The promise rejects on a nonzero exit or timeout.
    */
-  private runDockerCliCommand(args: string[], timeoutMs: number): Promise<void> {
+  private async runDockerCliCommand(args: string[], timeoutMs: number): Promise<void> {
+    await repairHubDockerConfig(this.logger);
     return new Promise((resolve, reject) => {
       const child = spawn('docker', args, { stdio: 'pipe' });
       const stderr: string[] = [];
@@ -1658,6 +1660,7 @@ export class DockerService {
       await this.detachHubFromAppNetworks(appUrn);
     }
 
+    await repairHubDockerConfig(this.logger);
     let { args, isCustomConfig } = await this.getBaseComposeArgsApp(appUrn);
     args.push(...command.split(' '));
     args = args.filter(Boolean);
@@ -3323,6 +3326,7 @@ export class DockerService {
   }
 
   private async composeUpService(serviceName: string, opts: { composeFile: string; profile?: string; forceRecreate?: boolean }): Promise<void> {
+    await repairHubDockerConfig(this.logger);
     const { command, prefix } = await this.resolveComposeCli(serviceName);
     const baseArgs = [...prefix];
     const runtimeComposeFile = path.join(this.config.get('directories').dataDir, 'docker-compose.yml');
