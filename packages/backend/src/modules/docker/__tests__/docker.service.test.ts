@@ -14,8 +14,10 @@ import { mock, MockProxy } from 'vitest-mock-extended';
 import * as child_process from 'node:child_process';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import path from 'node:path';
 import type Dockerode from 'dockerode';
+import type { FsMock } from '@/tests/__mocks__/fs';
 
 // The Hub compose args are built with path.join (platform-aware: `\` on Windows), so
 // derive the expected paths the same way to keep these assertions correct on Windows.
@@ -1363,6 +1365,44 @@ describe('DockerService', () => {
         url: 'https+insecure://10.128.5.2:6901',
         internalPort: 6901,
       });
+    });
+  });
+
+  // Docker CLI 29 and Compose refuse to pull with such a config, and the desktop app can write it again at any launch.
+  describe('with a credential helper in the Docker config that the image does not have', () => {
+    const configFile = '/data/.docker/config.json';
+    /** Each command that was started, with the Docker config it found. */
+    let started: Array<{ args: string[]; config: unknown }>;
+
+    beforeEach(() => {
+      vi.stubEnv('DOCKER_CONFIG', path.dirname(configFile));
+      (fs as unknown as FsMock).__applyMockFiles({ '/.dockerenv': '', [configFile]: JSON.stringify({ credsStore: 'desktop.exe' }) });
+      appFilesManager.getAppEnv.mockResolvedValue({ path: '/apps/test-app/.env', content: '' });
+      appFilesManager.getUserEnv.mockResolvedValue({ path: '/apps/test-app/user.env', content: null });
+      appFilesManager.getDockerComposeYaml.mockResolvedValue({ path: '/apps/test-app/docker-compose.yml', content: 'services:' });
+      appFilesManager.getUserComposeFile.mockResolvedValue({ path: '/apps/test-app/user-compose.yml', content: null });
+      started = [];
+      (child_process.spawn as any).mockImplementation((_bin: string, args: string[]) => {
+        started.push({ args, config: JSON.parse(fs.readFileSync(configFile, 'utf8')) });
+        // The backup helper's image is not here yet, so it has to be pulled.
+        return createComposeProbeProcess(args[0] === 'image' ? 1 : 0);
+      });
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it.each<[string, string, () => Promise<unknown>]>([
+      ['an app update', 'pull', () => service.composeApp('test-app' as any, 'pull')],
+      ["one of the Hub's own services", 'up', () => service.ensureContainerRunning('cloudflared', { composeFile: HUB_COMPOSE_FILE })],
+      ['the backup helper', 'pull', () => service.privilegedHelperAvailable()],
+    ])('takes it out before %s pulls', async (_what, verb, run) => {
+      await run();
+
+      const pulls = started.filter(({ args }) => args.includes(verb));
+      expect(pulls).not.toHaveLength(0);
+      expect(pulls.map(({ config }) => config)).toEqual(pulls.map(() => ({})));
     });
   });
 

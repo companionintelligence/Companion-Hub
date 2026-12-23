@@ -170,6 +170,9 @@ const NOT_IN_CONTAINER_MESSAGE =
 /** Seconds the helper waits before compose stops the Hub, so the HTTP response that started it can leave. */
 const HELPER_START_DELAY_SECONDS = 3;
 
+/** A folder that does not exist, so the Docker CLI runs without a config and pulls without signing in. */
+const NO_DOCKER_CONFIG = '/nonexistent';
+
 type RunningHub = { container: DockerContainerInspect; image: DockerImageInspect | null; build: RunningHubBuild };
 
 /**
@@ -586,7 +589,11 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     try {
       // Pull before anything is written: a registry failure leaves the node exactly as it was. The
       // pulled image is also the helper's image, so it is present by construction.
-      await this.runDockerCommand(['docker', 'pull', imageRef], process.env);
+      //
+      // Without the Docker config, because the Hub image is public and a sign-in can only get in the way:
+      // Docker CLI 29 refuses to pull when the config names a credential helper the image does not have.
+      // A Hub that cannot update itself cannot get the fix for that either.
+      await this.runDockerCommand(['docker', 'pull', imageRef], { ...process.env, DOCKER_CONFIG: NO_DOCKER_CONFIG });
       this.logger.info(`Successfully pulled ${imageRef}`);
     } catch (error) {
       this.logger.error('Failed to pull new Hub image', error);

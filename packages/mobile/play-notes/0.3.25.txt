@@ -1,0 +1,1 @@
+- This release updates the software your Hub runs on. The app itself doesn't change.

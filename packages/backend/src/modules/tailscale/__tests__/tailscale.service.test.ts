@@ -1073,7 +1073,9 @@ describe('TailscaleService', () => {
         execFile(process.execPath, ['-e', docker], { ...options, timeout: 1000 }, cb),
       );
 
-      await expect(service.serveService('svc:notes', 'http://traefik:80')).rejects.toThrow('Serve is not enabled on your tailnet.');
+      await expect(service.serveService('svc:notes', 'http://traefik:80')).rejects.toMatchObject({
+        stderr: expect.stringContaining('Serve is not enabled on your tailnet.'),
+      });
     });
   });
 
