@@ -77,8 +77,11 @@ entryPoints:
   websecure:
     address: ":443"
     http:
-      tls:
-        certResolver: myresolver
+      # TLS for every router here that says nothing of its own, with no certificate resolver: named on
+      # the entry point, it asked Let's Encrypt for `.localhost` names, and with no ACME_EMAIL every
+      # account registration failed. The Hub's app routers name `myresolver` themselves where it can
+      # work. Keep the `{}`: without it the key can read as unset, and 443 would answer plain HTTP.
+      tls: {}
     forwardedHeaders:
       trustedIPs:
         - 10.128.0.3/32 # edge hop: cloudflared

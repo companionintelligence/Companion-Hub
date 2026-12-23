@@ -528,6 +528,21 @@ export function publicPathsLabels({ enableAuth, publicPaths }: { enableAuth: boo
   return enableAuth && paths.length > 0 ? { [PUBLIC_PATHS_LABEL]: paths.join(',') } : {};
 }
 
+/** Host names no public certificate authority issues for: loopback, mDNS and private-use suffixes. */
+const PRIVATE_HOST_NAME = /(^|\.)(localhost|local|lan|internal|home\.arpa)$/i;
+
+/**
+ * TLS for one of the Hub's own `websecure` routers. Let's Encrypt is asked only where it can answer:
+ * `ACME_EMAIL` is set and the name is public. Every other router says `tls` and no more, so it serves
+ * HTTPS with Traefik's default certificate. A router that said neither would be left to the entry
+ * point, and on a Traefik still running the old traefik.yml that means a certificate request.
+ */
+function routerTlsLabel(router: string, hostname: string): Record<string, string> {
+  return process.env.ACME_EMAIL?.trim() && !PRIVATE_HOST_NAME.test(hostname)
+    ? { [`traefik.http.routers.${router}.tls.certresolver`]: 'myresolver' }
+    : { [`traefik.http.routers.${router}.tls`]: 'true' };
+}
+
 export class TraefikLabelsBuilder {
   private labels: Record<string, string | boolean> = {};
   private effectiveMode: ExposureMode;
@@ -589,7 +604,7 @@ export class TraefikLabelsBuilder {
       [`traefik.http.routers.${this.params.appId}-${this.params.storeId}.rule`]: hostRule,
       [`traefik.http.routers.${this.params.appId}-${this.params.storeId}.entrypoints`]: 'websecure',
       [`traefik.http.routers.${this.params.appId}-${this.params.storeId}.service`]: `${this.params.appId}-${this.params.storeId}`,
-      [`traefik.http.routers.${this.params.appId}-${this.params.storeId}.tls.certresolver`]: 'myresolver',
+      ...routerTlsLabel(`${this.params.appId}-${this.params.storeId}`, this.params.cloudflareOriginHostname),
     });
 
     if (this.params.cloudflarePublicHostname) {
@@ -626,7 +641,7 @@ export class TraefikLabelsBuilder {
         [`traefik.http.routers.${swResetRouter}.rule`]: swResetRule,
         [`traefik.http.routers.${swResetRouter}.entrypoints`]: 'websecure',
         [`traefik.http.routers.${swResetRouter}.service`]: `${this.params.appId}-${this.params.storeId}`,
-        [`traefik.http.routers.${swResetRouter}.tls.certresolver`]: 'myresolver',
+        ...routerTlsLabel(swResetRouter, this.params.cloudflareOriginHostname),
         [`traefik.http.routers.${swResetRouter}.middlewares`]: swResetChain,
       });
     }
