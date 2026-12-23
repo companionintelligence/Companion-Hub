@@ -831,6 +831,7 @@ export type MyAppsDto = {
             latestDockerVersion?: string;
             composeSchemaVersion?: number;
             iconUrl?: string;
+            withdrawnFromCatalog?: boolean;
         };
     }>;
 };
@@ -1111,6 +1112,7 @@ export type GuestAppsDto = {
             latestDockerVersion?: string;
             composeSchemaVersion?: number;
             iconUrl?: string;
+            withdrawnFromCatalog?: boolean;
         };
     }>;
 };
@@ -1456,6 +1458,7 @@ export type GetAppDto = {
         latestDockerVersion?: string;
         composeSchemaVersion?: number;
         iconUrl?: string;
+        withdrawnFromCatalog?: boolean;
     };
     appDataHostPath?: string;
     mcpInstallSchema?: {
@@ -2571,6 +2574,7 @@ export type MetadataDto = {
     latestDockerVersion?: string;
     composeSchemaVersion?: number;
     iconUrl?: string;
+    withdrawnFromCatalog?: boolean;
 };
 
 export type SearchAppsQueryDto = {

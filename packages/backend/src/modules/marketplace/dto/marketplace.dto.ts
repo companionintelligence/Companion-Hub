@@ -9,6 +9,8 @@ const metadataSchema = z.object({
   latestDockerVersion: z.string().optional(),
   composeSchemaVersion: z.number().optional(),
   iconUrl: z.string().url().optional(),
+  /** The CI Marketplace no longer offers this installed app, so there is no update to have. */
+  withdrawnFromCatalog: z.boolean().optional(),
 });
 
 const searchAppQuerySchema = z.object({

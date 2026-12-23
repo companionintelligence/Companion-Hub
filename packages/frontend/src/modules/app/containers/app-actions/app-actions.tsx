@@ -502,6 +502,9 @@ export const AppActions = ({
         toast.error(t('APP_UPDATE_CHECK_FAILED'));
       } else if (found.updateAvailable) {
         toast.success(found.latestVersionName ? t('APP_UPDATE_VERSION_READY', { version: found.latestVersionName }) : t('APP_UPDATE_READY'));
+      } else if (fresh.metadata?.withdrawnFromCatalog) {
+        // "Up to date" would read as if the marketplace still kept this app current.
+        toast.info(t('APP_ERROR_WITHDRAWN_FROM_MARKETPLACE'));
       } else {
         toast.success(t('APP_UPDATE_UP_TO_DATE', { name: info.name }));
       }
