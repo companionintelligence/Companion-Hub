@@ -14,7 +14,7 @@ import { AppHelpers, hasInferenceMapping, isAiAppInfo } from './app.helpers';
 
 /** The inference facts an operator actually asks about, on one side of the comparison. */
 export interface InferenceEnvView {
-  /** The app's OpenAI-compatible base URL points at this Hub's pool proxy. */
+  /** The inference URL the app is handed points at this Hub's pool proxy. */
   routedThroughPool: boolean;
   chatModel: string | null;
   /** The explicit `CI_INFERENCE_ERROR` the app was (or would be) handed instead of a model. */
@@ -128,21 +128,27 @@ export class InferenceEnvStalenessService {
     }
 
     const mapping = info.hub_integration?.inference ?? {};
+    // The variable that holds the app's inference URL. An app that speaks Ollama's own protocol maps
+    // only `ollama_host`; reading `llm_base_url` alone called such an app direct however it was routed,
+    // so it stayed stale and restarted on every pool change.
+    const urlKey = mapping.llm_base_url ?? mapping.ollama_host;
+    const urlHeld = urlKey ? onDisk.get(urlKey) : undefined;
+    const urlNext = urlKey ? (inference.entries.get(urlKey) ?? baseEnv.get(urlKey)) : undefined;
     let generated: InferenceEnvView | null = null;
     let current: InferenceEnvView | null = null;
     if (hasInferenceMapping(info)) {
       generated = {
-        routedThroughPool: isPoolProxyUrl(mapping.llm_base_url ? onDisk.get(mapping.llm_base_url) : undefined),
+        routedThroughPool: isPoolProxyUrl(urlHeld),
         chatModel: (mapping.chat_model ? onDisk.get(mapping.chat_model) : undefined) ?? null,
         error: onDisk.get(INFERENCE_ERROR_ENV_KEY) ?? null,
       };
       current = {
-        routedThroughPool: isPoolProxyUrl(inference.aiEnv.CI_LLM_BASE_URL),
+        routedThroughPool: isPoolProxyUrl(urlNext),
         chatModel: (mapping.chat_model ? inference.entries.get(mapping.chat_model) : undefined) ?? null,
         error: inference.entries.get(INFERENCE_ERROR_ENV_KEY) ?? null,
       };
     }
-    let wouldRemoveEndpoint = Boolean(mapping.llm_base_url && onDisk.get(mapping.llm_base_url) && !inference.aiEnv.CI_LLM_BASE_URL);
+    let wouldRemoveEndpoint = Boolean(urlHeld && !urlNext);
 
     // ── bootstrap.env: apps whose inference config arrives only over HTTP ──
     // hermes-agent also bootstraps, but its manifest maps the same values into app.env, which is
