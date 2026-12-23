@@ -2,16 +2,16 @@
 # Published via: https://github.com/companionintelligence/homebrew-tap
 
 cask "companion-hub" do
-  version "0.3.23"
+  version "0.3.24"
 
   on_intel do
     url "https://dl.ci.computer/v#{version}/macos/intel/Companion%20Hub_#{version}_x64.dmg"
-    sha256 "5bd5b9249c9ddf5f89d8bd89ec3ceda680fa6cfdb171abf3999ba2beda8a2ded"
+    sha256 "bff4319357c298b066eb7a0ed9f0acfa63f651349c7407e311939410df5f5d54"
   end
 
   on_arm do
     url "https://dl.ci.computer/v#{version}/macos/arm/Companion%20Hub_#{version}_aarch64.dmg"
-    sha256 "a27ac48ac9f5e839dac0764a294043310a43ee5b5acf7db0f28753bec7a9b3e0"
+    sha256 "ceb9ceef06df39d18dc510d2322d015eef5c0f8b9d5dc40904eddbde8673d3ba"
   end
 
   name "Companion Hub"
