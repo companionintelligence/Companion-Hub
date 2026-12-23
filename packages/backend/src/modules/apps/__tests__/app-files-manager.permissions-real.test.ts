@@ -56,6 +56,41 @@ describe.skipIf(!canEnforcePermissions)('the permission sweep on a real tree', (
     await expect(mode('app.env')).resolves.toBe('600');
   });
 
+  /*
+   * Companion Scan hands its data to uid 1000 and then keeps its session key at 600. On a Hub that
+   * runs as uid 1000 the Hub owns that file too, and the sweep made it 777 on every start.
+   */
+  describe('with a file the app keeps to itself', () => {
+    beforeEach(async () => {
+      await fs.promises.mkdir(path.join(appDataDir, 'data', 'worlds'), { recursive: true });
+      await fs.promises.writeFile(path.join(appDataDir, 'data', 'worlds', '.session-secret'), 'key', { mode: 0o600 });
+      await fs.promises.writeFile(path.join(appDataDir, 'data', 'worlds', 'shared.json'), '{}', { mode: 0o640 });
+      await fs.promises.chmod(path.join(appDataDir, 'data', 'worlds', '.session-secret'), 0o600);
+      await fs.promises.chmod(path.join(appDataDir, 'data', 'worlds', 'shared.json'), 0o640);
+      await fs.promises.chmod(path.join(appDataDir, 'data', 'worlds'), 0o700);
+    });
+
+    it('leaves it private on a Hub running as a plain user and still opens folders and the other files', async () => {
+      const { stderr } = await execAsync(buildPermissionsCommand(appDataDir, [path.join(appDataDir, 'app.env')], uid));
+
+      expect(stderr).toBe('');
+      await expect(mode('data/worlds/.session-secret')).resolves.toBe('600');
+      await expect(mode('data/worlds/shared.json')).resolves.toBe('777');
+      await expect(mode('data/worlds')).resolves.toBe('777');
+      await expect(mode('data/db/mysql')).resolves.toBe('777');
+      await expect(mode('data/plugin.yaml')).resolves.toBe('777');
+    });
+
+    // A restore on a root Hub hands every file to root: only the sweep lets n8n (uid 1000) read its 600 settings again.
+    it('still opens it on a Hub running as root', async () => {
+      const { stderr } = await execAsync(buildPermissionsCommand(appDataDir, [path.join(appDataDir, 'app.env')]));
+
+      expect(stderr).toBe('');
+      await expect(mode('data/worlds/.session-secret')).resolves.toBe('777');
+      await expect(mode('app.env')).resolves.toBe('600');
+    });
+  });
+
   it('leaves files of another user alone and does not walk into folders closed to the Hub, so it reports nothing', async () => {
     const { stderr } = await execAsync(buildPermissionsCommand(appDataDir, [path.join(appDataDir, 'app.env')], uid + 1));
 
