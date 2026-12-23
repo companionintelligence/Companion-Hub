@@ -42,6 +42,7 @@ import {
   type PoolContainerRollup,
   type PoolContainerSampler,
 } from '@/common/helpers/hub-pool';
+import type { HubPoolReportPeerReason } from '@/common/helpers/hub-pool-report';
 import { clampContextCap } from '@/common/helpers/inference-context-cap';
 import { clampOllamaSlots } from '@/common/helpers/inference-ollama-slots';
 import { isTailnetIp } from '@/common/helpers/ip-address';
@@ -339,6 +340,19 @@ export class HubPoolPeerService implements OnModuleInit, OnModuleDestroy {
 
   async getPeerById(id: string): Promise<HubPoolPeer | undefined> {
     return this.repo.findById(id);
+  }
+
+  /**
+   * Why waiting will not bring `peer` back, for the Portal report, or `undefined` while it may. A retired
+   * key is read off the row, so it is known before the first probe after a start. The other two come from
+   * the probes, once the row has left `connected`: one 401 can be a restart racing its identity load.
+   */
+  rePairReason(peer: HubPoolPeer): HubPoolReportPeerReason | undefined {
+    if (pinsEd25519Alone(peer)) {
+      return 'key_retired';
+    }
+    const kind = peer.status === 'unreachable' ? this.probeFailures.get(peer.id)?.kind : undefined;
+    return kind === 'unreachable' ? undefined : kind;
   }
 
   /**

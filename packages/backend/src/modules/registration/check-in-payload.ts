@@ -70,9 +70,9 @@ export interface CheckInPayload {
   host_resources?: CheckInHostResources;
   /**
    * This Hub's view of Hub Pool, for Portal's Home: each approved, switched-on pairing by the peer's
-   * Portal device id and link state, and the names of the models this Hub offers them. Portal replaces
-   * the last report whole. `peers: []` is an answer (no such pairing, or pooling is off); see
-   * `HubPoolReportReader`.
+   * Portal device id, link state and, where waiting will not bring the link back, why, and the names of
+   * the models this Hub offers them. Portal replaces the last report whole. `peers: []` is an answer (no
+   * such pairing, or pooling is off); see `HubPoolReportReader`.
    */
   ai_pool?: CheckInAiPool;
   /** See `PortalPushKeyService`: the fingerprint always, the key itself only until Portal confirms. */
@@ -88,7 +88,7 @@ export interface CheckInPayload {
 
 /** {@link CheckInPayload.ai_pool}. */
 export interface CheckInAiPool {
-  peers: { device_id: string; status: HubPoolReportPeer['status'] }[];
+  peers: { device_id: string; status: HubPoolReportPeer['status']; reason?: HubPoolReportPeer['reason'] }[];
   models?: string[];
   speed?: { model: string; tokens_per_sec: number };
 }
@@ -238,7 +238,9 @@ const POOL_MODEL_NAME_MAX = 160;
 
 /** The report as it goes on the wire. A name too long to keep is left out, since a cut one names nothing. */
 function describeAiPool({ peers, models, speed }: HubPoolReport): CheckInAiPool {
-  const wire: CheckInAiPool = { peers: peers.slice(0, POOL_PEERS_MAX).map(({ deviceId, status }) => ({ device_id: deviceId, status })) };
+  const wire: CheckInAiPool = {
+    peers: peers.slice(0, POOL_PEERS_MAX).map(({ deviceId, status, reason }) => ({ device_id: deviceId, status, ...(reason && { reason }) })),
+  };
   if (models) {
     wire.models = models.filter((name) => name.length <= POOL_MODEL_NAME_MAX).slice(0, POOL_MODELS_MAX);
   }

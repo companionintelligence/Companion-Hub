@@ -1485,15 +1485,16 @@ of your devices share models, and which models. The field is `ai_pool`, and
 | On the check-in | Meaning |
 |---|---|
 | An entry in `peers` | An approved pairing that isn't disabled. A pending request isn't one |
-| `status` | What your Hub's row for that peer reads: `connected` or `unreachable`. See [How it fits together](#how-it-fits-together) |
+| `status` | What your Hub's row for that peer reads: `connected` or `unreachable`. See [How it fits together](#how-it-fits-together). A pairing made before Hub Pool keys gained ML-DSA-65 reads `unreachable` at once |
+| `reason` | Why waiting won't bring an `unreachable` link back: `key_retired` (the pairing predates ML-DSA-65 keys), `identity_changed` (the Hub at that name has a new pool identity), or `unauthorized` (it refuses your Hub's credentials, or the two clocks disagree). Absent while waiting may still clear it |
 | `models` | The names of the models your Hub offers its peers: what its healthy engines hold. `[]` means they hold none |
 | No `models` | You have no such pairing, [inbound pooling](#kill-switches-three-levels-one-precedence) is off, or your Hub couldn't read its models in time |
 | `"peers": []` | You have no such pairing, or pooling is off [in both directions](#kill-switches-three-levels-one-precedence) |
 | No `ai_pool` field | Your Hub can't say this time: it couldn't read its peers or Portal's device list in time, or the list names none of the peers. It never means the pool is empty. Older Hubs never send the field |
 
-Apart from Portal device ids, link states and model names, your Hub sends nothing about the pool: no
-tailnet names, node IDs, keys, hardware, or load. Model names go as your engines list them. To stop
-your Hub sending them, switch inbound pooling off.
+Apart from Portal device ids, link states, those reasons, model names and the reply speed, your Hub
+sends nothing about the pool: no tailnet names, node IDs, keys, hardware, or load. Model names go as
+your engines list them. To stop your Hub sending them, switch inbound pooling off.
 
 To find each id, your Hub matches the peer's tailnet name against the list
 [Portal already gives it for discovery](#where-pairing-candidates-come-from), and reuses that list for
