@@ -263,9 +263,17 @@ export class TailscaleService {
     });
   }
 
+  /**
+   * Runs `tailscale <args>` in the sidecar, rejecting with the output attached.
+   *
+   * At the time limit the Docker client gets SIGKILL, not SIGTERM. Docker CLI 28 and 29 end a running
+   * `docker exec` with exit code 0 when asked to stop, so a `tailscale serve` still waiting for someone to
+   * enable Serve on the tailnet would count as done.
+   */
   private execDocker(args: string[], timeoutMs = 15000): Promise<{ stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
-      execFile('docker', ['exec', this.sidecarContainer, 'tailscale', ...args], { timeout: timeoutMs }, (err, stdout, stderr) => {
+      const options = { timeout: timeoutMs, killSignal: 'SIGKILL' } as const;
+      execFile('docker', ['exec', this.sidecarContainer, 'tailscale', ...args], options, (err, stdout, stderr) => {
         if (err) {
           const execErr = err as ExecError;
           execErr.stdout = stdout;
@@ -276,10 +284,10 @@ export class TailscaleService {
     });
   }
 
-  /** Runs `docker <args>`, rejecting with the output attached as {@link execDocker} does. */
+  /** Runs `docker <args>`, rejecting with the output attached and at the time limit as {@link execDocker} does. */
   private runDocker(args: string[], timeoutMs: number): Promise<void> {
     return new Promise((resolve, reject) => {
-      execFile('docker', args, { timeout: timeoutMs }, (err, stdout, stderr) => {
+      execFile('docker', args, { timeout: timeoutMs, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
         if (err) {
           const execErr = err as ExecError;
           execErr.stdout = stdout;
