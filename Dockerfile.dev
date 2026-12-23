@@ -1,4 +1,4 @@
-ARG NODE_VERSION="22"
+ARG NODE_VERSION="26"
 ARG ALPINE_VERSION="3.24"
 
 FROM node:${NODE_VERSION}-alpine${ALPINE_VERSION} AS node_base
@@ -44,7 +44,8 @@ COPY ./packages/openclaw-plugin/package.json ./packages/openclaw-plugin/package.
 COPY ./packages/frontend/scripts ./packages/frontend/scripts
 COPY ./packages/frontend/public ./packages/frontend/public
 
-RUN corepack enable && \
+# Node 25 and later do not come with Corepack.
+RUN npm install --global corepack@0.36.0 && corepack enable && \
     package_manager="$(node -p "require('./package.json').packageManager")" && \
     attempt=1 && \
     max_attempts=5 && \

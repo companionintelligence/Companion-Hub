@@ -4,7 +4,7 @@
   "description": "Companion Intelligence Hub CLI and self-hosted app platform runtime.",
   "packageManager": "pnpm@11.5.1",
   "engines": {
-    "node": ">=22",
+    "node": ">=26",
     "pnpm": ">=11"
   },
   "scripts": {

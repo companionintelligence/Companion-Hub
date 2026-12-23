@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
-ARG NODE_VERSION="22"
+ARG NODE_VERSION="26"
 # Raise this once Alpine 3.26 is out. The official Node images are rebuilt for the two newest Alpine
-# releases only, and an older tag stays on its last Node 22.x.
+# releases only, and an older tag stays on its last Node 26.x.
 ARG ALPINE_VERSION="3.24"
 ARG BUILDPLATFORM
 ARG TARGETPLATFORM
@@ -91,7 +91,8 @@ COPY ./packages/desktop/package.json ./packages/desktop/package.json
 COPY ./packages/openclaw-plugin/package.json ./packages/openclaw-plugin/package.json
 COPY ./packages/frontend/public ./packages/frontend/public
 
-RUN corepack enable && \
+# Node 25 and later do not come with Corepack.
+RUN npm install --global corepack@0.36.0 && corepack enable && \
     package_manager="$(node -p "require('./package.json').packageManager")" && \
     attempt=1 && \
     max_attempts=5 && \

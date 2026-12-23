@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildPortalAxiosConfig,
+  createPortalHttpsAgent,
   isLoopbackPortalHost,
   needsDockerHostBridge,
   resolveOutboundPortalBaseUrl,
@@ -60,6 +61,20 @@ describe('portal-url', () => {
     it('returns the public hostname for loopback portal URLs', () => {
       expect(resolvePortalTlsServername('https://ci-portal.localhost')).toBe('ci-portal.localhost');
       expect(resolvePortalTlsServername('https://hub.ci.computer')).toBeUndefined();
+    });
+  });
+
+  describe('createPortalHttpsAgent', () => {
+    // Node 26 throws ERR_INVALID_ARG_VALUE when a TLS server name is an IP address.
+    it.each([
+      ['https://ci-portal.localhost', 'ci-portal.localhost'],
+      ['https://127.0.0.1:8443', undefined],
+      ['https://[::1]:8443', undefined],
+    ])('names the server for %s as %s', (url, servername) => {
+      const agent = createPortalHttpsAgent(url);
+
+      expect(agent).toBeDefined();
+      expect(agent?.options.servername).toBe(servername);
     });
   });
 

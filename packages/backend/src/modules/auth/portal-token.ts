@@ -339,7 +339,7 @@ export async function verifyPortalIdToken(token: string, options: PortalTokenVer
     }
 
     // ML-DSA-65 (docs/adr/004-post-quantum-login-tokens.md) is checked with noble, because jose needs
-    // WebCrypto ML-DSA, which the Hub's Node 22 does not have (portal-ml-dsa.ts). Same key set.
+    // WebCrypto ML-DSA, which Node before 24.7 does not have (portal-ml-dsa.ts). Same key set.
     const { payload }: { payload: JWTPayload } =
       !options.verify && portalTokenAlg(token) === PORTAL_ML_DSA_ALG
         ? await verifyPortalMlDsaJwt(token, cachedJwks, { issuer, audience })

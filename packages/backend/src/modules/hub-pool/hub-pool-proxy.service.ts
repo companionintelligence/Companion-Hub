@@ -296,8 +296,9 @@ export function describeRequestShape(method: string, body: unknown, path?: strin
  * Why the bundled class rather than the `undici` package: a userland undici's Agent is not
  * guaranteed to interoperate with the fetch Node ships (different majors disagree on the dispatcher
  * protocol), and adding it means a second HTTP stack in the image. Node's fetch installs its Agent as
- * the global dispatcher under the well-known cross-version symbol `undici.globalDispatcher.1` the
- * first time `fetch` is touched; its constructor is exactly the class `fetch` expects.
+ * the global dispatcher under a well-known symbol the first time `fetch` is touched; its constructor is
+ * exactly the class `fetch` expects. The symbol is `undici.globalDispatcher.2` on Node 26 (undici 8),
+ * where `.1` holds a wrapper for older callers, and `undici.globalDispatcher.1` on Node 22 and 24.
  *
  * `bodyTimeout` keeps undici's default: it is the idle gap between body chunks, which a healthy
  * stream never approaches, and it is the only guard against an upstream that stalls mid-stream.
@@ -313,7 +314,8 @@ export function poolFetchDispatcher(): PoolDispatcher | null {
   poolDispatcherMemo = null;
   try {
     void globalThis.fetch; // loading Node's fetch installs its global dispatcher
-    const installed = (globalThis as unknown as Record<symbol, unknown>)[Symbol.for('undici.globalDispatcher.1')] as
+    const globals = globalThis as unknown as Record<symbol, unknown>;
+    const installed = (globals[Symbol.for('undici.globalDispatcher.2')] ?? globals[Symbol.for('undici.globalDispatcher.1')]) as
       | { constructor?: new (options: { headersTimeout: number }) => PoolDispatcher }
       | undefined;
     const AgentClass = installed?.constructor;

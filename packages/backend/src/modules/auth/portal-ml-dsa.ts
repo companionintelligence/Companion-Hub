@@ -2,7 +2,7 @@
  * Verifying a Portal token signed with ML-DSA-65 (RFC 9964), the post-quantum signature Portal adds
  * beside Ed25519 (docs/adr/004-post-quantum-login-tokens.md).
  *
- * jose 6 verifies ML-DSA through WebCrypto, which Node has only from 24.7, and the Hub runs Node 22.
+ * jose 6 verifies ML-DSA through WebCrypto, which Node has only from 24.7. This was written while the Hub ran Node 22.
  * So the signature is checked with `@noble/post-quantum`, which behaves the same on every Node.
  * jose still does the rest: its remote key set fetches and caches the JWKS, and `UnsecuredJWT.decode`
  * runs the claim checks `jwtVerify` runs (`exp`, `nbf`, `iss`, `aud`) on the payload this function has
