@@ -14,10 +14,14 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, sta
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-export const CIHUB_RELEASES_REPO = 'companionintelligence/CI-Hub';
+/**
+ * The repository's current name. The API answers the old one (CI-Hub) with a redirect, and GitHub
+ * counts that as a request of its own.
+ */
+export const CIHUB_RELEASES_REPO = 'companionintelligence/Companion-Hub';
 
 /** Where a person downloads a release asset by hand. */
-export const CIHUB_RELEASES_PAGE = 'https://github.com/companionintelligence/Companion-Hub/releases';
+export const CIHUB_RELEASES_PAGE = `https://github.com/${CIHUB_RELEASES_REPO}/releases`;
 
 /** Env vars an operator machine may already carry a GitHub token in — `gh` and Actions both set one. */
 export const GITHUB_TOKEN_ENV_VARS = ['GH_TOKEN', 'GITHUB_TOKEN'] as const;
@@ -143,7 +147,10 @@ export function compareCihubVersions(a: string, b: string): number {
 
 export interface ReleaseAsset {
   name: string;
+  /** The asset's API address. A request for it counts against the API rate limit. */
   url: string;
+  /** The public download address. Not an API request. */
+  browser_download_url?: string;
   size?: number;
   /** `sha256:<hex>`, the digest GitHub computed when the asset was uploaded. Null or absent on older assets. */
   digest?: string | null;
@@ -243,7 +250,7 @@ export function releaseFailureFix(
   if (status === 401) return `Fix GH_TOKEN or GITHUB_TOKEN, or unset it since none is needed, or ${fallback}.`;
   if (status === 404) return `Check the release exists (${versionFlag}), or ${fallback}.`;
   if (error instanceof GitHubUnreachableError || error instanceof TypeError)
-    return `Check this machine can reach api.github.com and run it again, or ${fallback}.`;
+    return `Check this machine can reach api.github.com and github.com and run it again, or ${fallback}.`;
   return `Run it again, or ${fallback}.`;
 }
 
@@ -330,9 +337,11 @@ function defaultCacheDir(): string {
  * Fetch one release asset into a cache and return its path. The token is optional: the
  * repository has been public since 2026-09-30. Its release API and assets answer without one.
  *
- * Two requests: the release (by tag, or `latest`), then the asset by its API URL with
- * `Accept: application/octet-stream`, which serves the bytes with or without a token. While the
- * repository was private it was the only form that did; the browser download URL did not.
+ * Two requests: the release (by tag, or `latest`), then the asset. Without a token the asset comes
+ * from its public download address, which is not an API request, so a call costs one of the 60 an
+ * hour GitHub allows a public address, a limit every machine behind that address shares. With a
+ * token the asset comes by its API URL with `Accept: application/octet-stream`. Either way it is
+ * held to the digest the release lookup returned.
  */
 export async function downloadReleaseAsset(input: {
   token?: string;
@@ -357,12 +366,17 @@ export async function downloadReleaseAsset(input: {
   const target = path.join(cacheDir, `${release.tag_name}-${input.assetName}`);
   if (expected && existsSync(target) && sha256File(target) !== expected) rmSync(target, { force: true });
   if (!existsSync(target) || statSync(target).size === 0) {
-    const assetRes = await githubFetch(fetchImpl, asset.url, { headers: { ...headers, Accept: 'application/octet-stream' }, redirect: 'follow' });
+    const publicUrl = input.token ? undefined : asset.browser_download_url;
+    const assetRes = publicUrl
+      ? await githubFetch(fetchImpl, publicUrl, { headers: { 'User-Agent': headers['User-Agent'] }, redirect: 'follow' })
+      : await githubFetch(fetchImpl, asset.url, { headers: { ...headers, Accept: 'application/octet-stream' }, redirect: 'follow' });
     if (!assetRes.ok) {
-      throw new GitHubRequestError(
-        `asset download failed: HTTP ${assetRes.status} for ${input.assetName}${githubStatusHint(assetRes.status, input.token)}`,
-        assetRes.status,
-      );
+      const failed = `asset download failed: HTTP ${assetRes.status} for ${input.assetName}`;
+      if (!publicUrl) throw new GitHubRequestError(`${failed}${githubStatusHint(assetRes.status, input.token)}`, assetRes.status);
+      // A status from the download address says nothing about the API limit or a token. A 404 still
+      // says the asset is not there, so it keeps its status for releaseFailureFix.
+      const message = `${failed} from ${publicUrl}`;
+      throw assetRes.status === 404 ? new GitHubRequestError(message, 404) : new Error(message);
     }
     const bytes = Buffer.from(await assetRes.arrayBuffer());
     if (bytes.length === 0) throw new Error(`asset download for ${input.assetName} was empty`);
