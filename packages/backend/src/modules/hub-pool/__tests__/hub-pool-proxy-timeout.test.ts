@@ -95,8 +95,10 @@ describe('poolFetchDispatcher — undici must not cap the pool budgets at 300 s'
     const dispatcher = poolFetchDispatcher();
     expect(dispatcher).not.toBeNull();
     expect(typeof dispatcher?.dispatch).toBe('function');
-    const installed = (globalThis as unknown as Record<symbol, { constructor: unknown }>)[Symbol.for('undici.globalDispatcher.1')];
-    expect(dispatcher?.constructor).toBe(installed.constructor);
+    // Node 26 keeps the Agent under `.2` and a wrapper for older callers under `.1`.
+    const globals = globalThis as unknown as Record<symbol, { constructor: unknown } | undefined>;
+    const installed = globals[Symbol.for('undici.globalDispatcher.2')] ?? globals[Symbol.for('undici.globalDispatcher.1')];
+    expect(dispatcher?.constructor).toBe(installed?.constructor);
     expect(poolFetchDispatcher()).toBe(dispatcher); // memoised: one connection pool for all forwards
   });
 

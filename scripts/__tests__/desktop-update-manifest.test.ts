@@ -4,7 +4,7 @@
  * (update_signature.rs), so a slip in any of the three leaves every desktop on its release.
  *
  * Making an SLH-DSA signature needs Node 26 or newer. On older Node the tests that make one are
- * skipped, except where CI_REQUIRE_SLH_DSA is set: CI runs this file on Node 26 with it.
+ * skipped, except where CI_REQUIRE_SLH_DSA is set, as CI does.
  */
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';

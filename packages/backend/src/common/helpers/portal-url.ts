@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import https from 'node:https';
+import { isIP } from 'node:net';
 import type { AxiosRequestConfig } from 'axios';
 
 /** Optional server-side override when CI_CLOUD_URL is browser-facing (e.g. https://ci-portal.localhost). */
@@ -105,7 +106,8 @@ export function createPortalHttpsAgent(publicCiCloudUrl: string, internalOverrid
   }
 
   return new https.Agent({
-    servername,
+    // A TLS server name can't be an IP address: Node 26 throws on one, older Node warned.
+    ...(isIP(servername.replace(/^\[|\]$/g, '')) ? {} : { servername }),
     rejectUnauthorized: !allowInsecureLocalPortalTls(publicCiCloudUrl, internalOverride),
   });
 }

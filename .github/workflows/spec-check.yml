@@ -76,7 +76,7 @@ jobs:
           persist-credentials: false
 
       # Runs before setup-node on purpose: this composite action installs Node 16 and .NET
-      # for itself, and the Node 22 set up next must come first on PATH. Its own steps use
+      # for itself, and the Node 26 set up next must come first on PATH. Its own steps use
       # actions/setup-dotnet@v4 and actions/setup-node@v4 by tag, which pinning this SHA
       # does not pin.
       - name: Install Dafny
@@ -84,10 +84,10 @@ jobs:
         with:
           dafny-version: ${{ env.DAFNY_VERSION }}
 
-      - name: Set up Node 22
+      - name: Set up Node 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "26"
           package-manager-cache: false
 
       # TLC, which checks the step and leadsTo rules, runs on Java 21 or later.
@@ -244,10 +244,12 @@ jobs:
           case "$JS_MANAGER" in
             npm) npm ci --ignore-scripts --no-audit --no-fund ;;
             pnpm)
+              npm install --global corepack@0.36.0
               corepack enable pnpm
               pnpm install --frozen-lockfile --ignore-scripts
               ;;
             yarn)
+              npm install --global corepack@0.36.0
               corepack enable yarn
               if [ "$(yarn --version | cut -d . -f 1)" -ge 2 ]; then
                 yarn install --immutable --mode=skip-build
