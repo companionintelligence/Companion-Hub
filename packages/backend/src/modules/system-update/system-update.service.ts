@@ -27,6 +27,7 @@ import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { type ReleaseLookup, RegistryService } from '@/utils/registry/registry.service';
 import { AgentNotifyService } from '../agent-notify/agent-notify.service';
+import { repairHubDockerConfig } from '../docker/docker-credential-helpers';
 import {
   channelUpdateRefusal,
   type ComposeUpdatePlan,
@@ -654,6 +655,8 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       // Nothing to remove, or it is running — either way the run below decides.
     }
 
+    // The recreate reads the Docker config for its proxies, and it pulls again under `pull_policy: always`.
+    await repairHubDockerConfig(this.logger);
     this.logger.info(`Recreating ${plan.service} from ${imageRef} (logging to ${updateLogPath})...`);
     try {
       await this.runDockerCommand(['docker', ...runArgs], helperEnv);
