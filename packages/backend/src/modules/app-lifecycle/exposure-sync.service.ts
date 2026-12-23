@@ -293,6 +293,7 @@ export class ExposureSyncService implements OnModuleDestroy {
   private static readonly PUBLIC_DNS_FAILURE_COOLDOWN_MS = 5 * 60_000;
   /** A Portal outage repeats every pass; Sentry gets one warning for it per interval, not one per pass. */
   private static readonly PUBLIC_DNS_TRANSIENT_REPORT_INTERVAL_MS = 60 * 60_000;
+  private static readonly PUBLIC_DNS_KEY_REJECTED_REPORT_INTERVAL_MS = 24 * 60 * 60_000;
   /**
    * The refusal each app's toast last reported, for refusals that stand until someone acts.
    *
@@ -749,15 +750,17 @@ export class ExposureSyncService implements OnModuleDestroy {
    * that remains unavailable. A refusal that stands until someone acts is toasted
    * once instead, and `reportError: false` keeps a sync with no Hub fault out of
    * Sentry. A `transient` failure is a warning, and Sentry hears of it once per
-   * interval, because the Portal is usually back on the next pass.
+   * interval, because the Portal is usually back on the next pass. A rejected
+   * device key (`keyRejected`) is a warning too, sent once a day: registration
+   * check-in owns that state (`portal_rejected`) and tells the owner to pair again.
    */
   private surfacePublicDnsFailure(
     message: string,
     failedAppNames: string[],
     toastTargets: PublicDnsToastTarget[] = [],
-    { reportError = true, transient = false }: { reportError?: boolean; transient?: boolean } = {},
+    { reportError = true, transient = false, keyRejected = false }: { reportError?: boolean; transient?: boolean; keyRejected?: boolean } = {},
   ): void {
-    if (transient) {
+    if (transient || keyRejected) {
       this.logger.warn(message);
     } else {
       this.logger.error(message);
@@ -769,6 +772,12 @@ export class ExposureSyncService implements OnModuleDestroy {
         message,
         { failedApps: failedAppNames },
         { debounceKey: 'cloudflare:public-dns:transient', debounceMs: ExposureSyncService.PUBLIC_DNS_TRANSIENT_REPORT_INTERVAL_MS },
+      );
+    } else if (reportError && keyRejected) {
+      this.errorReportingService?.captureWarning(
+        message,
+        { failedApps: failedAppNames },
+        { debounceKey: 'cloudflare:public-dns:key-rejected', debounceMs: ExposureSyncService.PUBLIC_DNS_KEY_REJECTED_REPORT_INTERVAL_MS },
       );
     } else if (reportError && now - this.lastPublicDnsFailureReportAt >= ExposureSyncService.PUBLIC_DNS_FAILURE_COOLDOWN_MS) {
       this.lastPublicDnsFailureReportAt = now;
@@ -1498,7 +1507,7 @@ export class ExposureSyncService implements OnModuleDestroy {
           }`,
           appEntries.map((entry) => entry.name),
           [],
-          { transient: result.transient === true },
+          { transient: result.transient === true, keyRejected: result.errorStatus === 401 },
         );
       } else if (refusedNames.length > 0) {
         // Map Companion Portal's failed app names to URNs and hostnames so the
