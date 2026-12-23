@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
 ARG NODE_VERSION="22"
-ARG ALPINE_VERSION="3.21"
+# Raise this once Alpine 3.26 is out. The official Node images are rebuilt for the two newest Alpine
+# releases only, and an older tag stays on its last Node 22.x.
+ARG ALPINE_VERSION="3.24"
 ARG BUILDPLATFORM
 ARG TARGETPLATFORM
 # NO default on TARGETARCH: a declared default OVERRIDES buildx's automatic
@@ -250,7 +252,7 @@ RUN --mount=type=cache,target=/root/.npm \
     npm install --no-save --omit=dev argon2@0.45.3 class-transformer@0.5.1 @nestjs/mapped-types@12.0.1 @opentelemetry/api@1.10.0 drizzle-orm@0.45.2 pg@8.23.1 ssh2@1.17.0 i18next-fs-backend@2.7.4
 
 # docker-compose is also registered as a docker CLI plugin under /usr/local/libexec, a system
-# directory the CLI always searches (one of the four compiled into Alpine's docker-cli 27.3.1).
+# directory the CLI always searches (one of the four compiled into Alpine's docker-cli 29.9.3).
 # The CMD's link into $DOCKER_CONFIG/cli-plugins fails silently when that directory does not
 # exist, and on beta-ms-a2, beta-red, and beta-max (2026-09-17) it did not: `docker compose` was
 # "not a docker command", and every Hub compose call without a docker-compose fallback failed

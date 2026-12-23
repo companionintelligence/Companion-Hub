@@ -1061,6 +1061,22 @@ describe('TailscaleService', () => {
     });
   });
 
+  describe('a sidecar command that runs past its time limit', () => {
+    type ExecCallback = (err: Error | null, stdout?: string, stderr?: string) => void;
+
+    it('is reported as failed with its output, although Docker CLI 28 and 29 exit with code 0 when asked to stop', async () => {
+      const { execFile } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+      const docker = `process.on('SIGTERM', () => process.exit(0));
+        console.error('Serve is not enabled on your tailnet.');
+        setTimeout(() => {}, 30_000);`;
+      execFileMock.mockImplementation((_cmd: string, _args: string[], options: object, cb: ExecCallback) =>
+        execFile(process.execPath, ['-e', docker], { ...options, timeout: 1000 }, cb),
+      );
+
+      await expect(service.serveService('svc:notes', 'http://traefik:80')).rejects.toThrow('Serve is not enabled on your tailnet.');
+    });
+  });
+
   describe('getHostPortServeUpstream', () => {
     const withStrategy = (value: 'host' | 'sidecar') => {
       (service as any).strategyCache = { value, expires: Date.now() + 60_000 };
