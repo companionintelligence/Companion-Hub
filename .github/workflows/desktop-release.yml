@@ -41,6 +41,11 @@ on:
 concurrency:
   group: desktop-release
   cancel-in-progress: false
+# Order of the run. Everything slow starts together after check-release-inputs: the container image,
+# the desktop builds and the Android bundle. Everything that reaches users hangs off the `release` job,
+# and that job needs both the container job (image deployed, and proven pullable without a login) and
+# every desktop build. None of those publishing jobs may use always() or !cancelled() without checking
+# needs.release.result, or a failed container could still ship.
 jobs:
   # Before anything that holds a secret. The `build` job runs in the `production` Environment (the
   # Apple and Windows signing credentials) whatever the cloud target, so a production release from
@@ -69,7 +74,7 @@ jobs:
           fi
 
       # Google Play shows these notes with the build that phone-android sends. Checked here because
-      # that job runs last, after the release is public. The same condition as that job's.
+      # that job runs after the release is public. The same condition as that job's.
       - name: Checkout
         if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,8 +112,10 @@ jobs:
       SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
       SENTRY_FRONTEND_DSN: ${{ secrets.SENTRY_FRONTEND_DSN }}
 
+  # Doesn't wait for build-container, because a build takes nothing from it: the app only compiles in the
+  # image's tag. If the container job fails, `release` never runs and these builds reach nobody.
   build:
-    needs: build-container
+    needs: check-release-inputs
     permissions:
       contents: read
       id-token: write
@@ -182,6 +189,10 @@ jobs:
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: packages/desktop/src-tauri -> target
+          # The action's own key names the runner's OS and CPU, not the target. Both macOS targets build on
+          # the same runner, so without this they share one cache and one of them compiles from nothing.
+          # Empty elsewhere: the other targets each have a runner of their own.
+          key: ${{ runner.os == 'macOS' && matrix.target || '' }}
       - name: Install Linux dependencies
         if: env.BUILD_ENABLED && runner.os == 'Linux'
         run: |
@@ -767,6 +778,8 @@ jobs:
   # The Microsoft Store package: the same app with the WebView2 runtime embedded. desktop-windows-store.yml
   # builds and signs it and uploads it as windows-store-x64, a name no release job downloads, so the
   # package is never published with the release or its update manifest. Off unless windows_store is set.
+  # Unlike `build` it waits for build-container: a person uploads this package by hand, with no later job
+  # to stop one that pins an image nobody can pull. Nothing waits for it.
   windows-store:
     if: inputs.windows_store
     needs: build-container
@@ -786,8 +799,9 @@ jobs:
       AZURE_CERTIFICATE_PROFILE: ${{ secrets.AZURE_CERTIFICATE_PROFILE }}
       SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
 
+  # The gate for everything below. Without an `if`, it runs only when both needs succeeded.
   release:
-    needs: build
+    needs: [build-container, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -947,14 +961,19 @@ jobs:
 
   # The Android phone app goes to Google Play's internal testing track in the same run, the way
   # Companion-Memory's release sends its phone apps (its release.yml calls mobile-release.yml).
-  # Production releases only, after the GitHub Release exists. mobile-release.yml's jobs run in the
-  # production Environment, whose signing and Play secrets win over the ones passed here; they are
-  # passed because a called workflow accepts only the secrets it declares, as with
-  # publish-package-managers below. Promoting the build to production stays a step in the Play Console.
-  phone-android:
-    name: Phone app (Android)
+  # Production releases only. The build is slow, so it starts with the run and sends nothing;
+  # phone-android sends it once the GitHub Release exists. A failed build turns the run red but doesn't
+  # hold back the desktop release.
+  #
+  # Both called workflows run in the production Environment, whose signing and Play secrets win over
+  # the ones passed here; they are passed because a called workflow accepts only the secrets it
+  # declares, as with publish-package-managers above. The build reads only whether the Play account is
+  # set, to fail before the long build and not after the release. Promoting the build to production
+  # stays a step in the Play Console.
+  phone-android-build:
+    name: Phone app (Android build)
     if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone
-    needs: release
+    needs: check-release-inputs
     permissions:
       contents: read
       packages: read
@@ -969,6 +988,21 @@ jobs:
     with:
       version_name: ${{ inputs.tag }}
       dry_run: false
+      hold_upload: true
+
+  phone-android:
+    name: Phone app (Android)
+    if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone
+    needs: [release, phone-android-build]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mobile-play-upload.yml
+    secrets:
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+    with:
+      artifact: ${{ needs.phone-android-build.outputs.artifact }}
+      version_name: ${{ needs.phone-android-build.outputs.name }}
+      play: ${{ needs.phone-android-build.outputs.play }}
 
   # Asks every place a Hub release ships to which version it has (scripts/release-check.mjs) and writes
   # the table to the run page. Production releases only, since a dev or prerelease run doesn't move the

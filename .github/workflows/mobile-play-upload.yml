@@ -1,0 +1,146 @@
+name: Mobile Play Upload
+
+# Sends an Android bundle that mobile-release.yml built and signed earlier in the same run to Google
+# Play. Called by mobile-release.yml for a hand run, and by Desktop Release after the GitHub Release
+# exists. This is the only workflow that uses the Play account's key, and it never holds the key
+# that signs the app.
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: 'Name of the artifact in this run that holds the .aab'
+        required: true
+        type: string
+      version_name:
+        description: 'Version name, without a leading v'
+        required: true
+        type: string
+      play:
+        description: 'internal: to the internal testing track. draft: a Play draft that reaches nobody.'
+        required: true
+        type: string
+    # The job runs in the production Environment, whose own copy wins over the one passed here.
+    secrets:
+      PLAY_SERVICE_ACCOUNT_JSON:
+        required: false
+
+permissions:
+  contents: read
+
+# One Play edit at a time. Committing an edit invalidates any other edit open for the app, so two
+# uploads that overlap fail one another.
+concurrency:
+  group: mobile-play-upload-android
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    name: Android to Play (${{ inputs.play }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production
+    steps:
+      # download-artifact takes every artifact of the run when the name is empty, so an empty one stops here.
+      # mobile-release.yml also refuses a real upload off dev, before it builds.
+      - name: Refuse an upload without a bundle, or a real one off dev
+        env:
+          ARTIFACT: ${{ inputs.artifact }}
+          PLAY: ${{ inputs.play }}
+          RELEASE_REF: ${{ github.ref }}
+        run: |
+          if [ -z "${ARTIFACT}" ]; then
+            echo "::error::No artifact name: the build did not say which bundle to send."
+            exit 1
+          fi
+          case "${PLAY}" in
+            draft) ;;
+            internal)
+              if [ "${RELEASE_REF}" != "refs/heads/dev" ]; then
+                echo "::error::A Play upload runs from dev only, not ${RELEASE_REF}."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::play must be draft or internal."
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packages/mobile/play-notes
+            packages/mobile/scripts
+
+      - name: Download the bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: bundle
+
+      - name: Find the .aab
+        id: aab
+        run: |
+          set -euo pipefail
+          mapfile -t found < <(find bundle -type f -name '*.aab')
+          if [ "${#found[@]}" -ne 1 ]; then
+            echo "::error::expected one .aab, found ${#found[@]}: ${found[*]}"
+            exit 1
+          fi
+          echo "path=${found[0]}" >> "$GITHUB_OUTPUT"
+
+      # r0adkll/upload-google-play has no dry-run input; `status: draft` is the non-publishing option:
+      # it exercises the credentials, the package name, the edit and Play's declaration checks, then
+      # commits a release that rolls out to nobody. Pinned to the commit Companion-Memory uses.
+      # releaseName is the version because scripts/release-check.mjs reads the version from the
+      # release name: clock-numbered version codes carry none.
+      - name: Validate against Play (draft, no rollout)
+        id: draft
+        if: inputs.play == 'draft'
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ inputs.play == 'draft' && secrets.PLAY_SERVICE_ACCOUNT_JSON || '' }}
+          packageName: com.companionintelligence.hub
+          releaseFiles: ${{ steps.aab.outputs.path }}
+          releaseName: ${{ inputs.version_name }}
+          track: internal
+          status: draft
+
+      # packages/mobile/play-notes/<version>.txt, as the file name the upload action reads.
+      - name: Write the Play release notes
+        if: inputs.play == 'internal'
+        env:
+          NAME: ${{ inputs.version_name }}
+        run: node packages/mobile/scripts/play-notes.mjs "$NAME" "$RUNNER_TEMP/play-notes"
+
+      - name: Upload to Play (internal track)
+        id: internal
+        if: inputs.play == 'internal'
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ inputs.play == 'internal' && secrets.PLAY_SERVICE_ACCOUNT_JSON || '' }}
+          packageName: com.companionintelligence.hub
+          releaseFiles: ${{ steps.aab.outputs.path }}
+          releaseName: ${{ inputs.version_name }}
+          track: internal
+          status: completed
+          whatsNewDirectory: ${{ runner.temp }}/play-notes
+
+      - name: Summary
+        if: always()
+        env:
+          NAME: ${{ inputs.version_name }}
+          DRAFT: ${{ steps.draft.outcome }}
+          INTERNAL: ${{ steps.internal.outcome }}
+        run: |
+          {
+            echo "## Android ${NAME} to Play"
+            echo
+            echo "| Step | Outcome |"
+            echo "|---|---|"
+            echo "| Play draft that reaches nobody | ${DRAFT:-skipped} |"
+            echo "| Play internal testing | ${INTERNAL:-skipped} |"
+          } >> "$GITHUB_STEP_SUMMARY"

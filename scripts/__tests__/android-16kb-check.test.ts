@@ -97,7 +97,11 @@ describe('the mobile workflows', () => {
     const workflow = read('mobile-release.yml');
     const check = workflow.indexOf('- name: Check 16 KB page support');
     expect(check).toBeGreaterThan(-1);
-    expect(check).toBeLessThan(workflow.indexOf('r0adkll/upload-google-play@'));
+    // The upload is a later job that needs this one.
+    const upload = workflow.indexOf('\n  upload:\n');
+    expect(check).toBeLessThan(upload);
+    expect(workflow.slice(upload)).toContain('\n    needs: [version, android]\n');
+    expect(workflow).not.toContain('uses: r0adkll/upload-google-play@');
     expect(workflow).toContain('python3 packages/mobile/scripts/check-android-16kb.py "$AAB"');
     expect(workflow).toContain('PAGE_ALIGNMENT_16K');
     expect(workflow).toMatch(/BUNDLETOOL_SHA256: [0-9a-f]{64}\n/);

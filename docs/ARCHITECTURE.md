@@ -750,7 +750,7 @@ Images are pushed to **GitHub Container Registry** (ghcr.io). The package must r
 **public**: the desktop shells out to `docker compose` with no registry credentials, so any
 image it pins has to be anonymously pullable. `build-container.yml`'s
 `verify-anonymous-pull` job enforces this on every run, unauthenticated, before any desktop
-bundle is built. Each environment has its own Cloudflare API token and account ID as GitHub
+bundle is published. Each environment has its own Cloudflare API token and account ID as GitHub
 secrets.
 
 A **Cloudflare Workers** deployment (`wrangler.toml`) defines a Durable Object (`AppContainer`) for future container orchestration at the edge, with separate Workers environments for dev, staging, and production.

@@ -3,8 +3,12 @@ name: Mobile Release
 # Sends the Hub phone app to Google Play, the way Companion-Memory's mobile-release.yml sends
 # Memory's: one signed .aab per Hub release, named after the release, with a version code that
 # only goes up. Desktop Release calls it for every production release (desktop-release.yml, job
-# phone-android), so a release lands on Play's internal testing track in the same run. Promoting
-# it to production stays a step in the Play Console.
+# phone-android-build), so a release lands on Play's internal testing track in the same run.
+# Promoting it to production stays a step in the Play Console.
+#
+# This workflow builds and signs. mobile-play-upload.yml sends the bundle to Play. A hand run calls
+# it as its last job. Desktop Release sets hold_upload and calls it itself once the release is out,
+# so the long build can start with the run.
 #
 # Dispatch it by hand to rehearse. A hand run is a dry run unless dry_run is unticked, and by
 # default a dry run builds an unsigned bundle and sends nothing. rehearse=sign signs it with the
@@ -56,6 +60,22 @@ on:
       dry_run:
         type: boolean
         default: true
+      # Written as "hold", because a hand run has no such input: a missing one reads as false, and
+      # the upload then runs.
+      hold_upload:
+        description: 'Build and sign for an upload, but leave the upload to the caller (mobile-play-upload.yml, with the outputs below)'
+        type: boolean
+        default: false
+    outputs:
+      artifact:
+        description: 'Name of the artifact that holds the .aab, in this run'
+        value: ${{ jobs.android.outputs.artifact }}
+      name:
+        description: 'The version name'
+        value: ${{ jobs.version.outputs.name }}
+      play:
+        description: 'What the plan allows: none, draft or internal'
+        value: ${{ jobs.version.outputs.play }}
     # A called workflow accepts only the secrets it declares. The jobs run in the production
     # Environment, whose own copies win over whatever the caller passes (GitHub uses an
     # Environment's secret over a passed one). The version job names any that are missing.
@@ -78,9 +98,9 @@ permissions:
   contents: read
   packages: read
 
-# One run at a time, whether dispatched or called by Desktop Release. Committing a Play edit
-# invalidates any other edit open for the app, so two uploads that overlap fail one another. Two
-# runs started in the same minute would also get the same version code.
+# One run at a time, whether dispatched or called by Desktop Release: two runs started in the same
+# minute would get the same version code. The upload has a group of its own (mobile-play-upload.yml).
+# It must not be this one, or a hand run would wait for itself.
 concurrency:
   group: mobile-release-android
   cancel-in-progress: false
@@ -184,11 +204,18 @@ jobs:
         run: node packages/mobile/scripts/play-notes.mjs "$NAME"
 
   android:
-    name: Android to Play (internal)
+    name: Build the Android bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     needs: version
     environment: production
+    outputs:
+      artifact: ${{ env.ARTIFACT_NAME }}
+    env:
+      # The attempt number keeps a re-run from colliding with, or passing for, an earlier attempt's
+      # bundle. The upload takes this name from the job's output, so a re-run of the upload alone
+      # still finds the bundle the earlier attempt built.
+      ARTIFACT_NAME: companion-hub-android-${{ needs.version.outputs.sign == 'true' && 'release' || 'UNSIGNED' }}-aab-${{ needs.version.outputs.name }}-attempt${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -315,20 +342,19 @@ jobs:
         if: always() && needs.version.outputs.sign == 'true'
         run: rm -f packages/mobile/src-tauri/gen/android/upload.keystore packages/mobile/src-tauri/gen/android/keystore.properties
 
-      # Before the checks and any upload, so a failure there loses nothing. The attempt number keeps
-      # a re-run from colliding with, or passing for, an earlier attempt's bundle.
+      # Before the checks and any upload, so a failure there loses nothing.
       - name: Upload .aab artifact
         id: artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           retention-days: 14
-          name: companion-hub-android-${{ needs.version.outputs.sign == 'true' && 'release' || 'UNSIGNED' }}-aab-${{ needs.version.outputs.name }}-attempt${{ github.run_attempt }}
+          name: ${{ env.ARTIFACT_NAME }}
           path: ${{ steps.aab.outputs.path }}
           if-no-files-found: error
 
-      # Google Play requires 16 KB page support of updates from 2027-02-01. Checked
-      # before anything goes to Play: the 64-bit libraries' LOAD alignment, and
-      # that Play will page-align them in the APKs it makes from the bundle.
+      # Google Play requires 16 KB page support of updates from 2027-02-01. Checked here, so a
+      # bundle that fails never reaches the upload: the 64-bit libraries' LOAD alignment, and that
+      # Play will page-align them in the APKs it makes from the bundle.
       - name: Check 16 KB page support
         id: pages
         env:
@@ -350,43 +376,6 @@ jobs:
               ;;
           esac
 
-      # r0adkll/upload-google-play has no dry-run input; `status: draft` is the non-publishing option:
-      # it exercises the credentials, the package name, the edit and Play's declaration checks, then
-      # commits a release that rolls out to nobody. Pinned to the commit Companion-Memory uses.
-      # releaseName is the version because scripts/release-check.mjs reads the version from the
-      # release name: clock-numbered version codes carry none.
-      - name: Validate against Play (draft, no rollout)
-        id: draft
-        if: needs.version.outputs.play == 'draft'
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
-        with:
-          serviceAccountJsonPlainText: ${{ needs.version.outputs.play == 'draft' && secrets.PLAY_SERVICE_ACCOUNT_JSON || '' }}
-          packageName: com.companionintelligence.hub
-          releaseFiles: ${{ steps.aab.outputs.path }}
-          releaseName: ${{ needs.version.outputs.name }}
-          track: internal
-          status: draft
-
-      # packages/mobile/play-notes/<version>.txt, as the file name the upload action reads.
-      - name: Write the Play release notes
-        if: needs.version.outputs.play == 'internal'
-        env:
-          NAME: ${{ needs.version.outputs.name }}
-        run: node packages/mobile/scripts/play-notes.mjs "$NAME" "$RUNNER_TEMP/play-notes"
-
-      - name: Upload to Play (internal track)
-        id: internal
-        if: needs.version.outputs.play == 'internal'
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
-        with:
-          serviceAccountJsonPlainText: ${{ needs.version.outputs.play == 'internal' && secrets.PLAY_SERVICE_ACCOUNT_JSON || '' }}
-          packageName: com.companionintelligence.hub
-          releaseFiles: ${{ steps.aab.outputs.path }}
-          releaseName: ${{ needs.version.outputs.name }}
-          track: internal
-          status: completed
-          whatsNewDirectory: ${{ runner.temp }}/play-notes
-
       - name: Summary
         if: always()
         env:
@@ -397,8 +386,6 @@ jobs:
           BUILD: ${{ steps.aab.outcome }}
           ARTIFACT: ${{ steps.artifact.outcome }}
           PAGES: ${{ steps.pages.outcome }}
-          DRAFT: ${{ steps.draft.outcome }}
-          INTERNAL: ${{ steps.internal.outcome }}
         run: |
           if [ "$SIGN" = "true" ]; then bundle="signed with the upload key"; else bundle="UNSIGNED"; fi
           {
@@ -411,8 +398,6 @@ jobs:
             echo "| Build, ${bundle} | ${BUILD:-skipped} |"
             echo "| Artifact | ${ARTIFACT:-skipped} |"
             echo "| 16 KB page check | ${PAGES:-skipped} |"
-            echo "| Play draft that reaches nobody | ${DRAFT:-skipped} |"
-            echo "| Play internal testing | ${INTERNAL:-skipped} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fail what was asked for and did not happen
@@ -422,3 +407,18 @@ jobs:
         run: |
           echo "::error::$REFUSED"
           exit 1
+
+  # Runs only after the bundle is built, signed and checked. Skipped when the caller holds the upload.
+  upload:
+    name: Send to Play
+    needs: [version, android]
+    if: needs.version.outputs.play != 'none' && !inputs.hold_upload
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mobile-play-upload.yml
+    secrets:
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+    with:
+      artifact: ${{ needs.android.outputs.artifact }}
+      version_name: ${{ needs.version.outputs.name }}
+      play: ${{ needs.version.outputs.play }}

@@ -332,13 +332,13 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy --env ${{ steps.tags.outputs.environment }}
 
-  # Prove the published image is usable by an ordinary user before any desktop bundle is
-  # built against it. Hub 0.2.44 shipped pinning an image that returned 403 to anonymous
+  # Prove the published image is usable by an ordinary user before any desktop bundle that
+  # pins it is published. Hub 0.2.44 shipped pinning an image that returned 403 to anonymous
   # Docker; nothing in the pipeline noticed, because every CI step was authenticated (#920).
   #
   # This job therefore runs with NO registry login and an empty DOCKER_CONFIG, so ambient
-  # credentials cannot mask a private package. Desktop Release depends on this whole
-  # workflow, so a failure here blocks all six desktop builds before they start.
+  # credentials cannot mask a private package. Desktop Release builds its bundles alongside
+  # this workflow, but its `release` job needs the whole of it, so a failure here publishes nothing.
   verify-anonymous-pull:
     name: Verify image is publicly pullable
     needs: deploy

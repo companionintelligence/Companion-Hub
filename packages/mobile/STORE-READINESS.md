@@ -6,7 +6,7 @@ requirements.
 
 **Status (2026-12-04):** `mobile-build.yml` produces a debug APK, an iOS
 Simulator app and an unsigned device IPA. `mobile-release.yml` signs the Android
-AAB and uploads it to Play. Signing the iOS IPA waits on the secrets in §1; the
+AAB and `mobile-play-upload.yml` uploads it to Play. Signing the iOS IPA waits on the secrets in §1; the
 signed and upload paths have not run in CI. App Store Connect and Play Console
 submission status must be confirmed by the release owner.
 
@@ -26,12 +26,12 @@ disclosures, signing, and physical-device validation remain separate gates.
 |---|------|-----|-------|
 | 1 | **Two App Store provisioning profiles** | Register the widget's App ID `computer.ci.app.hub.widgets`, make an App Store profile for it and one for `computer.ci.app.hub` (with Associated Domains), and add them to the production GitHub Environment (table below). Check that the certificate there holds an **Apple Distribution** identity. | Ops |
 | 2 | **Play Console account** (use an **organization** account) | Confirm the organization account and listing. New *personal* accounts must run a 14-day / 12-tester closed test before production; org accounts are exempt. `applicationId` is permanent once uploaded. | Ops |
-| 3 | ~~**Play upload keystore** + App Signing enrollment~~ | Done 2026-12-02: the upload key (alias `companion-hub-upload`, certificate SHA-1 `DE:E3:8D:5C:...:52:DB:E7`, as Play Console > App integrity lists it) and `PLAY_SERVICE_ACCOUNT_JSON` are in the production Environment. `mobile-release.yml` builds the signed AAB and uploads it to the internal track. | Ops |
+| 3 | ~~**Play upload keystore** + App Signing enrollment~~ | Done 2026-12-02: the upload key (alias `companion-hub-upload`, certificate SHA-1 `DE:E3:8D:5C:...:52:DB:E7`, as Play Console > App integrity lists it) and `PLAY_SERVICE_ACCOUNT_JSON` are in the production Environment. `mobile-release.yml` builds the signed AAB and `mobile-play-upload.yml` uploads it to the internal track. | Ops |
 | 4 | **Privacy disclosures** | The published [privacy policy](https://ci.computer/privacy-policy) is live and includes Companion data retention and deletion. Legal/Ops must confirm its mobile disclosures cover email/password authentication, the on-device session, traffic to the user's own Hub appliances, and Sentry diagnostics. | Legal/Ops |
 | 5 | **App Review demo access** (Apple 2.1) | ⚠️ **The most likely rejection.** The app is unusable without a CI cloud account *and* a registered Hub appliance — a reviewer with zero devices hits a dead end. See §4. | Product |
 | 6 | **Account deletion entry point and Play URL** | Hub Settings links to Companion Portal account settings, where deletion happens. In-app deletion (Settings → Delete your account) is built behind `VITE_MOBILE_ACCOUNT_DELETION=true`, and it stays off until CI-Portal accepts the phone's sign-in on `GET /api/users/me/deletion-preview` and `DELETE /api/users/me`. That Portal change is not made yet. Turn the flag on only after it ships, then verify the flow on a device. Enter a public deletion-request URL in Play Console. Apple 5.1.1(v) requires the in-app path; Play requires both an in-app entry and an external web resource. | CI-Hub / Portal / Ops |
 
-**Android signing and Play secrets** (used by `mobile-release.yml`):
+**Android signing and Play secrets** (used by `mobile-release.yml` and `mobile-play-upload.yml`):
 `ANDROID_KEY_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEY_STORE_PASSWORD`, `PLAY_SERVICE_ACCOUNT_JSON`
 
 **iOS signing secrets** (GitHub `production` Environment; `ios_release=sign`):

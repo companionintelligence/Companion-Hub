@@ -67,7 +67,7 @@ describe('play-notes.mjs', () => {
 describe('mobile-release.yml release notes', () => {
   const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/mobile-release.yml'), 'utf8');
   const versionJob = workflow.slice(workflow.indexOf('\n  version:\n'), workflow.indexOf('\n  android:\n'));
-  const androidJob = workflow.slice(workflow.indexOf('\n  android:\n'));
+  const playUpload = fs.readFileSync(path.join(repoRoot, '.github/workflows/mobile-play-upload.yml'), 'utf8');
 
   it('checks them before the build, for an upload only', () => {
     expect(versionJob).toMatch(
@@ -77,11 +77,11 @@ describe('mobile-release.yml release notes', () => {
   });
 
   it('sends them with the upload to the internal track', () => {
-    const write = androidJob.indexOf('run: node packages/mobile/scripts/play-notes.mjs "$NAME" "$RUNNER_TEMP/play-notes"');
-    const upload = androidJob.indexOf('- name: Upload to Play (internal track)');
+    const write = playUpload.indexOf('run: node packages/mobile/scripts/play-notes.mjs "$NAME" "$RUNNER_TEMP/play-notes"');
+    const upload = playUpload.indexOf('- name: Upload to Play (internal track)');
     expect(write).toBeGreaterThan(-1);
     expect(upload).toBeGreaterThan(write);
-    expect(androidJob.slice(upload)).toContain('whatsNewDirectory: ${{ runner.temp }}/play-notes\n');
-    expect(androidJob.match(/whatsNewDirectory/g)).toHaveLength(1);
+    expect(playUpload.slice(upload)).toContain('whatsNewDirectory: ${{ runner.temp }}/play-notes\n');
+    expect(playUpload.match(/whatsNewDirectory/g)).toHaveLength(1);
   });
 });

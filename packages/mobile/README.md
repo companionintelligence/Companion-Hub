@@ -228,7 +228,7 @@ Android builds are checked for 16 KB memory pages: the **android** job fails on
 a debug APK that is not zip-aligned for them (`zipalign -c -P 16`) or ships a
 64-bit library with a smaller ELF LOAD alignment
 (`scripts/check-android-16kb.py`), and `mobile-release.yml` checks the bundle
-before anything goes to Play.
+before `mobile-play-upload.yml` sends it to Play.
 
 ### Release signing (store-ready AAB / IPA)
 
@@ -244,10 +244,12 @@ The default artifacts are for testing. Distributable builds need release signing
   picks up to wire `signingConfigs.release`) from the Play upload keystore
   secrets (`ANDROID_KEY_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`,
   `ANDROID_KEY_STORE_PASSWORD`) in the GitHub `production` Environment; with
-  `PLAY_SERVICE_ACCOUNT_JSON` it uploads the bundle to Play's internal track.
+  `PLAY_SERVICE_ACCOUNT_JSON`, `mobile-play-upload.yml` then uploads the bundle
+  to Play's internal track.
   The upload carries the release notes in `play-notes/<version>.txt` (500
   characters at most) and stops before the build without them.
-  Desktop Release calls it for every production release. A hand dispatch is a
+  Desktop Release calls it for every production release: it builds the bundle at
+  the start of the run and uploads it once the GitHub Release exists. A hand dispatch is a
   dry run by default and builds an unsigned bundle
   (`companion-hub-android-UNSIGNED-aab-<version>-attempt<n>`) that holds none
   of those secrets. `rehearse=sign` signs it, and `rehearse=play-draft` also
