@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Injectable, type OnModuleDestroy } from '@nestjs/common';
 import { LoggerService } from '@/core/logger/logger.service';
 import { DockerService } from '@/modules/docker/docker.service';
+import { repairHubDockerConfig } from '@/modules/docker/docker-credential-helpers';
 import { AppsService } from '@/modules/apps/apps.service';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { mainServiceAddressOf } from '@/modules/apps/app-service-address';
@@ -345,6 +346,8 @@ export class McpBridgeService implements OnModuleDestroy {
     const { spec, appEnvEmpty } = await this.buildStdioSpawnSpec(appUrn, conn);
     // Every spawn, not just the first: the listing can change under an app updated in place.
     await this.launchPolicy.assertAllowed(appUrn, spec);
+    // `docker run` pulls an image that isn't here yet.
+    if (spec.launch === 'host_docker') await repairHubDockerConfig(this.logger);
     const specKey = stdioSpecKey(spec);
     // An empty read (app.env missing, or caught mid-write) says nothing about the token, so it
     // doesn't restart a server that is up.

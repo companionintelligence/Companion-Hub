@@ -89,6 +89,27 @@ describe('dropMissingCredentialHelpers', () => {
   });
 });
 
+// Written by whoever ran `cihub setup`, who has to be able to write it again when the Hub runs as root.
+describe("the config's owner", () => {
+  beforeEach(() => write({ credsStore: 'desktop.exe' }));
+
+  it('stays the same', async () => {
+    const chown = vi.spyOn(fs.promises, 'chown').mockResolvedValue();
+    vi.spyOn(fs.promises, 'stat').mockResolvedValueOnce({ uid: 1234, gid: 2345 } as never);
+
+    await dropMissingCredentialHelpers(configDir, bin);
+
+    expect(chown.mock.calls).toEqual([[expect.stringContaining(`${configFile}.`), 1234, 2345]]);
+  });
+
+  it('does not stop the repair when the Hub may not set it', async () => {
+    vi.spyOn(fs.promises, 'chown').mockRejectedValue(new Error('EPERM: operation not permitted'));
+
+    await expect(dropMissingCredentialHelpers(configDir, bin)).resolves.toEqual(['desktop.exe']);
+    await expect(read()).resolves.toEqual({});
+  });
+});
+
 describe('repairHubDockerConfig', () => {
   const logger = { warn: vi.fn() };
 

@@ -26,7 +26,7 @@ async function readDockerConfig(file: string): Promise<DockerConfig | null> {
     const config: unknown = JSON.parse(await fs.promises.readFile(file, 'utf8'));
     return isObject(config) ? config : null;
   } catch {
-    // No config, or one the Docker CLI cannot read either. It then runs without one, so without a helper.
+    // No config, or no valid JSON, which neither writer makes.
     return null;
   }
 }
@@ -41,6 +41,16 @@ async function isOnPath(program: string, searchPath: string): Promise<boolean> {
     }
   }
   return false;
+}
+
+/** Gives `to` the owner of `from`. Whoever ran `cihub setup` must still be able to write the config when the Hub runs as root. */
+async function copyOwner(from: string, to: string): Promise<void> {
+  try {
+    const { uid, gid } = await fs.promises.stat(from);
+    await fs.promises.chown(to, uid, gid);
+  } catch {
+    // Only root can give a file away. Any other user keeps the file it wrote.
+  }
 }
 
 /**
@@ -73,6 +83,7 @@ export async function dropMissingCredentialHelpers(configDir: string, searchPath
   const temporary = `${file}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     await fs.promises.writeFile(temporary, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+    await copyOwner(file, temporary);
     await fs.promises.rename(temporary, file);
   } catch (error) {
     await fs.promises.rm(temporary, { force: true }).catch(() => undefined);
@@ -95,6 +106,8 @@ export async function repairHubDockerConfig(logger: Pick<LoggerService, 'warn'>)
       );
     }
   } catch (error) {
-    logger.warn(`Could not check the credential helpers in ${configDir}/config.json: ${error instanceof Error ? error.message : String(error)}`);
+    logger.warn(
+      `Could not take missing credential helpers out of ${configDir}/config.json, so Docker may refuse to pull: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }

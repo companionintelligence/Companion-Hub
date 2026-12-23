@@ -19,6 +19,9 @@ vi.mock('node:child_process', () => ({
   spawn: vi.fn(),
 }));
 
+const { repairHubDockerConfig } = vi.hoisted(() => ({ repairHubDockerConfig: vi.fn(async () => undefined) }));
+vi.mock('../../docker/docker-credential-helpers', () => ({ repairHubDockerConfig }));
+
 vi.mock('axios', () => ({
   default: {
     get: vi.fn(),
@@ -566,6 +569,9 @@ describe('SystemUpdateService', () => {
       const [, runArgs] = calls.at(-1) as SpawnCall;
       expect(runArgs[0]).toBe('run');
       expect(runArgs.at(-1)).toContain("'DOCKER_CONFIG=/data/.docker'");
+      // Under `pull_policy: always` Compose pulls with it as well, so the helper is taken out before that.
+      expect(repairHubDockerConfig).toHaveBeenCalledOnce();
+      expect(repairHubDockerConfig.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(spawn).mock.invocationCallOrder.at(-1) as number);
     });
 
     it('updates to the newest release when no target is given', async () => {

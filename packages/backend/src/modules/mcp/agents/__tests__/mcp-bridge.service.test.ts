@@ -1,4 +1,5 @@
 /** biome-ignore-all lint/suspicious/noTemplateCurlyInString: ${APP_HOST} is the listing's own template */
+import fs from 'node:fs';
 import { Test, TestingModule } from '@nestjs/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock, type MockProxy } from 'vitest-mock-extended';
@@ -9,6 +10,7 @@ import { AppsService } from '@/modules/apps/apps.service';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { McpStdioLaunchPolicy, McpStdioLaunchRefused } from '../mcp-stdio-launch-policy';
+import type { FsMock } from '@/tests/__mocks__/fs';
 import type { AppUrn } from '@ci-hub/common/types';
 import type { ResolvedAgentConfig } from '../../agents/agent-config.service';
 import { type FakeStdioServer, makeFakeStdioServer, waitForExit } from './fake-stdio-mcp-server';
@@ -201,6 +203,20 @@ describe('McpBridgeService', () => {
       expect(assertAllowed).toHaveBeenCalledWith(STDIO_URN, expect.objectContaining({ launch: 'host_docker', command: server.command }));
       expect(assertAllowed.mock.calls[0]?.[1].env).not.toHaveProperty('JWT_SECRET');
       expect(server.pids()).toEqual([]);
+    });
+
+    // The desktop app can write the helper back while the Hub runs, and `docker run` pulls an image that isn't here yet.
+    it('takes a credential helper the image does not have out of the Docker config when it starts a server', async () => {
+      (fs as unknown as FsMock).__applyMockFiles({ '/.dockerenv': '', '/data/.docker/config.json': JSON.stringify({ credsStore: 'desktop.exe' }) });
+      vi.stubEnv('DOCKER_CONFIG', '/data/.docker');
+
+      try {
+        await service.discoverTools(STDIO_URN, stdioConfig());
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      expect(JSON.parse(fs.readFileSync('/data/.docker/config.json', 'utf8'))).toEqual({});
     });
 
     it('dropApp stops the server and forgets the tools it advertised', async () => {
