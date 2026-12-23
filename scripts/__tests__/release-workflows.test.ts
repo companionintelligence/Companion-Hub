@@ -19,6 +19,7 @@ function readWorkflow(name: string) {
 
 const buildContainer = readWorkflow('build-container.yml');
 const desktopRelease = readWorkflow('desktop-release.yml');
+const playUpload = readWorkflow('mobile-play-upload.yml');
 const dockerfile = fs.readFileSync(path.join(repoRoot, 'Dockerfile'), 'utf-8');
 const updaterScript = fs.readFileSync(path.join(repoRoot, 'scripts/updater/update.sh'), 'utf-8');
 const desktopHubLifecycle = fs.readFileSync(path.join(repoRoot, 'packages/desktop/src-tauri/src/hub_manager/lifecycle.rs'), 'utf-8');
@@ -61,7 +62,7 @@ describe('desktop-release.yml', () => {
   });
 
   it('asks for the Play release notes first, whenever the run will send the phone app to Play', () => {
-    // phone-android runs last: without this the release is public before the missing notes stop it.
+    // phone-android runs after the release: without this the release is public before the missing notes stop it.
     const guard = desktopReleaseJob('check-release-inputs');
     const condition = "if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone\n";
     expect(desktopReleaseJob('phone-android')).toContain(condition);
@@ -71,16 +72,45 @@ describe('desktop-release.yml', () => {
   });
 
   it('runs the guard as the only job with no dependency', () => {
-    const roots = [...desktopRelease.slice(desktopRelease.indexOf('\njobs:\n')).matchAll(/\n {2}([a-z0-9-]+):\n/g)]
-      .map((match) => match[1] as string)
-      .filter((name) => !/\n {4}needs:/.test(desktopReleaseJob(name)));
+    const roots = desktopReleaseJobs().filter((name) => needsOf(name).length === 0);
     expect(roots).toEqual(['check-release-inputs']);
   });
 
-  it('builds desktop bundles only after the container job', () => {
-    // build-container includes the anonymous-pull gate, so this dependency is what stops
-    // six 45-minute bundle builds from running against an unpullable image.
-    expect(desktopRelease).toMatch(/needs:\s*build-container/);
+  // Hub 0.2.44 shipped pinning an image nobody could pull (#920). build-container includes the anonymous-pull
+  // gate, and the builds start beside it to save time, so what stops that from shipping again is that every
+  // job able to publish waits for it.
+  it('publishes nothing before the container job and every desktop build have succeeded', () => {
+    const release = desktopReleaseJob('release');
+    expect(needsOf('release')).toEqual(['build-container', 'build']);
+    // Without an `if`, a job runs only when everything it needs succeeded.
+    expect(release).not.toMatch(/\n {4}if:/);
+
+    // A new job that starts before the image is verified has to be added here on purpose.
+    const early = desktopReleaseJobs().filter((name) => !waitsFor(name, 'build-container'));
+    expect(early).toEqual(['check-release-inputs', 'build-container', 'build', 'phone-android-build']);
+    for (const name of ['sign-manifest', 'upload-r2', 'finalize-release-page', 'publish-package-managers', 'phone-android', 'release-check']) {
+      expect(waitsFor(name, 'release'), `${name} does not wait for release`).toBe(true);
+    }
+    // always() and friends switch off the implied "everything before me succeeded".
+    for (const name of desktopReleaseJobs()) {
+      const condition = desktopReleaseJob(name).match(/\n {4}if: (.+)\n/)?.[1] ?? '';
+      if (/\b(always|cancelled|failure)\(\)/.test(condition)) expect(condition, name).toContain("needs.release.result == 'success'");
+    }
+  });
+
+  it('gives the jobs that start before the image is verified nothing to publish with', () => {
+    for (const name of ['build', 'phone-android-build']) {
+      const job = desktopReleaseJob(name);
+      expect(needsOf(name)).toEqual(['check-release-inputs']);
+      expect(job).toMatch(/\n {4}permissions:\n {6}contents: read\n/);
+      expect(job).not.toContain('contents: write');
+      expect(job).not.toMatch(/CF_R2_DL_API_TOKEN|CI_PACKAGE_MANAGERS_TOKEN|DESKTOP_UPDATE_SIGNING_KEY|GITHUB_TOKEN|gh release/);
+    }
+  });
+
+  it('gives each macOS target its own Rust cache', () => {
+    // Both build on the same runner, and the cache action's key does not name the target.
+    expect(desktopReleaseJob('build')).toContain("key: ${{ runner.os == 'macOS' && matrix.target || '' }}\n");
   });
 
   it('publishes Homebrew and Scoop only after the installers are on the CDN', () => {
@@ -93,13 +123,32 @@ describe('desktop-release.yml', () => {
     expect(job).toMatch(/needs:\s*\[[^\]]*\bupload-r2\b[^\]]*\]/);
   });
 
-  it('sends the phone app to Play only for a production release that is not a prerelease', () => {
+  it('builds and sends the phone app only for a production release that is not a prerelease', () => {
     // A dev or prerelease run must not put a build in front of Play testers.
-    const job = desktopReleaseJob('phone-android');
-    expect(job).toContain("if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone");
-    expect(job).toMatch(/\n {4}needs: release\n/);
-    expect(job).toContain('uses: ./.github/workflows/mobile-release.yml');
-    expect(job).toMatch(/version_name: \$\{\{ inputs\.tag \}\}/);
+    for (const name of ['phone-android-build', 'phone-android']) {
+      expect(desktopReleaseJob(name)).toContain("\n    if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone\n");
+    }
+  });
+
+  it('builds the phone app at the start and sends it only after the release exists', () => {
+    const build = desktopReleaseJob('phone-android-build');
+    expect(build).toContain('uses: ./.github/workflows/mobile-release.yml');
+    expect(build).toMatch(/version_name: \$\{\{ inputs\.tag \}\}/);
+    // Without it the called workflow would send the bundle to Play itself, before the release.
+    expect(build).toMatch(/\n {6}hold_upload: true\n/);
+
+    const send = desktopReleaseJob('phone-android');
+    expect(needsOf('phone-android')).toEqual(['release', 'phone-android-build']);
+    expect(send).toContain('uses: ./.github/workflows/mobile-play-upload.yml');
+    for (const [input, output] of [
+      ['artifact', 'artifact'],
+      ['version_name', 'name'],
+      ['play', 'play'],
+    ]) {
+      expect(send).toContain(`\n      ${input}: \${{ needs.phone-android-build.outputs.${output} }}\n`);
+    }
+    // The signing key stays with the build.
+    expect(send.match(/secrets\.[A-Z0-9_]+/g)).toEqual(['secrets.PLAY_SERVICE_ACCOUNT_JSON']);
   });
 });
 
@@ -111,14 +160,42 @@ describe('mobile-release.yml', () => {
     expect(mobileRelease).toContain('[ "${DRY_RUN_INPUT}" = "false" ] && [ "${RELEASE_REF}" != "refs/heads/dev" ]');
   });
 
-  it('runs one Play upload at a time', () => {
-    // Overlapping Play edits invalidate each other. Same-minute runs would also share a version code.
+  it('runs one build and one Play upload at a time, in groups that differ', () => {
+    // Same-minute builds would share a version code, and overlapping Play edits invalidate each other. A hand
+    // run holds the build's group while it calls the upload, so one shared group would make it wait for itself.
     expect(mobileRelease).toMatch(/\nconcurrency:\n {2}group: mobile-release-android\n {2}cancel-in-progress: false\n/);
+    expect(playUpload).toMatch(/\nconcurrency:\n {2}group: mobile-play-upload-android\n {2}cancel-in-progress: false\n/);
   });
 
+  it('uploads after a hand run, unless the caller holds the upload', () => {
+    // A hand run has no hold_upload input. Missing reads as false, so the condition must be the negated form.
+    const upload = mobileRelease.slice(mobileRelease.indexOf('\n  upload:\n'));
+    expect(upload).toContain("\n    if: needs.version.outputs.play != 'none' && !inputs.hold_upload\n");
+    expect(upload).toContain('\n    needs: [version, android]\n');
+    expect(upload).toContain('uses: ./.github/workflows/mobile-play-upload.yml');
+  });
+});
+
+describe('mobile-play-upload.yml', () => {
   it('names each Play release after its version', () => {
     // scripts/release-check.mjs reads the version from the release name; clock-numbered codes carry none.
-    expect(mobileRelease.match(/releaseName: \$\{\{ needs\.version\.outputs\.name \}\}/g)).toHaveLength(2);
+    expect(playUpload.match(/releaseName: \$\{\{ inputs\.version_name \}\}/g)).toHaveLength(2);
+  });
+
+  it('is the only workflow that talks to Play, and holds no signing key', () => {
+    const others = fs.readdirSync(workflowsDir).filter((file) => file.endsWith('.yml') && file !== 'mobile-play-upload.yml');
+    for (const file of others) expect(readWorkflow(file), file).not.toMatch(/uses: r0adkll\/upload-google-play@/);
+    expect(playUpload).not.toContain('ANDROID_KEY');
+  });
+
+  it('refuses an empty artifact name and a real upload off dev before it downloads anything', () => {
+    // download-artifact takes every artifact of the run when the name is empty.
+    const guard = playUpload.indexOf('- name: Refuse an upload without a bundle, or a real one off dev');
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(playUpload.indexOf('uses: actions/download-artifact@'));
+    expect(playUpload).toContain('if [ -z "${ARTIFACT}" ]; then');
+    expect(playUpload).toContain('if [ "${RELEASE_REF}" != "refs/heads/dev" ]; then');
+    expect(playUpload).toMatch(/\n {10}name: \$\{\{ inputs\.artifact \}\}\n/);
   });
 });
 
@@ -129,6 +206,26 @@ function desktopReleaseJob(name: string) {
   expect(start, `${name} job not found in desktop-release.yml`).toBeGreaterThan(-1);
   const next = desktopRelease.slice(start + marker.length).search(/\n {2}[a-z0-9-]+:\n/);
   return next === -1 ? desktopRelease.slice(start) : desktopRelease.slice(start, start + marker.length + next);
+}
+
+/** Every job of desktop-release.yml, in order. */
+function desktopReleaseJobs() {
+  return [...desktopRelease.slice(desktopRelease.indexOf('\njobs:\n')).matchAll(/\n {2}([a-z0-9-]+):\n/g)].map((match) => match[1] as string);
+}
+
+/** The jobs a job names in its one-line `needs:`. */
+function needsOf(name: string) {
+  const needs = desktopReleaseJob(name).match(/\n {4}needs:([^\n]*)\n/)?.[1];
+  if (needs === undefined) return [];
+  const names = needs.match(/[a-z0-9-]+/g) ?? [];
+  // A list written over several lines would otherwise read as "needs nothing".
+  expect(names.length, `cannot read the needs of ${name}`).toBeGreaterThan(0);
+  return names as string[];
+}
+
+/** Whether a job waits for another, directly or through the jobs it needs. */
+function waitsFor(name: string, target: string): boolean {
+  return needsOf(name).some((need) => need === target || waitsFor(need, target));
 }
 
 describe('desktop-release.yml update manifest', () => {

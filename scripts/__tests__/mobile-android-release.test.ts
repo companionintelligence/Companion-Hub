@@ -101,7 +101,9 @@ describe('android-release-plan.sh', () => {
 describe('mobile-release.yml signing and upload', () => {
   const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/mobile-release.yml'), 'utf8');
   const versionJob = workflow.slice(workflow.indexOf('\n  version:\n'), workflow.indexOf('\n  android:\n'));
-  const androidJob = workflow.slice(workflow.indexOf('\n  android:\n'));
+  const androidJob = workflow.slice(workflow.indexOf('\n  android:\n'), workflow.indexOf('\n  upload:\n'));
+  const uploadJob = workflow.slice(workflow.indexOf('\n  upload:\n'));
+  const playUpload = fs.readFileSync(path.join(repoRoot, '.github/workflows/mobile-play-upload.yml'), 'utf8');
 
   it('defaults a hand run to an unsigned dry run', () => {
     expect(workflow).toMatch(/\n {6}dry_run:\n {8}description: [^\n]+\n {8}type: boolean\n {8}default: true\n/);
@@ -115,23 +117,39 @@ describe('mobile-release.yml signing and upload', () => {
   });
 
   it('hands the upload key and the Play account only to a run the plan allows', () => {
-    const references = androidJob.match(/\$\{\{[^}]*secrets\.(ANDROID_KEY|PLAY_)[A-Z0-9_]*[^}]*\}\}/g) ?? [];
-    expect(references).toHaveLength(KEY_SECRETS.length + 2);
-    for (const reference of references)
-      expect(reference).toMatch(/^\$\{\{ needs\.version\.outputs\.(sign|play) == '(true|draft|internal)' && secrets\./);
+    const references = androidJob.match(/\$\{\{[^}]*secrets\.ANDROID_KEY[A-Z0-9_]*[^}]*\}\}/g) ?? [];
+    expect(references).toHaveLength(KEY_SECRETS.length);
+    for (const reference of references) expect(reference).toMatch(/^\$\{\{ needs\.version\.outputs\.sign == 'true' && secrets\./);
+    const play = playUpload.match(/\$\{\{[^}]*secrets\.[A-Z0-9_]*[^}]*\}\}/g) ?? [];
+    expect(play).toHaveLength(2);
+    for (const reference of play) expect(reference).toMatch(/^\$\{\{ inputs\.play == '(draft|internal)' && secrets\.PLAY_SERVICE_ACCOUNT_JSON /);
   });
 
-  it('removes the keystore after the build and keeps the bundle before anything goes to Play', () => {
+  it('keeps the upload key and the Play account in different jobs', () => {
+    expect(androidJob).not.toContain('PLAY_SERVICE_ACCOUNT_JSON');
+    expect(uploadJob).not.toContain('ANDROID_KEY');
+    expect(playUpload).not.toContain('ANDROID_KEY');
+  });
+
+  it('removes the keystore after the build and keeps the bundle before the checks', () => {
     const order = [
       '- name: Write release keystore',
       '- name: Build Android AAB',
       '- name: Remove the upload keystore',
       '- name: Upload .aab artifact',
       '- name: Check 16 KB page support',
-      'r0adkll/upload-google-play@',
     ].map((marker) => androidJob.indexOf(marker));
     expect(order.every((at) => at > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(androidJob).toMatch(/name: companion-hub-android-[^\n]*UNSIGNED[^\n]*-attempt\$\{\{ github\.run_attempt \}\}\n/);
+    expect(androidJob).toMatch(/ARTIFACT_NAME: companion-hub-android-[^\n]*UNSIGNED[^\n]*-attempt\$\{\{ github\.run_attempt \}\}\n/);
+  });
+
+  it('hands the bundle to the upload by the name the build gave it', () => {
+    // From the output, not worked out again: re-running the upload alone raises the attempt number.
+    expect(androidJob).toContain('\n      artifact: ${{ env.ARTIFACT_NAME }}\n');
+    expect(androidJob).toContain('\n          name: ${{ env.ARTIFACT_NAME }}\n');
+    expect(uploadJob).toContain('\n      artifact: ${{ needs.android.outputs.artifact }}\n');
+    expect(workflow).toContain('\n        value: ${{ jobs.android.outputs.artifact }}\n');
+    expect(playUpload).not.toContain('run_attempt');
   });
 });

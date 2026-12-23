@@ -27,9 +27,10 @@ main     →  production environment
   (e.g. `0.2.45`) — the exact reference a shipped desktop bundle pins
 
 Keep the package **public** because the desktop runs `docker compose` without registry
-credentials. Before building a desktop bundle, the `verify-anonymous-pull` job in
-`build-container.yml` verifies anonymous access. If that job fails, restore public package
-visibility or push the missing versioned tag before you ship the bundle.
+credentials. Before a desktop bundle is published, the `verify-anonymous-pull` job in
+`build-container.yml` verifies anonymous access. The bundles are built at the same time, but nothing
+is published if that job fails. Restore public package visibility or push the missing versioned tag,
+then use **Re-run failed jobs**: finished bundles are kept for seven days and are not built again.
 
 ## Configure GitHub environments
 
