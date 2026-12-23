@@ -41,6 +41,9 @@ import { AppEventsQueue, appEventResultSchema, appEventSchema } from '@/modules/
 import { RepoEventsQueue } from '@/modules/queue/entities/repo-events';
 import { QueueFactory } from '@/modules/queue/queue.factory';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
+import { FederatedIdentityRepository } from '@/modules/user/federated-identity.repository';
+import { UserRepository } from '@/modules/user/user.repository';
+import { SessionUserCache } from '@/core/cache/session-user.cache';
 import { Test } from '@nestjs/testing';
 import { fromPartial } from '@total-typescript/shoehorn';
 import { eq } from 'drizzle-orm';
@@ -254,6 +257,10 @@ describe('App lifecycle', () => {
         AppsRepository,
         PortAllocationRepository,
         EnvUtils,
+        // AppHelpers reads the Hub's owner and their Portal identity for the official Glasses Bridge install.
+        UserRepository,
+        FederatedIdentityRepository,
+        SessionUserCache,
         AppHelpers,
         AppsReadService,
         AppsService,

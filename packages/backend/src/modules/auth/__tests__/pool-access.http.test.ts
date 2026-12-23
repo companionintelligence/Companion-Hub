@@ -44,6 +44,7 @@ import { HubPoolOllamaCompatController } from '@/modules/hub-pool/hub-pool-ollam
 import { PoolProxyService } from '@/modules/hub-pool/hub-pool-proxy.service';
 import { HubPoolController } from '@/modules/hub-pool/hub-pool.controller';
 import { InferenceRouterService } from '@/modules/inference/inference-router.service';
+import { ModelRegistryService } from '@/modules/inference/model-registry.service';
 import { InferenceController } from '@/modules/inference/inference.controller';
 import { ManagedAppKeyGuard } from '@/modules/memory-connect/managed-app-key.guard';
 import { McpAuthGuard } from '@/modules/mcp/mcp-auth.guard';
@@ -118,6 +119,7 @@ const config = mock<ConfigurationService>();
 const poolProxy = mock<PoolProxyService>();
 const poolPeers = mock<HubPoolPeerService>();
 const inferenceRouter = mock<InferenceRouterService>();
+const modelRegistry = mock<ModelRegistryService>();
 
 function resetWorld() {
   db.users = [{ id: 1, username: 'owner@example.com', operator: true, accessStatus: 'active' }];
@@ -175,6 +177,10 @@ function resetWorld() {
   registrationService.getDeviceId.mockImplementation((async () => deviceId) as never);
   config.get.mockImplementation(((key: string) => (key === 'ciCloudUrl' ? portalUrl : key === 'jwtSecret' ? 'a-test-secret' : undefined)) as never);
   config.getConfig.mockReturnValue({ ciCloudUrl: PORTAL } as never);
+  // The model list reads the context cap and the catalog's context windows (inference.controller.ts v1Models). The real
+  // services always return an object and a list.
+  config.getInferencePreferences.mockReturnValue({ maxNumCtx: null } as never);
+  modelRegistry.getCatalog.mockReturnValue([]);
 
   poolProxy.proxyRequest.mockImplementation((async ({ path, res }: { path: string; res: Response }) => {
     res.status(200).json({ routedTo: path });
@@ -222,6 +228,7 @@ const logger = mock<LoggerService>();
     { provide: PoolProxyService, useValue: poolProxy },
     { provide: HubPoolPeerService, useValue: poolPeers },
     { provide: InferenceRouterService, useValue: inferenceRouter },
+    { provide: ModelRegistryService, useValue: modelRegistry },
     { provide: ConfigurationService, useValue: config },
     { provide: LoggerService, useValue: logger },
     { provide: SessionManager, useValue: mock<SessionManager>() },

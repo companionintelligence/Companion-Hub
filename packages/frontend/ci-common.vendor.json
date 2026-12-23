@@ -4,21 +4,34 @@
     {
       "package": "@companionintelligence/tokens",
       "version": "1.6.0",
+      "ref": "9469f73ccfd9498d2e009604c4a4833ebd6b78a9",
       "packageJson": "styles/tokens/package.json",
       "source": "styles/tokens/src/globals.css",
       "dest": "packages/frontend/src/styles/ci-tokens.css",
       "stamp": "css",
-      "sha256": "8075f0ab72c1c53245c7262c301c9b83488682affc528fc33f5bc9847184a124",
+      "sha256": "c4f89b0f6a4f8508910c9c87a3f924c95b4ad82eb4409ccf5affab694034a9e0",
       "mark": "vendored-from: @companionintelligence/tokens@1.6.0 styles/tokens/src/globals.css"
     },
     {
       "package": "@companionintelligence/tokens",
       "version": "1.6.0",
+      "ref": "9469f73ccfd9498d2e009604c4a4833ebd6b78a9",
       "packageJson": "styles/tokens/package.json",
       "source": "styles/tokens/src/tokens.json",
       "dest": "packages/frontend/src/styles/tokens.json",
-      "sha256": "fdf04e19f1b68a1bd2eb11605fb7eec1a2beb71657f0770d3eb7c25afefdc672",
+      "sha256": "559f2bca62aaf0ca105086c712bd063261d6d0d3dea90d596568672a6b6f3a8c",
       "mark": "vendored-from: @companionintelligence/tokens@1.6.0 styles/tokens/src/tokens.json"
+    },
+    {
+      "package": "@companionintelligence/tokens",
+      "version": "1.6.0",
+      "ref": "9469f73ccfd9498d2e009604c4a4833ebd6b78a9",
+      "packageJson": "styles/tokens/package.json",
+      "source": "styles/tokens/src/colorways.css",
+      "dest": "packages/frontend/src/styles/colorway-themes/ci-colorways.css",
+      "stamp": "css",
+      "sha256": "6852baf3f565eeb17736795ac7dd04ec37d8b924c8d5f3b8b18723453f6b76a6",
+      "mark": "vendored-from: @companionintelligence/tokens@1.6.0 styles/tokens/src/colorways.css"
     },
     {
       "package": "@companionintelligence/config",
