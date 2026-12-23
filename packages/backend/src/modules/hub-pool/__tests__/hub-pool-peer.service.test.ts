@@ -1179,9 +1179,27 @@ describe('HubPoolPeerService', () => {
       vi.mocked(global.fetch).mockResolvedValue(refusal(header));
 
       await refresh(peer);
+      await refresh(peer);
 
       expect(service.rePairReason(peer)).toBeUndefined();
       expect(service.rePairReason({ ...peer, status: 'unreachable' })).toBe(kind);
+    });
+
+    it('tells the Portal report a changed identity at the first refusal, and a bare 401 only at the second', async () => {
+      // Both rows were already `unreachable`, as a peer that is restarting is. One 401 from it can be that restart.
+      const recreated = stalePeer({ id: 'recreated', status: 'unreachable', consecutiveFailures: 3 });
+      const restarting = stalePeer({ id: 'restarting', status: 'unreachable', consecutiveFailures: 3 });
+      vi.mocked(global.fetch).mockResolvedValueOnce(refusal('identity-mismatch')).mockResolvedValueOnce(refusal()).mockResolvedValueOnce(refusal());
+
+      await refresh(recreated);
+      await refresh(restarting);
+
+      expect(service.rePairReason(recreated)).toBe('identity_changed');
+      expect(service.rePairReason(restarting)).toBeUndefined();
+
+      await refresh(restarting);
+
+      expect(service.rePairReason(restarting)).toBe('unauthorized');
     });
 
     it('gives the Portal report no reason for a peer that simply does not answer', async () => {

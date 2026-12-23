@@ -14,7 +14,7 @@ export const HUB_POOL_REPORT_READER = 'HUB_POOL_REPORT_READER';
  * Why waiting will not bring an unreachable link back, as this Hub sees it:
  * - `key_retired`: the pairing pins an Ed25519 key alone, from a release before key sets (ADR 005).
  * - `identity_changed`: the Hub at the peer's name is a different pool identity now.
- * - `unauthorized`: the peer answers 401. It dropped the pairing, or the two clocks disagree.
+ * - `unauthorized`: the peer keeps answering 401. It dropped the pairing, or the two clocks disagree.
  */
 export type HubPoolReportPeerReason = 'key_retired' | 'identity_changed' | 'unauthorized';
 
