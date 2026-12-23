@@ -1,0 +1,1 @@
+- Apps on your Hub keep the files they lock to themselves locked. Before, a Hub running under an ordinary account opened them to every account on the computer each time the app started.
