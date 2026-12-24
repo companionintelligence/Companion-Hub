@@ -214,11 +214,21 @@ describe('downloadReleaseAsset', () => {
       expect(headers.Authorization).toBe('Bearer ghp_x');
       if (String(url).endsWith('/releases/latest')) {
         return new Response(
-          JSON.stringify({ tag_name: 'v0.2.72', assets: [{ name: 'cihub-linux-x64', url: 'https://api.github.com/repos/x/y/releases/assets/1' }] }),
+          JSON.stringify({
+            tag_name: 'v0.2.72',
+            assets: [
+              {
+                name: 'cihub-linux-x64',
+                url: 'https://api.github.com/repos/x/y/releases/assets/1',
+                browser_download_url: 'https://github.com/x/y/releases/download/v0.2.72/cihub-linux-x64',
+              },
+            ],
+          }),
           { status: 200 },
         );
       }
-      // The asset bytes are only served for octet-stream — the browser URL 404s on a private repo.
+      // With a token the asset comes by its API address, which also works for a private repository.
+      expect(String(url)).toBe('https://api.github.com/repos/x/y/releases/assets/1');
       expect(headers.Accept).toBe('application/octet-stream');
       return new Response(bytes, { status: 200 });
     }) as unknown as typeof fetch;
@@ -296,8 +306,94 @@ describe('downloadReleaseAsset', () => {
     );
   });
 
+  /**
+   * A public address gets 60 API requests an hour without a token, shared by every machine behind it.
+   * Each self-update took three (the old repository name's redirect, the lookup, the asset), so a
+   * fleet update behind one address could run into HTTP 403 part way through.
+   */
+  describe('the API requests a tokenless download costs', () => {
+    const elf = Buffer.concat([Buffer.from('\x7fELF', 'latin1'), Buffer.alloc(64, 1)]);
+    const sha256 = createHash('sha256').update(elf).digest('hex');
+    const publicUrl = 'https://github.com/companionintelligence/Companion-Hub/releases/download/v0.3.6/cihub-linux-x64';
+    const release = {
+      tag_name: 'v0.3.6',
+      assets: [
+        {
+          name: 'cihub-linux-x64',
+          url: 'https://api.github.com/repos/companionintelligence/Companion-Hub/releases/assets/1',
+          browser_download_url: publicUrl,
+          digest: `sha256:${sha256}`,
+        },
+      ],
+    };
+    /** GitHub with one API request left: the first is answered and every later one refused. */
+    const oneRequestLeft = (download: Response = new Response(elf)) => {
+      const requests: { url: string; headers: Record<string, string> }[] = [];
+      const fetchImpl = vi.fn(async (url: string | URL, init?: RequestInit) => {
+        requests.push({ url: String(url), headers: (init?.headers ?? {}) as Record<string, string> });
+        if (String(url) === publicUrl) return download;
+        return requests.filter((request) => request.url.startsWith('https://api.github.com/')).length > 1
+          ? new Response('{"message":"API rate limit exceeded"}', { status: 403 })
+          : new Response(JSON.stringify(release));
+      }) as unknown as typeof fetch;
+      return { fetchImpl, requests };
+    };
+    const cache = () => {
+      const dir = mkdtempSync(join(tmpdir(), 'cihub-cache-'));
+      dirs.push(dir);
+      return dir;
+    };
+
+    it('is one: the asset comes from its public download address', async () => {
+      const { fetchImpl, requests } = oneRequestLeft();
+
+      const asset = await downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir: cache(), fetchImpl });
+
+      expect(asset).toMatchObject({ sha256, digest: 'matched' });
+      expect(requests.map((request) => request.url)).toEqual([
+        'https://api.github.com/repos/companionintelligence/Companion-Hub/releases/latest',
+        publicUrl,
+      ]);
+      expect(requests[1]?.headers).not.toHaveProperty('Authorization');
+    });
+
+    it('holds the public download to the published digest all the same', async () => {
+      const tampered = Buffer.from(elf);
+      tampered[20] = 0xff;
+      const cacheDir = cache();
+      const { fetchImpl } = oneRequestLeft(new Response(tampered));
+
+      await expect(downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir, fetchImpl })).rejects.toThrow(
+        /does not match the sha256 GitHub publishes for it .*nothing was installed/,
+      );
+      expect(readdirSync(cacheDir)).toEqual([]);
+    });
+
+    it('does not blame the API limit when the download address is what refused', async () => {
+      const { fetchImpl } = oneRequestLeft(new Response('', { status: 403 }));
+
+      const failure = await downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir: cache(), fetchImpl }).catch(
+        (error: Error) => error,
+      );
+
+      expect(failure).toHaveProperty('message', `asset download failed: HTTP 403 for cihub-linux-x64 from ${publicUrl}`);
+      expect(releaseFailureFix(failure, undefined)).not.toMatch(/API requests/);
+    });
+
+    it('still says to check the release when the download address has no such file', async () => {
+      const { fetchImpl } = oneRequestLeft(new Response('Not Found', { status: 404 }));
+
+      const failure = await downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir: cache(), fetchImpl }).catch(
+        (error: Error) => error,
+      );
+
+      expect(failure).toHaveProperty('message', `asset download failed: HTTP 404 for cihub-linux-x64 from ${publicUrl}`);
+      expect(releaseFailureFix(failure, undefined)).toMatch(/Check the release exists/);
+    });
+  });
+
   it('points at a token when the asset download itself is rate-limited', async () => {
-    // The asset comes from api.github.com too, so it counts against the same 60 an hour.
+    // A release that names no public address for the asset: it then comes from api.github.com too.
     const cacheDir = mkdtempSync(join(tmpdir(), 'cihub-cache-'));
     dirs.push(cacheDir);
     const fetchImpl = vi.fn(async (url: string | URL) =>

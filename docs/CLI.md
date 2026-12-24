@@ -428,9 +428,11 @@ It refuses, with the right command instead, when:
 | Running from a source checkout | There is no binary to replace — `git pull`, then `node scripts/build-standalone-cli.cjs` |
 | Windows | Windows cannot replace a running executable |
 
-It needs no GitHub token: the repository and its release assets are public. When `GH_TOKEN` or
-`GITHUB_TOKEN` is set it is sent along, which raises GitHub's limit of 60 unauthenticated API
-requests an hour.
+It needs no GitHub token: the repository and its release assets are public. Without one, GitHub
+allows 60 API requests an hour per public IP address, shared by every machine behind that address. A
+self-update uses one of them, to look up the release. The binary comes from the release's public
+download address, which doesn't count. When `GH_TOKEN` or `GITHUB_TOKEN` is set it is sent along,
+which raises the limit.
 
 The download is checked against the sha256 GitHub publishes for the asset (the release API's
 `digest`) and refused when it differs. An asset GitHub publishes no digest for is still installed,

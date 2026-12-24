@@ -40,7 +40,7 @@ const savedEnv = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GIT
 let logged: string[];
 
 const release = (tag: string) => async (url: string | URL) => {
-  expect(String(url)).toBe('https://api.github.com/repos/companionintelligence/CI-Hub/releases/latest');
+  expect(String(url)).toBe('https://api.github.com/repos/companionintelligence/Companion-Hub/releases/latest');
   return new Response(JSON.stringify({ tag_name: tag, assets: [] }), { status: 200 });
 };
 
