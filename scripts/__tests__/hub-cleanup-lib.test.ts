@@ -15,6 +15,9 @@ import {
   planAppTeardown,
   removeManagedAppProjects,
   runHubCleanup,
+  FIND_QUEUE_DATA,
+  planHubAnonymousVolumes,
+  removeHubAnonymousVolumes,
 } from '../hub-cleanup-lib';
 
 type FakeDockerObject = { name: string; labels: Record<string, string>; networks?: string[] };
@@ -252,7 +255,7 @@ describe('hub-cleanup-lib', () => {
         'ci-hermes_ci-marketplace-ci-hermes-1',
       ]);
       // Planning is read-only.
-      expect(calls.filter((command) => !command.startsWith('ps ') && !command.includes(' ls '))).toEqual([]);
+      expect(calls.filter((command) => !/^(ps|inspect) /.test(command) && !command.includes(' ls '))).toEqual([]);
     });
 
     it('removes the unlabelled containers by name, and no volume on their account', () => {
@@ -264,6 +267,24 @@ describe('hub-cleanup-lib', () => {
         'rm -f opencode-web_ci-marketplace-opencode-web-1 ci-openclaw_ci-marketplace-ci-openclaw-1 ci-hermes_ci-marketplace-ci-hermes-gateway-1 ci-hermes_ci-marketplace-ci-hermes-1',
       );
       expect(calls.filter((command) => command.startsWith('volume rm'))).toEqual(['volume rm ci-openclaw_ci-marketplace_state']);
+    });
+
+    it("removes the anonymous volumes an app's containers mount, asked for while the containers are there", () => {
+      const { calls, docker } = fakeDocker(BETA_MAX_HUB_NETWORK);
+      const anonymous = 'a'.repeat(64);
+
+      const plan = removeManagedAppProjects(
+        (args) =>
+          args[0] === 'inspect' && args.includes('hermes-1') ? { ok: docker(args).ok, stdout: `${anonymous}\n\nsome_named_volume` } : docker(args),
+        { removeVolumes: true },
+      );
+
+      expect(plan.projects[0].volumes).toEqual([anonymous]);
+      expect(calls.filter((command) => command.startsWith('inspect '))).toEqual([
+        'inspect --format {{range .Mounts}}{{println .Name}}{{end}} hermes-1 hermes-gateway-1',
+        'inspect --format {{range .Mounts}}{{println .Name}}{{end}} openclaw-1',
+      ]);
+      expect(calls.indexOf(`volume rm ${anonymous}`)).toBeGreaterThan(calls.indexOf('rm -f hermes-1 hermes-gateway-1'));
     });
 
     it('does not list an installed app twice when its main service is also on the Hub network', () => {
@@ -688,6 +709,72 @@ describe('hub-cleanup-lib', () => {
     expect(removed.sort()).toEqual(
       ['ci_hub_pgdata', 'hub_tailscale_state', 'ci-hub_custom_data', 'ci-os-hub_pgdata', 'runtipi_media', 'ci-hub-e2e_ci_hub_pgdata'].sort(),
     );
+  });
+
+  describe("the Hub queue's volumes, which have no name", () => {
+    const MOUNTED = '1'.repeat(64);
+    const OLD = '2'.repeat(64);
+    const UNRELATED = '3'.repeat(64);
+
+    /** An engine with the queue's container, its volume, an earlier queue's and another program's unused one. */
+    const engine = (options: { queue?: boolean; image?: boolean; unused?: string[] } = {}) => {
+      const { image = true, unused = [OLD, UNRELATED] } = options;
+      let queue = options.queue ?? true;
+      let volumes = [...(queue ? [MOUNTED] : []), 'ci_hub_pgdata', ...unused];
+      const calls: string[][] = [];
+      const docker = (args: string[]) => {
+        calls.push(args);
+        const command = args.join(' ');
+        const ok = (lines: string[] = []) => ({ ok: true, stdout: lines.join('\n') });
+        if (command === 'ps -a --filter label=com.docker.compose.project=ci-hub -q') return ok(queue ? ['cid-queue'] : []);
+        if (command === 'ps -a --filter label=com.docker.compose.project=ci-hub --format {{.Names}}') return ok(queue ? ['ci-hub-queue'] : []);
+        if (command === 'ps -a --filter name=^ci-hub-queue$ --format {{.Image}}') return ok(queue ? ['rabbitmq:4-alpine'] : []);
+        if (command === 'inspect --format {{range .Mounts}}{{println .Name}}{{end}} cid-queue') return ok([MOUNTED]);
+        if (command === 'rm -f ci-hub-queue') queue = false;
+        if (command === 'image ls -q rabbitmq:4-alpine') return ok(image ? ['sha'] : []);
+        if (command === 'volume ls -q --filter dangling=true') return ok(volumes.filter((name) => !queue || name !== MOUNTED));
+        if (command === 'volume ls -q') return ok(volumes);
+        if (args[0] === 'volume' && args[1] === 'rm') volumes = volumes.filter((name) => name !== args[2]);
+        if (args[0] === 'run') return ok(args.includes(`${OLD}:/v/${OLD}:ro`) ? [OLD] : []);
+        return ok();
+      };
+      return { calls, docker, volumes: () => volumes };
+    };
+
+    it("go with cihub uninstall, and another program's unused volume stays", () => {
+      const { calls, docker, volumes } = engine();
+      withXdgHome('/home/dev', () => {
+        runHubCleanup({
+          cwd: '/home/dev/ci-hub',
+          homeDir: '/home/dev',
+          platform: 'linux',
+          execFile: (file, args) => (file === 'docker' ? docker(args) : { ok: true, stdout: '' }),
+          exists: () => false,
+          removeDir: () => {},
+          logger: { info: () => {}, warn: () => {}, error: () => {} },
+        });
+      });
+
+      expect(volumes()).toEqual(['ci_hub_pgdata', UNRELATED]);
+      const looks = calls.filter(([command]) => command === 'run');
+      expect(looks).toHaveLength(1);
+      expect(looks[0].slice(0, 6)).toEqual(['run', '--rm', '--pull', 'never', '--network', 'none']);
+      expect(looks[0].slice(-3)).toEqual(['rabbitmq:4-alpine', '-c', FIND_QUEUE_DATA]);
+    });
+
+    it('are left alone, and reported, when no image can look into them', () => {
+      const { calls, docker } = engine({ queue: false, image: false });
+      expect(removeHubAnonymousVolumes(docker, planHubAnonymousVolumes(docker, ['ci-hub']))).toEqual({ volumes: [], checked: false });
+      expect(calls.some(([command]) => command === 'run' || command === 'rm')).toBe(false);
+    });
+
+    it('are looked into 25 at a time', () => {
+      const others = Array.from({ length: 30 }, (_, i) => i.toString(16).padStart(64, '0'));
+      const { calls, docker, volumes } = engine({ queue: false, unused: [...others, OLD] });
+      expect(removeHubAnonymousVolumes(docker, planHubAnonymousVolumes(docker, ['ci-hub']))).toEqual({ volumes: [OLD], checked: true });
+      expect(volumes()).toEqual(['ci_hub_pgdata', ...others]);
+      expect(calls.filter(([command]) => command === 'run').map((args) => args.filter((arg) => arg === '-v').length)).toEqual([25, 6]);
+    });
   });
 
   it('completes with no directory failures when cwd is within the user home', () => {

@@ -11,6 +11,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { dockerBindMountPath, resolveTunnelDir } from '../heal-hub-bind-mounts.js';
 import {
+  ANONYMOUS_VOLUME,
   type AppTeardownPlan,
   type DockerCliRunner,
   executeAppTeardown,
@@ -18,7 +19,10 @@ import {
   isHubStackVolume,
   parseNames,
   planAppTeardown,
+  planHubAnonymousVolumes,
+  removeHubAnonymousVolumes,
   removeManagedAppProjects,
+  UNCHECKED_VOLUMES,
 } from '../hub-cleanup-lib.js';
 import { resolveUpStartMode, type StartFlags } from './cli-args.js';
 import { buildEnvOverrides, getEnvFileOrExit } from './cli-compose-env.js';
@@ -479,7 +483,10 @@ export function describeAppTeardown(plan: AppTeardownPlan): string[] {
   for (const { project, containers, networks, volumes } of plan.projects) {
     lines.push(`${project}: ${containers.length > 0 ? containers.join(', ') : 'no containers'}`);
     if (networks.length > 0) lines.push(dim(`  networks: ${networks.join(', ')}`));
-    if (volumes.length > 0) lines.push(dim(`  volumes: ${volumes.join(', ')}`));
+    const named = volumes.filter((volume) => !ANONYMOUS_VOLUME.test(volume));
+    if (named.length > 0) lines.push(dim(`  volumes: ${named.join(', ')}`));
+    // Their names are 64 hex digits, which tell the operator nothing.
+    if (volumes.length > named.length) lines.push(dim(`  volumes without a name: ${volumes.length - named.length}`));
   }
   if (plan.unmanaged.length > 0) {
     lines.push('On the Hub network but not installed by the Hub (container only):');
@@ -645,12 +652,15 @@ export async function resetHub(env: HubEnv, force: boolean, dryRun = false): Pro
   if (removed.length > 0) {
     printMessageBox('Removed installed apps', removed, 'yellow');
   }
+  const hubProjects = appliance ? APPLIANCE_PROJECTS : (['ci-hub'] as const);
+  const hubAnonymousVolumes = planHubAnonymousVolumes(docker.capture, hubProjects);
   downHub(env, { volumes: true });
   verifyHubVolumesRemoved(docker);
+  const anonymous = removeHubAnonymousVolumes(docker.capture, hubAnonymousVolumes);
   const hostData = cleanHub(env, { appsAlreadyRemoved: true, docker });
   const dockerLeft = appliance
-    ? lingeringDockerState(current, [...APPLIANCE_PROJECTS], [...APPLIANCE_PROJECTS], docker)
-    : lingeringDockerState(current, ['ci-hub'], [], docker);
+    ? lingeringDockerState(current, [...hubProjects], [...hubProjects], anonymous.volumes, docker)
+    : lingeringDockerState(current, [...hubProjects], [], anonymous.volumes, docker);
   const hostDataLeft = hostData.filter((result) => !result.removed);
   // Every removal above is best-effort, so the success line is printed only once a fresh look finds
   // nothing left. Before this check, reset said "host data were removed" on the 3 of 17 fleet nodes
@@ -664,6 +674,7 @@ export async function resetHub(env: HubEnv, force: boolean, dryRun = false): Pro
     'Reset complete',
     [
       'Hub runtime state, volumes, and host data were removed.',
+      ...(anonymous.checked ? [] : [dim(`${UNCHECKED_VOLUMES}.`)]),
       ...(applianceDataDir ? gpuProbeRewritesDataDirNote(applianceDataDir) : []),
       'Re-launch CI Hub or run `cihub up dev` (or `cihub up prod`) to start fresh.',
     ],
@@ -720,8 +731,15 @@ type DockerLeftovers = { lines: string[]; commands: string[] };
  * `labelledVolumeProjects` names the projects whose labelled volumes this reset removed (the
  * appliance teardown, {@link hubVolumes}). A checkout's reset removes volumes only through compose
  * and by name, so a labelled volume compose did not declare would be reported on every run.
+ * `hubAnonymousVolumes` are the Hub's own volumes that have no name.
  */
-function lingeringDockerState(plan: AppTeardownPlan, hubProjects: string[], labelledVolumeProjects: string[], docker: HubDocker): DockerLeftovers {
+function lingeringDockerState(
+  plan: AppTeardownPlan,
+  hubProjects: string[],
+  labelledVolumeProjects: string[],
+  hubAnonymousVolumes: string[],
+  docker: HubDocker,
+): DockerLeftovers {
   const allContainers = docker.capture(['ps', '-a', '--format', '{{.Names}}']);
   const allVolumes = docker.capture(['volume', 'ls', '--format', '{{.Name}}']);
   const hubContainers = hubProjects.map((project) =>
@@ -734,7 +752,7 @@ function lingeringDockerState(plan: AppTeardownPlan, hubProjects: string[], labe
     return { lines: ['Docker did not list its containers and volumes, so reset could not check that they were removed.'], commands: [] };
   }
   const plannedContainers = new Set([...plan.projects.flatMap((project) => project.containers), ...plan.unmanaged]);
-  const plannedVolumes = new Set(plan.projects.flatMap((project) => project.volumes));
+  const plannedVolumes = new Set([...plan.projects.flatMap((project) => project.volumes), ...hubAnonymousVolumes]);
   // `{{.Names}}` joins legacy link aliases with commas; the first entry is the container itself.
   const names = (stdout: string) => parseNames(stdout).map((line) => line.split(',')[0]);
   const containers = [

@@ -151,6 +151,88 @@ function byComposeProject(project: string): string[] {
   return ['--filter', `label=com.docker.compose.project=${project}`];
 }
 
+/** How Docker names a volume nobody named. Only its newer versions label those as well. */
+export const ANONYMOUS_VOLUME = /^[0-9a-f]{64}$/;
+
+/**
+ * The anonymous volumes these containers mount. Ask before the containers go: nothing ties such a
+ * volume to its app afterwards. `docker rm -v` would miss some, because when compose recreates a
+ * container it mounts the old anonymous volume by name, and `rm -v` keeps those.
+ */
+function anonymousVolumesOf(docker: DockerCliRunner, containers: string[]): string[] {
+  if (containers.length === 0) return [];
+  const { stdout } = docker(['inspect', '--format', '{{range .Mounts}}{{println .Name}}{{end}}', ...containers]);
+  return [...new Set(parseNames(stdout))].filter((name) => ANONYMOUS_VOLUME.test(name));
+}
+
+const QUEUE_IMAGE = 'rabbitmq:4-alpine';
+export const UNCHECKED_VOLUMES = `Could not look for old Hub queue data in Docker's unused anonymous volumes, which stay`;
+/** Prints each folder in /v with RabbitMQ data that names both of the Hub's queues (queue.module.ts). */
+export const FIND_QUEUE_DATA =
+  'for d in /v/*; do if [ -d $d/mnesia ] && grep -rqaF repo-queue $d/mnesia && grep -rqaF app-events-queue $d/mnesia; then basename $d; fi; done';
+
+export type HubAnonymousVolumes = {
+  /** Mounted by the Hub stack's containers. */
+  mounted: string[];
+  /** The image the Hub's queue runs, when its container is there. */
+  queueImage?: string;
+};
+
+/** Read this before the Hub's containers go, for {@link removeHubAnonymousVolumes} afterwards. */
+export function planHubAnonymousVolumes(docker: DockerCliRunner, projects: readonly string[]): HubAnonymousVolumes {
+  const containers = projects.flatMap((project) => parseNames(docker(['ps', '-a', ...byComposeProject(project), '-q']).stdout));
+  const [queueImage] = parseNames(docker(['ps', '-a', '--filter', 'name=^ci-hub-queue$', '--format', '{{.Image}}']).stdout);
+  return { mounted: anonymousVolumesOf(docker, containers), queueImage };
+}
+
+/**
+ * The Hub queue's volumes from earlier installs, which no container uses any more. The queue's data
+ * has no named volume, so removing its container without its volumes leaves one behind. Docker records
+ * nothing that ties it to the Hub, so go by what it holds. One container looks, with the volumes
+ * mounted read-only and no network, from the queue's own image. Undefined when there are volumes to
+ * look into and no image to do it with.
+ */
+function findOldQueueVolumes(docker: DockerCliRunner, queueImage: string | undefined): string[] | undefined {
+  const unused = parseNames(docker(['volume', 'ls', '-q', '--filter', 'dangling=true']).stdout).filter((name) => ANONYMOUS_VOLUME.test(name));
+  if (unused.length === 0) return [];
+  const image = queueImage ?? (docker(['image', 'ls', '-q', QUEUE_IMAGE]).stdout ? QUEUE_IMAGE : undefined);
+  if (!image) return undefined;
+  const found: string[] = [];
+  // Some at a time, as Windows limits the length of a command.
+  for (let start = 0; start < unused.length; start += 25) {
+    const mounts = unused.slice(start, start + 25).flatMap((name) => ['-v', `${name}:/v/${name}:ro`]);
+    const look = docker([
+      ...['run', '--rm', '--pull', 'never', '--network', 'none', '--user', '0', '--entrypoint', 'sh'],
+      ...mounts,
+      image,
+      '-c',
+      FIND_QUEUE_DATA,
+    ]);
+    if (!look.ok) return undefined;
+    found.push(...parseNames(look.stdout));
+  }
+  return found.filter((name) => unused.includes(name));
+}
+
+/**
+ * Removes the planned volumes that are still there, then the ones the Hub's queue left on earlier
+ * installs. Run it once the Hub's containers are gone and while the queue's image is still there.
+ * Returns what it set out to remove, and whether it could look for the older ones.
+ */
+export function removeHubAnonymousVolumes(docker: DockerCliRunner, plan: HubAnonymousVolumes): { volumes: string[]; checked: boolean } {
+  if (plan.mounted.length > 0) {
+    const left = new Set(parseNames(docker(['volume', 'ls', '-q']).stdout));
+    for (const volume of plan.mounted.filter((name) => left.has(name))) {
+      docker(['volume', 'rm', volume]);
+    }
+  }
+  const old = findOldQueueVolumes(docker, plan.queueImage);
+  for (const volume of old ?? []) {
+    docker(['volume', 'rm', volume]);
+  }
+  return { volumes: [...new Set([...plan.mounted, ...(old ?? [])])], checked: old !== undefined };
+}
+
 /** `{{.Names}}` joins legacy link aliases with commas; the first entry is the container itself. */
 function containerNameOf(names: string): string {
   return names.split(',')[0] ?? names;
@@ -178,7 +260,7 @@ export type AppProjectTeardown = {
   project: string;
   containers: string[];
   networks: string[];
-  /** Empty unless the plan was made with `removeVolumes`. */
+  /** Its named volumes and its containers' anonymous ones. Empty unless the plan was made with `removeVolumes`. */
   volumes: string[];
 };
 
@@ -222,16 +304,22 @@ export function planAppTeardown(docker: DockerCliRunner, options: { removeVolume
     return ok ? parseNames(stdout) : [];
   };
 
-  const projects = findManagedAppProjects(list).map((project) => ({
-    project,
-    containers: listIfOk(['ps', '-a', ...byComposeProject(project), '--format', '{{.Names}}'])
+  const projects = findManagedAppProjects(list).map((project) => {
+    const containers = listIfOk(['ps', '-a', ...byComposeProject(project), '--format', '{{.Names}}'])
       .map(containerNameOf)
-      .filter((name) => DOCKER_OBJECT_NAME.test(name)),
-    networks: listIfOk(['network', 'ls', ...byComposeProject(project), '--format', '{{.Name}}']).filter((name) => DOCKER_OBJECT_NAME.test(name)),
-    volumes: options.removeVolumes
-      ? listIfOk(['volume', 'ls', '-q', ...byComposeProject(project)]).filter((name) => DOCKER_OBJECT_NAME.test(name))
-      : [],
-  }));
+      .filter((name) => DOCKER_OBJECT_NAME.test(name));
+    return {
+      project,
+      containers,
+      networks: listIfOk(['network', 'ls', ...byComposeProject(project), '--format', '{{.Name}}']).filter((name) => DOCKER_OBJECT_NAME.test(name)),
+      volumes: options.removeVolumes
+        ? [
+            ...listIfOk(['volume', 'ls', '-q', ...byComposeProject(project)]).filter((name) => DOCKER_OBJECT_NAME.test(name)),
+            ...anonymousVolumesOf(docker, containers),
+          ]
+        : [],
+    };
+  });
 
   // Repeated `network` filters match a container on ANY of them. A container name has no spaces,
   // so everything after the first one is its compose project, empty when it has none.
@@ -257,7 +345,7 @@ export function planAppTeardown(docker: DockerCliRunner, options: { removeVolume
 
 /**
  * Removes what {@link planAppTeardown} listed: each app's containers, networks, and (when planned)
- * named volumes, then the unmanaged containers. Those lose only the container. No named volume can
+ * volumes, then the unmanaged containers. Those lose only the container. No named volume can
  * be traced to them, and their bind mounts live in the data directory the caller deletes, or keeps,
  * by its own policy.
  */
@@ -280,7 +368,7 @@ export function executeAppTeardown(docker: DockerCliRunner, plan: AppTeardownPla
 
 /**
  * Removes every Hub-managed marketplace app: its containers, its project networks, and, when
- * `removeVolumes` is set, its named volumes. Also removes any other container on a Hub network
+ * `removeVolumes` is set, its named and anonymous volumes. Also removes any other container on a Hub network
  * (see {@link planAppTeardown}). Returns what it removed.
  *
  * Run this BEFORE deleting the Hub state the apps depend on. Each app is its own compose project
@@ -546,6 +634,11 @@ export function runHubCleanup(options?: CleanupOptions): CleanupSummary {
     summary,
   };
   const docker = (...args: string[]) => runCommand('docker', args, commandContext);
+  const dockerRunner: DockerCliRunner = (args) => {
+    const failedBefore = summary.failedCommands;
+    const stdout = docker(...args);
+    return { ok: summary.failedCommands === failedBefore, stdout };
+  };
 
   // Collect the unique image IDs used by a compose project's containers (pulled or built). Must be
   // called before those containers are removed, because the refs can't be recovered after.
@@ -578,6 +671,8 @@ export function runHubCleanup(options?: CleanupOptions): CleanupSummary {
     ),
   ];
 
+  const hubAnonymousVolumes = planHubAnonymousVolumes(dockerRunner, HUB_STACK_PROJECT_NAMES);
+
   // Marketplace apps installed by Hub run as their own compose projects (<app>_<store>),
   // separate from the Hub stack. Hub stamps every managed app container with canonical and
   // legacy managed labels (store-agnostic). Tear these down BEFORE the shared Hub networks
@@ -590,6 +685,7 @@ export function runHubCleanup(options?: CleanupOptions): CleanupSummary {
   for (const project of managedProjects) {
     const containerIds = parseNames(docker('ps', '-a', ...byComposeProject(project), '-q'));
     const projectImages = snapshotProjectImages(project, containerIds);
+    const anonymousVolumes = anonymousVolumesOf(dockerRunner, containerIds);
 
     for (const containerId of containerIds) {
       docker('rm', '-f', containerId);
@@ -601,7 +697,7 @@ export function runHubCleanup(options?: CleanupOptions): CleanupSummary {
     }
 
     const projectVolumes = docker('volume', 'ls', ...byComposeProject(project), '--format', '{{.Name}}');
-    for (const volumeName of parseNames(projectVolumes)) {
+    for (const volumeName of [...parseNames(projectVolumes), ...anonymousVolumes]) {
       docker('volume', 'rm', volumeName);
     }
 
@@ -626,6 +722,9 @@ export function runHubCleanup(options?: CleanupOptions): CleanupSummary {
   );
   for (const volumeName of hubVolumes) {
     docker('volume', 'rm', volumeName);
+  }
+  if (!removeHubAnonymousVolumes(dockerRunner, hubAnonymousVolumes).checked) {
+    logger.info(`${UNCHECKED_VOLUMES}.`);
   }
 
   for (const network of HUB_NETWORK_NAMES) {

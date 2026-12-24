@@ -18,7 +18,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ dataDir: '', calls: [] as string[], dockerDown: false }));
+const state = vi.hoisted(() => ({ dataDir: '', calls: [] as string[], dockerDown: false, volumeStuck: false }));
+/** The queue's data, in a volume without a name, and the same from an earlier install. */
+const QUEUE_VOLUME = '1'.repeat(64);
+const OLD_QUEUE_VOLUME = '2'.repeat(64);
 
 const recordDocker = (args: string[]) => {
   state.calls.push(`${args.join(' ')} | dataDir=${existsSync(state.dataDir) ? 'present' : 'gone'}`);
@@ -42,6 +45,12 @@ vi.mock('../lib/cli-proc.js', () => ({
     if (command === 'ps -a --filter label=com.docker.compose.project=ci-memory_ci-marketplace --format {{.Names}}') {
       return { ok: true, stdout: 'mem-api\nmem-db' };
     }
+    if (command === 'ps -a --filter label=com.docker.compose.project=ci-hub -q') return { ok: true, stdout: 'cid-queue' };
+    if (command === 'ps -a --filter name=^ci-hub-queue$ --format {{.Image}}') return { ok: true, stdout: 'rabbitmq:4-alpine' };
+    if (command === 'inspect --format {{range .Mounts}}{{println .Name}}{{end}} cid-queue') return { ok: true, stdout: QUEUE_VOLUME };
+    if (command.startsWith('volume ls -q --filter dangling=true') || command.startsWith('run ')) return { ok: true, stdout: OLD_QUEUE_VOLUME };
+    if (command === 'volume ls -q') return { ok: true, stdout: QUEUE_VOLUME };
+    if (command === 'volume ls --format {{.Name}}' && state.volumeStuck) return { ok: true, stdout: QUEUE_VOLUME };
     if (command.startsWith('ps -a --filter network=ci-hub_network ')) {
       // Name, then compose project; the stray container has none.
       return { ok: true, stdout: 'ci-hub ci-hub\nci-hermes_ci-marketplace-ci-hermes-1 ' };
@@ -84,6 +93,7 @@ describe('cihub reset and cihub clean remove installed apps first', () => {
     state.dataDir = path.join(home, '.local', 'share', 'companion-hub');
     state.calls = [];
     state.dockerDown = false;
+    state.volumeStuck = false;
     vi.clearAllMocks();
     mkdirSync(path.join(state.dataDir, 'app-data', 'ci-marketplace', 'ci-memory'), { recursive: true });
     writeFileSync(path.join(state.dataDir, '.env'), 'X=1\n');
@@ -118,6 +128,28 @@ describe('cihub reset and cihub clean remove installed apps first', () => {
     expect(composeDown).toBeGreaterThan(strayRemoval);
     const removedNames = state.calls.filter((line) => line.startsWith('rm -f ')).flatMap((line) => line.split(' | ')[0].split(' ').slice(2));
     expect(removedNames).not.toContain('ci-hub');
+  });
+
+  it("removes the queue's volume, which compose down can keep, and the one an earlier install left", async () => {
+    await expect(resetHub('prod', true)).resolves.toBe(true);
+
+    const calls = state.calls.map((line) => line.split(' | ')[0]);
+    const composeDown = calls.findIndex((line) => line.startsWith('compose --project-name ci-hub down'));
+    const asked = calls.indexOf('inspect --format {{range .Mounts}}{{println .Name}}{{end}} cid-queue');
+    expect(asked).toBeGreaterThan(-1);
+    expect(asked).toBeLessThan(composeDown);
+    expect(calls.indexOf(`volume rm ${QUEUE_VOLUME}`)).toBeGreaterThan(composeDown);
+    expect(calls.indexOf(`volume rm ${OLD_QUEUE_VOLUME}`)).toBeGreaterThan(composeDown);
+  });
+
+  it("is incomplete while the queue's volume is still there", async () => {
+    state.volumeStuck = true;
+    await expect(resetHub('prod', true)).resolves.toBe(false);
+
+    const [title, lines] = vi.mocked(printMessageBox).mock.calls.at(-1) ?? [];
+    expect(title).toBe('Reset incomplete');
+    expect(lines).toContain(`Volumes still there: ${QUEUE_VOLUME}`);
+    expect(process.exitCode).toBe(1);
   });
 
   it('lists the apps and the stray container before it asks', async () => {
