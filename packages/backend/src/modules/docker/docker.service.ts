@@ -3581,8 +3581,9 @@ export class DockerService {
    * healthy then. With `waitWhileStarting`, a running container whose health check Docker still
    * reports as `starting` does not count as failing until its own start period has had time to pass
    * (see {@link healthStartingWaitMs}). The probe goes on checking for as long as every container
-   * that is not healthy yet is such a one. It fails as soon as one turns `unhealthy`, one exits or
-   * that time runs out. Apps without a health check are judged within the attempts, as before.
+   * that is not healthy yet is such a one. It fails as soon as one turns `unhealthy`, one exits
+   * (a one-shot that exits 0 has passed instead) or that time runs out. Apps without a health check
+   * are judged within the attempts, as before.
    *
    * `waitUntil` (epoch ms) ends that wait sooner when the caller has to be done by then. An aborted
    * `signal` stops the probe at once with `cancelled` set.

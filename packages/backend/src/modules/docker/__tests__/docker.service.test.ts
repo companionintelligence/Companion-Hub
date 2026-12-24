@@ -2763,8 +2763,8 @@ describe('DockerService', () => {
         Config: { Healthcheck: { Test: ['CMD-SHELL', 'curl -f http://localhost:3000/health'] } },
       });
 
-      // A `migrate` that has stopped beside a healthy `web`, as Docker reports them after `compose up`.
-      const withStoppedMigration = (exitCode: number) => {
+      // A `migrate` that has stopped beside a running `web`, as Docker reports them after `compose up`.
+      const withStoppedMigration = (exitCode: number, webHealth: 'healthy' | 'unhealthy' = 'healthy') => {
         dockerode.listContainers.mockResolvedValue(
           (['migrate', 'web'] as const).map((name) => ({
             Id: name,
@@ -2777,7 +2777,7 @@ describe('DockerService', () => {
         dockerode.getContainer.mockImplementation(
           (id: string) =>
             ({
-              inspect: vi.fn().mockResolvedValue(id === 'web' ? inspected('running', 'healthy') : inspected('exited', 'unhealthy', exitCode)),
+              inspect: vi.fn().mockResolvedValue(id === 'web' ? inspected('running', webHealth) : inspected('exited', 'unhealthy', exitCode)),
             }) as any,
         );
       };
@@ -2800,6 +2800,16 @@ describe('DockerService', () => {
 
         expect(result.healthy).toBe(false);
         expect(result.message).toBe(`Health probe failed for ${testUrn}: test-app-migrate-1 (unhealthy)`);
+      });
+
+      it('still fails an unhealthy service beside a one-shot that exited 0', async () => {
+        appFilesManager.getOneShotServiceNames.mockResolvedValue(new Set(['migrate']));
+        withStoppedMigration(0, 'unhealthy');
+
+        const result = await service.verifyContainerHealthProbe(testUrn);
+
+        expect(result.healthy).toBe(false);
+        expect(result.message).toBe(`Health probe failed for ${testUrn}: test-app-web-1 (unhealthy)`);
       });
 
       it('fails a service that exited 0 but is meant to keep running', async () => {
