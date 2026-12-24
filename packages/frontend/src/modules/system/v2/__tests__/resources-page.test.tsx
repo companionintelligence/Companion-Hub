@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ResourcesPage from '../resources-page';
 
 /*
@@ -13,6 +13,9 @@ const data = vi.hoisted(() => ({
   peers: [] as Record<string, unknown>[],
   pins: [] as Record<string, unknown>[],
   capabilitiesError: null as string | null,
+  watchLinks: undefined as boolean | undefined,
+  routingEntries: [] as Record<string, unknown>[],
+  routingReadAt: undefined as number | undefined,
 }));
 
 // One fetch time for the whole run, as react-query keeps `dataUpdatedAt` between renders of the same data.
@@ -24,24 +27,33 @@ vi.mock('@/lib/hooks/use-hub-access', () => ({ useHubAccess: () => ({ manageHub:
 
 vi.mock('@/modules/system/use-dashboard-data', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  useDashboardData: () => ({
-    containers: answered({ sampledAt: new Date().toISOString(), apps: [], history: [], unattributedGpu: null, gpuVramSource: 'absent' }),
-    pool: answered({
-      enabled: true,
-      localNode: { backends: [{ type: 'ollama', healthy: true, modelsLoaded: ['gemma3:1b'] }], capabilitiesError: data.capabilitiesError },
-      peers: data.peers,
-      pins: data.pins,
-      settings: { poolHealthPollSeconds: 30 },
-    }),
-    routingLog: answered({ entries: [], summary: { startedAt: new Date().toISOString() } }),
-    inference: answered({ backends: [{ type: 'ollama', running: true, healthy: true }] }),
-    memory: answered({}),
-    residency: answered({ backends: [], residentCount: 0, sampledAt: new Date().toISOString() }),
-    hardware: answered({ cpu: { cores: 8 }, ram: { totalMb: 16_384, availableMb: 8_192, usedMb: 8_192 } }),
-    cloudProviders: answered([]),
-    systemLoad: answered({ cpuLoad: 4, cpuCores: 8, diskUsed: 100, diskSize: 500, percentUsed: 20, memoryTotal: 16, memoryUsed: 8 }),
-  }),
+  useDashboardData: ({ watchLinks }: { watchLinks?: boolean } = {}) => {
+    data.watchLinks = watchLinks;
+
+    return dashboard();
+  },
 }));
+
+const dashboard = () => ({
+  containers: answered({ sampledAt: new Date().toISOString(), apps: [], history: [], unattributedGpu: null, gpuVramSource: 'absent' }),
+  pool: answered({
+    enabled: true,
+    localNode: { backends: [{ type: 'ollama', healthy: true, modelsLoaded: ['gemma3:1b'] }], capabilitiesError: data.capabilitiesError },
+    peers: data.peers,
+    pins: data.pins,
+    settings: { poolHealthPollSeconds: 30 },
+  }),
+  routingLog: {
+    ...answered({ entries: data.routingEntries, summary: { startedAt: new Date().toISOString() } }),
+    dataUpdatedAt: data.routingReadAt ?? FETCHED_AT,
+  },
+  inference: answered({ backends: [{ type: 'ollama', running: true, healthy: true }] }),
+  memory: answered({}),
+  residency: answered({ backends: [], residentCount: 0, sampledAt: new Date().toISOString() }),
+  hardware: answered({ cpu: { cores: 8 }, ram: { totalMb: 16_384, availableMb: 8_192, usedMb: 8_192 } }),
+  cloudProviders: answered([]),
+  systemLoad: answered({ cpuLoad: 4, cpuCores: 8, diskUsed: 100, diskSize: 500, percentUsed: 20, memoryTotal: 16, memoryUsed: 8 }),
+});
 
 vi.mock('../use-resources-data', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -68,6 +80,18 @@ function renderAt(path: string) {
   );
 }
 
+/** A Hub in the pool that this one has sent a request to, and the log's row for it. */
+const den = {
+  id: 'p1',
+  nodeFqdn: 'den.example-tailnet.ts.net',
+  displayName: 'den',
+  status: 'connected',
+  enabled: true,
+  inFlightRequests: 1,
+  lastCapabilities: { backends: [{ type: 'ollama', healthy: true, modelsLoaded: ['gemma3:1b'] }] },
+};
+const sentToDen = { at: new Date().toISOString(), direction: 'outbound', node: den.nodeFqdn, peerId: den.id, outcome: 'served', totalMs: null };
+
 describe('Resources page', () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -75,7 +99,11 @@ describe('Resources page', () => {
     data.peers = [];
     data.pins = [];
     data.capabilitiesError = null;
+    data.routingEntries = [];
+    data.routingReadAt = undefined;
   });
+
+  afterEach(() => vi.restoreAllMocks());
 
   it('opens on Performance and on the tab the address names', () => {
     const { unmount } = renderAt('/resource-monitor');
@@ -84,6 +112,44 @@ describe('Resources page', () => {
 
     renderAt('/resource-monitor?tab=requests');
     expect(screen.getByRole('tab', { name: 'Requests' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('follows requests between Hubs closely only while the pool is on screen', () => {
+    const { unmount } = renderAt('/resource-monitor');
+    expect(data.watchLinks).toBe(false);
+    unmount();
+
+    renderAt('/resource-monitor?tab=pool');
+    expect(data.watchLinks).toBe(true);
+  });
+
+  it('sends a light over a link when a fresh reading of the log says a reply is under way', () => {
+    // As wide as the page draws it. jsdom measures 0, and a drawing that narrow has no lights.
+    vi.spyOn(HTMLDivElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 714 } as DOMRect);
+    data.peers = [den];
+    data.routingEntries = [sentToDen];
+    data.routingReadAt = Date.now();
+    renderAt('/resource-monitor?tab=pool');
+
+    expect(screen.getByTestId('pool-lights').querySelectorAll('[data-light]')).toHaveLength(1);
+    expect(screen.getByTestId('pool-reach-now').textContent).toBe('At the last check: den (replying).');
+  });
+
+  it('takes the newer reading at its word when the counters and the log disagree', () => {
+    data.peers = [den];
+    data.routingEntries = [{ ...sentToDen, totalMs: 4200 }];
+    const now = () => screen.getByTestId('pool-reach-now').textContent;
+
+    // The counters say there is another request, which a log read before them cannot know.
+    data.routingReadAt = FETCHED_AT - 5_000;
+    const { unmount } = renderAt('/resource-monitor?tab=pool');
+    expect(now()).toBe('At the last check: den (request in progress).');
+    unmount();
+
+    // A log read after them knows that this one has ended.
+    data.routingReadAt = FETCHED_AT + 5_000;
+    renderAt('/resource-monitor?tab=pool');
+    expect(now()).toBe('');
   });
 
   it('raises no notice when nothing is wrong', () => {

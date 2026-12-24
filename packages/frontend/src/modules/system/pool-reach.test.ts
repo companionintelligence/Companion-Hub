@@ -5,7 +5,9 @@ import {
   badgeCentre,
   fitFirst,
   fitText,
+  REACH_HUB_R,
   REACH_LABEL_GAP,
+  REACH_MARKER_R,
   REACH_MAX_SLOTS,
   REACH_ROW,
   REACH_WIDTH,
@@ -13,6 +15,7 @@ import {
   reachLayout,
   reachPeers,
   textWidth,
+  visibleSpoke,
 } from './pool-reach';
 import type { PoolPeerSummary } from './use-dashboard-data';
 
@@ -214,6 +217,15 @@ describe('reachLayout', () => {
     expect(layout.counts).toEqual({ connected: 28, unreachable: 1, pending: 1, disabled: 0 });
   });
 
+  it('keeps a peer this Hub is working for, which its in-flight count says nothing about', () => {
+    const peers = spokes(30);
+    const using = peers.find((entry) => entry.name === 'core-28');
+    const drawn = (flows?: Parameters<typeof reachLayout>[1]) => reachLayout(peers, flows).placed.map((entry) => entry.name);
+
+    expect(drawn()).not.toContain('core-28');
+    expect(drawn({ flows: new Map([[using?.key ?? '', { sent: null, serving: true }]]) })).toContain('core-28');
+  });
+
   it('keeps a connected peer with a problem on the drawing before any healthy one', () => {
     const layout = reachLayout(
       spokes(30, (index) =>
@@ -246,6 +258,26 @@ describe('reachLayout', () => {
         expect(entry.room).toBeGreaterThanOrEqual(80);
       }
     }
+  });
+
+  it('gives a label what it needs first, and every pixel after that to the spokes', () => {
+    const drawn = (width: number) => {
+      const layout = reachLayout(spokes(1), { width });
+      const [only] = layout.placed;
+      if (!only) throw new Error('nothing drawn');
+
+      return { room: only.room, spoke: visibleSpoke(only, layout.hub).length };
+    };
+
+    for (let width = 300; width <= 1200; width += 7) {
+      expect(drawn(width).room).toBeGreaterThanOrEqual(80);
+      // Never a drawing whose names shrink as it widens past the point where they all fit.
+      if (width >= 484) expect(drawn(width).room).toBeGreaterThanOrEqual(160);
+    }
+    // The widest the AI pool tab draws it (max-w-2xl at the 17px root size).
+    expect(drawn(714).spoke).toBeGreaterThanOrEqual(140);
+    // And no longer than that on a wider one: past here the drawing falls apart into two lists.
+    expect(drawn(1200).spoke).toBeLessThanOrEqual(150);
   });
 
   it('places the same pool the same way on every poll', () => {
@@ -309,5 +341,49 @@ describe('the in-flight badge', () => {
       expect(Math.min(layout.hub.x, entry.x) <= badge.x && badge.x <= Math.max(layout.hub.x, entry.x)).toBe(true);
       expect(Math.hypot(badge.x - entry.x, badge.y - entry.y)).toBeGreaterThanOrEqual(12);
     }
+  });
+
+  it('is nearest its own marker in a full pool, also on a phone where the outer spokes are steep', () => {
+    for (const count of [2, 13, 20, 24]) {
+      for (const width of [300, 320, 380, 480, 714]) {
+        const layout = reachLayout(spokes(count), { width });
+        for (const entry of layout.placed) {
+          const badge = badgeCentre(entry, layout.hub);
+          const away = (other: { x: number; y: number }) => Math.hypot(badge.x - other.x, badge.y - other.y);
+          for (const other of layout.placed) expect(away(entry)).toBeLessThanOrEqual(away(other) + 1e-6);
+        }
+      }
+    }
+  });
+
+  it("stays clear of the marker and of the Hub's circle, on the narrowest drawing and the widest", () => {
+    // Half a one-digit badge and its outline.
+    const half = 7.75;
+    for (const width of [300, 303, 322, 380, 480, 714]) {
+      const layout = reachLayout(spokes(1), { width });
+      const [only] = layout.placed;
+      if (!only) throw new Error('nothing drawn');
+      const badge = badgeCentre(only, layout.hub);
+
+      expect(Math.abs(badge.x - layout.hub.x) - half).toBeGreaterThanOrEqual(REACH_HUB_R);
+      expect(Math.abs(badge.x - only.x) - half).toBeGreaterThanOrEqual(REACH_MARKER_R);
+    }
+  });
+});
+
+describe('the part of a spoke that shows', () => {
+  it("runs from the marker's edge to the edge of the Hub's circle, along the spoke", () => {
+    const hub = { x: 100, y: 80 };
+    const peer = { x: 220, y: 170 };
+    const { peerEnd, hubEnd, length } = visibleSpoke(peer, hub);
+
+    expect(Math.hypot(peerEnd.x - peer.x, peerEnd.y - peer.y)).toBeCloseTo(REACH_MARKER_R, 6);
+    expect(Math.hypot(hubEnd.x - hub.x, hubEnd.y - hub.y)).toBeCloseTo(REACH_HUB_R, 6);
+    expect(Math.hypot(hubEnd.x - peerEnd.x, hubEnd.y - peerEnd.y)).toBeCloseTo(length, 6);
+    expect(length).toBeCloseTo(150 - REACH_MARKER_R - REACH_HUB_R, 6);
+  });
+
+  it('is nothing at all where the two touch', () => {
+    expect(visibleSpoke({ x: 10, y: 0 }, { x: 0, y: 0 }).length).toBe(0);
   });
 });

@@ -1,6 +1,8 @@
 import { DASH, relativeAge } from '@/components/ui/dense/dense';
 import { HintText } from '@/components/ui/field-hint/field-hint';
 import { cn } from '@/lib/utils';
+import { PoolLights } from '@/modules/system/panels/pool-lights';
+import type { LinkFlow } from '@/modules/system/pool-flow';
 import type { PoolNodeCard } from '@/modules/system/pool-node-series';
 import {
   badgeCentre,
@@ -9,10 +11,12 @@ import {
   type PlacedPeer,
   REACH_HUB_R,
   REACH_LABEL_GAP,
+  REACH_MARKER_R,
   REACH_STATUSES,
   REACH_WIDTH,
   type ReachConcern,
   type ReachPeer,
+  type ReachRoutingOff,
   type ReachStatus,
   reachLayout,
   reachPeers,
@@ -35,6 +39,10 @@ import { useTranslation } from 'react-i18next';
  * carry work right now is solid: a connected peer the proxy skips (no snapshot, or it declined work)
  * and every spoke of a Hub whose own routing is switched off are drawn broken, because a solid green
  * line to a node that gets nothing is the drawing lying.
+ *
+ * Work on a link is said three ways too: a thicker spoke, a word under the name (`replying`, `no
+ * reply yet`, `using this Hub`) and the sentence under the drawing (`PoolReachNow`). The light that
+ * crosses a link when a reading confirms a reply (`pool-lights.tsx`) says nothing the words do not.
  *
  * The drawing is `role="img"`, and neither a keyboard nor a touch screen can open an SVG `<title>`,
  * so the Resources page's AI pool tab lists every peer, with the same facts, in the table under it.
@@ -81,8 +89,8 @@ const PROBE_KEY: Record<string, string> = {
   key_retired: 'DASHBOARD_REACH_PROBE_KEY_RETIRED',
 };
 
-/** Why a spoke is not drawn as carrying work, when the reason is the Hub's and not the peer's. */
-export type ReachRoutingOff = 'pool' | 'outbound' | null;
+/** How many links the sentence under the drawing names before it counts the rest. */
+const NAMED_LINKS = 4;
 
 /** Name line and detail line sizes, in px. The page's floor for any text is 10px. */
 const NAME_PX = 12;
@@ -128,28 +136,54 @@ function Marker({ status, concern, x, y }: { status: ReachStatus; concern: Reach
       />
     );
   }
-  if (status === 'connected') return <circle cx={x} cy={y} r={5.5} className="fill-success stroke-card" strokeWidth={2} />;
+  if (status === 'connected') return <circle cx={x} cy={y} r={REACH_MARKER_R} className="fill-success stroke-card" strokeWidth={2} />;
   if (status === 'unreachable') {
     return (
       <g className="stroke-destructive" strokeWidth={1.6}>
-        <circle cx={x} cy={y} r={5.5} className="fill-card" />
+        <circle cx={x} cy={y} r={REACH_MARKER_R} className="fill-card" />
         <path d={`M ${x - 2.6} ${y - 2.6} L ${x + 2.6} ${y + 2.6} M ${x + 2.6} ${y - 2.6} L ${x - 2.6} ${y + 2.6}`} fill="none" />
       </g>
     );
   }
-  if (status === 'pending') return <circle cx={x} cy={y} r={5.5} className="fill-card stroke-warning" strokeWidth={1.6} strokeDasharray="2 1.6" />;
+  if (status === 'pending')
+    return <circle cx={x} cy={y} r={REACH_MARKER_R} className="fill-card stroke-warning" strokeWidth={1.6} strokeDasharray="2 1.6" />;
 
   return <rect x={x - 4.5} y={y - 4.5} width={9} height={9} rx={1.5} className="fill-card stroke-muted-foreground" strokeWidth={1.4} />;
 }
 
-/** The in-flight badge: a pill that grows with its number, so "99+" stays inside it. */
-function Badge({ x, y, label }: { x: number; y: number; label: string }) {
+/** The in-flight badge: a pill that grows with its number, so "99+" stays inside it. Hollow while the peer has not started to reply. */
+function Badge({ x, y, label, hollow }: { x: number; y: number; label: string; hollow: boolean }) {
   const width = Math.max(14, textWidth(label, BADGE_PX, 700) + 7);
 
   return (
     <>
-      <rect x={x - width / 2} y={y - 7} width={width} height={14} rx={7} className="fill-primary stroke-card" strokeWidth={1.5} />
-      <text x={x} y={y + 3.5} textAnchor="middle" className="fill-primary-foreground text-[10px] font-medium tabular-nums">
+      <rect
+        x={x - width / 2}
+        y={y - 7}
+        width={width}
+        height={14}
+        rx={7}
+        className={cn('stroke-card', hollow ? 'fill-card' : 'fill-primary')}
+        strokeWidth={1.5}
+      />
+      {hollow ? (
+        <rect
+          x={x - width / 2 + 0.6}
+          y={y - 6.4}
+          width={width - 1.2}
+          height={12.8}
+          rx={6.4}
+          fill="none"
+          className="stroke-primary"
+          strokeWidth={1.2}
+        />
+      ) : null}
+      <text
+        x={x}
+        y={y + 3.5}
+        textAnchor="middle"
+        className={cn('text-[10px] font-medium tabular-nums', hollow ? 'fill-foreground' : 'fill-primary-foreground')}
+      >
         {label}
       </text>
     </>
@@ -165,17 +199,35 @@ function useReachWords() {
     peer.models === null ? t('DASHBOARD_REACH_MODELS_UNREPORTED') : t('DASHBOARD_REACH_MODELS', { count: peer.models });
 
   /**
+   * What the routing log says is running on a link: our request to the peer, then the peer's to us.
+   * Nothing for `busy`, which the log does not describe and the badge already counts.
+   */
+  const flowWords = (flow: LinkFlow | undefined): string[] => {
+    const words: string[] = [];
+    if (flow?.sent === 'replying') words.push(t('DASHBOARD_REACH_FLOW_REPLYING'));
+    if (flow?.sent === 'waiting') words.push(t('DASHBOARD_REACH_FLOW_WAITING'));
+    if (flow?.serving) words.push(t('DASHBOARD_REACH_FLOW_SERVING'));
+
+    return words;
+  };
+  /** The one that goes under a healthy peer's name. A concern keeps the line: it is the more important thing to read. */
+  const flowWord = (peer: ReachPeer, flow: LinkFlow | undefined): string | null =>
+    peer.status === 'connected' && peer.concern === null ? (flowWords(flow)[0] ?? null) : null;
+
+  /**
    * What the line under a peer's name can say, longest first: `fitFirst` keeps the first that fits
    * the slot whole. A concern replaces the model count, because it is the reason the count is
    * missing or does not matter.
    */
-  const detailOptions = (peer: ReachPeer, now: number): string[] => {
+  const detailOptions = (peer: ReachPeer, now: number, flow?: LinkFlow): string[] => {
     if (peer.concern === 'unreported') return [peer.probeFailure ? probeWord(peer.probeFailure) : t('DASHBOARD_REACH_MODELS_UNREPORTED')];
     if (peer.concern === 'declining') return [t('DASHBOARD_REACH_DECLINING')];
     if (peer.concern === 'probe') return [probeWord(peer.probeFailure ?? '')];
     if (peer.status === 'connected') {
       const models = modelsWord(peer);
-      return peer.tier ? [`${models} · ${peer.tier}`, models] : [models];
+      const facts = peer.tier ? [`${models} · ${peer.tier}`, models] : [models];
+      const word = flowWord(peer, flow);
+      return word ? [...facts.map((fact) => `${word} · ${fact}`), word] : facts;
     }
     // Which side owes the next step is the one thing an operator can act on from here.
     if (peer.status === 'pending') return [peer.direction === 'inbound' ? t('DASHBOARD_REACH_PENDING_OURS') : t('DASHBOARD_REACH_PENDING_THEIRS')];
@@ -187,7 +239,7 @@ function useReachWords() {
   };
 
   /** Everything known about one peer, for its tooltip and its line in the details list. */
-  const describe = (peer: ReachPeer, now: number): string =>
+  const describe = (peer: ReachPeer, now: number, flow?: LinkFlow): string =>
     [
       peer.host ? `${peer.name} (${peer.host})` : peer.name,
       statusWord(peer.status),
@@ -204,12 +256,13 @@ function useReachWords() {
       peer.direction === 'outbound' ? t('DASHBOARD_REACH_PAIRED_HERE') : peer.direction === 'inbound' ? t('DASHBOARD_REACH_PAIRED_THERE') : null,
       peer.authMode ? t('DASHBOARD_REACH_AUTH', { mode: peer.authMode }) : null,
       (peer.inFlight ?? 0) > 0 ? t('DASHBOARD_REACH_IN_FLIGHT', { count: peer.inFlight }) : null,
+      ...flowWords(flow),
       peer.probeFailure ? probeWord(peer.probeFailure) : null,
     ]
       .filter(Boolean)
       .join(' · ');
 
-  return { statusWord, describe, detailOptions };
+  return { statusWord, describe, detailOptions, flowWord, flowWords };
 }
 
 /** A spoke's pattern drawn at legend size, so the legend is a key to the drawing and not a second vocabulary. */
@@ -288,19 +341,83 @@ export function PoolReachLegend({ cards, figures }: { cards: PoolNodeCard[]; fig
 }
 
 /**
+ * The lights in words: which links had work on them at the last reading, and that none had when that
+ * is known. It says nothing when the two readings disagree, which lasts one poll. It also says nothing
+ * while the engines here are at work that no link accounts for, which lasts as long as that work (see
+ * `pool-flow.ts`).
+ *
+ * It always takes the lines that four links of ordinary length need at its width, so work coming and
+ * going does not push the list of Hubs up and down. Very long names, or several links with work both
+ * ways, can add a line, and on a narrow phone two.
+ *
+ * Not a live region: on a busy pool it changes every few seconds, and a screen reader would read out
+ * each change.
+ */
+export function PoolReachNow({
+  cards,
+  flows,
+  quiet,
+  failed,
+}: {
+  cards: PoolNodeCard[];
+  flows: ReadonlyMap<string, LinkFlow>;
+  /** Both readings say that nothing is running between this Hub and the others. See `isPoolQuiet`. */
+  quiet: boolean;
+  failed: boolean;
+}) {
+  const { t } = useTranslation();
+  const { flowWords } = useReachWords();
+  const links = reachPeers(cards).flatMap((peer) => {
+    const flow = flows.get(peer.key);
+    if (!flow) return [];
+    const words = flow.sent === 'busy' ? [t('DASHBOARD_REACH_FLOW_BUSY'), ...flowWords(flow)] : flowWords(flow);
+
+    return [`${peer.name} (${words.join(', ')})`];
+  });
+  const named = links.slice(0, NAMED_LINKS);
+  if (links.length > named.length) named.push(t('DASHBOARD_REACH_MORE', { count: links.length - named.length }));
+
+  const sentence = () => {
+    if (failed) return t('RESOURCES_POOL_FLOW_FAILED');
+    if (named.length > 0) return t('RESOURCES_POOL_FLOW_NOW', { links: named.join(', ') });
+
+    return quiet ? t('RESOURCES_POOL_FLOW_IDLE') : null;
+  };
+
+  return (
+    <p data-testid="pool-reach-now" className="mt-1 mb-3 min-h-12 text-center text-xs text-muted-foreground sm:min-h-8 lg:min-h-4">
+      {sentence()}
+    </p>
+  );
+}
+
+/**
  * This Hub in the middle and one spoke per paired peer. The Resources page's AI pool tab shows it
  * above its list of Hubs.
  */
-export function PoolReachGraph({ cards, routingOff = null, className }: { cards: PoolNodeCard[]; routingOff?: ReachRoutingOff; className?: string }) {
+export function PoolReachGraph({
+  cards,
+  routingOff = null,
+  flows,
+  readAt,
+  className,
+}: {
+  cards: PoolNodeCard[];
+  routingOff?: ReachRoutingOff;
+  /** What was running on each link at the last reading of the routing log. See `poolFlow`. */
+  flows?: ReadonlyMap<string, LinkFlow>;
+  /** When that reading was taken. Each new one sends a light over the links that have work on them; none without it. */
+  readAt?: number;
+  className?: string;
+}) {
   const { t } = useTranslation();
   const [width, measure] = useRenderedWidth();
   const now = Date.now();
-  const { statusWord, describe: describeAt, detailOptions: detailOptionsAt } = useReachWords();
-  const describe = (peer: ReachPeer) => describeAt(peer, now);
-  const detailOptions = (peer: ReachPeer) => detailOptionsAt(peer, now);
+  const { statusWord, describe: describeAt, detailOptions, flowWord } = useReachWords();
+  const describe = (peer: ReachPeer) => describeAt(peer, now, flows?.get(peer.key));
   const hubCard = cards.find((card) => card.local);
   // Not memoised: `poolNodeCards` builds a new array every render, so a memo here would never hit.
-  const layout = reachLayout(reachPeers(cards), { width });
+  const layout = reachLayout(reachPeers(cards), { width, flows });
   const hubName = hubCard?.fqdn?.split('.')[0] || t('DASHBOARD_THIS_HUB');
 
   /** The spoke's pattern and colour: the status's own, unless no work can travel it. */
@@ -321,6 +438,21 @@ export function PoolReachGraph({ cards, routingOff = null, className }: { cards:
       <>
         {both ? peer.name : fitText(peer.name, peer.room, NAME_PX, 600)}
         {both && host ? <tspan className="fill-muted-foreground text-[10px] font-normal">{host}</tspan> : null}
+      </>
+    );
+  };
+
+  /** What the peer offers, or why it does not; what it is doing for us comes first, in the face its name has. */
+  const detailLine = (peer: PlacedPeer) => {
+    const flow = flows?.get(peer.key);
+    const text = fitFirst(detailOptions(peer, now, flow), peer.room, DETAIL_PX);
+    const word = flowWord(peer, flow);
+    if (word === null || !text.startsWith(word)) return text;
+
+    return (
+      <>
+        <tspan className="fill-foreground">{word}</tspan>
+        {text.slice(word.length)}
       </>
     );
   };
@@ -348,6 +480,8 @@ export function PoolReachGraph({ cards, routingOff = null, className }: { cards:
         <g fill="none" strokeLinecap="round">
           {layout.placed.map((peer) => {
             const spoke = spokeStyle(peer);
+            const flow = flows?.get(peer.key);
+            const answering = flow?.sent === 'replying' || flow?.serving === true;
 
             return (
               <line
@@ -355,12 +489,13 @@ export function PoolReachGraph({ cards, routingOff = null, className }: { cards:
                 data-spoke={peer.name}
                 data-status={peer.status}
                 data-concern={peer.concern ?? undefined}
+                data-flow={flow ? [flow.sent, flow.serving ? 'serving' : null].filter(Boolean).join(' ') : undefined}
                 x1={hub.x}
                 y1={hub.y}
                 x2={peer.x}
                 y2={peer.y}
                 className={spoke.className}
-                strokeWidth={1.5}
+                strokeWidth={answering ? 2.5 : 1.5}
                 strokeDasharray={spoke.dash}
               />
             );
@@ -369,6 +504,8 @@ export function PoolReachGraph({ cards, routingOff = null, className }: { cards:
             <line x1={hub.x} y1={hub.y} x2={layout.overflow.x} y2={layout.overflow.y} className="stroke-muted-foreground/40" strokeWidth={1} />
           ) : null}
         </g>
+        {/* Over the spokes and under the markers, badges and Hub, so a light starts and ends behind something. */}
+        {flows && readAt ? <PoolLights peers={layout.placed} hub={hub} flows={flows} routingOff={routingOff} readAt={readAt} /> : null}
 
         {layout.placed.map((peer) => {
           const outward = peer.side === 'right' ? 1 : -1;
@@ -390,12 +527,12 @@ export function PoolReachGraph({ cards, routingOff = null, className }: { cards:
                 textAnchor={anchor}
                 className={cn('text-[10px]', peer.concern ? 'fill-warning' : DETAIL_CLASS[peer.status])}
               >
-                {fitFirst(detailOptions(peer), peer.room, DETAIL_PX)}
+                {detailLine(peer)}
               </text>
               {inFlight > 0 ? (
                 // On the peer's own spoke, just inside its marker: work WE forwarded there, not the peer's own load.
                 <g data-testid="pool-reach-in-flight">
-                  <Badge x={badge.x} y={badge.y} label={inFlight > 99 ? '99+' : String(inFlight)} />
+                  <Badge x={badge.x} y={badge.y} label={inFlight > 99 ? '99+' : String(inFlight)} hollow={flows?.get(peer.key)?.sent === 'waiting'} />
                 </g>
               ) : null}
             </g>
@@ -409,7 +546,13 @@ export function PoolReachGraph({ cards, routingOff = null, className }: { cards:
                 names: layout.overflow.peers.map((peer) => `${peer.name} (${statusWord(peer.status)})`).join(', '),
               })}
             </title>
-            <circle cx={layout.overflow.x} cy={layout.overflow.y} r={5.5} className="fill-card stroke-muted-foreground" strokeWidth={1.2} />
+            <circle
+              cx={layout.overflow.x}
+              cy={layout.overflow.y}
+              r={REACH_MARKER_R}
+              className="fill-card stroke-muted-foreground"
+              strokeWidth={1.2}
+            />
             <text
               x={layout.overflow.x + (layout.overflow.side === 'right' ? REACH_LABEL_GAP : -REACH_LABEL_GAP)}
               y={layout.overflow.y + 4}

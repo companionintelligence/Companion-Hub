@@ -5,7 +5,7 @@
 > **Key paths:** `packages/frontend/src/components/hub-status/`, `packages/frontend/src/modules/`, `packages/frontend/src/lib/`
 > **Commands:** `cd packages/frontend && pnpm test`, `pnpm run local` (root, port 5004/5005)
 > **Owner persona:** code-quality + maintainability
-> **Last updated:** 2026-12-02 (toasts wait for a desktop window that has not been shown yet; a failure that repeats shows in one toast; a browser on a Hub with no desktop app gets a Desktop app card that says it was installed with `cihub`; toasts sit at the top of the sign-in pages; the UI says Companion Hub)
+> **Last updated:** 2026-12-23 (the AI pool drawing says which links have work on them; toasts wait for a desktop window that has not been shown yet; a failure that repeats shows in one toast; a browser on a Hub with no desktop app gets a Desktop app card that says it was installed with `cihub`; toasts sit at the top of the sign-in pages; the UI says Companion Hub)
 > **Related:** docs/system/desktop.md, docs/DESKTOP-UI-ARCHITECTURE.md, docs/system/e2e.md
 
 ---
@@ -238,6 +238,16 @@ Each host renders `LazyPoolSetupWizard` **outside** the element it hides. The Ho
 **Dismissal.** `modules/dashboard/helpers/pool-setup-dismissal.ts` stores `ci-hub.pool-setup-dismissed` in `localStorage`, with every read and write in `try/catch` and an in-memory fallback for a browser that blocks storage. It is per browser origin, so the desktop app and each address a Hub is opened at keep their own. It applies to the invite card only, and `clearClientHubState` does not clear it, so a logout does not bring the nudge back.
 
 **Strings.** New guide copy is a `HUB_POOL_SETUP_*` key, added to `packages/common/i18n/translations/en.json` and `en-US.json` only, with identical text (the backend `translation-parity.test.ts` fails otherwise). The other locale files are not edited for new keys, and a missing key falls back to English (`fallbackLng: 'en'`, with the bundled English merged under the fetched locale). The guide also reuses the panel's labels (`HUB_POOL_APPROVE_BUTTON`, `HUB_POOL_CANCEL_REQUEST_BUTTON`, `HUB_POOL_UNPAIR_BUTTON`) and `COMMON_*` buttons, so those read the same in both places. Plurals use the i18next `_one` and `_other` suffixes with `{{count}}`. Labels are deliberately short (**Check**, **Find**, **Choose Hubs**, **Rescan**, **Have a PIN?**): keep new ones to a word or two, and keep the explanatory sentence to one line. A key typo is not a type error, so `pool-setup-i18n.test.ts` scans the guide's sources for keys missing from both files.
+
+## AI pool drawing
+
+The **AI pool** tab of the Resources page (`src/modules/system/v2/pool-tab.tsx`) draws this Hub in the middle and one spoke per paired Hub. `panels/pool-reach.tsx` is the drawing and `pool-reach.ts` its geometry: labels get the width they need first, and the spokes take the rest up to `RING_MAX`. It also shows which links have work on them.
+
+- **Two readings have to agree.** `poolFlow()` (`pool-flow.ts`) describes a link only when the routing log has a row for it that has not ended **and** the in-flight counter in `/pool/status` says work is out. A row that never closes therefore cannot keep a link lit. When only the counter speaks, and it is the newer reading, the sentence under the drawing says **request in progress** and the drawing shows no more than the badge. A log read after the counters already has the end of that request, so then the sentence says nothing.
+- **"No requests were running" is said only when it is known.** `isPoolQuiet()` needs both readings to say so. This Hub counts a peer's request from the start but writes its row only when its engine answers. So while its engines are at work, for whomever, and no link is known to be busy, the sentence stays silent.
+- **Everything is said in words.** The line under a name starts with **replying**, **no reply yet** or **using this Hub**, and `PoolReachNow` names the same links under the drawing. The light adds nothing to them, so a phone, a screen reader and a reader who asked for reduced motion miss nothing.
+- **One light per reading.** `PoolLights` (`panels/pool-lights.tsx`) plays once for each reading of the routing log: from the other Hub to this one while a reply arrives, and from this Hub to the other while it answers one. None starts on a reading older than 2.5 s, so coming back to the tab does not play one again. One that has started is left to arrive, unless newer counters say that its work has ended. There is also none over a spoke that carries no work, or where the spokes are too short to follow one. Keep it that way: here movement means that a reading has just confirmed work, so nothing in this drawing may loop.
+- **Cadence.** The routing log is read every 15 s, and every `POLLING.POOL_LINK_MS` (5 s) while this tab is open and a request to or from another Hub is running. `/pool/status` stays at 15 s, because the in-flight trend keeps a fixed number of readings.
 
 ## Semantic status colors
 

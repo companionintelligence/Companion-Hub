@@ -34,6 +34,23 @@
   --radius-3xl: 9px;
 }
 
+/*
+ * One pass of a light along a link in the AI pool drawing (modules/system/panels/pool-lights.tsx).
+ * The light is a dash, and sliding the dash's offset moves it along the line. It plays once.
+ */
+@theme {
+  --animate-pool-light: pool-light 1.1s cubic-bezier(0.45, 0.05, 0.35, 1) both;
+
+  @keyframes pool-light {
+    from {
+      stroke-dashoffset: var(--pool-light-from);
+    }
+    to {
+      stroke-dashoffset: var(--pool-light-to);
+    }
+  }
+}
+
 :root {
   --titlebar-height: 0px;
   --safe-area-top: env(safe-area-inset-top, 0px);

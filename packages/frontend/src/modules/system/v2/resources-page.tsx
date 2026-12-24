@@ -69,7 +69,9 @@ export default function ResourcesPage() {
   const [span, setSpan] = useState<TelemetrySpan>(30);
 
   const { manageHub } = useHubAccess();
-  const { containers, pool, routingLog, inference, memory, residency, hardware, cloudProviders, systemLoad } = useDashboardData();
+  const { containers, pool, routingLog, inference, memory, residency, hardware, cloudProviders, systemLoad } = useDashboardData({
+    watchLinks: tab === 'pool',
+  });
   const telemetry = useTelemetry(span);
   const disk = useDiskModels(inference.data?.backends);
   const names = useAppNames();
@@ -296,7 +298,9 @@ export default function ResourcesPage() {
             samples={samples}
             buckets={buckets}
             entries={entries}
+            poolReadAt={pool.dataUpdatedAt}
             routingState={routingState}
+            routingReadAt={routingLog.dataUpdatedAt}
           />
         </TabsContent>
         <TabsContent value="requests" className="mt-4">
