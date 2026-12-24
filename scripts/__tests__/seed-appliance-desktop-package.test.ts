@@ -21,8 +21,8 @@ vi.mock('node:child_process', async (importOriginal) => ({ ...(await importOrigi
 const { HUB_STACK_IMAGE_REPO, UNUSED_DESKTOP_APP_ADVICE, resolveApplianceHubImage, seedApplianceInstall } = await import('../lib/seed-appliance');
 
 /**
- * A command that uninstalls the desktop package. Its uninstall deletes the Hub's database, every app
- * and `~/.local/share/companion-hub`, which is the Hub the seed has just written (Companion-Hub#1831).
+ * A command that uninstalls the desktop package. Its uninstall takes down the Hub the seed has just
+ * written, with every app, and can delete their data (Companion-Hub#1831).
  */
 const PACKAGE_REMOVAL =
   /\b(apt(-get)?\s+(remove|purge|autoremove)|dpkg\s+(-r|-P|--remove|--purge)|dnf\s+(remove|erase)|yum\s+(remove|erase)|rpm\s+(-e|--erase)|zypper\s+(rm|remove))\b/;
@@ -301,8 +301,9 @@ describe('resolveApplianceHubImage — the seeding that is meant to happen', () 
 
 /**
  * Companion-Hub#1831. The seed writes the desktop's own layout and starts its compose, so the package's
- * uninstall (deb postrm, rpm postun) deletes the Hub it has just set up: the database volume, every app
- * and its data, and ~/.local/share/companion-hub. No message may point an operator at it.
+ * uninstall (deb postrm, rpm postun) takes down the Hub it has just set up, with every app. A purge, or an
+ * older release's uninstall, also deletes the database volume, the apps' data and
+ * ~/.local/share/companion-hub. No message may point an operator at it.
  */
 describe('never tells the operator to remove the desktop package', () => {
   let home: string;

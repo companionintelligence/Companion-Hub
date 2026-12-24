@@ -188,7 +188,7 @@ Or from repo root:
 pnpm run build:desktop
 ```
 
-On Linux, the desktop build patches generated `.deb` bundles with a Debian `postrm` maintainer script so uninstall can remove Hub runtime state and related Docker resources.
+On Linux, the desktop build patches generated `.deb` bundles with a Debian `postrm` maintainer script. Removing the package closes the app and takes the Hub's and every app's Docker containers, networks and images. The Hub's folders and Docker volumes stay until `apt purge`. The `.rpm` has the same script as its `postun`, without the purge. `distribution/README.md` has the details.
 
 On Windows, both packaged installers run the same cleanup before removing the app, invoking the bundled `resources/uninstall-cleanup.ps1` (sourced from `distribution/scripts/uninstall-cleanup.ps1` and shipped as a Tauri resource):
 

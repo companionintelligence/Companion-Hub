@@ -61,10 +61,10 @@ cleanup_hub_tunnel_dir() {
 # their whole names, bare or behind a Hub project's name (isHubStackVolume in
 # scripts/hub-cleanup-lib.ts): hub_tailscale_state can exist without a label, while a backup such
 # as ci_hub_pgdata_backup or another stack's ci-os-hub-staging_ci_hub_pgdata must stay. Volumes
-# labelled for the pre-rename ci-os-hub project go on every removal, as their names always matched.
-# Other ones labelled ci-hub, such as one declared in hub-compose.yml, go only with `purge`
-# (apt purge), since a plain remove kept them. Other runtipi-labelled volumes stay, as Runtipi is
-# also a separate product.
+# labelled for the pre-rename ci-os-hub project are always listed, as their names always matched.
+# Other ones labelled ci-hub, such as one declared in hub-compose.yml, are listed only with `purge`:
+# the uninstallers that delete data without one keep those. Other runtipi-labelled volumes stay, as
+# Runtipi is also a separate product.
 list_hub_volumes() {
   {
     for hub_project in ci-os-hub ci-hub; do
@@ -102,7 +102,8 @@ list_anonymous_volumes() {
 }
 
 # The ones the Hub stack's containers mount. For the ci-hub project that is the queue's alone unless
-# $1 is `purge`, as a service added in hub-compose.yml keeps its volumes on a plain remove.
+# $1 is `purge`: the uninstallers that delete data without one keep those of a service added in
+# hub-compose.yml.
 list_hub_anonymous_volumes() {
   {
     docker ps -aq --filter "label=com.docker.compose.project=ci-os-hub" 2>/dev/null || true
