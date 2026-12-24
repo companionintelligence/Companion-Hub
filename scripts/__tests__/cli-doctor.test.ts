@@ -320,7 +320,7 @@ describe('uninstallHub plan', () => {
     expect(shownBeforeAsking).toContain('volumes: ci-memory_ci-marketplace_data');
     expect(mocks.runHubCleanup).not.toHaveBeenCalled();
     const dockerCalls = (mocks.runCapture.mock.calls as unknown[][]).map((call) => (call[1] as string[]).join(' '));
-    expect(dockerCalls.filter((command) => !/^(ps|network ls|volume ls) /.test(command))).toEqual([]);
+    expect(dockerCalls.filter((command) => !/^(ps|inspect|network ls|volume ls) /.test(command))).toEqual([]);
   });
 });
 

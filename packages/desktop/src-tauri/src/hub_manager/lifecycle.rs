@@ -862,20 +862,7 @@ pub fn stop_hub_for_update(compose_path: &Path, env_path: &Path) -> Result<Strin
     );
 
     note_hub_stop();
-    let output = docker_command()
-        .envs(compose_env_file_vars(env_path))
-        .args([
-            "compose",
-            "--env-file",
-            &env_path.to_string_lossy(),
-            "--project-name",
-            "ci-hub",
-            "-f",
-            &compose_path.to_string_lossy(),
-            "down",
-            "--remove-orphans",
-        ])
-        .output()
+    let output = compose_down_hub_stack(compose_path, env_path, &data_dir)
         .map_err(|e| format!("Failed to run docker compose down: {}", e))?;
 
     if output.status.success() {
@@ -998,25 +985,11 @@ fn stop_hub_stack(compose_path: &Path, env_path: &Path, data_dir: &Path) -> Resu
     );
 
     note_hub_stop();
-    let output = docker_command()
-        .envs(compose_env_file_vars(env_path))
-        .args([
-            "compose",
-            "--env-file",
-            &env_path.to_string_lossy(),
-            "--project-name",
-            "ci-hub",
-            "-f",
-            &compose_path.to_string_lossy(),
-            "down",
-            "--remove-orphans",
-        ])
-        .output()
-        .map_err(|e| {
-            let message = format!("Failed to run docker compose down: {}", e);
-            let _ = append_desktop_log_for(data_dir, "hub.stop", &message);
-            with_view_logs_hint(message)
-        })?;
+    let output = compose_down_hub_stack(compose_path, env_path, data_dir).map_err(|e| {
+        let message = format!("Failed to run docker compose down: {}", e);
+        let _ = append_desktop_log_for(data_dir, "hub.stop", &message);
+        with_view_logs_hint(message)
+    })?;
 
     let combined_output = format_command_output(
         &String::from_utf8_lossy(&output.stdout),

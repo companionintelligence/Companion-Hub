@@ -211,6 +211,13 @@ names or their compose label: one whose name only contains a Hub volume's, such 
 also removes the other volumes compose labelled for the `ci-hub` project, such as one declared in
 `user-config/hub-compose.yml`. `apt remove` and the rpm, AUR and snap uninstallers keep those.
 
+Volumes without a name go as well: the ones the queue's and the apps' containers mount, and any
+unused one that holds an earlier queue's data, found by the check described for Windows below.
+`apt purge` also takes those of a service added in `hub-compose.yml`.
+
+The Hub's networks go, as listed for Windows below. Docker keeps one that a container the Hub didn't
+install is still on.
+
 On Windows, `uninstall-cleanup.ps1` also removes every network labelled with the Hub's compose
 project (`ci-hub_edge` and `ci-hub_internal` included), every app network once the `ci-hub`
 container that joins them is gone, and the `ci-hub-link_*` networks that link two apps. With `-DeleteAppData` it removes every volume labelled with

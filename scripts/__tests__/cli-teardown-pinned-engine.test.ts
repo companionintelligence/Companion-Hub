@@ -28,6 +28,8 @@ vi.mock('../lib/cli-proc.js', () => {
     }),
     runCapture: vi.fn((_cmd: string, args: string[], env?: Record<string, string | undefined>) => {
       record(args, env);
+      // Docker exits 1 for the name that isn't there, and prints the mounts of the one that is.
+      if (args[0] === 'inspect') return { ok: false, stdout: `${'1'.repeat(64)}\n\nsome_named_volume` };
       return args.join(' ') === 'ps -a --filter label=com.docker.compose.project=ci-hub --format {{.ID}}'
         ? { ok: true, stdout: 'c0ffee000001' }
         : { ok: true, stdout: '' };
@@ -104,6 +106,18 @@ describe('teardown on a Hub pinned to the TLS-only WSL engine', () => {
         DOCKER_CERT_PATH: wslEngineClientCertDir(),
       });
     }
+  });
+
+  it("down removes the queue's volume without a name, once the containers are gone, and no other", () => {
+    downHub('prod');
+
+    const calls = state.calls.map((call) => call.args);
+    const asked = calls.indexOf('inspect --format {{range .Mounts}}{{println .Name}}{{end}} ci-hub-queue ci-os-hub-queue');
+    const composeDown = calls.indexOf('compose --project-name ci-hub down');
+    expect(asked).toBeGreaterThan(-1);
+    expect(composeDown).toBeGreaterThan(asked);
+    expect(calls.filter((call) => call.startsWith('volume rm '))).toEqual([`volume rm ${'1'.repeat(64)}`]);
+    expect(calls.findIndex((call) => call.startsWith('volume rm '))).toBeGreaterThan(calls.indexOf('rm -f c0ffee000001'));
   });
 
   it('reset --dry-run lists the apps on that engine with the client certificate', async () => {

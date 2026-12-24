@@ -87,6 +87,82 @@ list_hub_volumes() {
 }
 # END hub docker volume list
 
+# BEGIN hub anonymous volume lists (identical in every Linux uninstall script)
+# Some volumes have no name of their own, the Hub queue's data among them, so list_hub_volumes can't
+# find them. Docker names those with 64 hex digits; only its newer versions label them as well. Each
+# function prints such names for the caller to remove.
+only_anonymous_volumes() {
+  awk 'length($0) == 64 && /^[0-9a-f]+$/ && !seen[$0]++'
+}
+
+# The ones mounted by the containers whose ids come on stdin. Ask before those containers go.
+# `docker rm -v` would miss some: when compose recreates a container it mounts the old anonymous
+# volume by name, and `rm -v` keeps those.
+list_anonymous_volumes() {
+  while IFS= read -r volume_cid; do
+    [ -n "$volume_cid" ] || continue
+    docker inspect --format '{{range .Mounts}}{{println .Name}}{{end}}' "$volume_cid" 2>/dev/null </dev/null || true
+  done | only_anonymous_volumes
+}
+
+# The ones the Hub stack's containers mount. For the ci-hub project that is the queue's alone unless
+# $1 is `purge`, as a service added in hub-compose.yml keeps its volumes on a plain remove.
+list_hub_anonymous_volumes() {
+  {
+    docker ps -aq --filter "label=com.docker.compose.project=ci-os-hub" 2>/dev/null || true
+    if [ "${1:-}" = purge ]; then
+      docker ps -aq --filter "label=com.docker.compose.project=ci-hub" 2>/dev/null || true
+    else
+      docker ps -aq --filter "label=com.docker.compose.project=ci-hub" \
+        --filter "label=com.docker.compose.service=ci-hub-queue" 2>/dev/null || true
+    fi
+  } | list_anonymous_volumes
+}
+
+# The ones an earlier Hub queue left behind, which no container uses any more. Docker records nothing
+# that ties them to the Hub, so go by what they hold: RabbitMQ data that names both of the Hub's queues
+# (queue.module.ts). One container looks, with the volumes mounted read-only and no network, from the
+# first of the images in "$@" that is on this machine.
+list_old_queue_volumes() {
+  unused_volumes="$(docker volume ls -q --filter dangling=true 2>/dev/null | only_anonymous_volumes)"
+  [ -n "$unused_volumes" ] || return 0
+  find_queues='for d in /v/*; do if [ -d $d/mnesia ] && grep -rqaF repo-queue $d/mnesia && grep -rqaF app-events-queue $d/mnesia; then basename $d; fi; done'
+  for look_image in "$@"; do
+    [ -n "$look_image" ] || continue
+    if queue_volumes="$(printf '%s\n' "$unused_volumes" | {
+      set --
+      while IFS= read -r volume; do set -- "$@" -v "$volume:/v/$volume:ro"; done
+      docker run --rm --pull never --network none --user 0 --entrypoint sh "$@" "$look_image" -c "$find_queues" 2>/dev/null </dev/null
+    })"; then
+      printf '%s\n' "$queue_volumes" | only_anonymous_volumes
+      return 0
+    fi
+  done
+  echo '[cleanup][INFO] Could not check unused anonymous volumes for old Hub queue data; they stay' >&2
+}
+# END hub anonymous volume lists
+
+# BEGIN hub docker network list (identical in every Linux uninstall script)
+# Prints the Hub's networks that are there: the shared one under each name it has had, every one
+# compose made for the Hub's project (ci-hub_edge and ci-hub_internal among them), every app's, and
+# the ones that link two apps. Ask once the Hub's containers are gone. The ci-hub container joins
+# each app network, so Docker keeps those while it runs. It also keeps one that any other container
+# is still on. Names outside Docker's charset are dropped.
+list_hub_networks() {
+  {
+    docker network ls --format '{{.Name}}' 2>/dev/null | while IFS= read -r hub_network; do
+      case "$hub_network" in
+        ci_hub_network|ci-hub_network|ci_os_hub_network|ci-os-hub_network) printf '%s\n' "$hub_network" ;;
+      esac
+    done
+    for network_label in com.docker.compose.project=ci-hub com.docker.compose.project=ci-os-hub \
+      ci-hub.managed=true ci-os-hub.managed=true ci-hub.app-link=true; do
+      docker network ls --filter "label=$network_label" --format '{{.Name}}' 2>/dev/null || true
+    done
+  } | awk '/^[A-Za-z0-9][A-Za-z0-9_.-]*$/ && !seen[$0]++'
+}
+# END hub docker network list
+
 cleanup_user_home() {
   home_dir="$1"
   [ -d "$home_dir" ] || return 0
@@ -128,6 +204,8 @@ cleanup_docker() {
   command -v docker >/dev/null 2>&1 || return 0
 
   hub_images="$({ snapshot_project_images "ci-os-hub"; snapshot_project_images "ci-hub"; } | awk 'NF && !seen[$0]++')"
+  hub_anonymous_volumes="$(list_hub_anonymous_volumes)"
+  queue_image="$(docker inspect --format '{{.Image}}' ci-hub-queue 2>/dev/null || true)"
 
   {
     docker ps -a --filter "label=com.docker.compose.project=ci-os-hub" --format '{{.Names}}' 2>/dev/null
@@ -141,9 +219,18 @@ cleanup_docker() {
   list_hub_volumes | while IFS= read -r volume; do
     docker volume rm "$volume" >/dev/null 2>&1 || true
   done
+  printf '%s\n' "$hub_anonymous_volumes" | while IFS= read -r volume; do
+    [ -n "$volume" ] && docker volume rm "$volume" >/dev/null 2>&1 || true
+  done
+  # Before the images go, as the check runs one of them.
+  old_queue_volumes="$(list_old_queue_volumes "$queue_image" rabbitmq:4-alpine)"
+  printf '%s\n' "$old_queue_volumes" | while IFS= read -r volume; do
+    [ -n "$volume" ] && docker volume rm "$volume" >/dev/null 2>&1 || true
+  done
 
-  docker network rm ci_os_hub_network >/dev/null 2>&1 || true
-  docker network rm ci-os-hub_network >/dev/null 2>&1 || true
+  list_hub_networks | while IFS= read -r network; do
+    docker network rm "$network" >/dev/null 2>&1 || true
+  done
 
   printf '%s\n' "$hub_images" | remove_images
 }
@@ -171,6 +258,7 @@ cleanup_marketplace_apps() {
     case "$project" in ci-os-hub|ci-hub) continue ;; esac
 
     project_images="$(snapshot_project_images "$project")"
+    project_anonymous_volumes="$(docker ps -aq --filter "label=com.docker.compose.project=$project" 2>/dev/null | list_anonymous_volumes)"
 
     docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}}' 2>/dev/null |
       while IFS= read -r cid; do
@@ -190,6 +278,9 @@ cleanup_marketplace_apps() {
         [ -n "$vol" ] && docker volume rm "$vol" >/dev/null 2>&1 || true
       done
 
+    printf '%s\n' "$project_anonymous_volumes" | while IFS= read -r volume; do
+      [ -n "$volume" ] && docker volume rm "$volume" >/dev/null 2>&1 || true
+    done
     printf '%s\n' "$project_images" | remove_images
   done
 }

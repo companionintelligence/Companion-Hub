@@ -430,7 +430,7 @@ function printUninstallPlan(plan: AppTeardownPlan) {
   if (plan.projects.length > 0) notes.push(dim("The apps' images are removed too."));
   notes.push(
     dim(
-      'Then the Hub\'s own containers and networks, its volumes (every one compose labelled for a Hub project, hub-compose.yml ones included) and every container whose name contains "e2e-".',
+      'Then the Hub\'s own containers and networks, its volumes (every one compose labelled for a Hub project, hub-compose.yml ones included, and its queue\'s unnamed ones) and every container whose name contains "e2e-".',
     ),
   );
   if (!plan.listed) notes.push('Docker did not list its containers, so this list may be incomplete.');

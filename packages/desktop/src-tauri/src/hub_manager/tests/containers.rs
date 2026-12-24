@@ -643,3 +643,112 @@ fn a_start_outlasts_the_keep_waiting_question_on_both_startup_screens() {
     assert!(bootstrap.contains("keep_waiting_for_hub_command"));
     assert!(app.contains("keep_waiting_for_hub_command"));
 }
+
+/// An engine with the Hub queue's container, which mounts a volume without a name.
+struct FakeQueueEngine {
+    queue_container: RefCell<bool>,
+    volumes: RefCell<Vec<String>>,
+}
+
+impl FakeQueueEngine {
+    fn docker(&self, args: &[&str]) -> std::io::Result<Output> {
+        let queue = *self.queue_container.borrow();
+        match args {
+            ["container", "inspect", "--format", _, "ci-hub-queue", "ci-os-hub-queue"] => {
+                // One of the two names is always missing, which docker reports with exit 1. A bind
+                // mount has no name, so it prints an empty line.
+                let mounts = format!("\n{}\nsome_named_volume\n", queue_volume());
+                let missing = "Error response from daemon: No such container: ci-os-hub-queue";
+                Ok(output(1, if queue { &mounts } else { "" }, missing))
+            }
+            ["volume", "rm", name] if queue => Ok(output(
+                1,
+                "",
+                &format!("Error response from daemon: remove {name}: volume is in use"),
+            )),
+            ["volume", "rm", name] => {
+                self.volumes.borrow_mut().retain(|volume| volume != name);
+                Ok(output(0, name, ""))
+            }
+            _ => panic!("fake docker: unexpected call {args:?}"),
+        }
+    }
+}
+
+fn queue_volume() -> String {
+    "7f1d2c93b8e04a56".repeat(4)
+}
+
+fn queue_engine() -> FakeQueueEngine {
+    FakeQueueEngine {
+        queue_container: RefCell::new(true),
+        volumes: RefCell::new(vec![
+            queue_volume(),
+            "ci_hub_pgdata".to_string(),
+            "some_named_volume".to_string(),
+        ]),
+    }
+}
+
+#[test]
+fn the_queues_unnamed_volume_goes_once_its_container_is_gone() {
+    let engine = queue_engine();
+    let docker = |args: &[&str]| engine.docker(args);
+    let data_dir = tempfile::tempdir().expect("tempdir");
+
+    let volumes = anonymous_queue_volumes(&docker);
+    assert_eq!(volumes, [queue_volume()], "named volumes must stay out");
+    *engine.queue_container.borrow_mut() = false;
+    remove_queue_volumes(&docker, &volumes, data_dir.path());
+
+    assert_eq!(
+        *engine.volumes.borrow(),
+        ["ci_hub_pgdata", "some_named_volume"]
+    );
+    let log = desktop_log(data_dir.path());
+    assert!(
+        log.contains("Removed the Hub queue's unused volume"),
+        "log: {log}"
+    );
+}
+
+#[test]
+fn the_queues_unnamed_volume_stays_while_a_container_uses_it() {
+    let engine = queue_engine();
+    let docker = |args: &[&str]| engine.docker(args);
+    let data_dir = tempfile::tempdir().expect("tempdir");
+
+    remove_queue_volumes(&docker, &anonymous_queue_volumes(&docker), data_dir.path());
+
+    assert_eq!(engine.volumes.borrow().len(), 3);
+    let log = desktop_log(data_dir.path());
+    assert!(
+        log.contains("Docker kept the Hub queue's volume"),
+        "log: {log}"
+    );
+}
+
+#[test]
+fn no_queue_container_or_no_docker_means_no_volume_to_remove() {
+    let engine = queue_engine();
+    *engine.queue_container.borrow_mut() = false;
+    assert!(anonymous_queue_volumes(&|args: &[&str]| engine.docker(args)).is_empty());
+    assert!(anonymous_queue_volumes(&|_: &[&str]| {
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    })
+    .is_empty());
+}
+
+/// Every stop of the Hub stack goes through the helper that removes the queue's volume.
+#[test]
+fn compose_down_for_the_hub_is_run_in_one_place() {
+    let sources = [
+        include_str!("../containers.rs"),
+        include_str!("../lifecycle.rs"),
+    ];
+    let downs: usize = sources
+        .iter()
+        .map(|source| source.matches("\"down\",").count())
+        .sum();
+    assert_eq!(downs, 1);
+}
