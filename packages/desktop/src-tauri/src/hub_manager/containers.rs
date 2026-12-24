@@ -1,6 +1,7 @@
 //! Container conflict healing, port release and health waiting.
 
 use super::*;
+use std::process::Output;
 
 const TRAEFIK_REMOVE_ATTEMPTS: u32 = 4;
 const TRAEFIK_REMOVE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -164,19 +165,16 @@ pub(crate) fn ensure_traefik_container_released(data_dir: &Path) -> Result<(), S
     remove_existing_traefik_container(data_dir)
 }
 
-/// Remove stale project containers left behind by a previous installation.
-/// Runs `docker compose down --remove-orphans` to clean up before a fresh start.
-pub fn cleanup_stale_project_containers(
+/// Runs `docker compose down --remove-orphans` for the Hub stack, then removes the volume its queue
+/// used. That volume has no name, so `down` keeps it, no later container mounts it again, and each
+/// update or Stop Hub left one more behind. `down -v` isn't the way: it takes the database too.
+pub(crate) fn compose_down_hub_stack(
     compose_path: &Path,
     env_path: &Path,
     data_dir: &Path,
-) -> Result<(), String> {
-    let _ = append_desktop_log_for(
-        data_dir,
-        "hub.cleanup",
-        "Cleaning up stale containers before start.",
-    );
-
+) -> std::io::Result<Output> {
+    let docker = |args: &[&str]| docker_command().args(args).output();
+    let queue_volumes = anonymous_queue_volumes(&docker);
     let output = docker_command()
         .envs(compose_env_file_vars(env_path))
         .args([
@@ -190,12 +188,74 @@ pub fn cleanup_stale_project_containers(
             "down",
             "--remove-orphans",
         ])
-        .output()
-        .map_err(|e| {
-            let message = format!("Failed to run cleanup compose down: {}", e);
-            let _ = append_desktop_log_for(data_dir, "hub.cleanup", &message);
-            message
-        })?;
+        .output()?;
+    remove_queue_volumes(&docker, &queue_volumes, data_dir);
+    Ok(output)
+}
+
+/// The volumes without a name that the Hub queue's container mounts. Docker names those with 64 hex
+/// digits. Empty when there is no such container or Docker can't say.
+pub(crate) fn anonymous_queue_volumes(
+    docker: &dyn Fn(&[&str]) -> std::io::Result<Output>,
+) -> Vec<String> {
+    let mut args = vec![
+        "container",
+        "inspect",
+        "--format",
+        "{{range .Mounts}}{{println .Name}}{{end}}",
+    ];
+    args.extend(HUB_QUEUE_NAMES);
+    // Docker exits 1 when it lacks either container, and still prints what it knows of the other.
+    let Ok(output) = docker(&args) else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|name| name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Removes them once the queue's container is gone. Docker refuses while a container still uses one,
+/// as after a `down` that didn't finish, and then it stays. Never a reason to fail the stop.
+pub(crate) fn remove_queue_volumes(
+    docker: &dyn Fn(&[&str]) -> std::io::Result<Output>,
+    volumes: &[String],
+    data_dir: &Path,
+) {
+    for volume in volumes {
+        let removed = docker(&["volume", "rm", volume]).is_ok_and(|output| output.status.success());
+        let _ = append_desktop_log_for(
+            data_dir,
+            "hub.cleanup",
+            &if removed {
+                format!("Removed the Hub queue's unused volume {volume}.")
+            } else {
+                format!("Docker kept the Hub queue's volume {volume}.")
+            },
+        );
+    }
+}
+
+/// Remove stale project containers left behind by a previous installation.
+/// Runs `docker compose down --remove-orphans` to clean up before a fresh start.
+pub fn cleanup_stale_project_containers(
+    compose_path: &Path,
+    env_path: &Path,
+    data_dir: &Path,
+) -> Result<(), String> {
+    let _ = append_desktop_log_for(
+        data_dir,
+        "hub.cleanup",
+        "Cleaning up stale containers before start.",
+    );
+
+    let output = compose_down_hub_stack(compose_path, env_path, data_dir).map_err(|e| {
+        let message = format!("Failed to run cleanup compose down: {}", e);
+        let _ = append_desktop_log_for(data_dir, "hub.cleanup", &message);
+        message
+    })?;
 
     let combined_output = format_command_output(
         &String::from_utf8_lossy(&output.stdout),
