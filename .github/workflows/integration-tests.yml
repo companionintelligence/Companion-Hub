@@ -12,8 +12,10 @@ on:
   workflow_call:
   workflow_dispatch:
 
+# Desktop Release calls this workflow beside others, and in all of them `github.workflow` is the caller's name.
+# The group names this workflow as well, or they would share one group and cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-integration-tests-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -23,6 +25,7 @@ permissions:
 jobs:
   integration-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

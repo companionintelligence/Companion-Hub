@@ -132,7 +132,9 @@ gh workflow run desktop-release.yml --repo companionintelligence/CI-Hub --ref de
 
 Required input: `tag` (release tag, for example `v0.2.27`)
 
-The container image, the desktop installers and the Android bundle build at the same time. Nothing is published until the container job (including its anonymous-pull check) and every desktop build have succeeded. If one of them fails, **Re-run failed jobs** repeats only that one and then publishes. Finished installers are kept for seven days.
+Every run starts the full tests on the commit it ships (`ci.yml`, `integration-tests.yml` and `image-boot.yml`), and builds the desktop installers and the Android bundle at the same time. The container image is built and published only when all three have passed, because Hubs can install it from then on. Everything else is published once the container job (including its anonymous-pull check) and every desktop build have succeeded.
+
+If a job fails, **Re-run failed jobs** repeats only that one and then goes on with the release. Finished installers are kept for seven days. That is also the way past a test that failed by chance: no input skips the tests. If a test fails again, fix it on `dev` and start a new release.
 
 Add `-f windows_store=true` to also build the Microsoft Store package (Windows x64, MSI and EXE, WebView2 embedded). It is uploaded to that run as the `windows-store-x64` artifact and is never attached to the release. See [DESKTOP-RELEASE-SIGNING.md](DESKTOP-RELEASE-SIGNING.md#windows-store-submission-runbook-partner-center).
 
