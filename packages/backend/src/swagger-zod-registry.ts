@@ -36,6 +36,7 @@ import {
   VerifyTotpBody,
 } from './modules/auth/dto/auth.dto';
 import { PoolAccessErrorDto, PoolAccessKeyBody, PoolAccessKeyDto } from './modules/auth/dto/pool-access.dto';
+import { AppGeocodeErrorDto, AppReverseGeocodeBody, AppReverseGeocodeDto } from './modules/geocode/dto/app-geocode.dto';
 import {
   AcknowledgeRestoreResponseDto,
   AppFormBody,
@@ -164,6 +165,9 @@ export const SWAGGER_ZOD_DTOS: ZodDto[] = [
   PoolAccessKeyBody,
   PoolAccessKeyDto,
   PoolAccessErrorDto,
+  AppReverseGeocodeBody,
+  AppReverseGeocodeDto,
+  AppGeocodeErrorDto,
   AppFormBody,
   CancelOperationBody,
   CancelOperationResponseDto,

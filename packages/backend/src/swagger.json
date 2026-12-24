@@ -7370,6 +7370,86 @@
         ]
       }
     },
+    "/api/geocode/apps/{urn}/reverse": {
+      "post": {
+        "operationId": "appReverseGeocode",
+        "parameters": [
+          {
+            "name": "urn",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppReverseGeocodeBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppReverseGeocodeDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused: `invalid_request`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppGeocodeErrorDto"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: `daily_limit`, `portal_rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppGeocodeErrorDto"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Refused: `portal_refused`, `portal_unsupported`, `portal_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppGeocodeErrorDto"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: `hub_not_paired`, `portal_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppGeocodeErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AppGeocode"
+        ]
+      }
+    },
     "/api/app-links": {
       "get": {
         "operationId": "list",
@@ -19017,6 +19097,168 @@
           "dataset",
           "hyperparameters",
           "resourcePolicy"
+        ],
+        "additionalProperties": false
+      },
+      "AppReverseGeocodeBody": {
+        "type": "object",
+        "properties": {
+          "points": {
+            "minItems": 1,
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "lat": {
+                  "type": "number",
+                  "minimum": -90,
+                  "maximum": 90
+                },
+                "lng": {
+                  "type": "number",
+                  "minimum": -180,
+                  "maximum": 180
+                }
+              },
+              "required": [
+                "lat",
+                "lng"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "points"
+        ],
+        "additionalProperties": false
+      },
+      "AppReverseGeocodeDto": {
+        "type": "object",
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "OK",
+                    "ZERO_RESULTS",
+                    "REQUEST_DENIED",
+                    "INVALID_REQUEST",
+                    "OVER_QUERY_LIMIT",
+                    "UNKNOWN_ERROR"
+                  ]
+                },
+                "cached": {
+                  "type": "boolean"
+                },
+                "refused": {
+                  "type": "boolean"
+                },
+                "lat": {
+                  "type": "number"
+                },
+                "lng": {
+                  "type": "number"
+                },
+                "normalizedAddress": {
+                  "type": "string"
+                },
+                "locationType": {
+                  "type": "string"
+                },
+                "partialMatch": {
+                  "type": "boolean"
+                },
+                "components": {
+                  "type": "object",
+                  "additionalProperties": {}
+                },
+                "errorMessage": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "query",
+                "status",
+                "cached"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "stats": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "number"
+              },
+              "unique": {
+                "type": "number"
+              },
+              "cached": {
+                "type": "number"
+              },
+              "fetched": {
+                "type": "number"
+              },
+              "refused": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "total",
+              "unique",
+              "cached",
+              "fetched"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "results",
+          "stats"
+        ],
+        "additionalProperties": false
+      },
+      "AppGeocodeErrorDto": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "invalid_request",
+                  "daily_limit",
+                  "hub_not_paired",
+                  "portal_unreachable",
+                  "portal_rate_limited",
+                  "portal_refused",
+                  "portal_unsupported",
+                  "portal_failed"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "error"
         ],
         "additionalProperties": false
       },

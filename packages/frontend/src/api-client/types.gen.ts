@@ -2495,6 +2495,45 @@ export type TrainingJobManifestBody = {
     };
 };
 
+export type AppReverseGeocodeBody = {
+    points: Array<{
+        lat: number;
+        lng: number;
+    }>;
+};
+
+export type AppReverseGeocodeDto = {
+    results: Array<{
+        query: string;
+        status: 'OK' | 'ZERO_RESULTS' | 'REQUEST_DENIED' | 'INVALID_REQUEST' | 'OVER_QUERY_LIMIT' | 'UNKNOWN_ERROR';
+        cached: boolean;
+        refused?: boolean;
+        lat?: number;
+        lng?: number;
+        normalizedAddress?: string;
+        locationType?: string;
+        partialMatch?: boolean;
+        components?: {
+            [key: string]: unknown;
+        };
+        errorMessage?: string;
+    }>;
+    stats: {
+        total: number;
+        unique: number;
+        cached: number;
+        fetched: number;
+        refused?: number;
+    };
+};
+
+export type AppGeocodeErrorDto = {
+    error: {
+        code: 'invalid_request' | 'daily_limit' | 'hub_not_paired' | 'portal_unreachable' | 'portal_rate_limited' | 'portal_refused' | 'portal_unsupported' | 'portal_failed';
+        message: string;
+    };
+};
+
 export type McpToolCallBody = {
     arguments?: {
         [key: string]: unknown;
@@ -6877,6 +6916,42 @@ export type Disconnect2Data = {
 export type Disconnect2Responses = {
     201: unknown;
 };
+
+export type AppReverseGeocodeData = {
+    body: AppReverseGeocodeBody;
+    path: {
+        urn: string;
+    };
+    query?: never;
+    url: '/api/geocode/apps/{urn}/reverse';
+};
+
+export type AppReverseGeocodeErrors = {
+    /**
+     * Refused: `invalid_request`
+     */
+    400: AppGeocodeErrorDto;
+    /**
+     * Refused: `daily_limit`, `portal_rate_limited`
+     */
+    429: AppGeocodeErrorDto;
+    /**
+     * Refused: `portal_refused`, `portal_unsupported`, `portal_failed`
+     */
+    502: AppGeocodeErrorDto;
+    /**
+     * Refused: `hub_not_paired`, `portal_unreachable`
+     */
+    503: AppGeocodeErrorDto;
+};
+
+export type AppReverseGeocodeError = AppReverseGeocodeErrors[keyof AppReverseGeocodeErrors];
+
+export type AppReverseGeocodeResponses = {
+    200: AppReverseGeocodeDto;
+};
+
+export type AppReverseGeocodeResponse = AppReverseGeocodeResponses[keyof AppReverseGeocodeResponses];
 
 export type ListData = {
     body?: never;

@@ -47,6 +47,7 @@ import { McpDisabledModule } from './modules/mcp/mcp-disabled.module';
 import { isMcpEnabled } from './modules/mcp/mcp-enabled';
 import { ApiKeyModule } from './modules/api-keys/api-key.module';
 import { MemoryConnectModule } from './modules/memory-connect/memory-connect.module';
+import { GeocodeModule } from './modules/geocode/geocode.module';
 import { AgentNotifyModule } from './modules/agent-notify/agent-notify.module';
 import { AppLinksModule } from './modules/app-links/app-links.module';
 import { InferenceModule } from './modules/inference/inference.module';
@@ -101,6 +102,8 @@ const imports: (DynamicModule | typeof I18nModule)[] = [
   // is mounted. Keys are only ever created deliberately; nothing is seeded at boot.
   ApiKeyModule,
   MemoryConnectModule,
+  // Address lookups for installed apps, through Companion Portal (POST /api/geocode/apps/:urn/reverse).
+  GeocodeModule,
   AppLinksModule,
 ];
 

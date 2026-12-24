@@ -492,6 +492,27 @@ export class PortalClientService {
   }
 
   /**
+   * Street addresses for points, from Companion Portal's geocoding proxy (`POST /api/geocode/reverse`),
+   * with this device's key. Portal snaps each point to its four-decimal cell before it caches it or asks
+   * the provider, and answers index-aligned `results` with the provider's status strings. Every cell it
+   * has not seen counts against this device's daily budget there, which first-party Memory spends too.
+   *
+   * The status and body are both the answer (`requestWithStatus`): 429 is Portal's rate limit, 401 and
+   * 403 a device key it refused, 404 a Portal from before the route. A request that got no answer at all
+   * throws {@link PortalUnreachableError}.
+   */
+  async postReverseGeocode(points: ReadonlyArray<{ lat: number; lng: number }>): Promise<{ status: number; data: unknown }> {
+    try {
+      return await this.requestWithStatus('post', '/geocode/reverse', { points });
+    } catch (error) {
+      if (isPortalNoAnswer(error)) {
+        throw new PortalUnreachableError(error);
+      }
+      throw error;
+    }
+  }
+
+  /**
    * Fetches the other devices in this device's own organization that reported a MagicDNS name at
    * check-in, for Hub Pool discovery only (CI-Portal ListPoolPeers). Returns nothing for a device
    * registered to no organization or to more than one, and nothing on any failure (the catch
