@@ -1,7 +1,9 @@
 import { Button } from '@/components/ui/Button';
+import { useAppContext } from '@/context/app-context';
 import { catalogAppSlug, findCatalogAppBySlug } from '@/lib/marketplace-app-slug';
 import { cn } from '@/lib/utils';
 import { portalAlternativesQueryOptions } from '@/lib/portal-alternatives';
+import { isArchitectureSupported } from '@/modules/app/helpers/architecture-support';
 import { getCategoryLabel } from '@/modules/app/helpers/category-label';
 import { iconForCategory } from '@/modules/app/helpers/table-helpers';
 import { useQuery } from '@tanstack/react-query';
@@ -186,6 +188,7 @@ export const RecommendationsStep = ({
   agentSlugs = [],
 }: RecommendationsStepProps) => {
   const { t } = useTranslation();
+  const { architecture } = useAppContext();
   const {
     apps: storeApps,
     isLoading: isCatalogLoading,
@@ -258,6 +261,10 @@ export const RecommendationsStep = ({
       // not yet synced into this Hub's local marketplace catalog.
       if (detected.has(pick.slug) || detected.has(name.trim().toLowerCase())) return [];
 
+      // The Hub refuses an app that has no build for its processor. A pick the catalog has not synced yet stays, as
+      // nothing says which processors it runs on.
+      if (!isArchitectureSupported(storeApp?.supported_architectures, architecture)) return [];
+
       return [
         {
           category: pick.category,
@@ -277,7 +284,7 @@ export const RecommendationsStep = ({
         },
       ];
     });
-  }, [alternativeMetadata, detectedNames, proprietaryMetadata, storeApps]);
+  }, [alternativeMetadata, architecture, detectedNames, proprietaryMetadata, storeApps]);
 
   const [selected, setSelected] = useState<Set<string>>(() => new Set(pinnedSlugs.filter((slug) => findCatalogAppBySlug(storeApps, slug) != null)));
 

@@ -13,7 +13,9 @@ type CapturedOptions = {
 
 const { appContext } = vi.hoisted(() => ({ appContext: { cloudflareAvailable: true } }));
 
-const { capturedFormProps } = vi.hoisted(() => ({ capturedFormProps: { current: null as { initialValues?: Record<string, unknown> } | null } }));
+type FormProps = { initialValues?: Record<string, unknown>; onSubmit?: (values: Record<string, unknown>) => void };
+
+const { capturedFormProps, mutate } = vi.hoisted(() => ({ capturedFormProps: { current: null as FormProps | null }, mutate: vi.fn() }));
 
 const { capturedOptions, invalidateAppQueries, addOptimisticInstalledApp, removeOptimisticInstalledApp, setOptimisticStatus, queryClient, calls } =
   vi.hoisted(() => {
@@ -51,7 +53,7 @@ vi.mock('@tanstack/react-query', () => ({
   // Capture the options so the mutation's own onMutate/onError can be exercised directly.
   useMutation: (options: CapturedOptions) => {
     capturedOptions.current = options;
-    return { mutate: vi.fn(), isPending: false };
+    return { mutate, isPending: false };
   },
   useQueryClient: () => queryClient,
 }));
@@ -80,7 +82,7 @@ vi.mock('../../install-form-buttons/install-form-buttons', () => ({
 }));
 
 vi.mock('../../install-form/install-form', () => ({
-  InstallForm: (props: { initialValues?: Record<string, unknown> }) => {
+  InstallForm: (props: FormProps) => {
     capturedFormProps.current = props;
     return null;
   },
@@ -204,6 +206,63 @@ describe('InstallDialog', () => {
 
       const reported = { app: { id: 3, status: 'running' } };
       expect(cachedAfterWrite(reported)).toBe(reported);
+    });
+  });
+
+  // On Public Web the form checks the address for some seconds before it hands the answers over.
+  it('drops answers that come after the dialog was closed, and takes those of the next time', () => {
+    const { rerender } = render(<InstallDialog info={INFO} isOpen onClose={vi.fn()} />);
+    const submitFirst = capturedFormProps.current?.onSubmit;
+    rerender(<InstallDialog info={INFO} isOpen={false} onClose={vi.fn()} />);
+    submitFirst?.({ PASSWORD: 'first' });
+    rerender(<InstallDialog info={INFO} isOpen onClose={vi.fn()} />);
+    submitFirst?.({ PASSWORD: 'first' });
+    expect(mutate).not.toHaveBeenCalled();
+
+    capturedFormProps.current?.onSubmit?.({ PASSWORD: 'second' });
+
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({ PASSWORD: 'second' }) }));
+  });
+
+  // The setup wizard shows the install in a row of its own.
+  describe('what it tells the page that opened it', () => {
+    const renderWithEvents = () => {
+      const events: string[] = [];
+      render(
+        <InstallDialog
+          info={INFO}
+          isOpen
+          onClose={() => events.push('closed')}
+          onRequested={() => events.push('requested')}
+          onRefused={(error) => events.push(`refused ${error.message}`)}
+        />,
+      );
+      return events;
+    };
+
+    it('says the request is out once the dialog has closed', async () => {
+      const events = renderWithEvents();
+
+      await capturedOptions.current?.onMutate?.();
+
+      expect(events).toEqual(['closed', 'requested']);
+    });
+
+    it('says the Hub refused the install, with the reason', () => {
+      const events = renderWithEvents();
+
+      capturedOptions.current?.onError?.({ message: 'APP_ERROR_PORT_ALREADY_IN_USE' });
+
+      expect(events).toEqual(['refused APP_ERROR_PORT_ALREADY_IN_USE']);
+    });
+
+    it('does not report an install already under way as refused', () => {
+      const events = renderWithEvents();
+
+      capturedOptions.current?.onError?.({ message: 'APP_ERROR_INSTALL_IN_PROGRESS' });
+
+      expect(events).toEqual([]);
     });
   });
 

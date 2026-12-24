@@ -194,6 +194,24 @@ the progress polling, never a request that has not been sent yet. The Hub tracks
 only once its turn comes, so the first save leaves out a chosen model still in the queue. When the
 wait ends with a different answer, the step saves the model defaults again.
 
+The wizard asks none of an app's own questions, and the Hub refuses an install that leaves a required
+one without an answer, such as a password to choose. `InstallStep` therefore reads each app's listing
+(`GET /api/marketplace/apps/:urn/listing`) and checks it with the rule the Hub uses, which is
+`isInstallFormValid` over `@ci-hub/common/validation`. An app that needs an answer isn't requested,
+unless the Hub already has it. Its row reads **Needs your answers**, and its button opens the normal
+install dialog on the access mode picked in setup. The button works once the AI settings are saved,
+because an app is installed with those. From the moment the dialog sends its request, the step follows
+that app like the others. If the Hub refuses, the row asks again and says why. If the Hub's answer is
+lost, the Hub may be installing the app all the same, so the row asks again only when the installed
+list doesn't have the app a minute later. An app whose listing can't be read is requested as it is, and
+a refusal for a missing answer turns it into such a row. Someone who continues without answering
+installs the app from the App Store later. See `install-step.test.tsx` and
+`install-step-answers.test.tsx`.
+
+`RecommendationsStep` leaves out a pick whose listing names processors (`supported_architectures`) when
+the Hub's isn't among them, because the Hub refuses that install. A pick the catalog hasn't synced yet
+stays.
+
 `RecommendationsStep` uses the Alternatives chart treatment for its optional app discovery section:
 it shows a curated 20-app shortlist across ten categories, grouped in compact paired comparison rows. Category
 counts, repeated column labels, and the agent-selection summary are intentionally omitted so this

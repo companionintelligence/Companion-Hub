@@ -248,36 +248,45 @@ describe('InstallForm', () => {
     expect(screen.getByText(/-example.com/)).toBeInTheDocument();
   });
 
-  it('shows Network settings link when Private VPN exposure is unavailable', () => {
-    vi.mocked(useAppContext).mockReturnValue({
-      userSettings: {
-        ciHubOrganizationSlug: undefined,
-        localDomain: 'ci.lan',
-        domain: 'example.com',
-        maxBackups: 5,
-        guestDashboard: false,
-      },
-      user: { advancedMode: false },
-      isProduction: true,
-      cloudflareAvailable: true,
-      tailscaleAvailable: false,
-    } as unknown as ReturnType<typeof useAppContext>);
+  describe('the link to the Network settings while Private VPN is unavailable', () => {
+    const renderForm = (hasCompletedOnboarding: boolean) => {
+      vi.mocked(useAppContext).mockReturnValue({
+        userSettings: {
+          ciHubOrganizationSlug: undefined,
+          localDomain: 'ci.lan',
+          domain: 'example.com',
+          maxBackups: 5,
+          guestDashboard: false,
+        },
+        user: { advancedMode: false, hasCompletedOnboarding },
+        isProduction: true,
+        cloudflareAvailable: true,
+        tailscaleAvailable: false,
+      } as unknown as ReturnType<typeof useAppContext>);
 
-    const mockInfo = {
-      urn: 'app:store',
-      form_fields: [],
-      exposable: true,
-      dynamic_config: true,
-    } as unknown as AppInfo;
+      const mockInfo = {
+        urn: 'app:store',
+        form_fields: [],
+        exposable: true,
+        dynamic_config: true,
+      } as unknown as AppInfo;
 
-    render(
-      <MemoryRouter>
-        <InstallForm info={mockInfo} onSubmit={vi.fn()} formId="test-form" formFields={[]} />
-      </MemoryRouter>,
-    );
+      render(
+        <MemoryRouter>
+          <InstallForm info={mockInfo} onSubmit={vi.fn()} formId="test-form" formFields={[]} />
+        </MemoryRouter>,
+      );
+      return screen.queryByRole('link', { name: 'APP_INSTALL_FORM_EXPOSURE_TAILSCALE_SETUP_LINK' });
+    };
 
-    const link = screen.getByRole('link', { name: 'APP_INSTALL_FORM_EXPOSURE_TAILSCALE_SETUP_LINK' });
-    expect(link).toHaveAttribute('href', '/settings?tab=network');
+    it('is shown', () => {
+      expect(renderForm(true)).toHaveAttribute('href', '/settings?tab=network');
+    });
+
+    it('is left out during setup, which every other page leads back to', () => {
+      expect(renderForm(false)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'COMMON_PRIVATE_VPN' })).toBeDisabled();
+    });
   });
 
   it('renders exposure mode buttons in local, private vpn, public order', () => {
