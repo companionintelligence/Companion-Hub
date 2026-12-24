@@ -1,5 +1,11 @@
 import { Test, type TestingModule } from '@nestjs/testing';
+import { InferenceBackendRegistry } from '../backends/backend-registry';
+import type { GpuProcessSamplerService } from '../gpu-process-sampler.service';
 import { HardwareInspectorService } from '../hardware-inspector.service';
+import { MemoryManagerService } from '../memory-manager.service';
+import { ModelPullerService } from '../model-puller.service';
+import { ModelRegistryService } from '../model-registry.service';
+import { ModelResidencyService } from '../model-residency.service';
 import { HostMetricsService } from '@/modules/system/host-metrics.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { FilesystemService } from '@/core/filesystem/filesystem.service';
@@ -120,6 +126,80 @@ describe('HardwareInspectorService', () => {
       expect(profile.gpu.unifiedMemory).toBe(true);
       expect(profile.gpu.vramMb).toBe(122880);
       expect(profile.tier).toBe('high');
+    });
+
+    // lspci in the Hub's container gives an Intel processor's graphics 256 MB, their window into the computer's memory. Read as
+    // a card with 256 MB, they left models no memory, and the Hub refused to download the model it had suggested itself.
+    describe('graphics in an Intel processor', () => {
+      const detectIntel = async (totalMb: number, vram: number | null = 256, model = 'TigerLake-LP GT2 [Iris Xe Graphics]') => {
+        (si.graphics as any) = vi.fn().mockResolvedValue({ controllers: [{ vendor: 'Intel Corporation', model, vram }] });
+        (si.cpu as any) = vi.fn().mockResolvedValue({ cores: 8, brand: 'Core™ i5-1135G7' });
+        filesystemService.readTextFile.mockImplementation(async (filePath: string) =>
+          filePath === '/host/proc/meminfo' ? `MemTotal: ${totalMb * 1024} kB\nMemAvailable: ${7_000 * 1024} kB` : null,
+        );
+        filesystemService.pathExists.mockResolvedValue(false);
+        execAsyncMock.mockRejectedValue(new Error('no nvidia-smi on this computer'));
+        return service.detect();
+      };
+
+      it.each([256, 128, 0, null])('share the memory of the computer when lspci says %s MB', async (vram) => {
+        const profile = await detectIntel(16_077, vram);
+
+        expect(profile.gpu).toMatchObject({
+          available: true,
+          vendor: 'intel',
+          model: 'TigerLake-LP GT2 [Iris Xe Graphics]',
+          unifiedMemory: true,
+          vramMb: 16_077,
+        });
+        expect(profile.effectiveInferenceMemoryMb).toBe(7_000);
+      });
+
+      // Ollama leaves them out by default, so they must not lift a computer above one without a graphics card.
+      it.each([
+        [12_288, 'insufficient'],
+        [16_077, 'cpu-only'],
+        [65_536, 'cpu-only'],
+      ])('rate a computer with %i MB like one without a graphics card: %s', async (totalMb, tier) => {
+        expect((await detectIntel(totalMb)).tier).toBe(tier);
+      });
+
+      it('are not taken for a card: an Arc keeps its own memory', async () => {
+        const { gpu } = await detectIntel(16_077, 16_384, 'DG2 [Arc A770]');
+
+        expect(gpu).toMatchObject({ vendor: 'intel', unifiedMemory: false, vramMb: 16_384 });
+      });
+
+      it('leave room to download, load, and pin the model the Hub suggests', async () => {
+        const profile = await detectIntel(16_077);
+        const registry = new ModelRegistryService(loggerService);
+        const engine = (type: string, running: boolean) =>
+          ({
+            type,
+            healthCheck: async () => ({ running, healthy: running, modelsLoaded: [] }),
+            listResident: async () => ({ backend: type, source: 'measured', models: [] }),
+          }) as never;
+        const backends = new InferenceBackendRegistry(
+          engine('ollama', true),
+          engine('vllm', false),
+          engine('lemonade', false),
+          engine('omlx', false),
+        );
+        const sampler = mock<GpuProcessSamplerService>();
+        sampler.sampleVramByProcess.mockResolvedValue([]);
+        const memory = new MemoryManagerService(loggerService, registry, backends, new ModelResidencyService(backends, loggerService), sampler);
+        const metrics = mock<HostMetricsService>();
+        metrics.getDisplayLoad.mockResolvedValue({ diskSize: 500, diskUsed: 100 } as never);
+        const puller = new ModelPullerService(loggerService, registry, service, memory, metrics, backends);
+
+        const suggested = registry.getRecommendedModelsForHardware(profile.tier, profile).find((m) => m.backend === 'ollama' && m.modality === 'llm');
+
+        expect(suggested?.id).toBe('qwen3-5-4b');
+        const footprintMb = suggested?.runtime.memoryFootprintMb ?? 0;
+        await expect(puller.evaluatePull('qwen3-5-4b')).resolves.toMatchObject({ canPull: true });
+        await expect(memory.canFitModel(profile, footprintMb)).resolves.toMatchObject({ fits: true });
+        await expect(memory.canPinModel(profile, footprintMb)).resolves.toEqual({ canPin: true });
+      });
     });
 
     it('S-HW-1.2: SHALL set gpu.vendor to none when no GPU detected', async () => {

@@ -599,6 +599,15 @@ export class HardwareInspectorService implements HostOsReader {
   }
 
   /**
+   * The graphics in an Intel processor, whose name doesn't mention them ("Core(TM) i5-1135G7"). They have no memory of
+   * their own, so lspci gives them their window into the computer's, usually 256 MB. No Intel card has so little. Taken for
+   * one, they left models 0 MB, and the Hub refused to download the model it had suggested itself.
+   */
+  private inferIntelGraphicsFromReading(gpu: HardwareProfile['gpu']): IntegratedGpuInference | null {
+    return gpu.vendor === 'intel' && gpu.vramMb < MIN_PLAUSIBLE_DISCRETE_VRAM_MB ? { vendor: 'intel', model: gpu.model } : null;
+  }
+
+  /**
    * An AMD APU's `vramMb` is {@link detectAmdApuMemoryFromSysfs}, what the amdgpu driver lets the GPU
    * address, when the driver states it; without it, the machine's RAM, as always. Sysfs is read only
    * once the APU inference applies.
@@ -609,7 +618,7 @@ export class HardwareInspectorService implements HostOsReader {
     totalRamMb: number,
     rocmRuntimeAvailable: boolean,
   ): Promise<HardwareProfile['gpu']> {
-    const integrated = this.inferIntegratedGpuFromCpu(cpuModel);
+    const integrated = this.inferIntegratedGpuFromCpu(cpuModel) ?? this.inferIntelGraphicsFromReading(gpu);
     const looksLikeDiscreteAmd = gpu.available && gpu.vendor === 'amd' && !gpu.unifiedMemory && gpu.vramMb >= MIN_PLAUSIBLE_DISCRETE_VRAM_MB;
 
     if (!integrated || looksLikeDiscreteAmd) {
@@ -632,7 +641,7 @@ export class HardwareInspectorService implements HostOsReader {
     const sharedMb = driverApuMemoryMb || totalRamMb;
 
     this.logger.info(
-      `[HardwareInspector] Inferred ${integrated.vendor.toUpperCase()} integrated GPU (${model}) from CPU "${cpuModel}" with ${sharedMb} MB shared memory${
+      `[HardwareInspector] Inferred ${integrated.vendor.toUpperCase()} integrated GPU (${model}) on CPU "${cpuModel}" with ${sharedMb} MB shared memory${
         sharedMb === totalRamMb ? '' : ` (the driver's VRAM plus GTT; ${totalRamMb} MB RAM)`
       }.`,
     );
@@ -682,8 +691,10 @@ export class HardwareInspectorService implements HostOsReader {
       }
     }
     // CPU-only with unified memory check. These computers can run models from 8 GB up, so a 16 GB laptop with
-    // AMD graphics rates low, not insufficient; medium would only list models it has no room for.
-    if (gpu.unifiedMemory) {
+    // AMD graphics rates low, not insufficient; medium would only list models it has no room for. Ollama leaves the
+    // graphics in an Intel processor out unless OLLAMA_IGPU_ENABLE is set, so with those a computer rates like one
+    // without a graphics card.
+    if (gpu.unifiedMemory && gpu.vendor !== 'intel') {
       if (ram.totalMb >= 32768) return 'high';
       if (ram.totalMb >= 16384) return 'medium';
       if (ram.totalMb >= 8192) return 'low';

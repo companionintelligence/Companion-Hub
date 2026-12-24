@@ -149,6 +149,12 @@ says the GPU can address. Without a ready GPU, a unified-memory node is rated by
 8 GB, and any other node is `cpu-only` from 16 GB of RAM and `insufficient` below that. A 16 GB computer
 reports a little less than 16,384 MB, so that last rung starts at 15 GB (`SIXTEEN_GB_COMPUTER_MIN_RAM_MB`).
 
+The graphics in an Intel processor count as unified memory, so the checks above measure a model against the
+computer's RAM. On Linux `lspci` gives them their window into that memory, usually 256 MB, and a card of that size
+would leave models nothing. Ollama leaves them out unless `OLLAMA_IGPU_ENABLE` is set and runs the model on the
+processor, so the computer keeps the tier of one without a graphics card. An Intel card with 512 MB or more is a
+discrete card. The tests are under "graphics in an Intel processor" in `hardware-inspector.service.test.ts`.
+
 The frontend (onboarding `RecommendedModels`/`OtherModels` in
 `packages/frontend/src/modules/onboarding/components/ai-setup/model-selection-card.tsx`, and the
 equivalent Settings AI page) reads the same `CuratedModel[]` the backend serves — there's no separate
