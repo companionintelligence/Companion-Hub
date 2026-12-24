@@ -1,5 +1,5 @@
 param(
-    # Print what the cleanup would remove and remove nothing.
+    # Print what the cleanup would stop and remove, and do neither.
     [switch]$DryRun,
     # Also delete the Hub's data: its data folder and tunnel token, the desktop app's own folders,
     # and the Hub's and the apps' Docker volumes. The NSIS uninstaller passes this when "Delete the
@@ -365,7 +365,7 @@ if ($CheckEngine) {
 # The cleanup doesn't start the engine. It says so and goes on.
 function Test-DockerEngine {
     docker version 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) { return }
+    if ($LASTEXITCODE -eq 0) { return $true }
     if ($hubDockerHost) {
         $engine = "The Docker engine the Hub ran on ($hubDockerHost)"
     }
@@ -374,6 +374,7 @@ function Test-DockerEngine {
         $engine = if ($context) { "The Docker engine (context $context)" } else { 'The Docker engine' }
     }
     Write-CleanupLog 'WARN' "$engine is not answering; the Hub's and the apps' containers may remain"
+    return $false
 }
 
 function Get-ContainerNamesByFilter {
@@ -465,6 +466,43 @@ function Get-UnusedHubQueueVolumes {
     Write-CleanupLog 'INFO' "Could not check $($unused.Count) unused anonymous volume(s) for old Hub queue data; they stay"
 }
 
+# Stops the containers in $Ids with one call, so side by side. Docker gives each the time to shut down that it
+# was created with: 2 minutes for the Hub's database, 10 seconds where nothing is set. The removal that follows
+# takes one that didn't stop all the same.
+function Stop-Containers {
+    param([string]$What, [string[]]$Ids)
+    $Ids = @($Ids | Where-Object { $_ } | Select-Object -Unique)
+    if (-not $Ids) { return }
+    if (-not $DryRun) { Write-CleanupLog 'INFO' "Stopping $What" }
+    $null = Invoke-CleanupCommand (@('stop') + $Ids)
+}
+
+# `docker rm -f` alone kills a database in the middle of its work, and without -DeleteAppData its data stays for
+# the next install. The Hub stops first: every few minutes it writes down which apps run, and an app that it saw
+# go down here would stay down after a reinstall. What else runs is looked up only then, as the Hub can start an
+# app until it is down. The lookup finds what the removal below takes: the containers of the Hub's and the apps'
+# compose projects, and those on the Hub's networks.
+function Stop-HubAndApps {
+    $hubProjects = @('ci-os-hub', 'ci-hub')
+    # A Hub from before the rename has the service ci-os-hub, in either project.
+    $hub = @(
+        foreach ($project in $hubProjects) {
+            foreach ($service in @('ci-os-hub', 'ci-hub')) {
+                docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service" 2>$null
+            }
+        }
+    )
+    Stop-Containers 'the Hub' $hub
+
+    $projects = $hubProjects + @(Get-ComposeProjectsByLabel 'ci-hub.managed=true') + @(Get-ComposeProjectsByLabel 'ci-os-hub.managed=true') |
+        Where-Object { $_ -match '^[A-Za-z0-9][A-Za-z0-9_.-]*$' } | Select-Object -Unique
+    $running = @(
+        foreach ($project in $projects) { docker ps -q --filter "label=com.docker.compose.project=$project" 2>$null }
+        foreach ($network in @('ci_hub_network', 'ci-hub_network', 'ci_os_hub_network', 'ci-os-hub_network')) { docker ps -q --filter "network=$network" 2>$null }
+    )
+    Stop-Containers 'its database and apps, which can take a few minutes' ($running | Where-Object { $_ -notin $hub })
+}
+
 # Marketplace apps run as their own compose projects (<app>_<store>), separate from
 # the Hub stack. New apps carry `ci-hub.managed=true`; pre-rename apps carry
 # `ci-os-hub.managed=true`. Discover the union, then remove each project's
@@ -525,7 +563,8 @@ function Remove-MarketplaceApps {
 }
 
 if (Get-Command docker -ErrorAction SilentlyContinue) {
-    Test-DockerEngine
+    $engineAnswers = Test-DockerEngine
+    if ($engineAnswers -and -not $DeleteAppData) { Stop-HubAndApps }
     Remove-MarketplaceApps
 
     $hubImages = @(Get-ProjectImageIds 'ci-os-hub') + @(Get-ProjectImageIds 'ci-hub') |
