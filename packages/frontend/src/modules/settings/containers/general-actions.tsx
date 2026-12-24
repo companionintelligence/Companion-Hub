@@ -582,9 +582,10 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
         { text: t('SETTINGS_ACTIONS_MANUAL_UPDATE_STEP_RELAUNCH') },
       ];
     } else if (kind === 'deb' || kind === 'rpm') {
-      // Install over the current app, never remove it first. Removing the package runs its cleanup,
-      // which deletes the Hub's database, every app with its data, and the Hub's folder. An install
-      // in place skips that: the old package's deb `postrm` sees `upgrade`, its rpm `postun` sees 1.
+      // Install over the current app, never remove it first. Removing the package runs the installed
+      // release's cleanup, which takes the Hub and its apps down, and an older release's also deletes the
+      // Hub's database, every app's data, and the Hub's folder. An install in place skips that: the old
+      // package's deb `postrm` sees `upgrade`, its rpm `postun` sees 1.
       // The version this computer already runs is installed again: apt skips it as "already the
       // newest version" and `rpm -U` refuses it as "already installed" without these flags.
       const reinstall = shellVersion !== null && shellUpdate.latestVersion === shellVersion;

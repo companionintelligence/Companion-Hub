@@ -10,13 +10,15 @@
  * The Linux scripts are executed for real, but only inside a sandbox: PATH holds nothing except
  * links to a few coreutils plus a fake `getent` (one passwd row pointing at a temp HOME) and a
  * fake `docker` that prints nothing. The real `getent` is unreachable, so a script can never
- * enumerate — and purge — the real users' homes, even if the fake were missing.
+ * enumerate — and purge — the real users' homes, even if the fake were missing. The deb and rpm scripts
+ * also look at running processes, so those run as a copy (package-removal-sandbox.ts).
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { sandboxedRemovalScript } from './package-removal-sandbox';
 
 const repoRoot = path.resolve(import.meta.dirname, '../..');
 const read = (relative: string) => fs.readFileSync(path.join(repoRoot, relative), 'utf-8');
@@ -131,9 +133,13 @@ describe('Linux uninstall scripts clean the tunnel folder', () => {
     }
   });
 
-  it.each(Object.entries(LINUX_SCRIPTS))('%s cleans the tunnel folder beside the data folder it removes', (_name, file) => {
-    expect(read(file)).toContain('cleanup_hub_tunnel_dir "$xdg_data_home/tunnel"');
-  });
+  // The rpm script removes no data folder.
+  it.each(Object.entries(LINUX_SCRIPTS).filter(([name]) => name !== 'rpm'))(
+    '%s cleans the tunnel folder beside the data folder it removes',
+    (_name, file) => {
+      expect(read(file)).toContain('cleanup_hub_tunnel_dir "$xdg_data_home/tunnel"');
+    },
+  );
 
   it('AUR runs cleanup only from post_remove, never on upgrade', () => {
     const aur = read(LINUX_SCRIPTS.aur);
@@ -179,6 +185,8 @@ describe.skipIf(process.platform === 'win32')('Linux uninstall scripts in a sand
     });
     return result;
   }
+
+  const removalScript = (name: 'deb' | 'rpm') => sandboxedRemovalScript(read(LINUX_SCRIPTS[name]), tempDir('ci-hub-uninstall-script-'));
 
   /** Refuse to run any script unless the sandbox demonstrably lists only the temp home. */
   function assertSandboxed(home: string) {
@@ -279,34 +287,38 @@ describe.skipIf(process.platform === 'win32')('Linux uninstall scripts in a sand
   // postrm's CLI-symlink step acts on /usr/bin/cihub, which only root could change.
   const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
 
-  it.skipIf(isRoot)('deb postrm remove purges the data folder and the tunnel files', () => {
+  it.skipIf(isRoot)('deb postrm remove keeps the data folder and the tunnel files, and purge deletes them', () => {
     const fixture = makeHome();
     assertSandboxed(fixture.home);
-    const result = run([path.join(repoRoot, LINUX_SCRIPTS.deb), 'remove'], fixture.home);
-    expect(result.status, result.stderr).toBe(0);
+    const removed = run([removalScript('deb'), 'remove'], fixture.home);
+    expect(removed.status, removed.stderr).toBe(0);
+    expectUntouched(fixture);
+
+    const purged = run([removalScript('deb'), 'purge'], fixture.home);
+    expect(purged.status, purged.stderr).toBe(0);
     expectPurged(fixture);
   });
 
   it.each(['upgrade', 'failed-upgrade', 'abort-upgrade', 'abort-install'])('deb postrm %s leaves everything in place', (action) => {
     const fixture = makeHome();
     assertSandboxed(fixture.home);
-    const result = run([path.join(repoRoot, LINUX_SCRIPTS.deb), action], fixture.home);
+    const result = run([removalScript('deb'), action], fixture.home);
     expect(result.status, result.stderr).toBe(0);
     expectUntouched(fixture);
   });
 
-  it('rpm postun on final erase purges the data folder and the tunnel files', () => {
+  it('rpm postun on final erase keeps the data folder and the tunnel files', () => {
     const fixture = makeHome();
     assertSandboxed(fixture.home);
-    const result = run([path.join(repoRoot, LINUX_SCRIPTS.rpm), '0'], fixture.home);
+    const result = run([removalScript('rpm'), '0'], fixture.home);
     expect(result.status, result.stderr).toBe(0);
-    expectPurged(fixture);
+    expectUntouched(fixture);
   });
 
   it('rpm postun during an upgrade leaves everything in place', () => {
     const fixture = makeHome();
     assertSandboxed(fixture.home);
-    const result = run([path.join(repoRoot, LINUX_SCRIPTS.rpm), '1'], fixture.home);
+    const result = run([removalScript('rpm'), '1'], fixture.home);
     expect(result.status, result.stderr).toBe(0);
     expectUntouched(fixture);
   });
