@@ -1176,6 +1176,26 @@ describe('AuthService', () => {
       ).rejects.toMatchObject({ message: 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE', status: 503 });
     });
 
+    it.each([
+      ['with its code', { status: 401, body: { code: 'UNAUTHORIZED' } as never, code: 'UNAUTHORIZED' }, 'WhoIs answered HTTP 401, UNAUTHORIZED'],
+      ['without text that is not a code', { status: 502, body: null, code: 'token=abc <html>' }, 'WhoIs answered HTTP 502'],
+      ['when no Portal is configured', null, 'this Hub has no Portal configured'],
+    ])('logs what Portal answered when a sign-in could not be checked, %s', async (_label, answer, logged) => {
+      federatedIdentityRepository.findByIssuerSubject.mockResolvedValue(undefined as never);
+      userRepository.getOperators.mockResolvedValue([{ id: 1, username: 'chamberlain@example.com' }] as never);
+      deviceRegistration.getFirstDeviceRegistration.mockResolvedValue({ id: 'org-1' } as never);
+      portal.whoisApps.mockResolvedValue(answer);
+
+      // The forward-auth path asks this on every app request, so asking alone logs nothing.
+      await expect(authService.resolvePairedOrgMembership('portal-person')).resolves.toBe('unknown');
+      expect(logger.warn).not.toHaveBeenCalled();
+
+      await expect(
+        authService.admitHubPerson({ issuer, subject: 'portal-person', email: 'person@example.com', emailVerified: true }),
+      ).rejects.toMatchObject({ message: 'AUTH_ERROR_ORG_CHECK_UNAVAILABLE' });
+      expect(logger.warn.mock.calls).toEqual([[`Could not confirm organization membership with CI Portal: ${logged}`]]);
+    });
+
     it('still answers 503 on a tie Portal could not settle (409)', async () => {
       federatedIdentityRepository.findByIssuerSubject.mockResolvedValue(undefined as never);
       userRepository.getOperators.mockResolvedValue([{ id: 1, username: 'chamberlain@example.com' }] as never);

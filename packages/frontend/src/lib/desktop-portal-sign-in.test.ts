@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setTauriSessionId } from '@/lib/api-fetch';
-import { addressingHub, DesktopSignInError, nativeTokenFetch, signInDesktopWithPortal } from './desktop-portal-sign-in';
+import { addressingHub, nativeTokenFetch, signInDesktopWithPortal } from './desktop-portal-sign-in';
+import { DesktopSignInError } from './desktop-sign-in-error';
 
 // The system browser is the only thing the test cannot run: it captures the authorize URL instead.
 const { openAuthInSystemBrowser, authorizeUrls } = vi.hoisted(() => {
@@ -202,8 +203,8 @@ describe('signInDesktopWithPortal', () => {
 
     const failure = signInDesktopWithPortal();
     await expect(failure).rejects.toBeInstanceOf(DesktopSignInError);
-    // Not a refusal the Hub words itself: the app says something went wrong.
-    await expect(failure).rejects.toMatchObject({ status: 401, messageKey: null });
+    // Not a refusal the Hub words itself: the app says the Hub refused, with the status.
+    await expect(failure).rejects.toMatchObject({ status: 401, messageKey: null, refusedByHub: true });
   });
 
   // The desktop app is how most Windows Hubs are signed in to. Dropping this body made the button say only

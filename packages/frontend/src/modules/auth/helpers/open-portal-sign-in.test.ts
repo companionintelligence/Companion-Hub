@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DesktopSignInError } from '@/lib/desktop-portal-sign-in';
+import { TokenRequestError } from '@companionintelligence/auth/token';
+import { DesktopSignInError } from '@/lib/desktop-sign-in-error';
 import { SignInCancelledError } from '@/vendor/ci-common/native/index';
 import { openPortalSignInOutsideApp } from './open-portal-sign-in';
 
@@ -38,8 +39,38 @@ describe('openPortalSignInOutsideApp on the desktop', () => {
     expect(toastError).toHaveBeenCalledWith('AUTH_ERROR_PORTAL_REJECTED_HUB {"command":"cihub register --code <code>"}');
   });
 
-  it('says something went wrong for a failure the Hub did not word', async () => {
-    signInDesktopWithPortal.mockRejectedValue(new DesktopSignInError('The Hub did not accept the Portal sign-in (401).', 401));
+  // The browser has just said the sign-in worked, so "an error occurred" left nobody to ask and nothing to look for.
+  it.each([
+    [
+      'the Hub, in a refusal it does not word',
+      new DesktopSignInError('The Hub did not accept the Portal sign-in (401).', 401, null, true),
+      'AUTH_PORTAL_ERROR_HUB_REFUSED {"detail":"HTTP 401"}',
+    ],
+    [
+      'the Portal, with its code',
+      new TokenRequestError('token endpoint returned HTTP 400 (invalid_target)', { status: 400, oauthError: 'invalid_target' }),
+      'AUTH_PORTAL_ERROR_TOKEN_REFUSED {"detail":"HTTP 400, invalid_target"}',
+    ],
+    [
+      'the Portal, without a code',
+      new TokenRequestError('token endpoint returned HTTP 502', { status: 502 }),
+      'AUTH_PORTAL_ERROR_TOKEN_REFUSED {"detail":"HTTP 502"}',
+    ],
+  ])('names who refused the sign-in: %s', async (_label, error, toasted) => {
+    signInDesktopWithPortal.mockRejectedValue(error);
+
+    openPortalSignInOutsideApp('https://hub.example.test/api/auth/portal/start', t);
+    await settled();
+
+    expect(toastError).toHaveBeenCalledWith(toasted);
+  });
+
+  it.each([
+    ['nothing answered', new TokenRequestError('token request failed before a response arrived')],
+    ['the Hub has no Portal', new DesktopSignInError('This Hub has no Portal to sign in with.', 500)],
+    ['the shell failed', new Error('begin_loopback failed')],
+  ])('says something went wrong when nobody refused the sign-in: %s', async (_label, error) => {
+    signInDesktopWithPortal.mockRejectedValue(error);
 
     openPortalSignInOutsideApp('https://hub.example.test/api/auth/portal/start', t);
     await settled();

@@ -81,7 +81,18 @@ export type PairedOrgMembershipDetail = {
    * that no retry will answer. Only pairing the Hub again does.
    */
   portalRejected?: true;
+  /** Set with `unknown` when WhoIs answered with something that is not an answer: what it said, for the log. */
+  whoIsAnswer?: string;
 };
+
+/** A WhoIs answer that settles nothing, in words. Only a code in Portal's own form is repeated: a proxy can send any text. */
+function describeUnsettledWhoIs(whois: { status: number; code?: string } | null): string {
+  if (!whois) {
+    return 'this Hub has no Portal configured';
+  }
+  const code = whois.code && /^[A-Z][A-Z_]{0,63}$/.test(whois.code) ? `, ${whois.code}` : '';
+  return `WhoIs answered HTTP ${whois.status}${code}`;
+}
 
 /**
  * The refusal for a sign-in whose membership could not be checked. Both deny. A Hub whose device key Portal
@@ -424,6 +435,10 @@ export class AuthService {
      */
     const detail = await this.resolvePairedOrgMembershipDetail(subject);
     if (detail.membership === 'unknown') {
+      // Logged for a sign-in only. The forward-auth path asks on every app request, and would repeat it on each.
+      if (detail.whoIsAnswer) {
+        this.logger.warn(`Could not confirm organization membership with CI Portal: ${detail.whoIsAnswer}`);
+      }
       throw orgCheckUnavailable(detail);
     }
     if (detail.membership === 'not-member' && !(isFirstOperator && detail.unpaired)) {
@@ -539,7 +554,7 @@ export class AuthService {
     // outage, a stale device key, a 403 that did not come from Portal, or a pairing tie Portal would not
     // settle (409 `ORGANIZATION_REQUIRED`).
     if (!whois || whois.status >= 400 || !whois.body) {
-      return unknown;
+      return { ...unknown, whoIsAnswer: describeUnsettledWhoIs(whois) };
     }
 
     // An empty `organizations` IS an answer: Portal knows this subject and puts them in none of ours.
