@@ -27,6 +27,9 @@ const desktopHubContainers = fs.readFileSync(path.join(repoRoot, 'packages/deskt
 
 const GATE_JOB = 'verify-anonymous-pull:';
 
+/** The jobs of desktop-release.yml that run the tests, and the workflow each one calls. */
+const TEST_JOBS = { tests: 'ci.yml', 'integration-tests': 'integration-tests.yml', 'image-boot': 'image-boot.yml' };
+
 /**
  * Source of the pull-gate job.
  *
@@ -59,7 +62,7 @@ describe('desktop-release.yml', () => {
     const scripts = [...guard.matchAll(/\n {8}run: (?:\|\n(?: {10}[^\n]*\n)+|[^\n]+\n)/g)].map((match) => match[0]);
     expect(scripts).toHaveLength(2);
     for (const script of scripts) expect(script).not.toContain('${{');
-    expect(desktopReleaseJob('build-container')).toMatch(/needs:\s*check-release-inputs/);
+    expect(waitsFor('build-container', 'check-release-inputs')).toBe(true);
   });
 
   it('asks for the Play release notes first, whenever the run will send the phone app to Play', () => {
@@ -77,6 +80,40 @@ describe('desktop-release.yml', () => {
     expect(roots).toEqual(['check-release-inputs']);
   });
 
+  // build-container moves the channel tag and adds the version to Portal's registry, where Hubs look for updates.
+  // A test that failed after it could no longer stop the version from reaching them.
+  it('publishes no image before the full tests, the integration tests and the image boot have passed', () => {
+    expect(needsOf('build-container')).toEqual(Object.keys(TEST_JOBS));
+    // Without an `if`, a job runs only when everything it needs succeeded, and no input can skip the tests.
+    for (const name of ['build-container', ...Object.keys(TEST_JOBS)]) expect(desktopReleaseJob(name), name).not.toMatch(/\n {4}if:/);
+    for (const [name, file] of Object.entries(TEST_JOBS)) expect(calledBy(name), name).toBe(file);
+  });
+
+  it('gives the workflows it runs side by side concurrency groups that differ', () => {
+    // `github.workflow` is the caller's name in a called workflow. Two that both use only that and the ref share
+    // one group, and the one that starts last cancels the other.
+    const calls = desktopReleaseJobs().flatMap((name) => {
+      const file = calledBy(name);
+      const group = file && readWorkflow(file).match(/\nconcurrency:\n {2}group: (.+)\n/)?.[1];
+      return group ? [{ name, group }] : [];
+    });
+    expect(calls.map(({ name }) => name)).toEqual(expect.arrayContaining(Object.keys(TEST_JOBS)));
+    for (const one of calls) {
+      const sideBySide = calls.filter(({ name }) => name !== one.name && !waitsFor(name, one.name) && !waitsFor(one.name, name));
+      expect(
+        sideBySide.filter(({ group }) => group === one.group).map(({ name }) => name),
+        `share a group with ${one.name}`,
+      ).toEqual([]);
+    }
+  });
+
+  it.each(Object.entries(TEST_JOBS))('grants %s what %s asks for', (name, file) => {
+    // A called workflow that asks for more than its caller grants stops the whole run from starting.
+    const asked = readWorkflow(file).match(/\npermissions:\n((?: {2}[a-z-]+: [a-z]+\n)+)/)?.[1];
+    expect(asked, `no permissions at the top of ${file}`).toBeDefined();
+    expect(desktopReleaseJob(name)).toContain(`\n    permissions:\n${asked?.replace(/^/gm, '    ').trimEnd()}\n`);
+  });
+
   // Hub 0.2.44 shipped pinning an image nobody could pull (#920). build-container includes the anonymous-pull
   // gate, and the builds start beside it to save time, so what stops that from shipping again is that every
   // job able to publish waits for it.
@@ -88,7 +125,7 @@ describe('desktop-release.yml', () => {
 
     // A new job that starts before the image is verified has to be added here on purpose.
     const early = desktopReleaseJobs().filter((name) => !waitsFor(name, 'build-container'));
-    expect(early).toEqual(['check-release-inputs', 'build-container', 'build', 'phone-android-build']);
+    expect(early).toEqual(['check-release-inputs', ...Object.keys(TEST_JOBS), 'build-container', 'build', 'phone-android-build']);
     for (const name of ['sign-manifest', 'upload-r2', 'finalize-release-page', 'publish-package-managers', 'phone-android', 'release-check']) {
       expect(waitsFor(name, 'release'), `${name} does not wait for release`).toBe(true);
     }
@@ -100,7 +137,7 @@ describe('desktop-release.yml', () => {
   });
 
   it('gives the jobs that start before the image is verified nothing to publish with', () => {
-    for (const name of ['build', 'phone-android-build']) {
+    for (const name of [...Object.keys(TEST_JOBS), 'build', 'phone-android-build']) {
       const job = desktopReleaseJob(name);
       expect(needsOf(name)).toEqual(['check-release-inputs']);
       expect(job).toMatch(/\n {4}permissions:\n {6}contents: read\n/);
@@ -222,6 +259,11 @@ function needsOf(name: string) {
   // A list written over several lines would otherwise read as "needs nothing".
   expect(names.length, `cannot read the needs of ${name}`).toBeGreaterThan(0);
   return names as string[];
+}
+
+/** The workflow of this repository that a job calls, if it calls one. */
+function calledBy(name: string) {
+  return desktopReleaseJob(name).match(/\n {4}uses: \.\/\.github\/workflows\/([\w-]+\.yml)\n/)?.[1];
 }
 
 /** Whether a job waits for another, directly or through the jobs it needs. */

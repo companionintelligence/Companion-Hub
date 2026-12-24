@@ -465,14 +465,15 @@ export function describeHubImageSource(resolved: Pick<ResolvedApplianceHubImage,
 
 /**
  * What the seed tells an operator about a desktop package nothing uses. Never "remove it": the
- * package's uninstall (deb `postrm` on remove or purge, rpm `postun` on erase) deletes every Hub-managed
- * app with its volumes, the Hub's containers, the `ci_hub_pgdata` volume and
+ * package's uninstall (deb `postrm` on remove or purge, rpm `postun` on erase) removes the containers of
+ * the Hub and of every app it manages. `apt purge`, and any uninstall of a release that did not keep the
+ * data yet, also deletes the apps' volumes, the `ci_hub_pgdata` volume and
  * `~/.local/share/companion-hub` in every home. That is the Hub this seed has just written, which uses
  * the desktop's own layout and compose (Companion-Hub#1831). The app only rewrites the env when it
  * runs, and it does not start at login on Linux, so keeping it closed is all it takes.
  */
 export const UNUSED_DESKTOP_APP_ADVICE =
-  'If nothing here uses the desktop app, quit it and leave it closed. Do not remove the companion-hub package: removing it deletes this Hub, its apps and their data.';
+  'If nothing here uses the desktop app, quit it and leave it closed. Do not remove the companion-hub package: removing it takes this Hub and its apps down, and can delete their data.';
 
 /**
  * The Hub image a fresh install pins, where it came from, and what on this machine disagrees.

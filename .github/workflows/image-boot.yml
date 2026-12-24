@@ -24,8 +24,10 @@ on:
   workflow_call:
   workflow_dispatch:
 
+# Desktop Release calls this workflow beside others, and in all of them `github.workflow` is the caller's name.
+# The group names this workflow as well, or they would share one group and cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-image-boot-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

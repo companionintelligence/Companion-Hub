@@ -41,11 +41,12 @@ on:
 concurrency:
   group: desktop-release
   cancel-in-progress: false
-# Order of the run. Everything slow starts together after check-release-inputs: the container image,
-# the desktop builds and the Android bundle. Everything that reaches users hangs off the `release` job,
-# and that job needs both the container job (image deployed, and proven pullable without a login) and
-# every desktop build. None of those publishing jobs may use always() or !cancelled() without checking
-# needs.release.result, or a failed container could still ship.
+# Order of the run. The tests, the desktop builds and the Android bundle start together after
+# check-release-inputs. The container job waits for the tests, because Hubs can install the image as soon
+# as that job has published it. Everything else that reaches users hangs off the `release` job, and that
+# job needs both the container job (image deployed, and proven pullable without a login) and every desktop
+# build. None of those publishing jobs may use always() or !cancelled() without checking
+# needs.release.result, or a failed test or container could still ship.
 jobs:
   # Before anything that holds a secret. The `build` job runs in the `production` Environment (the
   # Apple and Windows signing credentials) whatever the cloud target, so a production release from
@@ -90,9 +91,37 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag }}
         run: node packages/mobile/scripts/play-notes.mjs "$RELEASE_TAG"
 
+  # The full tests, on the commit this run ships. No push or pull request starts these three workflows, so
+  # without this a release could ship a commit they never ran on. There is no input to skip them: "Re-run
+  # failed jobs" repeats one that failed by chance and keeps the finished builds (docs/CI.md).
+  tests:
+    name: Tests
+    needs: check-release-inputs
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/ci.yml
+    secrets:
+      CI_MARKETPLACE_READ_TOKEN: ${{ secrets.CI_MARKETPLACE_READ_TOKEN }}
+
+  integration-tests:
+    name: Integration tests
+    needs: check-release-inputs
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/integration-tests.yml
+
+  image-boot:
+    name: Image boot
+    needs: check-release-inputs
+    permissions:
+      contents: read
+    uses: ./.github/workflows/image-boot.yml
+
   build-container:
     name: Build Hub Container
-    needs: check-release-inputs
+    needs: [tests, integration-tests, image-boot]
     uses: ./.github/workflows/build-container.yml
     with:
       environment: ${{ inputs.environment }}

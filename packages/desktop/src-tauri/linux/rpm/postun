@@ -65,10 +65,10 @@ cleanup_hub_tunnel_dir() {
 # their whole names, bare or behind a Hub project's name (isHubStackVolume in
 # scripts/hub-cleanup-lib.ts): hub_tailscale_state can exist without a label, while a backup such
 # as ci_hub_pgdata_backup or another stack's ci-os-hub-staging_ci_hub_pgdata must stay. Volumes
-# labelled for the pre-rename ci-os-hub project go on every removal, as their names always matched.
-# Other ones labelled ci-hub, such as one declared in hub-compose.yml, go only with `purge`
-# (apt purge), since a plain remove kept them. Other runtipi-labelled volumes stay, as Runtipi is
-# also a separate product.
+# labelled for the pre-rename ci-os-hub project are always listed, as their names always matched.
+# Other ones labelled ci-hub, such as one declared in hub-compose.yml, are listed only with `purge`:
+# the uninstallers that delete data without one keep those. Other runtipi-labelled volumes stay, as
+# Runtipi is also a separate product.
 list_hub_volumes() {
   {
     for hub_project in ci-os-hub ci-hub; do
@@ -106,7 +106,8 @@ list_anonymous_volumes() {
 }
 
 # The ones the Hub stack's containers mount. For the ci-hub project that is the queue's alone unless
-# $1 is `purge`, as a service added in hub-compose.yml keeps its volumes on a plain remove.
+# $1 is `purge`: the uninstallers that delete data without one keep those of a service added in
+# hub-compose.yml.
 list_hub_anonymous_volumes() {
   {
     docker ps -aq --filter "label=com.docker.compose.project=ci-os-hub" 2>/dev/null || true
@@ -163,23 +164,6 @@ list_hub_networks() {
 }
 # END hub docker network list
 
-cleanup_user_home() {
-  home_dir="$1"
-  [ -d "$home_dir" ] || return 0
-
-  xdg_data_home="$home_dir/.local/share"
-  xdg_config_home="$home_dir/.config"
-  xdg_cache_home="$home_dir/.cache"
-
-  for name in "Companion Hub" "companion-hub" "ci-hub" "CI-Hub" "computer.ci.app.hub"; do
-    rm -rf "$xdg_data_home/$name" >/dev/null 2>&1 || true
-    rm -rf "$xdg_config_home/$name" >/dev/null 2>&1 || true
-    rm -rf "$xdg_cache_home/$name" >/dev/null 2>&1 || true
-  done
-
-  cleanup_hub_tunnel_dir "$xdg_data_home/tunnel"
-}
-
 # Echo the unique image IDs used by a compose project: the images its containers
 # run (pulled or built) plus any compose-labeled built images. MUST be called
 # before the containers are removed — image refs can't be recovered afterwards.
@@ -204,8 +188,6 @@ cleanup_docker() {
   command -v docker >/dev/null 2>&1 || return 0
 
   hub_images="$({ snapshot_project_images "ci-os-hub"; snapshot_project_images "ci-hub"; } | awk 'NF && !seen[$0]++')"
-  hub_anonymous_volumes="$(list_hub_anonymous_volumes)"
-  queue_image="$(docker inspect --format '{{.Image}}' ci-hub-queue 2>/dev/null || true)"
 
   {
     docker ps -a --filter "label=com.docker.compose.project=ci-os-hub" --format '{{.Names}}' 2>/dev/null
@@ -214,18 +196,6 @@ cleanup_docker() {
     docker ps -a --filter "network=ci-os-hub_network" --format '{{.Names}}' 2>/dev/null
   } | awk 'NF && !seen[$0]++' | while IFS= read -r name; do
     docker rm -f "$name" >/dev/null 2>&1 || true
-  done
-
-  list_hub_volumes | while IFS= read -r volume; do
-    docker volume rm "$volume" >/dev/null 2>&1 || true
-  done
-  printf '%s\n' "$hub_anonymous_volumes" | while IFS= read -r volume; do
-    [ -n "$volume" ] && docker volume rm "$volume" >/dev/null 2>&1 || true
-  done
-  # Before the images go, as the check runs one of them.
-  old_queue_volumes="$(list_old_queue_volumes "$queue_image" rabbitmq:4-alpine)"
-  printf '%s\n' "$old_queue_volumes" | while IFS= read -r volume; do
-    [ -n "$volume" ] && docker volume rm "$volume" >/dev/null 2>&1 || true
   done
 
   list_hub_networks | while IFS= read -r network; do
@@ -240,7 +210,7 @@ cleanup_docker() {
 # Hub stamps every managed app container with `ci-os-hub.managed=true`
 # (see packages/backend/.../builders/compose.builder.ts), which is store-agnostic.
 # Discover the project set from those containers, then remove each project's
-# containers, networks (except the shared Hub network), and volumes.
+# containers and networks (except the shared Hub network).
 cleanup_marketplace_apps() {
   command -v docker >/dev/null 2>&1 || return 0
 
@@ -258,7 +228,6 @@ cleanup_marketplace_apps() {
     case "$project" in ci-os-hub|ci-hub) continue ;; esac
 
     project_images="$(snapshot_project_images "$project")"
-    project_anonymous_volumes="$(docker ps -aq --filter "label=com.docker.compose.project=$project" 2>/dev/null | list_anonymous_volumes)"
 
     docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}}' 2>/dev/null |
       while IFS= read -r cid; do
@@ -273,29 +242,199 @@ cleanup_marketplace_apps() {
         esac
       done
 
-    docker volume ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}' 2>/dev/null |
-      while IFS= read -r vol; do
-        [ -n "$vol" ] && docker volume rm "$vol" >/dev/null 2>&1 || true
-      done
-
-    printf '%s\n' "$project_anonymous_volumes" | while IFS= read -r volume; do
-      [ -n "$volume" ] && docker volume rm "$volume" >/dev/null 2>&1 || true
-    done
     printf '%s\n' "$project_images" | remove_images
   done
 }
 
+# BEGIN hub data (identical in the deb and rpm scripts)
+# Removing the package keeps the Hub's data: its folders, and the Docker volumes of the Hub and its
+# apps. The volumes are written to this file before the containers that mount them go. `apt purge` needs
+# that: dpkg runs `postrm remove` before `postrm purge`, so by then every container is gone, and nothing
+# else ties a volume without a name to its app. A later removal adds to the list.
+kept_volumes_file=/var/lib/misc/companion-hub.volumes
+
+# An app left open would start the Hub again when it finds it down, now that the files for that stay. This
+# closes it and its update listener. Their program file is gone by now, which Linux shows as deleted.
+close_desktop_app() {
+  for app_exe in /proc/[0-9]*/exe; do
+    if [ "$(readlink "$app_exe" 2>/dev/null)" = '/usr/bin/companion-hub (deleted)' ]; then
+      app_exe="${app_exe%/exe}"
+      kill "${app_exe##*/}" 2>/dev/null || true
+    fi
+  done
+}
+
+docker_state() {
+  if ! command -v docker >/dev/null 2>&1; then
+    echo missing
+  elif docker volume ls -q >/dev/null 2>&1; then
+    echo up
+  else
+    echo silent
+  fi
+}
+
+# Whether a Hub here ran in a Docker of its user's own, such as Docker Desktop, which root's `docker`
+# doesn't show. The desktop app notes which one it uses.
+hub_has_own_docker() {
+  list_home_dirs | while IFS= read -r engine_home; do
+    engine_note="$engine_home/.local/share/companion-hub/state/docker-engine.json"
+    if [ -f "$engine_note" ] && grep -qE '"kind": *"(desktop|rootless)"' "$engine_note" 2>/dev/null; then echo yes; fi
+  done | grep -q yes
+}
+
+# Stops the containers whose ids come on stdin, all at once. Docker gives each the time to shut down that
+# it was created with: 2 minutes for the Hub's database, 10 seconds where nothing is set.
+stop_containers() {
+  stop_what="$1"
+  set --
+  while IFS= read -r running_cid; do set -- "$@" "$running_cid"; done
+  [ $# -gt 0 ] || return 0
+  log INFO "Stopping $stop_what"
+  docker stop "$@" >/dev/null 2>&1 </dev/null || true
+}
+
+# `docker rm -f` alone kills a database in the middle of its work, and its data stays now. The Hub stops
+# first: every few minutes it writes down which apps run, and an app that it saw go down here would stay
+# down after a reinstall.
+stop_hub_and_apps() {
+  for hub_project in ci-os-hub ci-hub; do
+    docker ps -q --filter "label=com.docker.compose.project=$hub_project" \
+      --filter "label=com.docker.compose.service=$hub_project" 2>/dev/null || true
+  done | stop_containers 'the Hub'
+  {
+    docker ps -q --filter "network=ci_os_hub_network" 2>/dev/null || true
+    docker ps -q --filter "network=ci-os-hub_network" 2>/dev/null || true
+    {
+      printf 'ci-os-hub\nci-hub\n'
+      docker ps -a --filter "label=ci-os-hub.managed=true" --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null || true
+    } | awk 'NF && !seen[$0]++' | while IFS= read -r running_project; do
+      docker ps -q --filter "label=com.docker.compose.project=$running_project" 2>/dev/null </dev/null || true
+    done
+  } | awk 'NF && !seen[$0]++' | stop_containers 'its database and apps'
+}
+
+# Each app's compose project, <app>_<store>. Stopping an app removes its containers, so the folders
+# the Hub keeps for each app count as well.
+list_app_projects() {
+  {
+    docker ps -a --filter "label=ci-os-hub.managed=true" --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null || true
+    list_home_dirs | while IFS= read -r app_home; do
+      for app_dir in "$app_home/.local/share/companion-hub/apps"/*/* "$app_home/.local/share/companion-hub/app-data"/*/*; do
+        [ -d "$app_dir" ] || continue
+        app_store_dir="${app_dir%/*}"
+        app_project="${app_dir##*/}_${app_store_dir##*/}"
+        # Anyone can make a folder in their home. A line break in its name would add a project of another name.
+        case "$app_project" in *[!A-Za-z0-9_.-]*) continue ;; esac
+        printf '%s\n' "$app_project"
+      done
+    done
+  } | awk '/^[A-Za-z0-9][A-Za-z0-9_.-]*$/ && $0 != "ci-hub" && $0 != "ci-os-hub" && !seen[$0]++'
+}
+
+# The volumes with the Hub's or an app's data that are there, among them those an earlier removal wrote
+# down. Ask before the containers and images go: the look for old queue data runs one of the images.
+# Fails when Docker no longer answers.
+list_data_volumes() {
+  data_volume_names="$(
+    {
+      list_hub_volumes purge
+      list_hub_anonymous_volumes purge
+      list_app_projects | while IFS= read -r app_project; do
+        docker volume ls --filter "label=com.docker.compose.project=$app_project" --format '{{.Name}}' 2>/dev/null </dev/null || true
+        docker ps -aq --filter "label=com.docker.compose.project=$app_project" 2>/dev/null </dev/null | list_anonymous_volumes
+      done
+      list_old_queue_volumes "$(docker inspect --format '{{.Image}}' ci-hub-queue 2>/dev/null || true)" rabbitmq:4-alpine
+      cat "$kept_volumes_file" 2>/dev/null || true
+    } | awk '/^[A-Za-z0-9][A-Za-z0-9_.-]*$/ && !seen[$0]++'
+  )"
+  volumes_there="$(docker volume ls -q 2>/dev/null)" || return 1
+  printf '%s\n' "$volumes_there" | grep -Fxe "$data_volume_names" || true
+}
+
+write_volumes_down() {
+  (printf '%s\n' "$data_volumes" >"$kept_volumes_file") 2>/dev/null
+}
+
+# Stops the Hub and its apps, and sets $data_volumes and $engine. Call it before the cleanup, which takes
+# away the containers that show whose a volume is.
+find_data() {
+  engine="$(docker_state)"
+  data_volumes=''
+  if [ "$engine" = up ]; then
+    stop_hub_and_apps
+    data_volumes="$(list_data_volumes)" || engine=silent
+    # Already now, in case this is cut short once the containers go.
+    [ -z "$data_volumes" ] || write_volumes_down || true
+  fi
+  if [ "$engine" != missing ] && [ -z "$data_volumes" ] && hub_has_own_docker; then engine=own; fi
+}
+
+# The Hub's folders that are there, in every home, and its tunnel token beside the data folder.
+list_data_paths() {
+  list_home_dirs | while IFS= read -r data_home; do
+    for data_base in .local/share .config .cache; do
+      for data_name in "Companion Hub" companion-hub ci-hub CI-Hub computer.ci.app.hub; do
+        data_path="$data_home/$data_base/$data_name"
+        if [ -L "$data_path" ] && [ -e "$data_path" ]; then
+          printf '%s (a link: the data is where it points)\n' "$data_path"
+        elif [ -e "$data_path" ]; then
+          printf '%s\n' "$data_path"
+        fi
+      done
+    done
+    if is_cloudflared_tunnel_token "$data_home/.local/share/tunnel/token"; then
+      printf '%s\n' "$data_home/.local/share/tunnel/token"
+    fi
+  done
+}
+
+# Says where the data is, in lines that fit the 80 columns dnf cuts them to. Fails when there is no data, so
+# that the caller doesn't go on to say how to delete it.
+report_kept_data() {
+  data_paths="$(list_data_paths)"
+  [ -n "$data_paths$data_volumes" ] || return 1
+  echo "Companion Hub is removed. Your Hub's data is still on this computer:"
+  if [ -n "$data_paths" ]; then printf '%s\n' "$data_paths" | awk '{ print "  " $0 }'; fi
+  if [ -n "$data_volumes" ]; then
+    if write_volumes_down; then
+      echo "  Docker volumes: $(printf '%s\n' "$data_volumes" | awk 'END { print NR }'), listed in $kept_volumes_file"
+    else
+      echo '  Docker volumes:'
+      printf '%s\n' "$data_volumes" | awk '{ print "    " $0 }'
+    fi
+  elif [ "$engine" = own ]; then
+    echo '  Docker volumes, in Docker Desktop or another Docker of your own. Removing'
+    echo "  the package doesn't reach that one, so the Hub's containers stay as well."
+  elif [ "$engine" = silent ]; then
+    echo "  Docker volumes. Docker isn't answering, so they could not be listed,"
+    echo "  and the Hub's containers are still there too."
+  elif [ "$engine" = missing ]; then
+    echo "  Docker volumes, if Docker kept them when it was uninstalled."
+  fi
+  echo 'Install companion-hub again to go on using it.'
+}
+# END hub data
+
 # RPM postun receives the number of package instances left after transaction.
-# Run destructive cleanup only on final erase (0), not on upgrade (>0).
+# Run the cleanup only on final erase (0), not on upgrade (>0).
 if [ "${1:-0}" != "0" ]; then
   log INFO "Skipping uninstall cleanup during rpm lifecycle transition: $1"
   exit 0
 fi
 
 log INFO 'Running Companion Hub RPM postun cleanup (best effort)'
+close_desktop_app
+find_data
 cleanup_marketplace_apps
 cleanup_docker
-list_home_dirs | while IFS= read -r home_dir; do
-  cleanup_user_home "$home_dir"
-done
+# rpm has no purge, so this says how to delete the data by hand. It gives no `rm` command for the folders:
+# where dnf cuts a long path off, completing the command by hand could delete something else.
+if report_kept_data; then
+  echo 'To delete it for good, delete everything listed above.'
+  if [ -n "$data_volumes" ] && [ -s "$kept_volumes_file" ]; then
+    echo 'This deletes the Docker volumes:'
+    echo "  sudo xargs docker volume rm < $kept_volumes_file"
+  fi
+fi
 log INFO 'Companion Hub RPM postun cleanup complete'

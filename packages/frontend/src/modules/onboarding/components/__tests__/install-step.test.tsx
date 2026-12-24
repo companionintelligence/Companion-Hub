@@ -1,15 +1,20 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
-import { claimOnboardingInstallUrn } from '../../helpers/install-session';
+import type { ComponentProps } from 'react';
+import { claimOnboardingInstallUrn, onboardingInstallUrnClaimed } from '../../helpers/install-session';
 import { InstallStep } from '../install-step';
 import type { OnboardingApp } from '../../helpers/types';
+import type { InstallDialog } from '@/modules/app/components/dialogs/install-dialog/install-dialog';
 import { sdkOk, sdkFail } from '@/tests/sdk-mock-helpers';
+import { TranslatableError } from '@/types/error.types';
 
 const mockInvalidateQueries = vi.fn();
 const mockSetQueryData = vi.fn();
 
 const {
+  installDialog,
   installApp,
+  getAppListing,
   getInstalledApps,
   saveInferencePreferences,
   pinInferenceModel,
@@ -17,7 +22,9 @@ const {
   startInferenceModelPull,
   fetchInferencePreferences,
 } = vi.hoisted(() => ({
+  installDialog: { props: null as unknown },
   installApp: vi.fn(),
+  getAppListing: vi.fn(),
   getInstalledApps: vi.fn(),
   saveInferencePreferences: vi.fn(),
   pinInferenceModel: vi.fn(),
@@ -32,7 +39,16 @@ type TauriWindow = Window & {
 
 vi.mock('@/api-client/sdk.gen', () => ({
   installApp,
+  getAppListing,
   getInstalledApps,
+}));
+
+// `install-step-answers.test.tsx` runs the step with the real dialog.
+vi.mock('@/modules/app/components/dialogs/install-dialog/install-dialog', () => ({
+  InstallDialog: (props: ComponentProps<typeof InstallDialog>) => {
+    installDialog.props = props;
+    return props.isOpen ? <div role="dialog" aria-label={props.info.name} /> : null;
+  },
 }));
 
 vi.mock('@/lib/inference/inference-api', () => ({
@@ -87,7 +103,9 @@ describe('InstallStep', () => {
     sessionStorage.clear();
     vi.clearAllMocks();
     delete (window as TauriWindow).__TAURI_INTERNALS__;
+    installDialog.props = null;
     installApp.mockResolvedValue(sdkOk({}));
+    getAppListing.mockImplementation(async ({ path }: { path: { urn: string } }) => sdkOk({ info: { urn: path.urn, form_fields: [] } }));
     getInstalledApps.mockResolvedValue(sdkOk({ installed: [] }));
     saveInferencePreferences.mockResolvedValue(undefined);
     pinInferenceModel.mockResolvedValue(undefined);
@@ -1740,6 +1758,345 @@ describe('InstallStep', () => {
       await advance(2_000);
       expect(saveInferencePreferences).toHaveBeenCalledTimes(3);
       expect(saveInferencePreferences.mock.calls[2]?.[0]).toEqual(expect.objectContaining({ model: 'llama3-3-70b' }));
+    });
+  });
+
+  it('says why the Hub refused an install, in the words the rest of the Hub uses', async () => {
+    const refusal = new TranslatableError('APP_ERROR_PORT_ALREADY_IN_USE', { port: '8080', id: 'gitea' });
+    installApp.mockResolvedValue({ ...sdkFail(400, { message: refusal.message }), data: undefined, error: refusal });
+
+    render(<InstallStep apps={[makeApp('immich', 'Immich', 'immich:store1')]} onComplete={onComplete} />);
+
+    expect(await screen.findByText('Port 8080 is already in use by app gitea')).toBeInTheDocument();
+    expect(screen.getByTestId('status-failed')).toBeInTheDocument();
+    expect(screen.queryByText(/HTTP 400/)).not.toBeInTheDocument();
+  });
+
+  describe('an app with a question of its own', () => {
+    const nextcloud = { ...makeApp('nextcloud', 'Nextcloud', 'nextcloud:store1'), exposureMode: 'local' as const };
+    const gitea = makeApp('gitea', 'Gitea', 'gitea:store1');
+    const adminPassword = { type: 'password', label: 'Admin password', env_variable: 'NEXTCLOUD_ADMIN_PASSWORD', required: true };
+    const listingWith = (form_fields: unknown[]) => sdkOk({ info: { urn: 'nextcloud:store1', name: 'Nextcloud', port: 8301, form_fields } });
+    const nextcloudIs = (status: string) => sdkOk({ installed: [{ info: { urn: 'nextcloud:store1' }, app: { status } }] });
+    const answerButton = () => screen.getByRole('button', { name: 'Answer and install Nextcloud' });
+    const dialog = () => installDialog.props as ComponentProps<typeof InstallDialog>;
+    const advance = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
+    /** What the dialog does when its form is submitted. */
+    const submitAnswers = () =>
+      act(() => {
+        dialog().onClose();
+        dialog().onRequested?.();
+      });
+    /** What the dialog reports when the connection drops before the Hub has answered. */
+    const loseTheAnswer = () => act(() => dialog().onRefused?.(new TypeError('Failed to fetch')));
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      getAppListing.mockImplementation(async ({ path }: { path: { urn: string } }) =>
+        path.urn === nextcloud.urn ? listingWith([adminPassword]) : sdkOk({ info: { urn: path.urn, form_fields: [] } }),
+      );
+    });
+
+    it('waits for the answer, and installs the other apps meanwhile', async () => {
+      getInstalledApps
+        .mockResolvedValueOnce(sdkOk({ installed: [] }))
+        .mockResolvedValue(sdkOk({ installed: [{ info: { urn: 'gitea:store1' }, app: { status: 'running' } }] }));
+
+      render(<InstallStep apps={[nextcloud, gitea]} onComplete={onComplete} />);
+      await advance(1_000);
+
+      expect(installApp).toHaveBeenCalledTimes(1);
+      expect(installApp).toHaveBeenCalledWith(expect.objectContaining({ path: { urn: 'gitea:store1' } }));
+      expect(screen.getByTestId('status-needs-answers')).toBeInTheDocument();
+      expect(screen.getByText('Needs your answers')).toBeInTheDocument();
+      expect(screen.queryByTestId('status-failed')).not.toBeInTheDocument();
+      expect(screen.getByText('Some Apps Need Your Answers')).toBeInTheDocument();
+      expect(screen.queryByText('Installation Complete')).not.toBeInTheDocument();
+      expect(screen.getByTestId('install-progress-text')).toHaveTextContent(/^1 running, 1 waiting for your answers\.$/);
+      expect(screen.getByTestId('install-needs-answers-hint')).toHaveTextContent("aren't installed yet");
+      expect(screen.getByTestId('install-continue-btn')).toHaveTextContent(/^Continue$/);
+      expect(onboardingInstallUrnClaimed('nextcloud:store1')).toBe(false);
+    });
+
+    it.each([
+      ['a default', [{ ...adminPassword, type: 'text', default: 'admin' }]],
+      ['a value the Hub generates', [{ ...adminPassword, type: 'random' }]],
+      ['an optional answer', [{ ...adminPassword, required: false }]],
+    ])('installs an app straight away when its question has %s', async (_label, fields) => {
+      getAppListing.mockResolvedValue(listingWith(fields));
+
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} />);
+      await advance(1_000);
+
+      expect(installApp).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('status-needs-answers')).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ['refuses to give', async () => sdkFail(500)],
+      ['never gives', () => new Promise(() => {})],
+    ])('installs an app whose listing the Hub %s, and leaves the check to the Hub', async (_label, answer) => {
+      getAppListing.mockImplementation(answer);
+
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} />);
+      await advance(16_000);
+
+      expect(installApp).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('status-installing')).toBeInTheDocument();
+    });
+
+    it('opens the install dialog on the app, with the access picked in setup', async () => {
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} defaultExposureMode="tailscale" />);
+      await advance(1_000);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      fireEvent.click(answerButton());
+
+      expect(screen.getByRole('dialog', { name: 'Nextcloud' })).toBeInTheDocument();
+      expect(dialog().info.form_fields).toEqual([adminPassword]);
+      expect(dialog().retryExposureMode).toBe('local');
+    });
+
+    it('follows the app from the answer until it runs', async () => {
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} />);
+      await advance(1_000);
+      expect(screen.getByText('Some Apps Need Your Answers')).toBeInTheDocument();
+      fireEvent.click(answerButton());
+
+      submitAnswers();
+      await advance(3_000);
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.getByTestId('status-installing')).toBeInTheDocument();
+      expect(screen.getByText('Installing Apps')).toBeInTheDocument();
+      expect(screen.getByTestId('install-continue-btn')).toHaveTextContent('Continue (apps installing in background)');
+      expect(screen.queryByTestId('install-needs-answers-hint')).not.toBeInTheDocument();
+      // A reload from here on follows the install instead of asking again.
+      expect(onboardingInstallUrnClaimed('nextcloud:store1')).toBe(true);
+      // The dialog sent the request, so the step sends none of its own.
+      expect(installApp).not.toHaveBeenCalled();
+
+      getInstalledApps.mockResolvedValue(nextcloudIs('running'));
+      await advance(1_000);
+
+      expect(screen.getByTestId('status-running')).toBeInTheDocument();
+      expect(screen.getByText('Installation Complete')).toBeInTheDocument();
+    });
+
+    it('asks again, with the reason, when the Hub refuses the answers', async () => {
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} />);
+      await advance(1_000);
+      fireEvent.click(answerButton());
+      submitAnswers();
+      await advance(2_000);
+
+      act(() =>
+        dialog().onRefused?.(new TranslatableError('APP_ERROR_PORT_ALREADY_IN_USE', { port: '8301', id: 'gitea' }, { status: 409, url: '' })),
+      );
+      await advance(1_000);
+
+      expect(screen.getByText('Port 8301 is already in use by app gitea')).toBeInTheDocument();
+      expect(screen.getByText('Some Apps Need Your Answers')).toBeInTheDocument();
+      expect(onboardingInstallUrnClaimed('nextcloud:store1')).toBe(false);
+
+      fireEvent.click(answerButton());
+      expect(screen.getByRole('dialog', { name: 'Nextcloud' })).toBeInTheDocument();
+      submitAnswers();
+      getInstalledApps.mockResolvedValue(nextcloudIs('running'));
+      await advance(1_000);
+
+      expect(screen.queryByText('Port 8301 is already in use by app gitea')).not.toBeInTheDocument();
+      expect(screen.getByText('Installation Complete')).toBeInTheDocument();
+    });
+
+    // Asked again at once, someone could choose another password than the one the app is being set up with.
+    it('follows the app when the answer to its install was lost and the Hub has it', async () => {
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} />);
+      await advance(1_000);
+      fireEvent.click(answerButton());
+      submitAnswers();
+      loseTheAnswer();
+      await advance(30_000);
+
+      expect(screen.getByTestId('status-installing')).toBeInTheDocument();
+      expect(onboardingInstallUrnClaimed('nextcloud:store1')).toBe(true);
+
+      getInstalledApps.mockResolvedValue(nextcloudIs('installing'));
+      await advance(60_000);
+      expect(screen.getByTestId('status-installing')).toBeInTheDocument();
+
+      getInstalledApps.mockResolvedValue(nextcloudIs('running'));
+      await advance(1_000);
+      expect(screen.getByText('Installation Complete')).toBeInTheDocument();
+    });
+
+    it('asks again when the answer was lost and the Hub does not have the app a minute later', async () => {
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} />);
+      await advance(1_000);
+      fireEvent.click(answerButton());
+      // The Hub is away, which says nothing about the app.
+      getInstalledApps.mockRejectedValue(new TypeError('Failed to fetch'));
+      submitAnswers();
+      loseTheAnswer();
+      await advance(90_000);
+      expect(screen.getByTestId('status-installing')).toBeInTheDocument();
+
+      getInstalledApps.mockResolvedValue(sdkOk({ installed: [] }));
+      await advance(1_000);
+
+      expect(answerButton()).toBeEnabled();
+      expect(screen.getByText('Something went wrong. Retry, or refresh the page if it keeps happening.')).toBeInTheDocument();
+      expect(screen.getByText('Some Apps Need Your Answers')).toBeInTheDocument();
+      expect(onboardingInstallUrnClaimed('nextcloud:store1')).toBe(false);
+    });
+
+    it('asks again when the request fails after the step has stopped waiting for the app', async () => {
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} />);
+      await advance(1_000);
+      fireEvent.click(answerButton());
+      submitAnswers();
+      await advance(130_000);
+      expect(screen.getByTestId('status-incomplete')).toBeInTheDocument();
+
+      loseTheAnswer();
+      await advance(1_000);
+
+      expect(answerButton()).toBeEnabled();
+    });
+
+    it('takes the answers while the Hub has yet to answer another install', async () => {
+      installApp.mockReturnValue(new Promise(() => {}));
+      render(<InstallStep apps={[nextcloud, gitea]} onComplete={onComplete} />);
+      await advance(1_000);
+      expect(installApp).toHaveBeenCalledTimes(1);
+
+      expect(answerButton()).toBeEnabled();
+      fireEvent.click(answerButton());
+      submitAnswers();
+      getInstalledApps.mockResolvedValue(nextcloudIs('running'));
+      // Long past the confirm window, which for the other app starts with the Hub's answer.
+      await advance(150_000);
+
+      expect(screen.getByTestId('status-running')).toBeInTheDocument();
+      expect(screen.getByTestId('status-installing')).toBeInTheDocument();
+      expect(screen.queryByText('Installation Complete')).not.toBeInTheDocument();
+    });
+
+    it('does not ask about an app the Hub already has', async () => {
+      getInstalledApps.mockResolvedValue(nextcloudIs('running'));
+      saveInferencePreferences.mockReturnValue(new Promise(() => {}));
+
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} aiSetupConfig={{ ...runnerSetupConfig, backend: 'ollama' }} />);
+      await advance(1_000);
+
+      expect(getAppListing).toHaveBeenCalled();
+      expect(screen.queryByTestId('status-needs-answers')).not.toBeInTheDocument();
+    });
+
+    it('sends the person to the App Store when the questions cannot be read', async () => {
+      getAppListing.mockResolvedValue(sdkFail(500));
+      installApp.mockResolvedValue({ ...sdkFail(400), error: new TranslatableError('APP_INSTALL_FORM_ERROR_INVALID') });
+
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} />);
+      await advance(1_000);
+
+      expect(screen.getByTestId('status-failed')).toBeInTheDocument();
+      expect(screen.getByText("This app needs your answers, but its questions didn't load. Install it from the App Store.")).toBeInTheDocument();
+    });
+
+    // The Hub downloads the app's files for the install, and they can be newer than the listing it had.
+    it('asks for the answers when the Hub finds one missing that the listing did not ask for', async () => {
+      getAppListing.mockResolvedValueOnce(listingWith([])).mockResolvedValue(listingWith([adminPassword]));
+      installApp.mockResolvedValue({ ...sdkFail(400), error: new TranslatableError('APP_INSTALL_FORM_ERROR_INVALID') });
+
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} />);
+      await advance(1_000);
+
+      expect(installApp).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('status-failed')).not.toBeInTheDocument();
+      expect(onboardingInstallUrnClaimed('nextcloud:store1')).toBe(false);
+      fireEvent.click(answerButton());
+      expect(dialog().info.form_fields).toEqual([adminPassword]);
+    });
+
+    it('gives an app answered late as long to start as the others had', async () => {
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} />);
+      await advance(300_000);
+      fireEvent.click(answerButton());
+      submitAnswers();
+      getInstalledApps.mockResolvedValue(nextcloudIs('installing'));
+
+      await advance(110_000);
+      expect(screen.getByTestId('status-installing')).toBeInTheDocument();
+
+      await advance(15_000);
+      expect(screen.getByTestId('status-incomplete')).toBeInTheDocument();
+    });
+
+    it('follows an app answered while another one is still installing, and waits for both', async () => {
+      const both = (nextcloudStatus: string, giteaStatus: string) =>
+        sdkOk({
+          installed: [
+            { info: { urn: 'nextcloud:store1' }, app: { status: nextcloudStatus } },
+            { info: { urn: 'gitea:store1' }, app: { status: giteaStatus } },
+          ],
+        });
+      render(<InstallStep apps={[nextcloud, gitea]} onComplete={onComplete} />);
+      await advance(5_000);
+      fireEvent.click(answerButton());
+      submitAnswers();
+
+      getInstalledApps.mockResolvedValue(both('installing', 'running'));
+      await advance(2_000);
+      expect(screen.getByTestId('status-running')).toBeInTheDocument();
+      expect(screen.getByText('Installing Apps')).toBeInTheDocument();
+
+      getInstalledApps.mockResolvedValue(both('running', 'running'));
+      await advance(2_000);
+      expect(screen.getAllByTestId('status-running')).toHaveLength(2);
+      expect(screen.getByText('Installation Complete')).toBeInTheDocument();
+    });
+
+    // An AI app is installed with the AI settings the Hub has by then.
+    it('takes the answers once the AI settings are saved', async () => {
+      let save: (() => void) | undefined;
+      saveInferencePreferences.mockReturnValue(
+        new Promise<void>((resolve) => {
+          save = resolve;
+        }),
+      );
+
+      render(
+        <InstallStep
+          apps={[nextcloud]}
+          onComplete={onComplete}
+          aiSetupConfig={{ ...runnerSetupConfig, backend: 'ollama', selectedModels: ['gemma4-12b'], installedCatalogIds: ['gemma4-12b'] }}
+        />,
+      );
+      await advance(1_000);
+      expect(screen.getByText('Needs your answers after the AI setup')).toBeInTheDocument();
+      expect(answerButton()).toBeDisabled();
+
+      save?.();
+      await advance(1_000);
+      expect(screen.getByText('Needs your answers')).toBeInTheDocument();
+      expect(answerButton()).toBeEnabled();
+    });
+
+    it('does not ask again after a reload while the install is underway', async () => {
+      claimOnboardingInstallUrn('nextcloud:store1');
+      getInstalledApps.mockResolvedValue(nextcloudIs('installing'));
+
+      render(<InstallStep apps={[nextcloud]} onComplete={onComplete} resume />);
+      await advance(1_000);
+
+      expect(screen.getByTestId('status-installing')).toBeInTheDocument();
+      expect(getAppListing).not.toHaveBeenCalled();
+      expect(installApp).not.toHaveBeenCalled();
     });
   });
 });

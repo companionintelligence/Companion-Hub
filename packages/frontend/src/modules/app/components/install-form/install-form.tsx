@@ -1027,7 +1027,8 @@ export const InstallForm: React.FC<IProps> = ({
           )}
         />
         {info.force_expose && <p className="mt-2 text-xs text-muted-foreground">{t('APP_INSTALL_FORM_EXPOSURE_PUBLIC_WEB_ONLY')}</p>}
-        {!tailscaleAvailable && info.exposable && info.dynamic_config && !info.force_expose && (
+        {/* Not during setup: until it is finished every other page leads back there, which closes the form and loses the answers. */}
+        {!tailscaleAvailable && user.hasCompletedOnboarding && info.exposable && info.dynamic_config && !info.force_expose && (
           <p className="mt-2 text-xs text-muted-foreground">
             <Link to="/settings?tab=network" className="text-primary underline-offset-2 hover:underline">
               {t('APP_INSTALL_FORM_EXPOSURE_TAILSCALE_SETUP_LINK')}

@@ -10,10 +10,18 @@ name: Hub CI
 # <<< ci-local:gated
 on:
   workflow_call:
+    # A caller passes this by name, and a called workflow accepts only the secrets it declares. `ci-local restore`
+    # swaps this `on:` block for the commented original above, so copy this map into that original before you
+    # restore.
+    secrets:
+      CI_MARKETPLACE_READ_TOKEN:
+        required: false
   workflow_dispatch:
 
+# Desktop Release calls this workflow beside others, and in all of them `github.workflow` is the caller's name.
+# The group names this workflow as well, or they would share one group and cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -23,6 +31,7 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,6 +108,7 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

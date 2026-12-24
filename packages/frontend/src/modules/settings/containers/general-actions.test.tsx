@@ -269,7 +269,7 @@ describe('GeneralActionsContainer', () => {
       });
     }
 
-    // Removing the package runs its cleanup, which deletes the Hub, its apps and their data.
+    // Removing the package takes the Hub and its apps down, and an older release's cleanup deletes their data.
     const REMOVAL = /purge|apt remove|apt-get remove|dpkg -r|rpm -e|Remove the current app/i;
 
     it.each([

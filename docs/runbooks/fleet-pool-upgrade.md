@@ -84,7 +84,8 @@ gh workflow run build-container.yml --repo companionintelligence/CI-Hub \
 
 `environment=production` is what makes the resolver emit a versioned tag at all — `dev` and `staging`
 publish only their channel tag. This publishes `<image>` **and moves `latest`**, so plan it as a
-release, not a test.
+release, not a test. Unlike Desktop Release, it doesn't wait for any tests. Run `ci.yml`,
+`integration-tests.yml` and `image-boot.yml` on `<version>` first.
 
 Use `desktop-release.yml` instead only if you also want signed desktop bundles; it calls this same
 workflow and additionally needs the six Azure signing secrets on the `production` environment.

@@ -1,5 +1,5 @@
 param(
-    # Print what the cleanup would remove and remove nothing.
+    # Print what the cleanup would stop and remove, and do neither.
     [switch]$DryRun,
     # Also delete the Hub's data: its data folder and tunnel token, the desktop app's own folders,
     # and the Hub's and the apps' Docker volumes. The NSIS uninstaller passes this when "Delete the
@@ -365,7 +365,7 @@ if ($CheckEngine) {
 # The cleanup doesn't start the engine. It says so and goes on.
 function Test-DockerEngine {
     docker version 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) { return }
+    if ($LASTEXITCODE -eq 0) { return $true }
     if ($hubDockerHost) {
         $engine = "The Docker engine the Hub ran on ($hubDockerHost)"
     }
@@ -374,6 +374,7 @@ function Test-DockerEngine {
         $engine = if ($context) { "The Docker engine (context $context)" } else { 'The Docker engine' }
     }
     Write-CleanupLog 'WARN' "$engine is not answering; the Hub's and the apps' containers may remain"
+    return $false
 }
 
 function Get-ContainerNamesByFilter {
@@ -465,6 +466,43 @@ function Get-UnusedHubQueueVolumes {
     Write-CleanupLog 'INFO' "Could not check $($unused.Count) unused anonymous volume(s) for old Hub queue data; they stay"
 }
 
+# Stops the containers in $Ids with one call, so side by side. Docker gives each the time to shut down that it
+# was created with: 2 minutes for the Hub's database, 10 seconds where nothing is set. The removal that follows
+# takes one that didn't stop all the same.
+function Stop-Containers {
+    param([string]$What, [string[]]$Ids)
+    $Ids = @($Ids | Where-Object { $_ } | Select-Object -Unique)
+    if (-not $Ids) { return }
+    if (-not $DryRun) { Write-CleanupLog 'INFO' "Stopping $What" }
+    $null = Invoke-CleanupCommand (@('stop') + $Ids)
+}
+
+# `docker rm -f` alone kills a database in the middle of its work, and without -DeleteAppData its data stays for
+# the next install. The Hub stops first: every few minutes it writes down which apps run, and an app that it saw
+# go down here would stay down after a reinstall. What else runs is looked up only then, as the Hub can start an
+# app until it is down. The lookup finds what the removal below takes: the containers of the Hub's and the apps'
+# compose projects, and those on the Hub's networks.
+function Stop-HubAndApps {
+    $hubProjects = @('ci-os-hub', 'ci-hub')
+    # A Hub from before the rename has the service ci-os-hub, in either project.
+    $hub = @(
+        foreach ($project in $hubProjects) {
+            foreach ($service in @('ci-os-hub', 'ci-hub')) {
+                docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$service" 2>$null
+            }
+        }
+    )
+    Stop-Containers 'the Hub' $hub
+
+    $projects = $hubProjects + @(Get-ComposeProjectsByLabel 'ci-hub.managed=true') + @(Get-ComposeProjectsByLabel 'ci-os-hub.managed=true') |
+        Where-Object { $_ -match '^[A-Za-z0-9][A-Za-z0-9_.-]*$' } | Select-Object -Unique
+    $running = @(
+        foreach ($project in $projects) { docker ps -q --filter "label=com.docker.compose.project=$project" 2>$null }
+        foreach ($network in @('ci_hub_network', 'ci-hub_network', 'ci_os_hub_network', 'ci-os-hub_network')) { docker ps -q --filter "network=$network" 2>$null }
+    )
+    Stop-Containers 'its database and apps, which can take a few minutes' ($running | Where-Object { $_ -notin $hub })
+}
+
 # Marketplace apps run as their own compose projects (<app>_<store>), separate from
 # the Hub stack. New apps carry `ci-hub.managed=true`; pre-rename apps carry
 # `ci-os-hub.managed=true`. Discover the union, then remove each project's
@@ -525,7 +563,8 @@ function Remove-MarketplaceApps {
 }
 
 if (Get-Command docker -ErrorAction SilentlyContinue) {
-    Test-DockerEngine
+    $engineAnswers = Test-DockerEngine
+    if ($engineAnswers -and -not $DeleteAppData) { Stop-HubAndApps }
     Remove-MarketplaceApps
 
     $hubImages = @(Get-ProjectImageIds 'ci-os-hub') + @(Get-ProjectImageIds 'ci-hub') |
@@ -607,6 +646,47 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
     Write-CleanupLog 'INFO' 'Docker is not available; skipping Docker cleanup'
 }
 # END docker cleanup
+
+# WSL stops a distro soon after its last program ends, so the desktop app (wsl.rs) and its logon script
+# (engine_alt.rs) keep the Docker engine's distro up with `wsl.exe -d Ubuntu -u root -- sleep infinity`.
+# Those outlive the app. One started by an app version from before working_dir.rs works in the install
+# folder, which Windows then doesn't delete. They stop here, after the Docker cleanup, which needs the
+# engine up, and only when the Hub ran on that engine and nothing else runs on it: without them the
+# distro stops, and every container in it.
+function Stop-WslKeepalive {
+    if (-not $hubDockerHost -or $hubDockerHost.TrimEnd('/') -ne 'tcp://127.0.0.1:2376') { return }
+    foreach ($needed in @('Get-CimInstance', 'docker')) {
+        if (-not (Get-Command $needed -ErrorAction SilentlyContinue)) { return }
+    }
+
+    $keepaliveCommand = '^"?([^"]*\\)?wsl(\.exe)?"?\s+-d\s+Ubuntu(-\S+)?\s+-u\s+root\s+--\s+sleep\s+infinity\s*$'
+    $session = (Get-Process -Id $PID).SessionId
+    $keepalives = @(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -eq $session -and $_.CommandLine -match $keepaliveCommand })
+    if ($keepalives.Count -eq 0) { return }
+
+    if ($DryRun) {
+        Write-CleanupLog 'DRYRUN' "Would stop what keeps the Docker engine's WSL distro running, unless other containers run there"
+        return
+    }
+    $running = @(docker ps -q 2>$null | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0) {
+        Write-CleanupLog 'WARN' "Docker in WSL is not answering; leaving what keeps its WSL distro running"
+        return
+    }
+    if ($running.Count -gt 0) {
+        Write-CleanupLog 'INFO' "Other containers run on Docker in WSL; leaving what keeps its WSL distro running"
+        return
+    }
+    foreach ($keepalive in $keepalives) {
+        # One wsl.exe starts the other, so the second can be gone by the time its turn comes.
+        Stop-Process -Id $keepalive.ProcessId -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $keepalive.ProcessId -Timeout 5 -ErrorAction SilentlyContinue
+    }
+    Write-CleanupLog 'INFO' "Stopped what kept the Docker engine's WSL distro running"
+}
+
+Stop-WslKeepalive
 
 # Current user. GetFolderPath honors relocated/roaming AppData.
 Remove-HubUserFiles $appData $localAppData ([Environment]::GetFolderPath('Startup'))

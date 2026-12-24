@@ -156,7 +156,7 @@ scoop install companion-hub
 Companion Hub now ships best-effort uninstall cleanup hooks/scripts for maintained channels:
 
 - Windows: Chocolatey + Scoop uninstaller scripts, **and both packaged installers — the NSIS `-setup.exe` and the WiX `.msi`** (covers WinGet, whose manifest installs one of those)
-- Linux: Debian `postrm`, AUR `post_remove`, and Snap `hooks/remove`
+- Linux: Debian `postrm`, rpm `postun`, AUR `post_remove`, and Snap `hooks/remove`
 - Shared script artifacts: `distribution/scripts/uninstall-cleanup.sh` and `distribution/scripts/uninstall-cleanup.ps1`
 
 Linux desktop `.deb` bundles receive the `postrm` maintainer script in a post-build repack step via `packages/desktop/scripts/patch-deb-maintainer-scripts.sh`. The repack writes every entry as `root:root` (`dpkg-deb --root-owner-group`) and fails the build if one is not. Without it, 0.3.5 and 0.3.6 installed every file owned by uid 1001, the build runner's user. dpkg leaves the owner of a folder that already exists as it is, so on an upgrade from those releases `preinst` (before unpacking) and `postinst` hand the package's folders back to root.
@@ -181,17 +181,24 @@ and the hook passes it on to `uninstall-cleanup.ps1` as `-DeleteAppData`.
 - Unticked: the uninstall removes the program, the Hub's and every app's containers and
   networks, their images, the `Companion Hub\bin` entry on the user PATH and the
   `CompanionHub-WSL-Docker.vbs` logon script that keeps the Docker Engine's WSL2 distro
-  running. It keeps `%APPDATA%\companion-hub` (the `.env` with the Hub's identity, `state\`,
+  running. It also stops the `wsl.exe` processes that keep the distro running now, unless other
+  containers run on that engine. It keeps `%APPDATA%\companion-hub` (the `.env` with the Hub's identity, `state\`,
   app data, backups, media, settings), the tunnel token beside it, the desktop app's own
   `computer.ci.app.hub` folders, and every Docker volume: `ci_hub_pgdata`,
   `hub_tailscale_state`, and each app's named and anonymous volumes. A reinstall comes back
-  paired, with its apps and their data. The apps' containers are gone, so the apps show as
-  stopped until you start them, unless the reinstall is a newer version: the Hub restarts
-  running apps when it boots on a new version. Anonymous volumes can't be attached to the new
-  containers, so they stay behind unused.
+  paired, with its apps and their data, and starts the apps that were running. Anonymous volumes
+  can't be attached to the new containers, so they stay behind unused.
 - Ticked: all of that goes too, on any real uninstall (Windows Settings, the Start menu, the
   same version's "Uninstall Companion Hub", a script). An installer replacing the app with
   another version ignores the box, as described above.
+
+When the data stays, the script shuts everything down before it removes a container, so that
+databases close cleanly. The Hub goes first: until it is down, it can start an app, or record one
+that just went down as stopped, and a reinstall then wouldn't start it. The Hub's database, its queue
+and every app follow, all at once. Each container gets the stop time it was created with: 2 minutes
+for the Hub's database, 10 seconds where nothing is set. An app can ask for more, so an uninstall can
+take several minutes. With `-DeleteAppData` the script kills the containers instead. So does the
+Scoop uninstaller, which is a script of its own.
 
 A silent (`/S`) or passive (`/P`) uninstall skips the confirm page, so it keeps the data unless
 its command line has `/DELETEAPPDATA`; that covers Chocolatey and WinGet. The `.msi` has no such
@@ -199,17 +206,50 @@ box and runs the script without `-DeleteAppData`, so it keeps the data as well. 
 afterwards, run `uninstall-cleanup.ps1 -DeleteAppData` from this repository; the installed copy
 goes with the program.
 
-**On Linux every uninstall deletes the Hub's data, a plain `apt remove` included.** Cleanup
-deletes Hub-related state in user config/cache/data directories **and the Hub Docker data volumes**
-(`ci_hub_pgdata`, `ci_hub_app_data`, `hub_tailscale_state`, bare or with a Hub project's name in
-front such as `ci-hub_ci_hub_pgdata`, plus every volume of the pre-rename `ci-os-hub` compose
-project), that is the database and all app data. This is intentional
-([#566](https://github.com/companionintelligence/Companion-Hub/issues/566)). There is no
-confirmation prompt. Users must back up before uninstalling. The volumes are matched by their whole
-names or their compose label: one whose name only contains a Hub volume's, such as a backup kept as
-`ci_hub_pgdata_backup` or another stack's `ci-os-hub-staging_ci_hub_pgdata`, stays. `apt purge`
-also removes the other volumes compose labelled for the `ci-hub` project, such as one declared in
-`user-config/hub-compose.yml`. `apt remove` and the rpm, AUR and snap uninstallers keep those.
+**On Linux, removing the deb or rpm package keeps the Hub's data. Only `apt purge` deletes it.**
+Every removal closes the desktop app and shuts down the Hub, then its database and the apps, so that
+databases close cleanly and the Hub's record of which apps run stays right. Then it takes their
+containers, networks and images. `apt remove` and an rpm erase keep the Hub's folders in every home
+(config, cache and data), its tunnel token, and the Docker volumes of the Hub and its apps. They print
+where those are and write the volumes' names to `/var/lib/misc/companion-hub.volumes`. A reinstall uses
+the data again and starts the apps that were running. rpm has no purge, so its script also prints how to
+delete the data by hand.
+
+`apt purge` deletes the folders and the volumes. dpkg runs `postrm remove` before `postrm purge`, even
+for a purge of an installed package, so by then no container is left to say which volumes it mounted.
+The purge takes the volumes in that file, the Hub's own by name and label, and those of every app with
+a folder in the data folder (`apps/<store>/<app>` or `app-data/<store>/<app>`), which gives the app's
+compose project. It prints what it could not delete, such as a volume that another container uses by
+then. When Docker isn't answering or is uninstalled, it keeps the file and prints the command that
+deletes the volumes later. Some things stay:
+
+- A volume without a name whose app was stopped before the removal, as Docker records nothing that ties
+  it to the app.
+- App data outside the data folder (a custom App data path).
+- A data folder that is a link, with what it points to. The script runs as root, and anyone can make a
+  link in their home. It prints the link.
+- Everything in Docker Desktop or a rootless Docker, containers included, as root's `docker` doesn't show
+  that engine. Both `apt remove` and `apt purge` say so when the desktop app has recorded one in
+  `state/docker-engine.json`.
+
+See `uninstall-docker-leftovers.test.ts` in `scripts/__tests__/`.
+
+Older releases delete the data on every removal
+([#566](https://github.com/companionintelligence/Companion-Hub/issues/566)), and it is the installed
+release's script that runs.
+
+**The AUR and snap packages and `uninstall-cleanup.sh` still delete the Hub's data on every uninstall.**
+Cleanup deletes Hub-related state in user config/cache/data directories **and the Hub Docker data
+volumes** (`ci_hub_pgdata`, `ci_hub_app_data`, `hub_tailscale_state`, bare or with a Hub project's name
+in front such as `ci-hub_ci_hub_pgdata`, plus every volume of the pre-rename `ci-os-hub` compose
+project), that is the database and all app data. There is no confirmation prompt. Users must back up
+before uninstalling.
+
+The volumes are matched by their whole names or their compose label: one whose name only contains a
+Hub volume's, such as a backup kept as `ci_hub_pgdata_backup` or another stack's
+`ci-os-hub-staging_ci_hub_pgdata`, stays. `apt purge` also removes the other volumes compose labelled
+for the `ci-hub` project, such as one declared in `user-config/hub-compose.yml`. The AUR and snap
+uninstallers keep those.
 
 Volumes without a name go as well: the ones the queue's and the apps' containers mount, and any
 unused one that holds an earlier queue's data, found by the check described for Windows below.
@@ -227,8 +267,8 @@ the old anonymous volume by name, and `rm -v` keeps those. An uninstall that kee
 the queue's anonymous volume unused, so `-DeleteAppData` also removes every unused anonymous volume
 that holds RabbitMQ data naming both of the Hub's queues. It looks inside with a short-lived
 container of the queue's image, with the volumes read-only. Without that image on the PC, it logs that
-it couldn't check and keeps them. Run it with `-DryRun` to list what it would remove without
-removing anything.
+it couldn't check and keeps them. Run it with `-DryRun` to list what it would stop and
+remove without doing either.
 It must work under Windows PowerShell 5.1, which the installers use: keep double quotes out
 of any `--format` template it passes to docker, because 5.1 drops them, and name a label
 with a Go raw string in backticks instead.
@@ -258,7 +298,8 @@ uninstall goes on, and a passive one doesn't ask. The record of the engine goes 
 to clean up afterwards, set `DOCKER_CONTEXT` to the engine's context (`wsl-engine` for the one in
 WSL, `docker context ls` lists them) before you run the script.
 
-**The Cloudflare tunnel token is removed too** (on Windows only with `-DeleteAppData`). The desktop keeps it in a folder named
+**The Cloudflare tunnel token is removed too** (on Windows only with `-DeleteAppData`, with the deb
+only on `apt purge`, never with the rpm). The desktop keeps it in a folder named
 `tunnel` *beside* its data folder (`~/.local/share/tunnel`, `%APPDATA%\tunnel`,
 `~/Library/Application Support/tunnel`; compose mounts `${ROOT_FOLDER_HOST}/../tunnel`), so
 deleting the named Hub folders alone left it behind and a reinstall reconnected the old
@@ -274,7 +315,8 @@ the app to the Trash run no cleanup at all.
 Each app Hub installs runs as its own Compose project (`<app>_<store>`) rather than as part
 of the Hub stack, so the uninstallers discover them via the `ci-os-hub.managed=true` label
 that Hub stamps on every managed app container (store-agnostic) and remove each app's
-containers, networks, and volumes (on Windows the volumes only with `-DeleteAppData`).
+containers, networks, and volumes (on Windows the volumes only with `-DeleteAppData`, with the deb
+only on `apt purge`, never with the rpm).
 Without this, app containers such as
 `ci-hermes_ci-marketplace-…` keep running after Hub is gone.
 

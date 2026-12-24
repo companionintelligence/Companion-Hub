@@ -6,12 +6,13 @@
  * They now take the Hub stack's three volumes by their whole names (isHubStackVolume in
  * scripts/hub-cleanup-lib.ts, which `cihub reset` uses) and every volume labelled for the pre-rename ci-os-hub
  * project, whose names the old match always took. `apt purge` also takes the other volumes compose labelled
- * for the ci-hub project, such as one declared in hub-compose.yml. A plain remove and the uninstallers that
- * have no purge keep those, as they did before.
+ * for the ci-hub project, such as one declared in hub-compose.yml. The AUR, snap and shared scripts keep those.
+ * `apt remove` and the rpm package keep every volume.
  *
  * Each script runs for real in a sandbox, as in uninstall-tunnel-cleanup.test.ts: PATH holds only a few
  * coreutils, a fake `getent` that lists one temp home and a fake `docker` that answers `volume ls` from
- * a fixture and records `volume rm`. The real engine and the real homes are out of reach.
+ * a fixture and records `volume rm`. The real engine and the real homes are out of reach. The deb and rpm
+ * scripts also look at running processes, so those run as a copy (package-removal-sandbox.ts).
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -19,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HUB_STACK_PROJECT_NAMES, HUB_STACK_VOLUME_KEYS, isHubStackVolume } from '../hub-cleanup-lib';
+import { sandboxedRemovalScript } from './package-removal-sandbox';
 
 const repoRoot = path.resolve(import.meta.dirname, '../..');
 const read = (relative: string) => fs.readFileSync(path.join(repoRoot, relative), 'utf-8');
@@ -108,7 +110,7 @@ describe('Linux uninstall scripts list the Hub volumes', () => {
 
   it.each(Object.entries(LINUX_SCRIPTS))('%s removes volumes only from that list, never by part of a name', (_name, file) => {
     const source = read(file);
-    expect(source).toMatch(/list_hub_volumes( "\$\{1:-\}")? \| while IFS= read -r \w+; do/);
+    expect(source).toMatch(/^ *list_hub_volumes( \| while IFS= read -r \w+; do| purge)$/m);
     expect(source).not.toMatch(/\*ci_hub_pgdata\*|\*ci-os-hub\*|\*hub_tailscale_state\*/);
   });
 
@@ -223,6 +225,8 @@ describe.skipIf(process.platform === 'win32')('Linux uninstall scripts in a sand
     return fs.existsSync(removed) ? fs.readFileSync(removed, 'utf-8').split('\n').filter(Boolean) : [];
   }
 
+  const removalScript = (name: 'deb' | 'rpm') => sandboxedRemovalScript(read(LINUX_SCRIPTS[name]), fs.mkdtempSync(path.join(sandbox, 'script-')));
+
   const hubVolumeNames = HUB_VOLUMES.map(([name]) => name).sort();
   const purgedVolumeNames = [...HUB_VOLUMES, ...PURGE_ONLY_VOLUMES].map(([name]) => name).sort();
 
@@ -233,24 +237,19 @@ describe.skipIf(process.platform === 'win32')('Linux uninstall scripts in a sand
   // postrm's CLI-symlink step acts on /usr/bin/cihub, which only root could change.
   const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
 
-  it.skipIf(isRoot)('deb postrm remove takes the Hub stack volumes and keeps the rest, hub-compose.yml ones included', () => {
-    expectHubVolumesOnly(run(shell, [path.join(repoRoot, LINUX_SCRIPTS.deb), 'remove']));
+  it.skipIf(isRoot)('deb postrm purge takes the Hub volumes and the others compose labelled ci-hub, and nothing else', () => {
+    expect(run(shell, [removalScript('deb'), 'purge']).sort()).toEqual(purgedVolumeNames);
   });
 
-  it.skipIf(isRoot)('deb postrm purge also takes the other volumes compose labelled ci-hub, and nothing else', () => {
-    expect(run(shell, [path.join(repoRoot, LINUX_SCRIPTS.deb), 'purge']).sort()).toEqual(purgedVolumeNames);
+  it.skipIf(isRoot).each(['remove', 'upgrade'])('deb postrm %s removes no volume', (action) => {
+    expect(run(shell, [removalScript('deb'), action])).toEqual([]);
   });
 
-  it('deb postrm upgrade removes no volume', () => {
-    expect(run(shell, [path.join(repoRoot, LINUX_SCRIPTS.deb), 'upgrade'])).toEqual([]);
-  });
-
-  it('rpm postun on final erase removes the Hub volumes and keeps the rest', () => {
-    expectHubVolumesOnly(run(shell, [path.join(repoRoot, LINUX_SCRIPTS.rpm), '0']));
-  });
-
-  it('rpm postun during an upgrade removes no volume', () => {
-    expect(run(shell, [path.join(repoRoot, LINUX_SCRIPTS.rpm), '1'])).toEqual([]);
+  it.each([
+    ['on final erase', '0'],
+    ['during an upgrade', '1'],
+  ])('rpm postun %s removes no volume', (_when, left) => {
+    expect(run(shell, [removalScript('rpm'), left])).toEqual([]);
   });
 
   it('snap remove hook removes the Hub volumes and keeps the rest', () => {

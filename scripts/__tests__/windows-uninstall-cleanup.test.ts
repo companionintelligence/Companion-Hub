@@ -79,6 +79,8 @@ interface FakeContainer {
   labels: Record<string, string>;
   networks: string[];
   mounts?: FakeMount[];
+  /** Not running, so only `docker ps -a` lists it. */
+  exited?: boolean;
 }
 
 interface FakeResource {
@@ -92,9 +94,12 @@ interface FakeEngine {
   containers: FakeContainer[];
   networks: FakeResource[];
   volumes: FakeResource[];
+  /** The containers `rm -f` took while they ran, which kills them. */
+  killed?: string[];
 }
 
 const hubProject = { 'com.docker.compose.project': 'ci-hub' };
+const hubService = (service: string) => ({ ...hubProject, 'com.docker.compose.service': service });
 const managed = { 'ci-hub.managed': 'true', 'ci-os-hub.managed': 'true' };
 const wordpressProject = { 'com.docker.compose.project': 'wordpress_ci-marketplace', ...managed };
 const anonymous = { 'com.docker.volume.anonymous': '' };
@@ -131,7 +136,7 @@ const FIXTURE: FakeEngine = {
       id: 'c0ffee000001',
       name: 'ci-hub',
       image: 'sha256:hub',
-      labels: { ...hubProject, ...managed },
+      labels: { ...hubService('ci-hub'), ...managed },
       // The Hub joins every app's network.
       networks: ['ci-hub_network', 'ci-hub_internal', 'wordpress_ci-marketplace_network'],
     },
@@ -139,7 +144,7 @@ const FIXTURE: FakeEngine = {
       id: 'c0ffee000002',
       name: 'ci-hub-db',
       image: 'sha256:postgres',
-      labels: hubProject,
+      labels: hubService('ci-hub-db'),
       networks: ['ci-hub_internal'],
       mounts: [{ name: 'ci_hub_pgdata', byName: true }],
     },
@@ -147,7 +152,7 @@ const FIXTURE: FakeEngine = {
       id: 'c0ffee000003',
       name: 'ci-hub-queue',
       image: 'sha256:rabbitmq',
-      labels: hubProject,
+      labels: hubService('ci-hub-queue'),
       networks: ['ci-hub_internal'],
       mounts: [{ name: RABBITMQ_VOLUME, byName: true }],
     },
@@ -155,10 +160,10 @@ const FIXTURE: FakeEngine = {
       id: 'c0ffee000004',
       name: 'traefik',
       image: 'sha256:traefik',
-      labels: { ...hubProject, ...managed },
+      labels: { ...hubService('traefik'), ...managed },
       networks: ['ci-hub_network', 'ci-hub_edge'],
     },
-    { id: 'c0ffee000005', name: 'cloudflared', image: 'sha256:cloudflared', labels: hubProject, networks: ['ci-hub_edge'] },
+    { id: 'c0ffee000005', name: 'cloudflared', image: 'sha256:cloudflared', labels: hubService('cloudflared'), networks: ['ci-hub_edge'] },
     {
       id: 'a99000000001',
       name: 'wordpress_ci-marketplace-wordpress-1',
@@ -231,7 +236,8 @@ const NOT_THE_HUBS = ['b55000000001', 'devdb', 'sha256:devpostgres', 'myproject_
  * The fake docker. It handles the queries the cleanup scripts make, renders the Go templates they use, and fails on
  * any other template the way docker does. Every call is appended to FAKE_DOCKER_LOG as a JSON array of its arguments.
  * Removals change the state file the way the engine would: a network with a container still attached, or a volume a
- * container still mounts, can't be removed, and `rm -v` takes only the anonymous volumes not mounted by name. With
+ * container still mounts, can't be removed, and `rm -v` takes only the anonymous volumes not mounted by name. `stop`
+ * leaves the container named in FAKE_DOCKER_WONT_STOP running and fails, after stopping the others. With
  * FAKE_DOCKER_ENGINE_DOWN set it answers as docker does when its engine is stopped. `context show` prints
  * FAKE_DOCKER_CONTEXT. With FAKE_DOCKER_ONLY_HOST set, only a call whose DOCKER_HOST is that one gets an answer. The
  * connection settings of each call go to FAKE_DOCKER_ENV_LOG.
@@ -265,6 +271,7 @@ function parse(rest, { filterFlag = true } = {}) {
 
 const save = () => fs.writeFileSync(process.env.FAKE_DOCKER_STATE, JSON.stringify(state));
 const mounts = (container) => container.mounts || [];
+const findContainer = (target) => state.containers.find((c) => c.id === target || c.name === target);
 
 function remove(kind, targets, find, blocker, onRemove) {
   let failed = false;
@@ -330,11 +337,12 @@ if (clientOnly) {
 } else if (command === 'version') {
   process.stdout.write('Client:\n Version: 29.9.0\n\nServer:\n Engine:\n  Version: 29.9.0\n');
 } else if (command === 'ps') {
-  list(state.containers, parse(rest), 'id');
+  const opts = parse(rest);
+  list(state.containers.filter((c) => opts.flags.includes('a') || !c.exited), opts, 'id');
 } else if (command === 'inspect') {
   const opts = parse(rest);
   for (const target of opts.targets) {
-    const item = state.containers.find((c) => c.id === target || c.name === target);
+    const item = findContainer(target);
     if (!item) fail('Error: No such object: ' + target);
     process.stdout.write(render(opts.format, item) + '\n');
   }
@@ -342,10 +350,20 @@ if (clientOnly) {
   // No image carries a compose label in the fixture.
 } else if ((command === 'network' || command === 'volume') && sub === 'ls') {
   list(command === 'network' ? state.networks : state.volumes, parse(rest.slice(1)), 'name');
+} else if (command === 'stop') {
+  let failed = false;
+  for (const c of rest.map(findContainer)) {
+    if (c && c.name !== process.env.FAKE_DOCKER_WONT_STOP) { c.exited = true; continue; }
+    process.stderr.write('Error response from daemon: cannot stop container\n');
+    failed = true;
+  }
+  save();
+  process.exit(failed ? 1 : 0);
 } else if (command === 'rm') {
   const opts = parse(rest, { filterFlag: false });
-  remove('container', opts.targets, (t) => state.containers.find((c) => c.id === t || c.name === t), () => null, (c) => {
+  remove('container', opts.targets, findContainer, () => null, (c) => {
     state.containers = state.containers.filter((other) => other !== c);
+    if (!c.exited) state.killed = [...(state.killed || []), c.name];
     if (!opts.flags.includes('v')) return;
     const inUse = new Set(state.containers.flatMap((other) => mounts(other).map((m) => m.name)));
     const taken = mounts(c).filter((m) => !m.byName && !inUse.has(m.name)).map((m) => m.name);
@@ -515,6 +533,12 @@ const removals = (sandbox: Sandbox) =>
     .filter(isRemoval)
     .map((args) => args.join(' '));
 
+/** What each `docker stop` named, in the order of the calls. */
+const stops = (sandbox: Sandbox) =>
+  dockerCalls(sandbox)
+    .filter(([command]) => command === 'stop')
+    .map(([, ...targets]) => targets.sort());
+
 const engineAfter = (sandbox: Sandbox) => JSON.parse(fs.readFileSync(sandbox.state, 'utf-8')) as FakeEngine;
 const names = (items: { name: string }[]) => items.map((item) => item.name).sort();
 
@@ -633,6 +657,11 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with -DeleteAppData unde
     expect(names(left.networks)).toContain(INJECTED_NETWORK);
   });
 
+  it('stops nothing first, as the data goes too', () => {
+    expect(calls.filter(([command]) => command === 'stop')).toEqual([]);
+    expect(dryRunOutput).not.toContain('docker stop');
+  });
+
   it('with -DryRun lists the removals and runs none of them', () => {
     expect(dryRunRemoved).toEqual([]);
     expect(dryRunOutput).toContain('[cleanup][DRYRUN] Would run: docker rm -f -v a99000000002');
@@ -646,19 +675,111 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with -DeleteAppData unde
 // .msi and Chocolatey get), the uninstall keeps every volume, so a reinstall finds the Hub's database and the apps'
 // data where they were.
 describeEachShell('uninstall-cleanup.ps1 Docker cleanup that keeps the data under %s', (_name, shell) => {
+  const HUB = 'c0ffee000001';
+  const DATABASE_QUEUE_AND_APPS = ['a99000000001', 'a99000000002', 'c0ffee000002', 'c0ffee000003', 'c0ffee000004', 'c0ffee000005'];
+  let calls: string[][];
+  let stopped: string[][];
   let removed: string[];
   let left: FakeEngine;
   let dryRunOutput: string;
+  let dryRunLeft: FakeEngine;
 
   beforeAll(() => {
     const sandbox = makeSandbox();
     runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }));
+    calls = dockerCalls(sandbox);
+    stopped = stops(sandbox);
     removed = removals(sandbox);
     left = engineAfter(sandbox);
 
     const drySandbox = makeSandbox();
     dryRunOutput = runPowerShell(shell, drySandbox, harness(DOCKER_BLOCK(), { importFunctions: true }), ['-DryRun']).stdout;
+    dryRunLeft = engineAfter(drySandbox);
   }, 2 * PS_TIMEOUT);
+
+  // `docker rm -f` killed the databases in the middle of their work, and their data stays for the next install. The
+  // calls name nothing but containers: a time limit would replace the one each container was created with.
+  it('shuts the Hub down first, then its database, its queue and the apps in one call, and kills nothing', () => {
+    expect(stopped).toEqual([[HUB], DATABASE_QUEUE_AND_APPS]);
+    expect(left.killed).toBeUndefined();
+  });
+
+  it('looks for running apps only once the Hub, which can start one, is down', () => {
+    const hubDown = calls.findIndex(([command]) => command === 'stop');
+    const firstLook = calls.findIndex((call) => call.includes('label=ci-hub.managed=true'));
+    expect(hubDown).toBeGreaterThanOrEqual(0);
+    expect(firstLook).toBeGreaterThan(hubDown);
+  });
+
+  // Then the Hub's service and the apps' only label were called ci-os-hub.
+  it.each(['ci-hub', 'ci-os-hub'])(
+    'does the same for a Hub and apps from before the rename, in the compose project %s',
+    (project) => {
+      const sandbox = makeSandbox();
+      const hub = { 'com.docker.compose.project': project, 'com.docker.compose.service': 'ci-os-hub' };
+      const containers = FIXTURE.containers.map(({ labels: { 'ci-hub.managed': _, ...labels }, ...container }) => ({
+        ...container,
+        labels: container.id === HUB ? { ...labels, ...hub } : labels,
+      }));
+      fs.writeFileSync(sandbox.state, JSON.stringify({ ...FIXTURE, containers }));
+      runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }));
+      expect(stops(sandbox)).toEqual([[HUB], DATABASE_QUEUE_AND_APPS]);
+      expect(engineAfter(sandbox).killed).toBeUndefined();
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    "stops a container that is only on the Hub's network, as that is removed, and none that the removal skips",
+    () => {
+      const sandbox = makeSandbox();
+      const helper = { id: 'd00000000001', name: 'helper', image: 'sha256:helper', labels: {}, networks: ['ci-hub_network'] };
+      // Compose allows no such project name.
+      const skipped = {
+        ...helper,
+        id: 'd00000000002',
+        name: 'skipped',
+        labels: { ...managed, 'com.docker.compose.project': 'x;y' },
+        networks: ['bridge'],
+      };
+      fs.writeFileSync(sandbox.state, JSON.stringify({ ...FIXTURE, containers: [...FIXTURE.containers, helper, skipped] }));
+      runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }));
+      expect(stops(sandbox)).toEqual([[HUB], [...DATABASE_QUEUE_AND_APPS, helper.id]]);
+      const after = engineAfter(sandbox);
+      expect(after.killed).toBeUndefined();
+      expect(names(after.containers)).toEqual(['devdb', 'skipped']);
+    },
+    PS_TIMEOUT,
+  );
+
+  it.each(['ci-hub', 'ci-hub-db'])(
+    'goes on when %s does not stop, and removes it like the rest',
+    (container) => {
+      const sandbox = makeSandbox({ FAKE_DOCKER_WONT_STOP: container });
+      runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }));
+      const after = engineAfter(sandbox);
+      expect(after.killed).toEqual([container]);
+      expect(names(after.containers)).toEqual(['devdb']);
+    },
+    PS_TIMEOUT,
+  );
+
+  it.each([
+    { down: 'the Hub', isDown: (name: string) => name === 'ci-hub', stopped: [DATABASE_QUEUE_AND_APPS] },
+    { down: 'everything', isDown: (name: string) => name !== 'devdb', stopped: [] },
+  ])(
+    'stops only what still runs when $down is down already',
+    ({ isDown, stopped }) => {
+      const sandbox = makeSandbox();
+      const containers = FIXTURE.containers.map((container) => ({ ...container, exited: isDown(container.name) }));
+      fs.writeFileSync(sandbox.state, JSON.stringify({ ...FIXTURE, containers }));
+      const output = runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
+      expect(stops(sandbox)).toEqual(stopped);
+      expect(output.match(/Stopping/g) ?? []).toHaveLength(stopped.length);
+      expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
+    },
+    PS_TIMEOUT,
+  );
 
   it("removes the Hub's and the apps' containers, without their anonymous volumes", () => {
     for (const container of ['a99000000001', 'a99000000002', 'ci-hub', 'ci-hub-db', 'ci-hub-queue', 'traefik', 'cloudflared']) {
@@ -690,9 +811,12 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup that keeps the data unde
     expect(names(left.volumes)).toEqual(names(FIXTURE.volumes));
   });
 
-  it('with -DryRun lists the containers and no volume', () => {
+  it('with -DryRun lists what it would stop and remove, but no volume, and does neither', () => {
+    const wouldStop = [...dryRunOutput.matchAll(/Would run: docker stop (.*)/g)].map((match) => match[1]?.split(' ').sort());
+    expect(wouldStop).toEqual([[HUB], DATABASE_QUEUE_AND_APPS]);
     expect(dryRunOutput).toContain('[cleanup][DRYRUN] Would run: docker rm -f a99000000002');
     expect(dryRunOutput).not.toContain('docker volume rm');
+    expect(dryRunLeft).toEqual(FIXTURE);
   });
 });
 
@@ -773,6 +897,8 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with the engine not answ
       expect(output).not.toContain('Docker is not available');
       const calls = dockerCalls(sandbox);
       expect(calls[0]).toEqual(['version']);
+      // It doesn't ask what runs, as there is nothing it could stop.
+      expect(calls.filter(([command, flag]) => command === 'stop' || (command === 'ps' && flag !== '-a'))).toEqual([]);
       // The rest of the run is unchanged: it still asks for the apps and removes the networks older installs used.
       expect(calls).toContainEqual(['ps', '-a', '--filter', 'label=ci-hub.managed=true', '--format', '{{.Label `com.docker.compose.project`}}']);
       expect(removals(sandbox)).toContain('network rm ci_hub_network');
@@ -1202,6 +1328,86 @@ describeEachShell('uninstall-cleanup.ps1 update listener firewall rule under %s'
   );
 });
 
+// What the desktop app and its logon script leave running to keep the WSL engine's distro up. An older app started its
+// one in the install folder, which Windows then didn't delete.
+describeEachShell('uninstall-cleanup.ps1 WSL keepalives under %s', (_name, shell) => {
+  const KEEPALIVE = '-d Ubuntu -u root -- sleep infinity';
+  /** Runs the function with stand-ins for the process cmdlets, and returns the ids it stopped. */
+  function stopped(dockerHost: string | null, options: { args?: string[]; env?: Record<string, string>; containers?: boolean } = {}) {
+    const sandbox = makeSandbox(options.env);
+    if (!options.containers) fs.writeFileSync(sandbox.state, JSON.stringify({ ...FIXTURE, containers: [] }));
+    const processes = [
+      [1, 'same', `"wsl.exe" ${KEEPALIVE}`],
+      [2, 'same', `"C:\\Program Files\\WindowsApps\\WSL\\wsl.exe" ${KEEPALIVE}`],
+      [3, 'same', 'wsl.exe -d Ubuntu-24.04 -u root -- sleep infinity'],
+      // Not the Hub's: a shell, another distro, another user, a longer command, and another person's session.
+      [4, 'same', '"wsl.exe" -d Ubuntu'],
+      [5, 'same', '"wsl.exe" -d Debian -u root -- sleep infinity'],
+      [6, 'same', '"wsl.exe" -d Ubuntu -u me -- sleep infinity'],
+      [7, 'same', '"wsl.exe" -d Ubuntu -u root -- sleep infinity; make'],
+      [8, 'other', `"wsl.exe" ${KEEPALIVE}`],
+    ] as const;
+    const body = [
+      `$hubDockerHost = ${dockerHost === null ? '$null' : `'${dockerHost}'`}`,
+      '$session = (Get-Process -Id $PID).SessionId',
+      '$script:fakes = @(',
+      ...processes.map(
+        ([id, session, command]) =>
+          `  [pscustomobject]@{ ProcessId = ${id}; SessionId = $session${session === 'other' ? ' + 1' : ''}; CommandLine = '${command}' }`,
+      ),
+      ')',
+      'function Get-CimInstance { [CmdletBinding()] param($ClassName, $Filter) $script:fakes }',
+      'function Stop-Process { [CmdletBinding()] param($Id, [switch]$Force) "stopped=$Id" }',
+      'function Wait-Process { [CmdletBinding()] param($Id, $Timeout) }',
+      'Stop-WslKeepalive',
+    ].join('\n');
+    const { stdout } = runPowerShell(shell, sandbox, harness(body, { importFunctions: true }), options.args);
+    return { ids: [...stdout.matchAll(/stopped=(\d+)/g)].map((match) => Number(match[1])), stdout };
+  }
+
+  it(
+    "stops the Hub's own once nothing runs on the WSL engine",
+    () => {
+      const { ids, stdout } = stopped(WSL_ENGINE);
+      expect(ids).toEqual([1, 2, 3]);
+      expect(stdout).toContain("[cleanup][INFO] Stopped what kept the Docker engine's WSL distro running");
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'leaves them while other containers run there, or when Docker does not answer',
+    () => {
+      const busy = stopped(WSL_ENGINE, { containers: true });
+      expect(busy.ids).toEqual([]);
+      expect(busy.stdout).toContain('[cleanup][INFO] Other containers run on Docker in WSL');
+      const down = stopped(WSL_ENGINE, { env: { FAKE_DOCKER_ENGINE_DOWN: '1' } });
+      expect(down.ids).toEqual([]);
+      expect(down.stdout).toContain('[cleanup][WARN] Docker in WSL is not answering');
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'leaves them when the Hub ran on another engine, or on one it did not record',
+    () => {
+      expect(stopped(DESKTOP).ids).toEqual([]);
+      expect(stopped(null).ids).toEqual([]);
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'with -DryRun only says it would stop them',
+    () => {
+      const { ids, stdout } = stopped(WSL_ENGINE, { args: ['-DryRun'] });
+      expect(ids).toEqual([]);
+      expect(stdout).toContain("[cleanup][DRYRUN] Would stop what keeps the Docker engine's WSL distro running");
+    },
+    PS_TIMEOUT,
+  );
+});
+
 describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
   // The publish copy carries the same script; the generator test below checks that.
   const scoopUninstaller = () => (JSON.parse(read(SCOOP_MANIFEST)) as { uninstaller: { script: string[] } }).uninstaller.script.join('\n');
@@ -1433,6 +1639,17 @@ describe('Windows uninstall scripts', () => {
     expect(cleanup, 'cleanup runs before the running-app check').toBeGreaterThan(closeApp);
   });
 
+  // An uninstall that keeps the data waits for the databases to shut down, for minutes when an app asks for that.
+  it('both installers wait for the cleanup without a time limit', () => {
+    const hooks = read('packages/desktop/src-tauri/windows/installer-hooks.nsh').replace(/^\s*;.*$/gm, '');
+    const macro = extractBlock(hooks, '!macro NSIS_HOOK_PREUNINSTALL', '!macroend');
+    expect(macro).toMatch(/nsExec::ExecToLog .*-File "\$0"\$1'/);
+    expect(macro).not.toMatch(/\/TIMEOUT/i);
+    // `ignore` waits for the script and drops its exit code. The async values don't wait.
+    const msi = read('packages/desktop/src-tauri/windows/cleanup-on-uninstall.wxs');
+    expect([...msi.matchAll(/<CustomAction\s[^>]*\sReturn="(\w+)"/g)].map((match) => match[1])).toEqual(['ignore', 'ignore']);
+  });
+
   // An installer replacing a different version runs its uninstaller from the install folder (`_?=`) and leaves a
   // marker there. Only that pair keeps everything: the same version's "Uninstall Companion Hub" and scripted
   // uninstalls run in place too, without the marker. The hook clears the box's state, so the template keeps its own
@@ -1502,6 +1719,13 @@ describe('Windows uninstall scripts', () => {
     expect(ps).toContain("$hubDataDir = Join-Path $appData 'companion-hub'");
     expect(ps).toContain("[IO.Path]::Combine($DataDir, 'state', 'docker-engine.json')");
     expect(ps).toContain("$DockerHost.TrimEnd('/') -eq 'tcp://127.0.0.1:2376'");
+  });
+
+  it('stops the WSL keepalives after the Docker cleanup, which needs the engine up, and before it deletes the app folder', () => {
+    const at = (line: string) => ps.indexOf(`\n${line}`);
+    expect(at('Stop-WslKeepalive\n')).toBeGreaterThan(at('# END docker cleanup'));
+    expect(at('Remove-HubUserFiles $appData')).toBeGreaterThan(at('Stop-WslKeepalive\n'));
+    expect(read('packages/desktop/src-tauri/src/hub_manager/wsl.rs')).toContain('["-d", distro, "-u", "root", "--", "sleep", "infinity"]');
   });
 
   it('NSIS hook passes -DeleteAppData only when "Delete the application data" is ticked', () => {

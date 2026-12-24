@@ -95,7 +95,8 @@
   !insertmacro CI_HUB_RELEASE_CLEANUP_SCRIPTS "$INSTDIR" 1
   ; Overwrites $0-$3 and $R0-$R3, so it comes before the script lookup below sets $0.
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
-  DetailPrint "Companion Hub: running uninstall cleanup..."
+  ; On screen until the script ends.
+  DetailPrint "Companion Hub: cleaning up, which can take a few minutes..."
   ; Tauri resource bundling can place the script nested (resources\) or flat, so check
   ; both layouts — mirrors the dual-path lookup in hub_manager.rs — and run whichever
   ; exists, preferring the nested (explicitly mapped) path. The +2 skips below jump over
@@ -122,6 +123,7 @@
       StrCpy $1 " -DeleteAppData"
     ; Absolute path to system PowerShell ($SYSDIR resolves to System32, or SysWOW64 under
     ; WOW64 — both have powershell.exe) to avoid PATH/CWD hijacking during uninstall.
+    ; No /TIMEOUT: when the data stays, the script waits for the databases to shut down.
     nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$0"$1'
     Pop $1
   ci_hub_skip_cleanup:
