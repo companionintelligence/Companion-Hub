@@ -1183,30 +1183,33 @@ export const InstallStep = ({
           >
             <span className="w-5 h-5 flex items-center justify-center text-sm font-medium">{statusIcon(state.status)}</span>
             <OnboardingAppIcon app={state.app} size={36} />
-            <div className="flex-1 min-w-0">
-              <div className="text-sm font-medium">{state.app.name}</div>
-              <div className="text-xs text-muted-foreground">
-                {state.status === 'needs-answers' && !answerEvents && hasAiWork
-                  ? t('ONBOARDING_INSTALL_STATUS_NEEDS_ANSWERS_LATER')
-                  : statusLabel(state.status)}
+            {/* On a window as narrow as a phone's, the button goes below the text. */}
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
+              <div className="min-w-[10rem] flex-1">
+                <div className="text-sm font-medium">{state.app.name}</div>
+                <div className="text-xs text-muted-foreground">
+                  {state.status === 'needs-answers' && !answerEvents && hasAiWork
+                    ? t('ONBOARDING_INSTALL_STATUS_NEEDS_ANSWERS_LATER')
+                    : statusLabel(state.status)}
+                </div>
+                {state.error && <div className="text-xs text-destructive">{state.error}</div>}
               </div>
-              {state.error && <div className="text-xs text-destructive">{state.error}</div>}
+              {state.status === 'needs-answers' && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  disabled={!answerEvents}
+                  aria-label={t('ONBOARDING_INSTALL_ANSWER_NAMED', { name: state.app.name })}
+                  onClick={() => {
+                    if (state.info) setAnswering({ index, app: state.app, info: state.info, open: true });
+                  }}
+                  data-testid={`install-answer-${state.app.appSlug}`}
+                >
+                  {t('ONBOARDING_INSTALL_ANSWER')}
+                </Button>
+              )}
             </div>
-            {state.status === 'needs-answers' && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="shrink-0"
-                disabled={!answerEvents}
-                aria-label={t('ONBOARDING_INSTALL_ANSWER_NAMED', { name: state.app.name })}
-                onClick={() => {
-                  if (state.info) setAnswering({ index, app: state.app, info: state.info, open: true });
-                }}
-                data-testid={`install-answer-${state.app.appSlug}`}
-              >
-                {t('ONBOARDING_INSTALL_ANSWER')}
-              </Button>
-            )}
           </div>
         ))}
       </div>
