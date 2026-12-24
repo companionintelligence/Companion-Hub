@@ -106,9 +106,10 @@ export function portalTokenRequirementRefusal(
   if (token.client && requirement.mlDsaClients.has(token.client)) {
     return 'ed25519-after-ml-dsa';
   }
-  // What is left is a client Portal still signs Ed25519 for here: Companion Scan's, a Memory that
-  // checks only Ed25519, a capture client the operator took off the list. Each is one the caller accepts.
-  // Any other name in `azp`, or no single client at all, is nothing Portal issued for this check.
+  // What is left is a client Portal still signs Ed25519 for here: a Memory that checks only Ed25519,
+  // Companion Scan's until this Portal names it in `ml_dsa_token_clients`, a capture client the operator
+  // took off the list. Each is one the caller accepts. Any other name in `azp`, or no single client at
+  // all, is nothing Portal issued for this check.
   if (!token.client || !token.accepted.includes(token.client)) {
     return 'ed25519-unlisted-client';
   }
