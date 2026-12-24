@@ -889,6 +889,10 @@ export default function DeviceRegistrationPage() {
 
   // The Hub is asking for its setup code and has not accepted one, so a pairing could only be refused.
   const waitingForSetupCode = setupCodeRequired;
+  // Say so at Register once a whole pairing code is in and nothing at the setup code field explains the
+  // wait. The code is kept for one tab, so a tab Companion Portal opens on its way back starts without it.
+  const showSetupCodeFirst =
+    waitingForSetupCode && pairingCode.length === 6 && !setupCodeError && !pairingError && setupCodeInput.replace(/-/g, '').length !== 8;
 
   const handlePair = async () => {
     if (waitingForSetupCode) {
@@ -1249,11 +1253,17 @@ export default function DeviceRegistrationPage() {
                   onClick={() => void handlePair()}
                   disabled={pairingCode.length !== 6 || isPairing || waitingForSetupCode}
                   loading={isPairing}
+                  aria-describedby={showSetupCodeFirst ? 'pairing-code-waiting' : undefined}
                   className="h-10 w-full shrink-0 sm:w-40 md:h-11"
                 >
                   {isPairing ? t('DEVICE_REGISTRATION_REGISTERING') : t('DEVICE_REGISTRATION_REGISTER')}
                 </Button>
               </div>
+              {showSetupCodeFirst && (
+                <p id="pairing-code-waiting" role="status" className="text-[0.8rem] text-muted-foreground">
+                  {t('DEVICE_REGISTRATION_SETUP_CODE_NEEDED')}
+                </p>
+              )}
               {pairingError && (
                 <p id="pairing-code-error" role="alert" className="text-[0.8rem] font-medium text-destructive">
                   {pairingError}

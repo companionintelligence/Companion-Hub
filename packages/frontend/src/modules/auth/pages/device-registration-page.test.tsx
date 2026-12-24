@@ -629,6 +629,34 @@ describe('DeviceRegistrationPage', () => {
       expect(screen.getByRole('button', { name: 'Register' })).toBeDisabled();
     });
 
+    it('says at Register why it waits when the Hub asks for a code this tab never had', async () => {
+      // A tab Companion Portal opens on its way back starts without the code the first tab took from the link.
+      fetchDeviceRegistrationInfoResult.mockResolvedValue({
+        ok: true,
+        status: 200,
+        data: { device_id: 'device-123', ci_cloud_url: 'https://portal.example', registration_url: null, setup_code_required: true },
+      });
+
+      render(<DeviceRegistrationPage />);
+      await flushAsyncWork();
+      // Nothing to explain while Register would be greyed out anyway.
+      expect(screen.queryByText(/setup code first/i)).not.toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText('Enter pairing code:'), { target: { value: 'ABC123' } });
+      const register = screen.getByRole('button', { name: 'Register' });
+      expect(register).toBeDisabled();
+      expect(screen.getByRole('status')).toHaveTextContent(/setup code first/i);
+      expect(register).toHaveAttribute('aria-describedby', 'pairing-code-waiting');
+      // Nothing was refused, so the setup code field isn't marked wrong.
+      const field = screen.getByLabelText(/setup code/i);
+      expect(field).not.toHaveAttribute('aria-invalid');
+
+      // A whole code goes to the Hub to check, and the reason goes with it.
+      fireEvent.change(field, { target: { value: 'ABCD-EFGH' } });
+      expect(screen.queryByText(/setup code first/i)).not.toBeInTheDocument();
+      expect(register).not.toHaveAttribute('aria-describedby');
+    });
+
     it('asks for the code at its own field when a Hub that had not asked refuses a pairing for want of one', async () => {
       pairWithCode.mockResolvedValue({ ok: true, status: 200, data: { success: false, code: 'SETUP_CODE_REQUIRED', message: 'no' } });
 
