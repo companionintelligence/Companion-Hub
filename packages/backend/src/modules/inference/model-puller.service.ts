@@ -2,7 +2,14 @@ import { Injectable } from '@nestjs/common';
 import type { KvCacheChoice } from './backends/lemonade-kv-cache.util';
 import { LoggerService } from '@/core/logger/logger.service';
 import { HostMetricsService } from '@/modules/system/host-metrics.service';
-import type { CuratedModel, HardwareProfile, HardwareTier, InferenceBackendType, PullProgress } from '@ci-hub/common/types';
+import {
+  cardTooSmallForModels,
+  type CuratedModel,
+  type HardwareProfile,
+  type HardwareTier,
+  type InferenceBackendType,
+  type PullProgress,
+} from '@ci-hub/common/types';
 import { embedderRunsOnCpu } from './embedder-placement';
 import { ModelRegistryService } from './model-registry.service';
 import { HardwareInspectorService } from './hardware-inspector.service';
@@ -85,11 +92,12 @@ export class ModelPullerService {
   /**
    * The node's model memory twice over: `availableMb` is what is free right now (reported, never
    * gated on — see evaluatePull), `capacityMb` is the whole budget with nothing loaded, which a model's
-   * weights must fit to be loadable here at all. `onGpu` says the budget is a discrete card's.
+   * weights must fit to be loadable here at all. `onGpu` says the budget is a discrete card's: a card
+   * too small for models leaves them to RAM, as the load check does.
    */
   private async getModelMemoryMb(profile: HardwareProfile): Promise<{ availableMb: number; capacityMb: number; onGpu: boolean }> {
     const budget = await this.memoryManager.calculateBudget(profile);
-    if (profile.gpu.available && !profile.gpu.unifiedMemory) {
+    if (profile.gpu.available && !profile.gpu.unifiedMemory && !cardTooSmallForModels(profile)) {
       return {
         availableMb: Math.max(0, budget.modelBudgetVramMb - budget.modelUsedVramMb),
         capacityMb: budget.modelBudgetVramMb,

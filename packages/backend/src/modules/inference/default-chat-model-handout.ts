@@ -1,4 +1,11 @@
-import { type CuratedModel, defaultChatModelId, type HardwareProfile, type HardwareTier, type InferenceBackendType } from '@ci-hub/common/types';
+import {
+  cardTooSmallForModels,
+  type CuratedModel,
+  defaultChatModelId,
+  type HardwareProfile,
+  type HardwareTier,
+  type InferenceBackendType,
+} from '@ci-hub/common/types';
 import type { ModelRegistryService } from './model-registry.service';
 
 /** The engine the setup wizard starts on for this hardware (`GET /api/inference/onboarding-profile`). */
@@ -6,10 +13,11 @@ export function recommendedInferenceBackend(profile: HardwareProfile): Inference
   // NVIDIA with a usable runtime and a driver that answers: vLLM. Apple Silicon: oMLX. An NPU: Lemonade.
   // Everything else, including AMD without a cited vLLM ROCm path: Ollama.
   // The runtime alone isn't enough: Docker lists it as soon as the toolkit is installed. vLLM can't start without the driver.
+  // Nor is a card too small for models: vLLM serves only from the card, where Ollama runs the model from ordinary memory.
   const nvidiaDriverMissing = profile.gpu.hostNvidiaAvailable === false && !profile.gpu.driverVersion;
   return profile.npu.available
     ? 'lemonade'
-    : profile.gpu.vendor === 'nvidia' && profile.gpu.runtimeAvailable && !nvidiaDriverMissing
+    : profile.gpu.vendor === 'nvidia' && profile.gpu.runtimeAvailable && !nvidiaDriverMissing && !cardTooSmallForModels(profile)
       ? 'vllm'
       : profile.gpu.vendor === 'apple'
         ? 'omlx'

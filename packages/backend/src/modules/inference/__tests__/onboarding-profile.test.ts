@@ -339,6 +339,21 @@ describe('InferenceController — onboarding-profile', () => {
     expect(result.backends.recommended).toBe('ollama');
   });
 
+  // vLLM serves only from the card, and has no model for one this small.
+  it('should recommend ollama beside an NVIDIA card too small for models, although Docker can use it', async () => {
+    hardwareInspector.getProfile.mockResolvedValue({ ...fakeProfile, gpu: { ...fakeProfile.gpu, vramMb: 2048 }, tier: 'cpu-only' });
+    modelRegistry.getRecommendedModelsForHardware.mockReturnValue([]);
+    modelRegistry.getModelsForTier.mockReturnValue([]);
+    memoryManager.calculateBudget.mockResolvedValue({ ...fakeStatus.memoryBudget, modelBudgetVramMb: 1536 });
+    router.getStatus.mockResolvedValue(fakeStatus);
+
+    const result = await controller.getOnboardingProfile();
+
+    expect(result.backends.recommended).toBe('ollama');
+    // What setup shows as free for models: the memory, not the card.
+    expect(result.resourceEstimate.availableMemoryMb).toBe(30720);
+  });
+
   it('should keep a GPU tier for Ollama onboarding when host GPU VRAM is available but container runtime is not', async () => {
     const noRuntimeProfile: HardwareProfile = {
       ...fakeProfile,

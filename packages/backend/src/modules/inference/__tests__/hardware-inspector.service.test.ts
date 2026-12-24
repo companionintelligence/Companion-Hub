@@ -7,6 +7,7 @@ import { buildCheckInPayload } from '@/modules/registration/check-in-payload';
 import { mock, type MockProxy } from 'vitest-mock-extended';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import si from 'systeminformation';
+import { modelPoolFor } from '@ci-hub/common/types';
 
 const { execAsyncMock, archOverride, uptimeOverride } = vi.hoisted(() => ({
   execAsyncMock: vi.fn(),
@@ -1101,6 +1102,24 @@ describe('HardwareInspectorService', () => {
       expect(service.computeTier(card(3584), ram)).toBe('cpu-only');
     });
 
+    it('S-HW-3.1: the smallest NVIDIA card with a GPU tier is the smallest that keeps its models', () => {
+      const ram = { totalMb: 63425, availableMb: 33734 };
+      const tierAndPool = (vramMb: number) => {
+        const gpu = {
+          available: true,
+          vendor: 'nvidia' as const,
+          model: 'card',
+          vramMb,
+          unifiedMemory: false,
+          driverVersion: '',
+          runtimeAvailable: true,
+        };
+        return [service.computeTier(gpu, ram), modelPoolFor({ gpu, ram })];
+      };
+      expect(tierAndPool(3839)).toEqual(['cpu-only', 'ram']);
+      expect(tierAndPool(3840)).toEqual(['low', 'vram']);
+    });
+
     it('S-HW-3.1: high tier for a 24 GB NVIDIA card proven by the host probe without the container runtime', () => {
       const tier = service.computeTier(
         {
@@ -1885,6 +1904,16 @@ describe('HardwareInspectorService', () => {
         expect(profile.effectiveInferenceMemoryMb).toBe(12282);
       });
 
+      // Windows gives no live figure, so this one is what a model is sized against.
+      it('counts the computer memory beside a card too small for models', async () => {
+        windowsHost({ ...card, model: 'NVIDIA GeForce MX450', vramMb: 2048 });
+
+        const profile = await service.detect();
+
+        expect(profile.gpu).toMatchObject({ model: 'NVIDIA GeForce MX450', vramMb: 2048 });
+        expect(profile.effectiveInferenceMemoryMb).toBe(20000);
+      });
+
       it('takes a file stamped after the VM booted as proof and tiers by the card', async () => {
         uptimeOverride.value = 3 * 60 * 60;
         windowsHost({ ...card, updatedAt: new Date(Date.now() - HOUR_MS).toISOString() });
@@ -1989,6 +2018,22 @@ describe('HardwareInspectorService', () => {
       expect(profile.gpu.driverVersion).toBe('595.99.02');
       expect(profile.tier).toBe('medium');
       expect(profile.effectiveInferenceMemoryMb).toBe(8192);
+    });
+
+    it('SHALL report the memory free now beside a card too small for models, as for a computer without a card', async () => {
+      rtx3080LaptopContainerView();
+      filesystemService.readTextFile.mockImplementation(async (filePath: string) => {
+        if (filePath === '/data/state/hardware/nvidia.json') {
+          return JSON.stringify({ model: 'NVIDIA GeForce MX450', vramMb: 2048, driverVersion: '580.82', source: 'desktop-host-nvidia-smi' });
+        }
+        return filePath === '/host/proc/meminfo' ? meminfo : null;
+      });
+
+      const profile = await service.detect();
+
+      expect(profile.gpu).toMatchObject({ model: 'NVIDIA GeForce MX450', vramMb: 2048 });
+      expect(profile.effectiveInferenceMemoryMb).toBe(33_616);
+      expect((await service.getProfile()).effectiveInferenceMemoryMb).toBe(33_616);
     });
 
     it('SHALL trust the reading when systeminformation got it from nvidia-smi (a Hub on the host) and use the card name', async () => {

@@ -72,6 +72,15 @@ export { desktopInstallerUrl, desktopReleaseCdn, isTrustedDownloadUrlForHost, pl
 export { INFERENCE_BACKEND_TYPES } from './inference.js';
 export { defaultChatModelId, modelDownloadMb, smallestDownload } from '../inference/default-chat-model.js';
 export { gpuRuntimeReady } from '../inference/gpu-runtime.js';
+export {
+  cardTooSmallForModels,
+  discreteVramUnknown,
+  MIN_PLAUSIBLE_DISCRETE_VRAM_MB,
+  modelPoolFor,
+  SIXTEEN_GB_COMPUTER_MIN_RAM_MB,
+  VRAM_TIER_SLACK_MB,
+} from '../inference/model-pool.js';
+export type { ModelHardware } from '../inference/model-pool.js';
 export { OPERATOR_MINTABLE_SCOPES } from './api-key-scopes.js';
 export type { OperatorMintableScope } from './api-key-scopes.js';
 export { MCP_ACCESS_CHOICES, mcpAccessGranted } from './mcp-access.js';

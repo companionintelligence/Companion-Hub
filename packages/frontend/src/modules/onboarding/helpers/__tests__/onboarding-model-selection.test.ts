@@ -1,4 +1,4 @@
-import type { CuratedModel } from '@ci-hub/common/types';
+import type { CuratedModel, ModelHardware } from '@ci-hub/common/types';
 import { describe, expect, it } from 'vitest';
 import { computeSelectionBudget, inferenceMemoryMb, isSelectionWithinBudget } from '../onboarding-model-selection';
 
@@ -78,12 +78,17 @@ describe('computeSelectionBudget', () => {
 });
 
 describe('inferenceMemoryMb', () => {
+  const computer = (gpu: Partial<ModelHardware['gpu']>): ModelHardware => ({
+    gpu: { available: true, vendor: 'nvidia', unifiedMemory: false, vramMb: 24_564, ...gpu },
+    ram: { totalMb: 64_000 },
+  });
+
   it('reads the VRAM budget on a discrete GPU and the RAM budget otherwise, with free capped to it', () => {
     const budget = { modelBudgetVramMb: 23_500, modelBudgetRamMb: 60_000 };
 
     expect(
       inferenceMemoryMb({
-        hardware: { gpu: { available: true, unifiedMemory: false } },
+        hardware: computer({}),
         memoryBudget: budget,
         resourceEstimate: { availableMemoryMb: 3_200 },
       }),
@@ -93,7 +98,7 @@ describe('inferenceMemoryMb', () => {
     });
     expect(
       inferenceMemoryMb({
-        hardware: { gpu: { available: true, unifiedMemory: true } },
+        hardware: computer({ vendor: 'apple', unifiedMemory: true }),
         memoryBudget: budget,
         resourceEstimate: { availableMemoryMb: 70_000 },
       }),
@@ -104,8 +109,19 @@ describe('inferenceMemoryMb', () => {
     // A card the Hub could not size (VRAM Unknown) is budgeted on RAM, as the Hub budgets its loads.
     expect(
       inferenceMemoryMb({
-        hardware: { gpu: { available: true, unifiedMemory: false, vramMb: 0 } },
+        hardware: computer({ vramMb: 0 }),
         memoryBudget: { modelBudgetVramMb: 0, modelBudgetRamMb: 60_000 },
+        resourceEstimate: { availableMemoryMb: 31_000 },
+      }),
+    ).toEqual({
+      totalMb: 60_000,
+      freeMb: 31_000,
+    });
+    // So is a card too small for models.
+    expect(
+      inferenceMemoryMb({
+        hardware: computer({ vramMb: 2_048 }),
+        memoryBudget: { modelBudgetVramMb: 1_536, modelBudgetRamMb: 60_000 },
         resourceEstimate: { availableMemoryMb: 31_000 },
       }),
     ).toEqual({
@@ -114,7 +130,7 @@ describe('inferenceMemoryMb', () => {
     });
     expect(
       inferenceMemoryMb({
-        hardware: { gpu: { available: false, unifiedMemory: false } },
+        hardware: computer({ available: false, vendor: 'none', vramMb: 0 }),
         memoryBudget: budget,
         resourceEstimate: { availableMemoryMb: -5 },
       }),

@@ -301,6 +301,14 @@ describe('gpuProcessOwner', () => {
     expect(gpuProcessOwner('lemond', [])).toEqual({ engine: 'lemonade', inModelMemory: false });
   });
 
+  // Beside a card too small for models Ollama has two entries: its part in memory, and the runner on the card.
+  it('counts a runner whose entry for the card comes second', () => {
+    const inMemory = { ...ollama, usedMb: 4_100, source: 'engine' as const };
+    const onCard = { ...ollama, pool: 'vram' as const, usedMb: 1_150 };
+
+    expect(gpuProcessOwner('llama-server', [inMemory, onCard])).toEqual({ engine: 'ollama', inModelMemory: true });
+  });
+
   it("calls a process no engine pattern matches unmanaged, as fzzy's dflash_server is", () => {
     expect(gpuProcessOwner('dflash_server', [{ backend: 'vllm', usedMb: 314, source: 'process' }])).toBe('unmanaged');
     expect(countedInModelMemory('unmanaged')).toBe(false);
