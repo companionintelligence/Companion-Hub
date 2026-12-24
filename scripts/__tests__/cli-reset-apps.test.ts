@@ -49,6 +49,7 @@ vi.mock('../lib/cli-proc.js', () => ({
     if (command === 'ps -a --filter name=^ci-hub-queue$ --format {{.Image}}') return { ok: true, stdout: 'rabbitmq:4-alpine' };
     if (command === 'inspect --format {{range .Mounts}}{{println .Name}}{{end}} cid-queue') return { ok: true, stdout: QUEUE_VOLUME };
     if (command.startsWith('volume ls -q --filter dangling=true') || command.startsWith('run ')) return { ok: true, stdout: OLD_QUEUE_VOLUME };
+    if (command === 'network ls --filter label=ci-hub.app-link=true --format {{.Name}}') return { ok: true, stdout: 'ci-hub-link_0757b5ddfee9879e' };
     if (command === 'volume ls -q') return { ok: true, stdout: QUEUE_VOLUME };
     if (command === 'volume ls --format {{.Name}}' && state.volumeStuck) return { ok: true, stdout: QUEUE_VOLUME };
     if (command.startsWith('ps -a --filter network=ci-hub_network ')) {
@@ -140,6 +141,13 @@ describe('cihub reset and cihub clean remove installed apps first', () => {
     expect(asked).toBeLessThan(composeDown);
     expect(calls.indexOf(`volume rm ${QUEUE_VOLUME}`)).toBeGreaterThan(composeDown);
     expect(calls.indexOf(`volume rm ${OLD_QUEUE_VOLUME}`)).toBeGreaterThan(composeDown);
+  });
+
+  it('removes the networks compose down leaves, once the Hub is off them', async () => {
+    await expect(resetHub('prod', true)).resolves.toBe(true);
+
+    const composeDown = state.calls.findIndex((line) => line.startsWith('compose --project-name ci-hub down'));
+    expect(state.calls.findIndex((line) => line.startsWith('network rm ci-hub-link_0757b5ddfee9879e'))).toBeGreaterThan(composeDown);
   });
 
   it("is incomplete while the queue's volume is still there", async () => {

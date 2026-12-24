@@ -18,6 +18,7 @@ import {
   FIND_QUEUE_DATA,
   planHubAnonymousVolumes,
   removeHubAnonymousVolumes,
+  removeHubNetworks,
 } from '../hub-cleanup-lib';
 
 type FakeDockerObject = { name: string; labels: Record<string, string>; networks?: string[] };
@@ -657,11 +658,13 @@ describe('hub-cleanup-lib', () => {
       expect(commands).toContain('docker volume rm ci-hermes_ci-marketplace_data');
       expect(commands).toContain('docker image rm -f sha256:appimage');
       // The Hub-stack project is excluded from the marketplace loop (handled by Hub teardown, which lists its
-      // volumes once).
+      // volumes and networks once).
       expect(commands.filter((command) => command.startsWith('docker volume ls --filter label=com.docker.compose.project=ci-os-hub '))).toHaveLength(
         1,
       );
-      expect(commands.some((command) => command.startsWith('docker network ls --filter label=com.docker.compose.project=ci-os-hub'))).toBe(false);
+      expect(commands.filter((command) => command.startsWith('docker network ls --filter label=com.docker.compose.project=ci-os-hub '))).toHaveLength(
+        1,
+      );
     });
   });
 
@@ -709,6 +712,27 @@ describe('hub-cleanup-lib', () => {
     expect(removed.sort()).toEqual(
       ['ci_hub_pgdata', 'hub_tailscale_state', 'ci-hub_custom_data', 'ci-os-hub_pgdata', 'runtipi_media', 'ci-hub-e2e_ci_hub_pgdata'].sort(),
     );
+  });
+
+  it("removes the Hub's networks that are there, by name and label, and nobody else's", () => {
+    const networks: Record<string, string> = {
+      'ci-hub_network': 'com.docker.compose.project=ci-hub',
+      'ci-hub_edge': 'com.docker.compose.project=ci-hub',
+      ci_hub_network: '',
+      'notes_ci-marketplace_network': 'ci-hub.managed=true',
+      'ci-hub-link_0757b5ddfee9879e': 'ci-hub.app-link=true',
+      'x;touch pwned': 'ci-hub.managed=true',
+      'ci-hub_network_old': '',
+      runtipi_default: 'com.docker.compose.project=runtipi',
+    };
+    const removed: string[] = [];
+    removeHubNetworks((args) => {
+      if (args[1] === 'rm') removed.push(...args.slice(2));
+      const label = args[args.indexOf('--filter') + 1].replace('label=', '');
+      const listed = Object.keys(networks).filter((name) => !args.includes('--filter') || networks[name] === label);
+      return { ok: true, stdout: args[1] === 'ls' ? listed.join('\n') : '' };
+    });
+    expect(removed).toEqual(['ci-hub_network', 'ci_hub_network', 'ci-hub_edge', 'notes_ci-marketplace_network', 'ci-hub-link_0757b5ddfee9879e']);
   });
 
   describe("the Hub queue's volumes, which have no name", () => {

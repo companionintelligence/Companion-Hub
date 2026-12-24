@@ -138,6 +138,27 @@ list_old_queue_volumes() {
 }
 # END hub anonymous volume lists
 
+# BEGIN hub docker network list (identical in every Linux uninstall script)
+# Prints the Hub's networks that are there: the shared one under each name it has had, every one
+# compose made for the Hub's project (ci-hub_edge and ci-hub_internal among them), every app's, and
+# the ones that link two apps. Ask once the Hub's containers are gone. The ci-hub container joins
+# each app network, so Docker keeps those while it runs. It also keeps one that any other container
+# is still on. Names outside Docker's charset are dropped.
+list_hub_networks() {
+  {
+    docker network ls --format '{{.Name}}' 2>/dev/null | while IFS= read -r hub_network; do
+      case "$hub_network" in
+        ci_hub_network|ci-hub_network|ci_os_hub_network|ci-os-hub_network) printf '%s\n' "$hub_network" ;;
+      esac
+    done
+    for network_label in com.docker.compose.project=ci-hub com.docker.compose.project=ci-os-hub \
+      ci-hub.managed=true ci-os-hub.managed=true ci-hub.app-link=true; do
+      docker network ls --filter "label=$network_label" --format '{{.Name}}' 2>/dev/null || true
+    done
+  } | awk '/^[A-Za-z0-9][A-Za-z0-9_.-]*$/ && !seen[$0]++'
+}
+# END hub docker network list
+
 cleanup_user_home() {
   home_dir="$1"
   [ -d "$home_dir" ] || return 0
@@ -220,7 +241,9 @@ if command -v docker >/dev/null 2>&1; then
     docker rm -f "$name" >/dev/null 2>&1 || true
   done
 
-  docker network rm ci_os_hub_network ci-os-hub_network >/dev/null 2>&1 || true
+  list_hub_networks | while IFS= read -r network; do
+    docker network rm "$network" >/dev/null 2>&1 || true
+  done
 
   list_hub_volumes | while IFS= read -r volume; do
     docker volume rm "$volume" >/dev/null 2>&1 || true

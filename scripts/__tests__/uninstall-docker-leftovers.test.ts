@@ -1,9 +1,10 @@
 /**
- * The Linux uninstall scripts remove the Hub's and the apps' anonymous volumes too.
+ * The Linux uninstall scripts remove the Hub's and the apps' anonymous volumes and networks too.
  *
  * The Hub queue's data has no named volume, so Docker makes an anonymous one. The scripts removed
  * containers with `docker rm -f` and volumes by name or label, which left that volume behind on every
- * uninstall, along with any the apps mount.
+ * uninstall, along with any the apps mount. Of the networks they removed only the names from before
+ * the rename. An app's own stayed as well: it was removed while the ci-hub container was still on it.
  *
  * Each script runs for real in a sandbox, as in uninstall-hub-volumes.test.ts. The fake `docker` keeps an
  * engine's containers and volumes in a file, so the real engine is out of reach.
@@ -27,8 +28,8 @@ const LINUX_SCRIPTS = {
 } as const;
 
 function helperBlock(file: string): string {
-  const block = /[ ]*# BEGIN hub anonymous volume lists[\s\S]*# END hub anonymous volume lists/.exec(read(file).replace(/\r\n/g, '\n'))?.[0];
-  if (!block) throw new Error(`no anonymous volume lists in ${file}`);
+  const block = /[ ]*# BEGIN hub anonymous volume lists[\s\S]*# END hub docker network list/.exec(read(file).replace(/\r\n/g, '\n'))?.[0];
+  if (!block) throw new Error(`no volume and network lists in ${file}`);
   return block
     .split('\n')
     .map((line) => line.trimStart())
@@ -48,11 +49,27 @@ const ADDED_SERVICE = volumeName('4');
 const UNUSED = volumeName('5');
 const OTHER_PROGRAM = volumeName('6');
 const APP_NAMED = 'notes_ci-marketplace_data';
+/** Not the Hub's: another program's network, and one whose name only looks like the Hub's. */
+const OTHER_NETWORKS = ['bridge', 'ci-hub_network_old', 'myproject_default'];
 
 const ENGINE = {
   containers: [
-    { id: 'c1', name: 'ci-hub-queue', project: 'ci-hub', service: 'ci-hub-queue', managed: true, image: 'sha256:rabbitmq', mounts: [QUEUE] },
-    { id: 'c2', name: 'backup', project: 'ci-hub', service: 'backup', managed: false, image: 'sha256:backup', mounts: [ADDED_SERVICE] },
+    {
+      id: 'c1',
+      name: 'ci-hub-queue',
+      project: 'ci-hub',
+      service: 'ci-hub-queue',
+      managed: true,
+      image: 'sha256:rabbitmq',
+      mounts: [QUEUE],
+      networks: ['ci-hub_internal'],
+    },
+    {
+      ...{ id: 'c0', name: 'ci-hub', project: 'ci-hub', service: 'ci-hub', managed: true, image: 'sha256:hub', mounts: [] },
+      // The Hub joins every app's network.
+      networks: ['ci-hub_network', 'ci-hub_edge', 'ci-hub_internal', 'ci-os-hub_network', 'notes_ci-marketplace_network'],
+    },
+    { id: 'c2', name: 'backup', project: 'ci-hub', service: 'backup', managed: false, image: 'sha256:backup', mounts: [ADDED_SERVICE], networks: [] },
     {
       id: 'c3',
       name: 'notes',
@@ -61,10 +78,23 @@ const ENGINE = {
       managed: true,
       image: 'sha256:notes',
       mounts: [APP, APP_NAMED, ''],
+      networks: ['notes_ci-marketplace_network', 'ci-hub_network', 'ci-hub-link_0757b5ddfee9879e'],
     },
-    { id: 'c4', name: 'pg', project: '', service: '', managed: false, image: 'sha256:pg', mounts: [OTHER_PROGRAM] },
+    { id: 'c4', name: 'pg', project: '', service: '', managed: false, image: 'sha256:pg', mounts: [OTHER_PROGRAM], networks: ['myproject_default'] },
   ],
   volumes: [QUEUE, OLD_QUEUE, APP, ADDED_SERVICE, UNUSED, OTHER_PROGRAM, APP_NAMED],
+  /** As Docker lists them for an installed Hub, with their labels. */
+  networks: {
+    'ci-hub_network': ['com.docker.compose.project=ci-hub'],
+    'ci-hub_edge': ['com.docker.compose.project=ci-hub'],
+    'ci-hub_internal': ['com.docker.compose.project=ci-hub'],
+    'ci-os-hub_network': ['com.docker.compose.project=ci-hub'],
+    // Left by an install so old that compose labelled nothing.
+    ci_os_hub_network: [],
+    'notes_ci-marketplace_network': ['com.docker.compose.project=notes_ci-marketplace', 'ci-hub.managed=true', 'ci-os-hub.managed=true'],
+    'ci-hub-link_0757b5ddfee9879e': ['ci-hub.app-link=true'],
+    ...Object.fromEntries(OTHER_NETWORKS.map((name) => [name, name === 'myproject_default' ? ['com.docker.compose.project=myproject'] : []])),
+  } as Record<string, string[]>,
 };
 
 /** A container goes with `rm`, a volume only once no container mounts it, and `run` reports the Hub's queue data. */
@@ -102,6 +132,12 @@ if (args[0] === 'ps') {
 } else if (args[0] === 'volume' && args[1] === 'rm') {
   if (mounted(args[2])) fail('volume is in use');
   engine.volumes = engine.volumes.filter((v) => v !== args[2]);
+} else if (args[0] === 'network' && args[1] === 'ls') {
+  print(Object.keys(engine.networks).filter((n) => filters.every((f) => engine.networks[n].includes(f.slice('label='.length)))));
+} else if (args[0] === 'network' && args[1] === 'rm') {
+  if (!engine.networks[args[2]]) fail('network ' + args[2] + ' not found');
+  if (engine.containers.some((c) => c.networks.includes(args[2]))) fail('network ' + args[2] + ' has active endpoints');
+  delete engine.networks[args[2]];
 } else if (args[0] === 'run') {
   if (process.env.FAKE_NO_QUEUE_IMAGE || args[args.indexOf('-c') - 1] !== 'sha256:rabbitmq') fail('Unable to find image locally');
   print(args.filter((arg, i) => args[i - 1] === '-v').map((mount) => mount.split(':')[0]).filter((v) => v === '${OLD_QUEUE}'));
@@ -110,7 +146,7 @@ if (args[0] === 'ps') {
 if (args.includes('rm')) fs.writeFileSync(file, JSON.stringify(engine));
 `;
 
-describe('Linux uninstall scripts list anonymous volumes', () => {
+describe('Linux uninstall scripts list anonymous volumes and networks', () => {
   it('carry an identical helper block', () => {
     for (const [name, file] of Object.entries(LINUX_SCRIPTS)) {
       expect(helperBlock(file), `${name} helper drifted from the deb postrm copy`).toBe(helperBlock(LINUX_SCRIPTS.deb));
@@ -122,7 +158,7 @@ describe('Linux uninstall scripts list anonymous volumes', () => {
   });
 });
 
-describe.skipIf(process.platform === 'win32')('Linux uninstall scripts in a sandbox remove anonymous volumes', () => {
+describe.skipIf(process.platform === 'win32')('Linux uninstall scripts in a sandbox remove anonymous volumes and networks', () => {
   let sandbox: string;
   let bin: string;
 
@@ -146,10 +182,10 @@ describe.skipIf(process.platform === 'win32')('Linux uninstall scripts in a sand
     if (sandbox) fs.rmSync(sandbox, { recursive: true, force: true });
   });
 
-  function run(args: string[], extraEnv: Record<string, string> = {}, shell = 'sh') {
+  function run(args: string[], extraEnv: Record<string, string> = {}, shell = 'sh', start: typeof ENGINE = ENGINE) {
     const home = fs.mkdtempSync(path.join(sandbox, 'home-'));
     const engineFile = path.join(sandbox, `${path.basename(home)}.json`);
-    fs.writeFileSync(engineFile, JSON.stringify(ENGINE));
+    fs.writeFileSync(engineFile, JSON.stringify(start));
     const env = { PATH: bin, HOME: home, FAKE_ENGINE: engineFile, LC_ALL: 'C', ...extraEnv };
     const result = spawnSync(path.join(bin, shell), args, { cwd: home, encoding: 'utf-8', env });
     expect(result.status, result.stderr).toBe(0);
@@ -160,8 +196,8 @@ describe.skipIf(process.platform === 'win32')('Linux uninstall scripts in a sand
           .filter(Boolean)
           .map((line) => JSON.parse(line))
       : [];
-    const left: string[] = JSON.parse(fs.readFileSync(engineFile, 'utf-8')).volumes;
-    return { calls, left: left.sort(), output: result.stdout + result.stderr };
+    const engine: typeof ENGINE = JSON.parse(fs.readFileSync(engineFile, 'utf-8'));
+    return { calls, left: engine.volumes.sort(), networks: Object.keys(engine.networks).sort(), output: result.stdout + result.stderr };
   }
 
   const script = (name: keyof typeof LINUX_SCRIPTS) => path.join(repoRoot, LINUX_SCRIPTS[name]);
@@ -179,8 +215,9 @@ describe.skipIf(process.platform === 'win32')('Linux uninstall scripts in a sand
   ];
 
   it.each(REMOVES)("%s takes the queue's, an earlier queue's and the apps', and keeps the rest", (_name, uninstall) => {
-    const { calls, left } = uninstall();
+    const { calls, left, networks } = uninstall();
     expect(left).toEqual([ADDED_SERVICE, UNUSED, OTHER_PROGRAM]);
+    expect(networks).toEqual(OTHER_NETWORKS);
 
     // One look, read-only, at volumes no container uses, while the queue's image is still there.
     const looks = calls.filter(([command]) => command === 'run');
@@ -195,6 +232,22 @@ describe.skipIf(process.platform === 'win32')('Linux uninstall scripts in a sand
 
   it.skipIf(isRoot)("deb postrm purge also takes those of a service added to the Hub's project", () => {
     expect(run([script('deb'), 'purge']).left).toEqual([UNUSED, OTHER_PROGRAM]);
+  });
+
+  it("keeps a Hub network that someone else's container is on, and that container", () => {
+    const stranger = {
+      id: 'c9',
+      name: 'stranger',
+      project: '',
+      service: '',
+      managed: false,
+      image: 'sha256:x',
+      mounts: [],
+      networks: ['ci-hub-link_0757b5ddfee9879e'],
+    };
+    const { networks, calls } = run([script('rpm'), '0'], {}, 'sh', { ...ENGINE, containers: [...ENGINE.containers, stranger] });
+    expect(networks).toEqual(['bridge', 'ci-hub-link_0757b5ddfee9879e', 'ci-hub_network_old', 'myproject_default']);
+    expect(calls.filter(([command]) => command === 'rm').map((call) => call.at(-1))).not.toContain('stranger');
   });
 
   it('an upgrade takes none', () => {

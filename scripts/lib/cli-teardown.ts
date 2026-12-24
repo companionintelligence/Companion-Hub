@@ -21,6 +21,7 @@ import {
   planAppTeardown,
   planHubAnonymousVolumes,
   removeHubAnonymousVolumes,
+  removeHubNetworks,
   removeManagedAppProjects,
   UNCHECKED_VOLUMES,
 } from '../hub-cleanup-lib.js';
@@ -115,9 +116,6 @@ function applianceDockerTeardown(removeVolumes: boolean, docker: HubDocker): voi
 
   for (const volume of hubVolumes(docker)) {
     docker.bestEffort(['volume', 'rm', volume]);
-  }
-  for (const network of ['ci_hub_network', 'ci-hub_network', 'ci_os_hub_network', 'ci-os-hub_network']) {
-    docker.bestEffort(['network', 'rm', network]);
   }
 }
 
@@ -656,6 +654,7 @@ export async function resetHub(env: HubEnv, force: boolean, dryRun = false): Pro
   const hubAnonymousVolumes = planHubAnonymousVolumes(docker.capture, hubProjects);
   downHub(env, { volumes: true });
   verifyHubVolumesRemoved(docker);
+  removeHubNetworks(docker.capture);
   const anonymous = removeHubAnonymousVolumes(docker.capture, hubAnonymousVolumes);
   const hostData = cleanHub(env, { appsAlreadyRemoved: true, docker });
   const dockerLeft = appliance

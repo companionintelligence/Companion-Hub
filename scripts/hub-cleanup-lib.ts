@@ -143,6 +143,31 @@ export type DockerCliRunner = (args: string[]) => { ok: boolean; stdout: string 
  */
 export const HUB_NETWORK_NAMES = ['ci-hub_network', 'ci_hub_network', 'ci-os-hub_network', 'ci_os_hub_network'] as const;
 
+/** What marks a network as the Hub's: compose's label for the Hub stack, an app's, and a link between two apps. */
+const HUB_NETWORK_LABELS = [
+  'com.docker.compose.project=ci-hub',
+  'com.docker.compose.project=ci-os-hub',
+  'ci-hub.managed=true',
+  'ci-os-hub.managed=true',
+  'ci-hub.app-link=true',
+];
+
+/**
+ * Removes every Hub network that is there. Run it once the Hub's containers are gone: the ci-hub
+ * container joins each app network, so Docker keeps those while it runs, and the app teardown before
+ * it can't remove them. Docker also keeps a network that any other container is still on.
+ */
+export function removeHubNetworks(docker: DockerCliRunner): void {
+  const names = (args: string[]) => parseNames(docker(['network', 'ls', ...args, '--format', '{{.Name}}']).stdout);
+  const networks = new Set([
+    ...names([]).filter((name) => (HUB_NETWORK_NAMES as readonly string[]).includes(name)),
+    ...HUB_NETWORK_LABELS.flatMap((label) => names(['--filter', `label=${label}`])),
+  ]);
+  for (const network of [...networks].filter((name) => DOCKER_OBJECT_NAME.test(name))) {
+    docker(['network', 'rm', network]);
+  }
+}
+
 /** Docker's container, network, and compose-project charset. Nothing else reaches a docker argv. */
 const DOCKER_OBJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
@@ -727,9 +752,7 @@ export function runHubCleanup(options?: CleanupOptions): CleanupSummary {
     logger.info(`${UNCHECKED_VOLUMES}.`);
   }
 
-  for (const network of HUB_NETWORK_NAMES) {
-    docker('network', 'rm', network);
-  }
+  removeHubNetworks(dockerRunner);
 
   const networkOutput = docker('network', 'ls', '--format', '{{.Name}}');
   for (const networkName of parseNames(networkOutput).filter((name) => name.includes('e2e'))) {
