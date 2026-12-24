@@ -209,6 +209,59 @@ describe('InferenceEnvStalenessService', () => {
     });
   });
 
+  // An app that speaks Ollama's own protocol maps `ollama_host` and no `llm_base_url`, as the
+  // marketplace's ci-web-xr-scan does.
+  describe('apps that map only ollama_host', () => {
+    const scanUrn = createAppUrn('ci-web-xr-scan', 'ci-marketplace');
+    const scanInfo = {
+      id: 'ci-web-xr-scan',
+      categories: ['ai'],
+      hub_integration: { inference: { ollama_host: 'OLLAMA_HOST', vision_model: 'SCAN_VISION_MODEL' } },
+    } as unknown as AppInfo;
+    const holding = (ollamaHost: string) =>
+      appFilesManager.getAppEnv.mockResolvedValue({
+        path: '/app-data/ci-web-xr-scan/app.env',
+        content: envFile({ OLLAMA_HOST: ollamaHost, SCAN_VISION_MODEL: 'qwen3-vl:8b' }),
+      });
+    const pooled = { CI_LLM_BASE_URL: `${POOL_URL}/v1`, OLLAMA_HOST: POOL_URL, CI_VISION_MODEL: 'qwen3-vl:8b' };
+
+    beforeEach(() => {
+      appFilesManager.getInstalledAppInfo.mockResolvedValue(scanInfo);
+    });
+
+    it('reports an app already on the pool as current', async () => {
+      holding(POOL_URL);
+      inferenceEnv.resolve.mockResolvedValue(pooled);
+
+      const result = await service.check(scanUrn);
+
+      expect(result).toMatchObject({
+        stale: false,
+        reasons: [],
+        generated: { routedThroughPool: true },
+        current: { routedThroughPool: true },
+      });
+    });
+
+    it('reports an app still on the direct URL as stale once the Hub routes through the pool', async () => {
+      holding(DIRECT_URL);
+      inferenceEnv.resolve.mockResolvedValue(pooled);
+
+      const result = await service.check(scanUrn);
+
+      expect(result).toMatchObject({ stale: true, differences: ['OLLAMA_HOST'], reasons: ['routing: direct -> pool'] });
+    });
+
+    it('flags a regeneration that would strip its only endpoint, so no automatic restart does it', async () => {
+      holding(DIRECT_URL);
+      inferenceEnv.resolve.mockResolvedValue({});
+
+      const result = await service.check(scanUrn);
+
+      expect(result).toMatchObject({ stale: true, wouldRemoveEndpoint: true });
+    });
+  });
+
   describe('apps that bootstrap their inference config over HTTP', () => {
     beforeEach(() => {
       appFilesManager.getInstalledAppInfo.mockResolvedValue(openclawInfo);
