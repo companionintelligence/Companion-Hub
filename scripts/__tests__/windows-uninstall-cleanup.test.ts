@@ -671,44 +671,43 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with -DeleteAppData unde
   });
 });
 
-// Without -DeleteAppData, as when the box is left unticked (the default, and what a silent or passive uninstall, the
-// .msi and Chocolatey get), the uninstall keeps every volume, so a reinstall finds the Hub's database and the apps'
-// data where they were.
-describeEachShell('uninstall-cleanup.ps1 Docker cleanup that keeps the data under %s', (_name, shell) => {
-  const HUB = 'c0ffee000001';
-  const DATABASE_QUEUE_AND_APPS = ['a99000000001', 'a99000000002', 'c0ffee000002', 'c0ffee000003', 'c0ffee000004', 'c0ffee000005'];
+const HUB = 'c0ffee000001';
+const DATABASE_QUEUE_AND_APPS = ['a99000000001', 'a99000000002', 'c0ffee000002', 'c0ffee000003', 'c0ffee000004', 'c0ffee000005'];
+
+/**
+ * What an uninstall that keeps the data does before it removes a container. `docker rm -f` alone killed the databases
+ * in the middle of their work, and the next install starts with their data. uninstall-cleanup.ps1 and Scoop's
+ * uninstaller are two scripts, and both must pass these tests. `run` runs one in a sandbox and returns what it prints.
+ */
+function itShutsDownBeforeItRemoves(run: (sandbox: Sandbox) => string) {
+  let output: string;
   let calls: string[][];
   let stopped: string[][];
-  let removed: string[];
   let left: FakeEngine;
-  let dryRunOutput: string;
-  let dryRunLeft: FakeEngine;
 
   beforeAll(() => {
     const sandbox = makeSandbox();
-    runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }));
+    output = run(sandbox);
     calls = dockerCalls(sandbox);
     stopped = stops(sandbox);
-    removed = removals(sandbox);
     left = engineAfter(sandbox);
+  }, PS_TIMEOUT);
 
-    const drySandbox = makeSandbox();
-    dryRunOutput = runPowerShell(shell, drySandbox, harness(DOCKER_BLOCK(), { importFunctions: true }), ['-DryRun']).stdout;
-    dryRunLeft = engineAfter(drySandbox);
-  }, 2 * PS_TIMEOUT);
-
-  // `docker rm -f` killed the databases in the middle of their work, and their data stays for the next install. The
-  // calls name nothing but containers: a time limit would replace the one each container was created with.
+  // The calls name nothing but containers: a time limit would replace the one each container was created with.
   it('shuts the Hub down first, then its database, its queue and the apps in one call, and kills nothing', () => {
     expect(stopped).toEqual([[HUB], DATABASE_QUEUE_AND_APPS]);
     expect(left.killed).toBeUndefined();
   });
 
-  it('looks for running apps only once the Hub, which can start one, is down', () => {
+  it('says that it can take a few minutes', () => {
+    expect(output).toMatch(/stopping .* can take a few minutes/i);
+  });
+
+  it('looks for what else runs only once the Hub, which can start an app, is down', () => {
     const hubDown = calls.findIndex(([command]) => command === 'stop');
-    const firstLook = calls.findIndex((call) => call.includes('label=ci-hub.managed=true'));
     expect(hubDown).toBeGreaterThanOrEqual(0);
-    expect(firstLook).toBeGreaterThan(hubDown);
+    const asksForTheHub = (call: string[]) => call.some((arg) => arg.startsWith('label=com.docker.compose.service='));
+    expect(calls.slice(0, hubDown).filter((call) => call[0] === 'ps' && !asksForTheHub(call))).toEqual([]);
   });
 
   // Then the Hub's service and the apps' only label were called ci-os-hub.
@@ -716,13 +715,16 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup that keeps the data unde
     'does the same for a Hub and apps from before the rename, in the compose project %s',
     (project) => {
       const sandbox = makeSandbox();
-      const hub = { 'com.docker.compose.project': project, 'com.docker.compose.service': 'ci-os-hub' };
       const containers = FIXTURE.containers.map(({ labels: { 'ci-hub.managed': _, ...labels }, ...container }) => ({
         ...container,
-        labels: container.id === HUB ? { ...labels, ...hub } : labels,
+        labels: {
+          ...labels,
+          ...(labels['com.docker.compose.project'] === 'ci-hub' && { 'com.docker.compose.project': project }),
+          ...(container.id === HUB && { 'com.docker.compose.service': 'ci-os-hub' }),
+        },
       }));
       fs.writeFileSync(sandbox.state, JSON.stringify({ ...FIXTURE, containers }));
-      runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }));
+      run(sandbox);
       expect(stops(sandbox)).toEqual([[HUB], DATABASE_QUEUE_AND_APPS]);
       expect(engineAfter(sandbox).killed).toBeUndefined();
     },
@@ -730,24 +732,47 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup that keeps the data unde
   );
 
   it(
-    "stops a container that is only on the Hub's network, as that is removed, and none that the removal skips",
+    "stops a container that is only on one of the Hub's networks, as that is removed, and none that the removal skips",
     () => {
       const sandbox = makeSandbox();
-      const helper = { id: 'd00000000001', name: 'helper', image: 'sha256:helper', labels: {}, networks: ['ci-hub_network'] };
+      const other = { image: 'sha256:other', labels: {}, networks: ['bridge'] };
+      const helpers = ['ci_hub_network', 'ci-hub_network', 'ci_os_hub_network', 'ci-os-hub_network'].map((network, i) => ({
+        ...other,
+        id: `d0000000000${i}`,
+        name: `helper-${i}`,
+        networks: [network],
+      }));
       // Compose allows no such project name.
-      const skipped = {
-        ...helper,
-        id: 'd00000000002',
-        name: 'skipped',
-        labels: { ...managed, 'com.docker.compose.project': 'x;y' },
-        networks: ['bridge'],
-      };
-      fs.writeFileSync(sandbox.state, JSON.stringify({ ...FIXTURE, containers: [...FIXTURE.containers, helper, skipped] }));
-      runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }));
-      expect(stops(sandbox)).toEqual([[HUB], [...DATABASE_QUEUE_AND_APPS, helper.id]]);
+      const skipped = { ...other, id: 'd00000000009', name: 'skipped', labels: { ...managed, 'com.docker.compose.project': 'x;y' } };
+      fs.writeFileSync(sandbox.state, JSON.stringify({ ...FIXTURE, containers: [...FIXTURE.containers, ...helpers, skipped] }));
+      run(sandbox);
+      expect(stops(sandbox)).toEqual([[HUB], [...DATABASE_QUEUE_AND_APPS, ...helpers.map((helper) => helper.id)]]);
       const after = engineAfter(sandbox);
       expect(after.killed).toBeUndefined();
       expect(names(after.containers)).toEqual(['devdb', 'skipped']);
+    },
+    PS_TIMEOUT,
+  );
+
+  // Its database lacks the label that apps are found by. In the tests above the Hub's own container, which has that label,
+  // leads to the database too.
+  it(
+    "stops what is left of a Hub whose own container is gone, in today's compose project and in the old one",
+    () => {
+      const sandbox = makeSandbox();
+      const databases = ['ci-hub', 'ci-os-hub'].map((project, i) => ({
+        id: `e0000000000${i}`,
+        name: `${project}-db`,
+        image: 'sha256:postgres',
+        labels: { 'com.docker.compose.project': project },
+        networks: [`${project}_internal`],
+      }));
+      fs.writeFileSync(sandbox.state, JSON.stringify({ ...FIXTURE, containers: databases }));
+      run(sandbox);
+      expect(stops(sandbox)).toEqual([databases.map((database) => database.id)]);
+      const after = engineAfter(sandbox);
+      expect(after.killed).toBeUndefined();
+      expect(after.containers).toEqual([]);
     },
     PS_TIMEOUT,
   );
@@ -756,7 +781,9 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup that keeps the data unde
     'goes on when %s does not stop, and removes it like the rest',
     (container) => {
       const sandbox = makeSandbox({ FAKE_DOCKER_WONT_STOP: container });
-      runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }));
+      run(sandbox);
+      // It asks each container once: one that doesn't stop would take its whole stop time again.
+      expect(stops(sandbox)).toEqual([[HUB], DATABASE_QUEUE_AND_APPS]);
       const after = engineAfter(sandbox);
       expect(after.killed).toEqual([container]);
       expect(names(after.containers)).toEqual(['devdb']);
@@ -773,13 +800,37 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup that keeps the data unde
       const sandbox = makeSandbox();
       const containers = FIXTURE.containers.map((container) => ({ ...container, exited: isDown(container.name) }));
       fs.writeFileSync(sandbox.state, JSON.stringify({ ...FIXTURE, containers }));
-      const output = runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true })).stdout;
+      expect(run(sandbox).match(/stopping/gi) ?? []).toHaveLength(stopped.length);
       expect(stops(sandbox)).toEqual(stopped);
-      expect(output.match(/Stopping/g) ?? []).toHaveLength(stopped.length);
       expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
     },
     PS_TIMEOUT,
   );
+}
+
+// Without -DeleteAppData, as when the box is left unticked (the default, and what a silent or passive uninstall, the
+// .msi and Chocolatey get), the uninstall keeps every volume, so a reinstall finds the Hub's database and the apps'
+// data where they were.
+describeEachShell('uninstall-cleanup.ps1 Docker cleanup that keeps the data under %s', (_name, shell) => {
+  const clean = (sandbox: Sandbox, args: string[] = []) =>
+    runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }), args).stdout;
+  let removed: string[];
+  let left: FakeEngine;
+  let dryRunOutput: string;
+  let dryRunLeft: FakeEngine;
+
+  beforeAll(() => {
+    const sandbox = makeSandbox();
+    clean(sandbox);
+    removed = removals(sandbox);
+    left = engineAfter(sandbox);
+
+    const drySandbox = makeSandbox();
+    dryRunOutput = clean(drySandbox, ['-DryRun']);
+    dryRunLeft = engineAfter(drySandbox);
+  }, 2 * PS_TIMEOUT);
+
+  itShutsDownBeforeItRemoves((sandbox) => clean(sandbox));
 
   it("removes the Hub's and the apps' containers, without their anonymous volumes", () => {
     for (const container of ['a99000000001', 'a99000000002', 'ci-hub', 'ci-hub-db', 'ci-hub-queue', 'traefik', 'cloudflared']) {
@@ -1412,6 +1463,45 @@ describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
   // The publish copy carries the same script; the generator test below checks that.
   const scoopUninstaller = () => (JSON.parse(read(SCOOP_MANIFEST)) as { uninstaller: { script: string[] } }).uninstaller.script.join('\n');
 
+  /** The call Scoop makes: it runs the script in the user's own shell, in a scope of its own. */
+  const invokeUninstaller = (sandbox: Sandbox) => {
+    const file = path.join(sandbox.root, 'scoop-uninstaller.ps1');
+    fs.writeFileSync(file, scoopUninstaller());
+    return `Invoke-Command ([scriptblock]::Create([IO.File]::ReadAllText('${file}')))`;
+  };
+  const runInShell = (sandbox: Sandbox, ...lines: string[]) =>
+    runPowerShell(shell, sandbox, harness(lines.join('\n'), { importFunctions: false })).stdout;
+
+  itShutsDownBeforeItRemoves((sandbox) => runInShell(sandbox, invokeUninstaller(sandbox)));
+
+  // `scoop update` runs the installed version's uninstaller too, and the apps keep running through it.
+  it(
+    'stops and removes nothing during a Scoop update',
+    () => {
+      const sandbox = makeSandbox();
+      const update = path.join(sandbox.root, 'scoop-update.ps1');
+      fs.writeFileSync(update, invokeUninstaller(sandbox));
+      expect(runInShell(sandbox, `& '${update}'`)).toContain('Companion Hub: keeping its containers during a Scoop update.');
+      expect(dockerCalls(sandbox)).toEqual([]);
+    },
+    PS_TIMEOUT,
+  );
+
+  // In such a shell a docker call that fails ends the script, and Scoop's uninstall with it: Windows PowerShell 5.1 goes
+  // by the error message, and PowerShell 7 by the exit code once the second setting is on.
+  it(
+    'goes on when a container does not stop in a shell that is set to stop at an error',
+    () => {
+      const sandbox = makeSandbox({ FAKE_DOCKER_WONT_STOP: 'ci-hub-db' });
+      const strict = ["$ErrorActionPreference = 'Stop'", '$PSNativeCommandUseErrorActionPreference = $true'];
+      expect(runInShell(sandbox, ...strict, invokeUninstaller(sandbox), '"after=$ErrorActionPreference"')).toContain('after=Stop');
+      const after = engineAfter(sandbox);
+      expect(after.killed).toEqual(['ci-hub-db']);
+      expect(names(after.containers)).toEqual(['devdb']);
+    },
+    PS_TIMEOUT,
+  );
+
   it(
     "removes every marketplace app's containers and networks and keeps all volumes and images",
     () => {
@@ -1437,13 +1527,8 @@ describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
     const state = path.join(sandbox.root, 'Roaming', 'companion-hub', 'state');
     fs.mkdirSync(state, { recursive: true });
     if (record !== null) fs.writeFileSync(path.join(state, 'docker-engine.json'), record);
-    const file = path.join(sandbox.root, 'scoop-uninstaller.ps1');
-    fs.writeFileSync(file, scoopUninstaller());
-    const body = [
-      `Invoke-Command ([scriptblock]::Create([IO.File]::ReadAllText('${file}')))`,
-      '"after=$env:DOCKER_HOST|$env:DOCKER_CONTEXT|$env:DOCKER_TLS_VERIFY|$env:DOCKER_CERT_PATH"',
-    ].join('\n');
-    return { sandbox, output: runPowerShell(shell, sandbox, harness(body, { importFunctions: false })).stdout };
+    const after = '"after=$env:DOCKER_HOST|$env:DOCKER_CONTEXT|$env:DOCKER_TLS_VERIFY|$env:DOCKER_CERT_PATH"';
+    return { sandbox, output: runInShell(sandbox, invokeUninstaller(sandbox), after) };
   };
   const UNCHANGED = `after=tcp://127.0.0.1:9|${CURRENT.DOCKER_CONTEXT}|${CURRENT.DOCKER_TLS_VERIFY}|${CURRENT.DOCKER_CERT_PATH}`;
   const SILENT = "Companion Hub: Docker is not answering, so the Hub's and the apps' containers may remain.";
@@ -1483,11 +1568,13 @@ describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
   );
 
   it(
-    'says so when the recorded engine does not answer',
+    'says so when the recorded engine does not answer, and stops nothing',
     () => {
       const { sandbox, output } = runWithRecord(recorded(WSL_ENGINE), DESKTOP);
       expect(output).toContain(SILENT);
       expect(output).toContain(UNCHANGED);
+      // It doesn't ask what runs either, as there is nothing it could stop.
+      expect(dockerCalls(sandbox).filter(([command, flag]) => command === 'stop' || (command === 'ps' && flag !== '-a'))).toEqual([]);
       expect(engineAfter(sandbox)).toEqual(FIXTURE);
     },
     PS_TIMEOUT,
@@ -1500,19 +1587,17 @@ describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
     () => {
       const sandbox = makeSandbox();
       moveFakeDocker(sandbox, desktopDockerBin(sandbox));
-      const file = path.join(sandbox.root, 'scoop-uninstaller.ps1');
-      fs.writeFileSync(file, scoopUninstaller());
-      // Scoop runs the script in the user's own shell with Invoke-Command, as here.
-      const body = [
+      const output = runInShell(
+        sandbox,
         '$before = $env:PATH',
-        `Invoke-Command ([scriptblock]::Create([IO.File]::ReadAllText('${file}')))`,
+        invokeUninstaller(sandbox),
         '"path-unchanged=$($env:PATH -eq $before)"',
         '"docker-after=$([bool](Get-Command docker -ErrorAction SilentlyContinue))"',
-      ].join('\n');
-      const result = runPowerShell(shell, sandbox, harness(body, { importFunctions: false }));
+      );
+      expect(stops(sandbox)).toEqual([[HUB], DATABASE_QUEUE_AND_APPS]);
       expect(removals(sandbox)).toEqual(expect.arrayContaining(['rm -f a99000000002', 'rm -f ci-hub']));
-      expect(result.stdout).toContain('path-unchanged=True');
-      expect(result.stdout).toContain('docker-after=False');
+      expect(output).toContain('path-unchanged=True');
+      expect(output).toContain('docker-after=False');
     },
     PS_TIMEOUT,
   );
