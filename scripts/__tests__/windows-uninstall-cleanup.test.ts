@@ -404,7 +404,8 @@ function makeSandbox(extraEnv: Record<string, string> = {}): Sandbox {
 
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (!['PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'PROGRAMW6432', 'PROGRAMFILES', 'PROGRAMFILES(X86)'].includes(key.toUpperCase())) env[key] = value;
+    if (!['PATH', 'APPDATA', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'PROGRAMW6432', 'PROGRAMFILES', 'PROGRAMFILES(X86)'].includes(key.toUpperCase()))
+      env[key] = value;
   }
   env.PATH = (process.platform === 'win32' ? [bin, systemDir] : [bin]).join(path.delimiter);
   env.DOCKER_HOST = 'tcp://127.0.0.1:9';
@@ -412,6 +413,8 @@ function makeSandbox(extraEnv: Record<string, string> = {}): Sandbox {
   env.ProgramFiles = programFiles;
   // A 32-bit shell on Windows takes ProgramFiles from this one.
   env['ProgramFiles(x86)'] = programFiles;
+  // Where the Scoop uninstaller looks for the Hub's engine record. Not this machine's.
+  env.APPDATA = path.join(root, 'Roaming');
   env.SANDBOX_ROOT = root;
   env.FAKE_DOCKER_PATH = fakeDocker;
   env.FAKE_DOCKER_STATE = state;
@@ -742,14 +745,19 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with the engine not answ
   );
 });
 
+const WSL_ENGINE = 'tcp://127.0.0.1:2376';
+const DESKTOP = 'npipe:////./pipe/dockerDesktopLinuxEngine';
+/** What docker's own settings say in these tests, which nothing answers on. */
+const CURRENT = { DOCKER_CONTEXT: 'desktop-linux', DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: 'elsewhere' };
+const recorded = (dockerHost: unknown) =>
+  JSON.stringify({ dockerHost, kind: 'wsl-engine', contextName: 'wsl-engine', reason: '', selectedAt: 1 }, null, 2);
+/** The different connection settings docker was called with. */
+const settings = (sandbox: Sandbox) =>
+  [...new Set(fs.readFileSync(sandbox.envLog, 'utf-8').split('\n').filter(Boolean))].map((line) => JSON.parse(line));
+
 // Docker Desktop was docker's current context, and stopped, while the Hub ran on the engine in WSL. The cleanup asked
 // the current context, removed nothing and deleted the Hub's files. The next install found the old database.
 describeEachShell('uninstall-cleanup.ps1 Docker cleanup on the engine the Hub recorded under %s', (_name, shell) => {
-  const WSL_ENGINE = 'tcp://127.0.0.1:2376';
-  const DESKTOP = 'npipe:////./pipe/dockerDesktopLinuxEngine';
-  /** What docker's own settings say in these tests, which nothing answers on. */
-  const CURRENT = { DOCKER_CONTEXT: 'desktop-linux', DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: 'elsewhere' };
-
   /** A sandbox where only `answers` is a running engine, with `record` as the Hub's docker-engine.json. */
   const withRecord = (record: string | null, answers: string) => {
     const sandbox = makeSandbox({ ...CURRENT, FAKE_DOCKER_ONLY_HOST: answers });
@@ -758,14 +766,10 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup on the engine the Hub re
     if (record !== null) fs.writeFileSync(path.join(state, 'docker-engine.json'), record);
     return sandbox;
   };
-  const recorded = (dockerHost: unknown) =>
-    JSON.stringify({ dockerHost, kind: 'wsl-engine', contextName: 'wsl-engine', reason: '', selectedAt: 1 }, null, 2);
   // The script sets $hubDataDir above the Docker block, from the profile's real AppData.
   const body = () => `$hubDataDir = Join-Path $env:SANDBOX_ROOT 'companion-hub'\n${DOCKER_BLOCK()}`;
   const clean = (sandbox: Sandbox, args: string[], exitCode = 0) =>
     runPowerShell(shell, sandbox, harness(body(), { importFunctions: true }), args, exitCode).stdout;
-  const settings = (sandbox: Sandbox) =>
-    [...new Set(fs.readFileSync(sandbox.envLog, 'utf-8').split('\n').filter(Boolean))].map((line) => JSON.parse(line));
 
   it(
     "removes the Hub and its data from the WSL engine, with its client certificate, while docker's current context is another",
@@ -1173,13 +1177,75 @@ describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
       runPowerShell(shell, sandbox, harness(script, { importFunctions: false }));
       const removed = removals(sandbox);
       expect(removed).toContain('rm -f a99000000002');
-      // The app network goes once the ci-hub container attached to it is gone, and so do ci-hub_edge and ci-hub_internal.
-      // This uninstaller has its own list of networks, without the links between apps.
-      expect(names(engineAfter(sandbox).networks)).toEqual(['bridge', 'host', 'myproject_default', 'none', INJECTED_NETWORK, LINK_NETWORK].sort());
+      // The app network goes once the ci-hub container attached to it is gone, and so do ci-hub_edge, ci-hub_internal
+      // and the network that links two apps.
+      expect(names(engineAfter(sandbox).networks)).toEqual(['bridge', 'host', 'myproject_default', 'none', INJECTED_NETWORK].sort());
       // `scoop update` runs this uninstaller too, so it must never touch data or images.
       expect(removed.filter((call) => call.startsWith('volume rm') || call.startsWith('image rm'))).toEqual([]);
       expect(names(engineAfter(sandbox).volumes)).toEqual(names(FIXTURE.volumes));
       expect(removed.filter((call) => NOT_THE_HUBS.some((name) => call.includes(name)))).toEqual([]);
+    },
+    PS_TIMEOUT,
+  );
+
+  /** Runs the uninstaller in the user's own shell, as Scoop does, and says what docker's settings are afterwards. */
+  const runWithRecord = (record: string | null, answers: string) => {
+    const sandbox = makeSandbox({ ...CURRENT, FAKE_DOCKER_ONLY_HOST: answers });
+    const state = path.join(sandbox.root, 'Roaming', 'companion-hub', 'state');
+    fs.mkdirSync(state, { recursive: true });
+    if (record !== null) fs.writeFileSync(path.join(state, 'docker-engine.json'), record);
+    const file = path.join(sandbox.root, 'scoop-uninstaller.ps1');
+    fs.writeFileSync(file, scoopUninstaller());
+    const body = [
+      `Invoke-Command ([scriptblock]::Create([IO.File]::ReadAllText('${file}')))`,
+      '"after=$env:DOCKER_HOST|$env:DOCKER_CONTEXT|$env:DOCKER_TLS_VERIFY|$env:DOCKER_CERT_PATH"',
+    ].join('\n');
+    return { sandbox, output: runPowerShell(shell, sandbox, harness(body, { importFunctions: false })).stdout };
+  };
+  const UNCHANGED = `after=tcp://127.0.0.1:9|${CURRENT.DOCKER_CONTEXT}|${CURRENT.DOCKER_TLS_VERIFY}|${CURRENT.DOCKER_CERT_PATH}`;
+  const SILENT = "Companion Hub: Docker is not answering, so the Hub's and the apps' containers may remain.";
+
+  it.each([
+    [
+      'the engine in WSL, with its client certificate',
+      WSL_ENGINE,
+      { DOCKER_HOST: WSL_ENGINE, DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: path.join(os.homedir(), '.docker', 'companionhub-wsl') },
+    ],
+    ['another engine, without the TLS settings docker had', DESKTOP, { DOCKER_HOST: DESKTOP }],
+  ])(
+    'cleans the engine the Hub recorded and gives the shell its docker settings back: %s',
+    (_label, engine, used) => {
+      const { sandbox, output } = runWithRecord(recorded(engine), engine);
+      expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
+      expect(settings(sandbox)).toEqual([used]);
+      expect(output).toContain(UNCHANGED);
+      expect(output).not.toContain(SILENT);
+    },
+    PS_TIMEOUT,
+  );
+
+  it.each([
+    ['is missing', null],
+    ['is not JSON', '{"dockerHost": "tcp://127'],
+    ['names something that is not a docker address', recorded('--tlsverify=false tcp://127.0.0.1:2376')],
+  ])(
+    "uses docker's current settings when the record %s",
+    (_label, record) => {
+      const { sandbox, output } = runWithRecord(record, 'tcp://127.0.0.1:9');
+      expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
+      expect(settings(sandbox)).toEqual([{ DOCKER_HOST: 'tcp://127.0.0.1:9', ...CURRENT }]);
+      expect(output).toContain(UNCHANGED);
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'says so when the recorded engine does not answer',
+    () => {
+      const { sandbox, output } = runWithRecord(recorded(WSL_ENGINE), DESKTOP);
+      expect(output).toContain(SILENT);
+      expect(output).toContain(UNCHANGED);
+      expect(engineAfter(sandbox)).toEqual(FIXTURE);
     },
     PS_TIMEOUT,
   );

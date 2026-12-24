@@ -234,10 +234,10 @@ seconds, deletes everything else in the folder, and logs a `WARN` with the first
 and why.
 
 A PC can have more than one Docker engine, and docker's current context need not be the Hub's.
-`uninstall-cleanup.ps1` uses the engine the Hub recorded in
+`uninstall-cleanup.ps1` and the Scoop uninstaller use the engine the Hub recorded in
 `%APPDATA%\companion-hub\state\docker-engine.json`, with the client certificate when that is the
-engine in WSL. Without a usable record it uses docker's current context. The Scoop uninstaller
-always uses the current context.
+engine in WSL. Without a usable record they use docker's current context. Scoop runs its uninstaller
+in your own shell, so that one puts docker's environment variables back when it is done.
 
 With "Delete the application data" ticked, the NSIS uninstaller first runs the script with
 `-CheckEngine`, which removes nothing and exits with code 3 when the recorded engine doesn't
