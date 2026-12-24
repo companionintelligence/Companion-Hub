@@ -1202,6 +1202,86 @@ describeEachShell('uninstall-cleanup.ps1 update listener firewall rule under %s'
   );
 });
 
+// What the desktop app and its logon script leave running to keep the WSL engine's distro up. An older app started its
+// one in the install folder, which Windows then didn't delete.
+describeEachShell('uninstall-cleanup.ps1 WSL keepalives under %s', (_name, shell) => {
+  const KEEPALIVE = '-d Ubuntu -u root -- sleep infinity';
+  /** Runs the function with stand-ins for the process cmdlets, and returns the ids it stopped. */
+  function stopped(dockerHost: string | null, options: { args?: string[]; env?: Record<string, string>; containers?: boolean } = {}) {
+    const sandbox = makeSandbox(options.env);
+    if (!options.containers) fs.writeFileSync(sandbox.state, JSON.stringify({ ...FIXTURE, containers: [] }));
+    const processes = [
+      [1, 'same', `"wsl.exe" ${KEEPALIVE}`],
+      [2, 'same', `"C:\\Program Files\\WindowsApps\\WSL\\wsl.exe" ${KEEPALIVE}`],
+      [3, 'same', 'wsl.exe -d Ubuntu-24.04 -u root -- sleep infinity'],
+      // Not the Hub's: a shell, another distro, another user, a longer command, and another person's session.
+      [4, 'same', '"wsl.exe" -d Ubuntu'],
+      [5, 'same', '"wsl.exe" -d Debian -u root -- sleep infinity'],
+      [6, 'same', '"wsl.exe" -d Ubuntu -u me -- sleep infinity'],
+      [7, 'same', '"wsl.exe" -d Ubuntu -u root -- sleep infinity; make'],
+      [8, 'other', `"wsl.exe" ${KEEPALIVE}`],
+    ] as const;
+    const body = [
+      `$hubDockerHost = ${dockerHost === null ? '$null' : `'${dockerHost}'`}`,
+      '$session = (Get-Process -Id $PID).SessionId',
+      '$script:fakes = @(',
+      ...processes.map(
+        ([id, session, command]) =>
+          `  [pscustomobject]@{ ProcessId = ${id}; SessionId = $session${session === 'other' ? ' + 1' : ''}; CommandLine = '${command}' }`,
+      ),
+      ')',
+      'function Get-CimInstance { [CmdletBinding()] param($ClassName, $Filter) $script:fakes }',
+      'function Stop-Process { [CmdletBinding()] param($Id, [switch]$Force) "stopped=$Id" }',
+      'function Wait-Process { [CmdletBinding()] param($Id, $Timeout) }',
+      'Stop-WslKeepalive',
+    ].join('\n');
+    const { stdout } = runPowerShell(shell, sandbox, harness(body, { importFunctions: true }), options.args);
+    return { ids: [...stdout.matchAll(/stopped=(\d+)/g)].map((match) => Number(match[1])), stdout };
+  }
+
+  it(
+    "stops the Hub's own once nothing runs on the WSL engine",
+    () => {
+      const { ids, stdout } = stopped(WSL_ENGINE);
+      expect(ids).toEqual([1, 2, 3]);
+      expect(stdout).toContain("[cleanup][INFO] Stopped what kept the Docker engine's WSL distro running");
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'leaves them while other containers run there, or when Docker does not answer',
+    () => {
+      const busy = stopped(WSL_ENGINE, { containers: true });
+      expect(busy.ids).toEqual([]);
+      expect(busy.stdout).toContain('[cleanup][INFO] Other containers run on Docker in WSL');
+      const down = stopped(WSL_ENGINE, { env: { FAKE_DOCKER_ENGINE_DOWN: '1' } });
+      expect(down.ids).toEqual([]);
+      expect(down.stdout).toContain('[cleanup][WARN] Docker in WSL is not answering');
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'leaves them when the Hub ran on another engine, or on one it did not record',
+    () => {
+      expect(stopped(DESKTOP).ids).toEqual([]);
+      expect(stopped(null).ids).toEqual([]);
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'with -DryRun only says it would stop them',
+    () => {
+      const { ids, stdout } = stopped(WSL_ENGINE, { args: ['-DryRun'] });
+      expect(ids).toEqual([]);
+      expect(stdout).toContain("[cleanup][DRYRUN] Would stop what keeps the Docker engine's WSL distro running");
+    },
+    PS_TIMEOUT,
+  );
+});
+
 describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
   // The publish copy carries the same script; the generator test below checks that.
   const scoopUninstaller = () => (JSON.parse(read(SCOOP_MANIFEST)) as { uninstaller: { script: string[] } }).uninstaller.script.join('\n');
@@ -1502,6 +1582,13 @@ describe('Windows uninstall scripts', () => {
     expect(ps).toContain("$hubDataDir = Join-Path $appData 'companion-hub'");
     expect(ps).toContain("[IO.Path]::Combine($DataDir, 'state', 'docker-engine.json')");
     expect(ps).toContain("$DockerHost.TrimEnd('/') -eq 'tcp://127.0.0.1:2376'");
+  });
+
+  it('stops the WSL keepalives after the Docker cleanup, which needs the engine up, and before it deletes the app folder', () => {
+    const at = (line: string) => ps.indexOf(`\n${line}`);
+    expect(at('Stop-WslKeepalive\n')).toBeGreaterThan(at('# END docker cleanup'));
+    expect(at('Remove-HubUserFiles $appData')).toBeGreaterThan(at('Stop-WslKeepalive\n'));
+    expect(read('packages/desktop/src-tauri/src/hub_manager/wsl.rs')).toContain('["-d", distro, "-u", "root", "--", "sleep", "infinity"]');
   });
 
   it('NSIS hook passes -DeleteAppData only when "Delete the application data" is ticked', () => {

@@ -33,6 +33,8 @@ mod tray;
 mod update_signature;
 mod updater;
 mod webview_navigation;
+#[cfg(any(test, windows))]
+mod working_dir;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -1965,6 +1967,9 @@ fn main() {
     linux_process_setup::prepare();
     // Before anything can replace it: see app_binary.
     app_binary::remember_launch_binary();
+    // Before anything starts a program: see working_dir.
+    #[cfg(windows)]
+    working_dir::leave_install_folder();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
