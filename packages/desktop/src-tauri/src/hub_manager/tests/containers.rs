@@ -670,6 +670,15 @@ impl FakeQueueEngine {
                 self.volumes.borrow_mut().retain(|volume| volume != name);
                 Ok(output(0, name, ""))
             }
+            ["rm", "-f", "stuck"] => {
+                Ok(output(1, "", "Error response from daemon: device is busy"))
+            }
+            ["rm", "-f", name] => {
+                if *name == "ci-hub-queue" {
+                    *self.queue_container.borrow_mut() = false;
+                }
+                Ok(output(0, name, ""))
+            }
             _ => panic!("fake docker: unexpected call {args:?}"),
         }
     }
@@ -737,6 +746,103 @@ fn no_queue_container_or_no_docker_means_no_volume_to_remove() {
         Err(std::io::Error::from(std::io::ErrorKind::NotFound))
     })
     .is_empty());
+}
+
+#[test]
+fn freeing_a_port_removes_only_the_hubs_own_containers() {
+    let stopped = [
+        "Exited (0) 2 days ago",
+        "Created",
+        "Restarting (1) 5 seconds ago",
+    ];
+    for status in stopped {
+        for ours in [
+            "traefik",
+            "ci-hub",
+            "ci-os-hub",
+            "ci-hub-queue",
+            "ci-hub-db",
+        ] {
+            assert!(
+                should_release_port_publisher(ours, status, false),
+                "{ours} {status}"
+            );
+        }
+        for other in ["nginx", "myproject-web-1", "my-traefik", "ci-hub-backup"] {
+            for force_traefik in [false, true] {
+                assert!(
+                    !should_release_port_publisher(other, status, force_traefik),
+                    "{other} {status}"
+                );
+            }
+        }
+    }
+
+    let running = "Up 3 hours (healthy)";
+    assert!(!should_release_port_publisher("ci-hub", running, true));
+    assert!(!should_release_port_publisher("nginx", running, true));
+    assert!(!should_release_port_publisher("traefik", running, false));
+    assert!(should_release_port_publisher("traefik", running, true));
+}
+
+#[test]
+fn freeing_a_port_the_queue_holds_takes_its_unnamed_volume() {
+    let engine = queue_engine();
+    let docker = |args: &[&str]| engine.docker(args);
+    let data_dir = tempfile::tempdir().expect("tempdir");
+
+    let removed = force_remove_container(&docker, "ci-hub-queue", true, data_dir.path());
+
+    assert!(removed.expect("docker ran").status.success());
+    assert_eq!(
+        *engine.volumes.borrow(),
+        ["ci_hub_pgdata", "some_named_volume"]
+    );
+}
+
+#[test]
+fn freeing_a_port_leaves_volumes_when_docker_refuses_or_the_container_is_not_the_queue() {
+    let engine = queue_engine();
+    let calls = RefCell::new(Vec::new());
+    let docker = |args: &[&str]| {
+        calls.borrow_mut().push(args.join(" "));
+        engine.docker(args)
+    };
+    let data_dir = tempfile::tempdir().expect("tempdir");
+
+    let refused = force_remove_container(&docker, "stuck", true, data_dir.path());
+    assert!(!refused.expect("docker ran").status.success());
+    assert!(!calls
+        .borrow()
+        .iter()
+        .any(|call| call.starts_with("volume rm")));
+
+    calls.borrow_mut().clear();
+    force_remove_container(&docker, "someone-elses", false, data_dir.path()).expect("docker ran");
+    assert_eq!(*calls.borrow(), ["rm -f someone-elses"]);
+    assert_eq!(engine.volumes.borrow().len(), 3);
+}
+
+/// Only Traefik, which has no volume without a name, is force-removed outside the helper.
+#[test]
+fn containers_that_hold_a_port_are_removed_in_one_place() {
+    let sources = [
+        include_str!("../containers.rs"),
+        include_str!("../runtime_state.rs"),
+    ];
+    let removals: Vec<&str> = sources
+        .iter()
+        .flat_map(|source| source.lines())
+        .filter(|line| line.contains("[\"rm\", \"-f\""))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        removals,
+        [
+            ".args([\"rm\", \"-f\", \"traefik\"])",
+            "let output = docker(&[\"rm\", \"-f\", container])?;"
+        ]
+    );
 }
 
 /// Every stop of the Hub stack goes through the helper that removes the queue's volume.

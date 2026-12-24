@@ -13,7 +13,7 @@ vi.mock('../port-availability', () => ({
 }));
 
 import { spawnSync } from 'node:child_process';
-import { configuredPort, healHubPortsBeforeStartup, parseBindConflictPort, resolveHubPorts } from '../heal-hub-ports';
+import { configuredPort, healHubPortBindConflict, healHubPortsBeforeStartup, parseBindConflictPort, resolveHubPorts } from '../heal-hub-ports';
 import { hostPortState, isPortAvailable } from '../port-availability';
 
 const mockedSpawnSync = vi.mocked(spawnSync);
@@ -41,6 +41,31 @@ function resolveFor(content: string | undefined): { result: ReturnType<typeof re
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+}
+
+/** The two moments `cihub up` clears the Hub's containers off its ports. */
+const HEALS: Array<[string, (envFile: string) => unknown]> = [
+  ['before a start', (envFile) => healHubPortsBeforeStartup(envFile)],
+  ['after a bind conflict', (envFile) => healHubPortBindConflict(envFile, 'Bind for 0.0.0.0:80 failed: port is already allocated')],
+];
+
+/** Runs `heal` against an env file, with `answer` as docker's output for each call. Returns the calls. */
+function dockerCallsDuring(heal: (envFile: string) => unknown, answer: (args: string[]) => string): string[] {
+  const calls: string[] = [];
+  mockedSpawnSync.mockImplementation(((_command: string, args: string[]) => {
+    calls.push(args.join(' '));
+    const stdout = answer(args);
+    return { status: 0, stdout, stderr: '', output: ['', stdout], pid: 0, signal: null };
+  }) as unknown as typeof spawnSync);
+  const tempDir = mkdtempSync(path.join(tmpdir(), 'ci-hub-ports-'));
+  const envFile = path.join(tempDir, '.env.prod');
+  writeFileSync(envFile, ALL_PORTS_ENV);
+  try {
+    heal(envFile);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+  return calls;
 }
 
 describe('heal-hub-ports', () => {
@@ -233,6 +258,30 @@ describe('heal-hub-ports', () => {
     expect(mockedSpawnSync).toHaveBeenCalledWith('docker', ['rm', '-f', 'abc123'], expect.any(Object));
 
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it.each(HEALS)("removes the Hub's stopped containers that hold a port, and nobody else's, %s", (_when, heal) => {
+    const listed = [
+      'f1\tnginx\tExited (0) 2 days ago',
+      'f2\tmyproject-web-1\tCreated',
+      'f3\tmy-traefik\tRestarting (1) 5 seconds ago',
+      'f4\tcaddy\tUp 3 hours',
+      'h1\ttraefik\tExited (0) 2 days ago',
+      'h2\tci-hub\tCreated',
+    ].join('\n');
+    const calls = dockerCallsDuring(heal, (args) => (args.some((arg) => arg.startsWith('publish=')) ? listed : ''));
+    expect([...new Set(calls.filter((call) => call.startsWith('rm ')))].sort()).toEqual(['rm -f h1', 'rm -f h2']);
+  });
+
+  it.each(HEALS)("removes the queue's volume without a name once its container is gone, and no other, %s", (_when, heal) => {
+    const queueVolume = '1'.repeat(64);
+    const calls = dockerCallsDuring(heal, (args) => {
+      if (args[0] === 'inspect') return `${queueVolume}\n\nsome_named_volume`;
+      return args.includes('status=running') && args.join(' ').includes('{{.Names}}') ? 'abc123\tci-hub-queue' : '';
+    });
+    expect(calls.filter((call) => call.startsWith('volume rm '))).toEqual([`volume rm ${queueVolume}`]);
+    expect(calls.findIndex((call) => call.startsWith('inspect '))).toBeLessThan(calls.indexOf('rm -f abc123'));
+    expect(calls.indexOf(`volume rm ${queueVolume}`)).toBeGreaterThan(calls.indexOf('rm -f abc123'));
   });
 
   it('does not stop unrelated containers matched by Docker name substring filters', () => {

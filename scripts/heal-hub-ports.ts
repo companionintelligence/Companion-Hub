@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { parseEnvFile, upsertEnvVar } from './cihub-cli';
+import { type DockerCliRunner, dropQueueVolumeAfter } from './hub-cleanup-lib';
 import { hostPortState, isPortAvailable } from './port-availability';
 
 const HUB_STACK_CONTAINERS = new Set([
@@ -56,6 +57,11 @@ function docker(args: string[]): { ok: boolean; out: string; err: string } {
   };
 }
 
+const dockerRunner: DockerCliRunner = (args) => {
+  const { ok, out } = docker(args);
+  return { ok, stdout: out };
+};
+
 function getOurRunningContainerPorts(): Set<number> {
   const ports = new Set<number>();
   const filters = [...HUB_STACK_CONTAINERS].flatMap((name) => ['--filter', `name=${name}`, '--filter', 'status=running']);
@@ -107,20 +113,16 @@ export function parseBindConflictPort(output: string): number | undefined {
   return undefined;
 }
 
+/**
+ * Another program's container is never removed, stopped or not, since anything saved only inside it
+ * would be lost. The desktop app does the same (should_release_port_publisher in containers.rs).
+ */
 function shouldRemovePublisher(names: string, status: string, options: { forceTraefik?: boolean; forceHubStack?: boolean }): boolean {
   const { forceTraefik = false, forceHubStack = false } = options;
-  const statusLower = status.toLowerCase();
-  const isRunning = statusLower.startsWith('up');
-  const nameList = names.split(',').map((name) => name.trim());
-  const isTraefik = nameList.some((name) => name.toLowerCase() === 'traefik');
-  const isOurs = nameList.some((name) => HUB_STACK_CONTAINERS.has(name));
-
-  if (forceHubStack && isOurs) return true;
-  if (forceTraefik && isTraefik) return true;
-  if (isTraefik && !isRunning) return true;
-  if (isOurs && !isRunning) return true;
-  if (!isRunning) return true;
-  return false;
+  if (!hasExactHubStackName(names)) return false;
+  const isRunning = status.toLowerCase().startsWith('up');
+  const isTraefik = names.split(',').some((name) => name.trim() === 'traefik');
+  return !isRunning || forceHubStack || (forceTraefik && isTraefik);
 }
 
 function hasExactHubStackName(names: string): boolean {
@@ -271,25 +273,29 @@ export function resolveHubPorts(envFilePath: string): PortHealResult {
 }
 
 export function healHubPortsBeforeStartup(envFilePath: string, log: (message: string) => void = noopLog): PortHealResult {
-  stopRunningHubStack(log);
-  for (const port of configuredPortsFromEnv(envFilePath)) {
-    releaseStalePortPublishers(port, { forceHubStack: true, log });
-  }
-  for (const port of [80, 443]) {
-    releaseStalePortPublishers(port, { log });
-  }
+  dropQueueVolumeAfter(dockerRunner, () => {
+    stopRunningHubStack(log);
+    for (const port of configuredPortsFromEnv(envFilePath)) {
+      releaseStalePortPublishers(port, { forceHubStack: true, log });
+    }
+    for (const port of [80, 443]) {
+      releaseStalePortPublishers(port, { log });
+    }
+  });
   return resolveHubPorts(envFilePath);
 }
 
 export function healHubPortBindConflict(envFilePath: string, errorOutput: string, log: (message: string) => void = noopLog): PortHealResult {
-  stopRunningHubStack(log);
   const conflictPort = parseBindConflictPort(errorOutput);
   const ports = new Set<number>(conflictPort ? [conflictPort] : [80, 443]);
   for (const port of configuredPortsFromEnv(envFilePath)) {
     ports.add(port);
   }
-  for (const port of ports) {
-    releaseStalePortPublishers(port, { forceTraefik: true, forceHubStack: true, log });
-  }
+  dropQueueVolumeAfter(dockerRunner, () => {
+    stopRunningHubStack(log);
+    for (const port of ports) {
+      releaseStalePortPublishers(port, { forceTraefik: true, forceHubStack: true, log });
+    }
+  });
   return resolveHubPorts(envFilePath);
 }

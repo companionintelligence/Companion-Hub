@@ -238,6 +238,27 @@ pub(crate) fn remove_queue_volumes(
     }
 }
 
+/// Runs `docker rm -f` on a container that holds a host port. When it is the Hub queue's, the volume
+/// without a name that it mounted goes too, since no later container mounts that again. Not `rm -v`:
+/// only the queue's volume is known to hold nothing worth keeping.
+pub(crate) fn force_remove_container(
+    docker: &dyn Fn(&[&str]) -> std::io::Result<Output>,
+    container: &str,
+    is_queue: bool,
+    data_dir: &Path,
+) -> std::io::Result<Output> {
+    let queue_volumes = if is_queue {
+        anonymous_queue_volumes(docker)
+    } else {
+        Vec::new()
+    };
+    let output = docker(&["rm", "-f", container])?;
+    if output.status.success() {
+        remove_queue_volumes(docker, &queue_volumes, data_dir);
+    }
+    Ok(output)
+}
+
 /// Remove stale project containers left behind by a previous installation.
 /// Runs `docker compose down --remove-orphans` to clean up before a fresh start.
 pub fn cleanup_stale_project_containers(
@@ -325,9 +346,24 @@ const HUB_STACK_CONTAINERS: &[&str] = &[
     "hub-tailscale",
 ];
 
+/// Whether to remove a container that claims a host port the Hub wants: one of the Hub stack's that
+/// isn't running, or its Traefik in any state with `force_traefik`. Another program's container is
+/// never removed, stopped or not, since anything saved only inside it would be lost.
+pub(crate) fn should_release_port_publisher(
+    names: &str,
+    status: &str,
+    force_traefik: bool,
+) -> bool {
+    let is_running = status.to_lowercase().starts_with("up");
+    names.split(',').map(str::trim).any(|name| {
+        HUB_STACK_CONTAINERS.contains(&name)
+            && (!is_running || (force_traefik && name == "traefik"))
+    })
+}
+
 /// Remove stopped Hub stack containers (and optionally Traefik) that still claim
-/// a host port publish mapping. Running non-Hub containers are left alone so we
-/// can reassign HTTP_PORT/HTTPS_PORT instead of killing unrelated services.
+/// a host port publish mapping. Containers that aren't the Hub's are left alone:
+/// we can reassign HTTP_PORT/HTTPS_PORT instead of touching unrelated services.
 pub(crate) fn release_stale_port_publishers(
     port: u16,
     data_dir: &Path,
@@ -368,30 +404,7 @@ pub(crate) fn release_stale_port_publishers(
             continue;
         }
 
-        let status_lower = status.to_lowercase();
-        let is_running = status_lower.starts_with("up");
-        let is_traefik = names
-            .split(',')
-            .any(|name| name.trim().eq_ignore_ascii_case("traefik"));
-        let is_ours = names.split(',').any(|name| {
-            HUB_STACK_CONTAINERS
-                .iter()
-                .any(|container| name.trim().eq_ignore_ascii_case(container))
-        });
-
-        let should_remove = if force_traefik && is_traefik {
-            true
-        } else if is_traefik && !is_running {
-            true
-        } else if is_ours && !is_running {
-            true
-        } else if !is_running {
-            true
-        } else {
-            false
-        };
-
-        if !should_remove {
+        if !should_release_port_publisher(names, status, force_traefik) {
             continue;
         }
 
@@ -404,7 +417,11 @@ pub(crate) fn release_stale_port_publishers(
             ),
         );
 
-        let rm_output = docker_command().args(["rm", "-f", id]).output();
+        let is_queue = names
+            .split(',')
+            .any(|name| HUB_QUEUE_NAMES.contains(&name.trim()));
+        let docker = |args: &[&str]| docker_command().args(args).output();
+        let rm_output = force_remove_container(&docker, id, is_queue, data_dir);
         match rm_output {
             Ok(rm) if rm.status.success() => {}
             Ok(rm) => {
