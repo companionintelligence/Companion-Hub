@@ -33,9 +33,9 @@ const KEYS: Record<string, { urn: string; scopes: string[] }> = {
 };
 const DEVICE_KEY = 'device-key-under-test';
 
-/** What the stand-in Portal was asked, and what it answers next. */
+/** What the stand-in Portal was asked, and what it answers next: null hangs up without answering. */
 const portalSeen: Array<{ path: string; deviceKey: string | undefined; body: unknown }> = [];
-let portalAnswer: (body: { points: Array<{ lat: number; lng: number }> }) => { status: number; body: unknown };
+let portalAnswer: (body: { points: Array<{ lat: number; lng: number }> }) => { status: number; body: unknown } | null;
 let deviceKey: string | undefined = DEVICE_KEY;
 
 const okAnswer = (body: { points: Array<{ lat: number; lng: number }> }) => ({
@@ -98,6 +98,10 @@ beforeAll(async () => {
     const body = text ? JSON.parse(text) : undefined;
     portalSeen.push({ path: req.url ?? '', deviceKey: req.headers['x-device-key'] as string | undefined, body });
     const answer = portalAnswer(body);
+    if (!answer) {
+      req.socket.destroy();
+      return;
+    }
     res.writeHead(answer.status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(answer.body));
   });
@@ -273,6 +277,19 @@ describe('POST /api/geocode/apps/:urn/reverse', () => {
     };
     for (let sent = 0; sent < APP_GEOCODE_DAILY_POINTS; sent += 10) {
       expect((await ask(SCAN, tenPoints)).status).toBe(200);
+    }
+    portalAnswer = okAnswer;
+    expect((await ask(SCAN, tenPoints)).status).toBe(200);
+  });
+
+  it('answers portal_unreachable when Portal hangs up, and gives the points back', async () => {
+    vi.useFakeTimers({ now: new Date('2031-06-02T10:00:00Z'), toFake: ['Date'] });
+    const tenPoints = { points: Array.from({ length: 10 }, (_, i) => ({ lat: 30 + i, lng: 20 })) };
+    portalAnswer = () => null;
+    for (let sent = 0; sent < APP_GEOCODE_DAILY_POINTS; sent += 10) {
+      const hungUp = await ask(SCAN, tenPoints);
+      expect(hungUp.status).toBe(503);
+      expect(await hungUp.json()).toMatchObject({ error: { code: 'portal_unreachable' } });
     }
     portalAnswer = okAnswer;
     expect((await ask(SCAN, tenPoints)).status).toBe(200);
