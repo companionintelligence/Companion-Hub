@@ -84,6 +84,8 @@ interface FakeContainer {
 interface FakeResource {
   name: string;
   labels: Record<string, string>;
+  /** A volume with RabbitMQ data that names the Hub's queues. */
+  hubQueue?: boolean;
 }
 
 interface FakeEngine {
@@ -100,7 +102,9 @@ const anonymous = { 'com.docker.volume.anonymous': '' };
 const RABBITMQ_VOLUME = '3a347be0ac1d86f306c799093a7e7e01756bf37cbf0d6502c93e58e84e9ce6cb';
 /** An anonymous volume the engine made with the WordPress container, which `rm -v` takes with it. */
 const WORDPRESS_ANONYMOUS_VOLUME = '6ac4dec8eac8c88d081e12c0c5f7289813cf40829498ff8f9e4b8d9ffac493e2';
-/** Left by an earlier uninstall: no container mounts it and nothing ties it to the Hub. */
+/** The queue's data from an earlier install. No container mounts it. */
+const OLD_QUEUE_VOLUME = '7f1d2c93b8e04a56917c3de2f0ab48c65d19e7730b2c4f8a96e1d05b7c3a2f48';
+/** No container mounts it either, and it holds something that isn't the Hub's. */
 const ORPHANED_VOLUME = '512303c264585eba54d38783f0eaa650700800989d35a81e13dc688666e74483';
 /**
  * Docker lets a network be called almost anything (Docker 27 takes `x;y`, `a b` and `x$(y)`). Read into a command
@@ -208,6 +212,7 @@ const FIXTURE: FakeEngine = {
     { name: 'myproject_pgdata', labels: { 'com.docker.compose.project': 'myproject' } },
     { name: RABBITMQ_VOLUME, labels: anonymous },
     { name: WORDPRESS_ANONYMOUS_VOLUME, labels: anonymous },
+    { name: OLD_QUEUE_VOLUME, labels: anonymous, hubQueue: true },
     { name: ORPHANED_VOLUME, labels: anonymous },
     { name: ODD_VOLUME, labels: hubProject },
     // An appliance from before the rename to ci-hub, with its database by its whole name and no label.
@@ -283,6 +288,7 @@ function matches(item, filter) {
     return item.labels[value.slice(0, eq)] === value.slice(eq + 1);
   }
   if (kind === 'network') return (item.networks || []).includes(value);
+  if (kind === 'dangling') return !state.containers.some((c) => mounts(c).some((m) => m.name === item.name));
   fail('fake docker: unsupported filter ' + filter);
 }
 
@@ -353,6 +359,15 @@ if (clientOnly) {
   remove('volume', rest.slice(1), (t) => state.volumes.find((v) => v.name === t),
     (v) => (state.containers.some((c) => mounts(c).some((m) => m.name === v.name)) ? 'remove ' + v.name + ': volume is in use' : null),
     (v) => { state.volumes = state.volumes.filter((other) => other !== v); });
+} else if (command === 'run') {
+  // The look inside unused volumes. The image comes right before -c, and only the queue's is on this machine.
+  const image = rest[rest.indexOf('-c') - 1];
+  if (process.env.FAKE_DOCKER_NO_QUEUE_IMAGE || image !== 'sha256:rabbitmq') fail('Unable to find image ' + image + ' locally');
+  for (const mount of rest.filter((arg, i) => rest[i - 1] === '-v')) {
+    const name = mount.split(':')[0];
+    if (mount !== name + ':/v/' + name + ':ro') fail('fake docker: unexpected mount ' + mount);
+    if (state.volumes.find((v) => v.name === name).hubQueue) process.stdout.write(name + '\n');
+  }
 } else if (command === 'image' && sub === 'rm') {
   // Images aren't modelled; the call is only recorded.
 } else {
@@ -404,7 +419,8 @@ function makeSandbox(extraEnv: Record<string, string> = {}): Sandbox {
 
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (!['PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'PROGRAMW6432', 'PROGRAMFILES', 'PROGRAMFILES(X86)'].includes(key.toUpperCase())) env[key] = value;
+    if (!['PATH', 'APPDATA', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'PROGRAMW6432', 'PROGRAMFILES', 'PROGRAMFILES(X86)'].includes(key.toUpperCase()))
+      env[key] = value;
   }
   env.PATH = (process.platform === 'win32' ? [bin, systemDir] : [bin]).join(path.delimiter);
   env.DOCKER_HOST = 'tcp://127.0.0.1:9';
@@ -412,6 +428,8 @@ function makeSandbox(extraEnv: Record<string, string> = {}): Sandbox {
   env.ProgramFiles = programFiles;
   // A 32-bit shell on Windows takes ProgramFiles from this one.
   env['ProgramFiles(x86)'] = programFiles;
+  // Where the Scoop uninstaller looks for the Hub's engine record. Not this machine's.
+  env.APPDATA = path.join(root, 'Roaming');
   env.SANDBOX_ROOT = root;
   env.FAKE_DOCKER_PATH = fakeDocker;
   env.FAKE_DOCKER_STATE = state;
@@ -504,6 +522,7 @@ const DOCKER_BLOCK = () => extractBlock(read(PS_SCRIPT), '# BEGIN docker cleanup
 
 // The NSIS uninstaller passes -DeleteAppData when "Delete the application data" is ticked.
 describeEachShell('uninstall-cleanup.ps1 Docker cleanup with -DeleteAppData under %s', (_name, shell) => {
+  let calls: string[][];
   let removed: string[];
   let removedArgs: string[][];
   let left: FakeEngine;
@@ -513,7 +532,8 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with -DeleteAppData unde
   beforeAll(() => {
     const sandbox = makeSandbox();
     runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }), ['-DeleteAppData']);
-    removedArgs = dockerCalls(sandbox).filter(isRemoval);
+    calls = dockerCalls(sandbox);
+    removedArgs = calls.filter(isRemoval);
     removed = removedArgs.map((args) => args.join(' '));
     left = engineAfter(sandbox);
 
@@ -581,6 +601,26 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with -DeleteAppData unde
     expect(removed).toContain(`volume rm ${RABBITMQ_VOLUME}`);
     expect(names(left.volumes)).not.toContain(RABBITMQ_VOLUME);
   });
+
+  it("removes the queue's volume an earlier install left, and looks at unused anonymous volumes only", () => {
+    expect(removed).toContain(`volume rm ${OLD_QUEUE_VOLUME}`);
+    expect(dryRunOutput).toContain(`[cleanup][DRYRUN] Would run: docker volume rm ${OLD_QUEUE_VOLUME}`);
+    const looks = calls.filter(([command]) => command === 'run');
+    expect(looks).toHaveLength(1);
+    expect(looks[0]?.filter((arg) => arg.endsWith(':ro')).map((arg) => arg.split(':')[0])).toEqual([OLD_QUEUE_VOLUME, ORPHANED_VOLUME]);
+    expect(looks[0]).toEqual(expect.arrayContaining(['--rm', '--pull', 'never', '--network', 'none']));
+  });
+
+  it(
+    'keeps unused anonymous volumes it has no image to look into, and says so',
+    () => {
+      const sandbox = makeSandbox({ FAKE_DOCKER_NO_QUEUE_IMAGE: '1' });
+      const output = runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }), ['-DeleteAppData']).stdout;
+      expect(output).toContain('[cleanup][INFO] Could not check 2 unused anonymous volume(s) for old Hub queue data; they stay');
+      expect(names(engineAfter(sandbox).volumes)).toEqual(expect.arrayContaining([OLD_QUEUE_VOLUME, ORPHANED_VOLUME]));
+    },
+    PS_TIMEOUT,
+  );
 
   it('leaves nothing of the Hub or WordPress in the engine, and everything else as it was', () => {
     expect(names(left.containers)).toEqual(['devdb']);
@@ -742,14 +782,19 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with the engine not answ
   );
 });
 
+const WSL_ENGINE = 'tcp://127.0.0.1:2376';
+const DESKTOP = 'npipe:////./pipe/dockerDesktopLinuxEngine';
+/** What docker's own settings say in these tests, which nothing answers on. */
+const CURRENT = { DOCKER_CONTEXT: 'desktop-linux', DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: 'elsewhere' };
+const recorded = (dockerHost: unknown) =>
+  JSON.stringify({ dockerHost, kind: 'wsl-engine', contextName: 'wsl-engine', reason: '', selectedAt: 1 }, null, 2);
+/** The different connection settings docker was called with. */
+const settings = (sandbox: Sandbox) =>
+  [...new Set(fs.readFileSync(sandbox.envLog, 'utf-8').split('\n').filter(Boolean))].map((line) => JSON.parse(line));
+
 // Docker Desktop was docker's current context, and stopped, while the Hub ran on the engine in WSL. The cleanup asked
 // the current context, removed nothing and deleted the Hub's files. The next install found the old database.
 describeEachShell('uninstall-cleanup.ps1 Docker cleanup on the engine the Hub recorded under %s', (_name, shell) => {
-  const WSL_ENGINE = 'tcp://127.0.0.1:2376';
-  const DESKTOP = 'npipe:////./pipe/dockerDesktopLinuxEngine';
-  /** What docker's own settings say in these tests, which nothing answers on. */
-  const CURRENT = { DOCKER_CONTEXT: 'desktop-linux', DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: 'elsewhere' };
-
   /** A sandbox where only `answers` is a running engine, with `record` as the Hub's docker-engine.json. */
   const withRecord = (record: string | null, answers: string) => {
     const sandbox = makeSandbox({ ...CURRENT, FAKE_DOCKER_ONLY_HOST: answers });
@@ -758,14 +803,10 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup on the engine the Hub re
     if (record !== null) fs.writeFileSync(path.join(state, 'docker-engine.json'), record);
     return sandbox;
   };
-  const recorded = (dockerHost: unknown) =>
-    JSON.stringify({ dockerHost, kind: 'wsl-engine', contextName: 'wsl-engine', reason: '', selectedAt: 1 }, null, 2);
   // The script sets $hubDataDir above the Docker block, from the profile's real AppData.
   const body = () => `$hubDataDir = Join-Path $env:SANDBOX_ROOT 'companion-hub'\n${DOCKER_BLOCK()}`;
   const clean = (sandbox: Sandbox, args: string[], exitCode = 0) =>
     runPowerShell(shell, sandbox, harness(body(), { importFunctions: true }), args, exitCode).stdout;
-  const settings = (sandbox: Sandbox) =>
-    [...new Set(fs.readFileSync(sandbox.envLog, 'utf-8').split('\n').filter(Boolean))].map((line) => JSON.parse(line));
 
   it(
     "removes the Hub and its data from the WSL engine, with its client certificate, while docker's current context is another",
@@ -1173,13 +1214,75 @@ describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
       runPowerShell(shell, sandbox, harness(script, { importFunctions: false }));
       const removed = removals(sandbox);
       expect(removed).toContain('rm -f a99000000002');
-      // The app network goes once the ci-hub container attached to it is gone, and so do ci-hub_edge and ci-hub_internal.
-      // This uninstaller has its own list of networks, without the links between apps.
-      expect(names(engineAfter(sandbox).networks)).toEqual(['bridge', 'host', 'myproject_default', 'none', INJECTED_NETWORK, LINK_NETWORK].sort());
+      // The app network goes once the ci-hub container attached to it is gone, and so do ci-hub_edge, ci-hub_internal
+      // and the network that links two apps.
+      expect(names(engineAfter(sandbox).networks)).toEqual(['bridge', 'host', 'myproject_default', 'none', INJECTED_NETWORK].sort());
       // `scoop update` runs this uninstaller too, so it must never touch data or images.
       expect(removed.filter((call) => call.startsWith('volume rm') || call.startsWith('image rm'))).toEqual([]);
       expect(names(engineAfter(sandbox).volumes)).toEqual(names(FIXTURE.volumes));
       expect(removed.filter((call) => NOT_THE_HUBS.some((name) => call.includes(name)))).toEqual([]);
+    },
+    PS_TIMEOUT,
+  );
+
+  /** Runs the uninstaller in the user's own shell, as Scoop does, and says what docker's settings are afterwards. */
+  const runWithRecord = (record: string | null, answers: string) => {
+    const sandbox = makeSandbox({ ...CURRENT, FAKE_DOCKER_ONLY_HOST: answers });
+    const state = path.join(sandbox.root, 'Roaming', 'companion-hub', 'state');
+    fs.mkdirSync(state, { recursive: true });
+    if (record !== null) fs.writeFileSync(path.join(state, 'docker-engine.json'), record);
+    const file = path.join(sandbox.root, 'scoop-uninstaller.ps1');
+    fs.writeFileSync(file, scoopUninstaller());
+    const body = [
+      `Invoke-Command ([scriptblock]::Create([IO.File]::ReadAllText('${file}')))`,
+      '"after=$env:DOCKER_HOST|$env:DOCKER_CONTEXT|$env:DOCKER_TLS_VERIFY|$env:DOCKER_CERT_PATH"',
+    ].join('\n');
+    return { sandbox, output: runPowerShell(shell, sandbox, harness(body, { importFunctions: false })).stdout };
+  };
+  const UNCHANGED = `after=tcp://127.0.0.1:9|${CURRENT.DOCKER_CONTEXT}|${CURRENT.DOCKER_TLS_VERIFY}|${CURRENT.DOCKER_CERT_PATH}`;
+  const SILENT = "Companion Hub: Docker is not answering, so the Hub's and the apps' containers may remain.";
+
+  it.each([
+    [
+      'the engine in WSL, with its client certificate',
+      WSL_ENGINE,
+      { DOCKER_HOST: WSL_ENGINE, DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: path.join(os.homedir(), '.docker', 'companionhub-wsl') },
+    ],
+    ['another engine, without the TLS settings docker had', DESKTOP, { DOCKER_HOST: DESKTOP }],
+  ])(
+    'cleans the engine the Hub recorded and gives the shell its docker settings back: %s',
+    (_label, engine, used) => {
+      const { sandbox, output } = runWithRecord(recorded(engine), engine);
+      expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
+      expect(settings(sandbox)).toEqual([used]);
+      expect(output).toContain(UNCHANGED);
+      expect(output).not.toContain(SILENT);
+    },
+    PS_TIMEOUT,
+  );
+
+  it.each([
+    ['is missing', null],
+    ['is not JSON', '{"dockerHost": "tcp://127'],
+    ['names something that is not a docker address', recorded('--tlsverify=false tcp://127.0.0.1:2376')],
+  ])(
+    "uses docker's current settings when the record %s",
+    (_label, record) => {
+      const { sandbox, output } = runWithRecord(record, 'tcp://127.0.0.1:9');
+      expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
+      expect(settings(sandbox)).toEqual([{ DOCKER_HOST: 'tcp://127.0.0.1:9', ...CURRENT }]);
+      expect(output).toContain(UNCHANGED);
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'says so when the recorded engine does not answer',
+    () => {
+      const { sandbox, output } = runWithRecord(recorded(WSL_ENGINE), DESKTOP);
+      expect(output).toContain(SILENT);
+      expect(output).toContain(UNCHANGED);
+      expect(engineAfter(sandbox)).toEqual(FIXTURE);
     },
     PS_TIMEOUT,
   );
@@ -1272,6 +1375,30 @@ describe('Windows uninstall scripts', () => {
       "Remove-HubUserFiles (Join-Path $profilePath 'AppData\\Roaming') (Join-Path $profilePath 'AppData\\Local') (Join-Path $profilePath 'AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup')",
     );
   });
+
+  // The check itself, run by a real shell on real folders. The fake docker above only knows the answer.
+  it.skipIf(spawnSync('sh', ['-c', 'grep -V']).status !== 0)(
+    "finds the Hub's old queue data by both queue names, inside RabbitMQ's folder only",
+    () => {
+      const queues = read('packages/backend/src/modules/queue/queue.module.ts');
+      for (const queue of ['repo-queue', 'app-events-queue']) expect(queues).toContain(`queueName: '${queue}'`);
+      const find = /\$find = '([^']+)'/.exec(ps)?.[1] ?? '';
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-hub-queue-volumes-'));
+      sandboxes.push(root);
+      const holds: Record<string, [string, string]> = {
+        hub: ['mnesia/rabbit@1', '\0repo-queue\0\x01app-events-queuew\0'],
+        othersrabbit: ['mnesia/rabbit@1', '\0orders\0'],
+        onename: ['mnesia/rabbit@1', '\0repo-queue\0'],
+        notrabbit: ['base', 'repo-queue app-events-queue'],
+      };
+      for (const [name, [dir, content]] of Object.entries(holds)) {
+        fs.mkdirSync(path.join(root, 'v', name, dir), { recursive: true });
+        fs.writeFileSync(path.join(root, 'v', name, dir, 'data'), content);
+      }
+      const result = spawnSync('sh', ['-c', find.replace('/v/*', 'v/*')], { cwd: root, encoding: 'utf-8' });
+      expect(result.stdout.trim(), result.stderr).toBe('hub');
+    },
+  );
 
   it('knows an app link network by the label the Hub gives it', () => {
     expect(read('packages/backend/src/modules/app-links/app-link.service.ts')).toContain("export const APP_LINK_LABEL = 'ci-hub.app-link';");

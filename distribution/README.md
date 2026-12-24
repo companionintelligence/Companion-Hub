@@ -216,8 +216,12 @@ project (`ci-hub_edge` and `ci-hub_internal` included), every app network once t
 container that joins them is gone, and the `ci-hub-link_*` networks that link two apps. With `-DeleteAppData` it removes every volume labelled with
 the Hub's compose project too, removes containers with `docker rm -f -v`, and then removes any
 anonymous volume they mounted that is still there: when Compose recreates a container it mounts
-the old anonymous volume by name, and `rm -v` keeps those. Run it with `-DryRun` to list what
-it would remove without removing anything.
+the old anonymous volume by name, and `rm -v` keeps those. An uninstall that keeps the data leaves
+the queue's anonymous volume unused, so `-DeleteAppData` also removes every unused anonymous volume
+that holds RabbitMQ data naming both of the Hub's queues. It looks inside with a short-lived
+container of the queue's image, with the volumes read-only. Without that image on the PC, it logs that
+it couldn't check and keeps them. Run it with `-DryRun` to list what it would remove without
+removing anything.
 It must work under Windows PowerShell 5.1, which the installers use: keep double quotes out
 of any `--format` template it passes to docker, because 5.1 drops them, and name a label
 with a Go raw string in backticks instead.
@@ -234,10 +238,10 @@ seconds, deletes everything else in the folder, and logs a `WARN` with the first
 and why.
 
 A PC can have more than one Docker engine, and docker's current context need not be the Hub's.
-`uninstall-cleanup.ps1` uses the engine the Hub recorded in
+`uninstall-cleanup.ps1` and the Scoop uninstaller use the engine the Hub recorded in
 `%APPDATA%\companion-hub\state\docker-engine.json`, with the client certificate when that is the
-engine in WSL. Without a usable record it uses docker's current context. The Scoop uninstaller
-always uses the current context.
+engine in WSL. Without a usable record they use docker's current context. Scoop runs its uninstaller
+in your own shell, so that one puts docker's environment variables back when it is done.
 
 With "Delete the application data" ticked, the NSIS uninstaller first runs the script with
 `-CheckEngine`, which removes nothing and exits with code 3 when the recorded engine doesn't
