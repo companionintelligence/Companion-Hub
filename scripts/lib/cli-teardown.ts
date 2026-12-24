@@ -14,6 +14,7 @@ import {
   ANONYMOUS_VOLUME,
   type AppTeardownPlan,
   type DockerCliRunner,
+  dropQueueVolumeAfter,
   executeAppTeardown,
   HUB_STACK_PROJECT_NAMES,
   isHubStackVolume,
@@ -147,14 +148,16 @@ function downApplianceHub(ctx: HubContext, options?: { volumes?: boolean }) {
   printMessageBox(options?.volumes ? 'Resetting prod hub runtime' : 'Stopping prod hub', [`Data dir: ${dataDir}`], 'yellow');
   const docker = hubDocker(dataDir);
 
-  if (composeExists) {
-    const args = composeArgsForContext(ctx);
-    args.push('down');
-    if (options?.volumes) args.push('-v', '--remove-orphans');
-    runBestEffort('docker', args, envOverridesForContext(ctx), dataDir);
-  }
-  // Fallback: remove anything the compose teardown missed (or everything when no seed is present).
-  applianceDockerTeardown(Boolean(options?.volumes), docker);
+  dropQueueVolumeAfter(docker.capture, () => {
+    if (composeExists) {
+      const args = composeArgsForContext(ctx);
+      args.push('down');
+      if (options?.volumes) args.push('-v', '--remove-orphans');
+      runBestEffort('docker', args, envOverridesForContext(ctx), dataDir);
+    }
+    // Fallback: remove anything the compose teardown missed (or everything when no seed is present).
+    applianceDockerTeardown(Boolean(options?.volumes), docker);
+  });
 }
 
 export function downHub(env: HubEnv, options?: { volumes?: boolean }) {
@@ -169,8 +172,11 @@ export function downHub(env: HubEnv, options?: { volumes?: boolean }) {
   args.push('down');
   if (options?.volumes) args.push('-v', '--remove-orphans');
   printMessageBox(options?.volumes ? 'Resetting hub runtime' : 'Stopping hub', [`Environment: ${env}`], 'yellow');
-  run('docker', args, envOverrides);
-  removeProjectContainers('ci-hub', hubDocker(undefined));
+  const docker = hubDocker(undefined);
+  dropQueueVolumeAfter(docker.capture, () => {
+    run('docker', args, envOverrides);
+    removeProjectContainers('ci-hub', docker);
+  });
 }
 
 const NO_START_FLAGS: StartFlags = { detached: false, attached: false };

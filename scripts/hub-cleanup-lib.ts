@@ -190,6 +190,20 @@ function anonymousVolumesOf(docker: DockerCliRunner, containers: string[]): stri
   return [...new Set(parseNames(stdout))].filter((name) => ANONYMOUS_VOLUME.test(name));
 }
 
+/**
+ * Runs `stop`, which takes the Hub down, then removes the volume its queue used. That volume has no
+ * name, so `docker compose down` keeps it, no later container mounts it again, and each stop left one
+ * more behind. Docker refuses while a container still uses it, as after a stop that didn't finish.
+ * The desktop app does the same (compose_down_hub_stack in containers.rs).
+ */
+export function dropQueueVolumeAfter(docker: DockerCliRunner, stop: () => void): void {
+  const volumes = anonymousVolumesOf(docker, ['ci-hub-queue', 'ci-os-hub-queue']);
+  stop();
+  for (const volume of volumes) {
+    docker(['volume', 'rm', volume]);
+  }
+}
+
 const QUEUE_IMAGE = 'rabbitmq:4-alpine';
 export const UNCHECKED_VOLUMES = `Could not look for old Hub queue data in Docker's unused anonymous volumes, which stay`;
 /** Prints each folder in /v with RabbitMQ data that names both of the Hub's queues (queue.module.ts). */
