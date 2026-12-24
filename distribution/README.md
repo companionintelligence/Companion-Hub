@@ -212,8 +212,8 @@ also removes the other volumes compose labelled for the `ci-hub` project, such a
 `user-config/hub-compose.yml`. `apt remove` and the rpm, AUR and snap uninstallers keep those.
 
 On Windows, `uninstall-cleanup.ps1` also removes every network labelled with the Hub's compose
-project (`ci-hub_edge` and `ci-hub_internal` included), and every app network once the `ci-hub`
-container that joins them is gone. With `-DeleteAppData` it removes every volume labelled with
+project (`ci-hub_edge` and `ci-hub_internal` included), every app network once the `ci-hub`
+container that joins them is gone, and the `ci-hub-link_*` networks that link two apps. With `-DeleteAppData` it removes every volume labelled with
 the Hub's compose project too, removes containers with `docker rm -f -v`, and then removes any
 anonymous volume they mounted that is still there: when Compose recreates a container it mounts
 the old anonymous volume by name, and `rm -v` keeps those. Run it with `-DryRun` to list what
@@ -228,6 +228,10 @@ uninstaller look there when PATH has no `docker`. That engine answers only while
 runs. When docker gets no answer, the script logs a `WARN` naming the engine and saying
 the Hub's and the apps' containers may remain, then carries on. To remove them later, start the
 distro (`wsl -l -v` lists it) and run `uninstall-cleanup.ps1` from this repository.
+
+If something in a data folder can't be deleted, `uninstall-cleanup.ps1` tries again for a few
+seconds, deletes everything else in the folder, and logs a `WARN` with the first item that stayed
+and why.
 
 A PC can have more than one Docker engine, and docker's current context need not be the Hub's.
 `uninstall-cleanup.ps1` uses the engine the Hub recorded in

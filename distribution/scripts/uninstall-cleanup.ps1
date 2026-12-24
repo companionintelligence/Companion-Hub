@@ -40,8 +40,39 @@ function Invoke-CleanupCommand {
     }
 }
 
+# Deletes what it can in $Dir, one item at a time, and returns why the first item it couldn't delete
+# stayed. A link goes without what it points to.
+function Remove-EachItem {
+    param([string]$Dir)
+    $firstFailure = $null
+    foreach ($item in @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)) {
+        $failure = $null
+        $isLink = [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        if ($item.PSIsContainer -and -not $isLink) {
+            $failure = Remove-EachItem $item.FullName
+        }
+        else {
+            try {
+                if ($item.PSIsContainer) { [IO.Directory]::Delete($item.FullName) }
+                else { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop }
+            }
+            catch { $failure = "$($item.FullName): $($_.Exception.Message)" }
+        }
+        if ($failure -and -not $firstFailure) { $firstFailure = $failure }
+    }
+    if ($firstFailure) { return $firstFailure }
+    try { Remove-Item -LiteralPath $Dir -Force -ErrorAction Stop }
+    catch { return "${Dir}: $($_.Exception.Message)" }
+}
+
 function Remove-IfExists {
-    param([string]$PathToDelete)
+    param(
+        [string]$PathToDelete,
+        # For the Hub's data. Remove-Item stops at the first item it can't delete, and one stuck item
+        # once kept the whole data folder, secrets included. So try again for a few seconds, for a
+        # file that a container or the app is still letting go of, and then delete around it.
+        [switch]$Persist
+    )
     # SilentlyContinue: when cleaning other users' profiles the existence check can hit
     # a locked-down AppData; stay quiet here (removal failures still log via WARN below).
     if (Test-Path $PathToDelete -ErrorAction SilentlyContinue) {
@@ -49,13 +80,27 @@ function Remove-IfExists {
             Write-CleanupLog 'DRYRUN' "Would remove $PathToDelete"
             return
         }
-        try {
-            Remove-Item -Path $PathToDelete -Recurse -Force -ErrorAction Stop
-            Write-CleanupLog 'INFO' "Removed $PathToDelete"
+        # The current user's folders come up twice. Wait for a stuck one only the first time.
+        if ($null -eq $script:stuckPaths) { $script:stuckPaths = @() }
+        $tries = if ($Persist -and $PathToDelete -notin $script:stuckPaths) { 5 } else { 1 }
+        for ($try = 1; $try -le $tries; $try++) {
+            if ($try -gt 1) { Start-Sleep -Seconds 1 }
+            try {
+                Remove-Item -Path $PathToDelete -Recurse -Force -ErrorAction Stop
+                Write-CleanupLog 'INFO' "Removed $PathToDelete"
+                return
+            }
+            catch { $reason = $_.Exception.Message }
         }
-        catch {
-            Write-CleanupLog 'WARN' "Failed to remove $PathToDelete"
+        if ($Persist -and (Test-Path -LiteralPath $PathToDelete -PathType Container)) {
+            $reason = Remove-EachItem $PathToDelete
+            if (-not $reason) {
+                Write-CleanupLog 'INFO' "Removed $PathToDelete"
+                return
+            }
+            $script:stuckPaths += $PathToDelete
         }
+        Write-CleanupLog 'WARN' "Failed to remove $PathToDelete ($reason)"
     }
 }
 
@@ -213,8 +258,11 @@ function Remove-HubUserFiles {
     if (-not $DeleteAppData) { return }
     # Mirror the Debian postrm name list exactly (note the lowercase 'ci-hub').
     foreach ($name in @('Companion Hub', 'companion-hub', 'ci-hub', 'CI-Hub', 'computer.ci.app.hub')) {
-        Remove-IfExists (Join-Path $RoamingAppData $name)
-        Remove-IfExists (Join-Path $LocalAppData $name)
+        # %LOCALAPPDATA%\Companion Hub is the app's own folder, which the uninstaller running this
+        # script can still be using. Waiting for that one would only slow every uninstall down.
+        $isData = $name -ne 'Companion Hub'
+        Remove-IfExists (Join-Path $RoamingAppData $name) -Persist:$isData
+        Remove-IfExists (Join-Path $LocalAppData $name) -Persist:$isData
     }
     # The desktop's data folder is %APPDATA%\companion-hub, so its tunnel folder is %APPDATA%\tunnel.
     Remove-HubTunnelFiles (Join-Path $RoamingAppData 'tunnel')
@@ -482,10 +530,11 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
     # The network names older installs used, plus every network and volume the Hub's compose
     # projects created, whatever its name (ci-hub_edge and ci-hub_internal among them). Also
     # every app network: the ci-hub container joins them, so the app pass above can't remove
-    # one while the Hub still runs.
+    # one while the Hub still runs. A network that links two apps (app-link.service.ts) belongs to no
+    # compose project and has only its own label.
     $hubProjects = @('ci-os-hub', 'ci-hub')
     $networks = @('ci_hub_network', 'ci-hub_network', 'ci_os_hub_network', 'ci-os-hub_network')
-    $networkLabels = @($hubProjects | ForEach-Object { "com.docker.compose.project=$_" }) + @('ci-hub.managed=true', 'ci-os-hub.managed=true')
+    $networkLabels = @($hubProjects | ForEach-Object { "com.docker.compose.project=$_" }) + @('ci-hub.managed=true', 'ci-os-hub.managed=true', 'ci-hub.app-link=true')
     foreach ($label in $networkLabels) {
         $networks += docker network ls --filter "label=$label" --format '{{.Name}}' 2>$null
     }

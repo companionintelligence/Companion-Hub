@@ -107,6 +107,7 @@ const ORPHANED_VOLUME = '512303c264585eba54d38783f0eaa650700800989d35a81e13dc688
  * string, this name would run a second command that removes a volume of the user's own.
  */
 const INJECTED_NETWORK = 'x;docker volume rm myproject_pgdata';
+const LINK_NETWORK = 'ci-hub-link_0123456789abcdef';
 /**
  * The local volume driver refuses a name like this, but a volume plugin decides for itself. It carries the Hub's
  * compose project label, so the cleanup removes it, and read into a command string it would also remove the user's.
@@ -166,7 +167,7 @@ const FIXTURE: FakeEngine = {
         // would offer `myproject` for removal.
         'org.example.note': 'see,com.docker.compose.project=myproject',
       },
-      networks: ['wordpress_ci-marketplace_network', 'ci-hub_network'],
+      networks: ['wordpress_ci-marketplace_network', 'ci-hub_network', LINK_NETWORK],
       mounts: [{ name: WORDPRESS_ANONYMOUS_VOLUME }],
     },
     // The database is on its app's network only, so only the app pass can find it.
@@ -195,6 +196,8 @@ const FIXTURE: FakeEngine = {
     { name: 'ci-hub_network', labels: hubProject },
     { name: 'ci-os-hub_network', labels: hubProject },
     { name: 'wordpress_ci-marketplace_network', labels: wordpressProject },
+    // Links WordPress to another app, as AppLinkService labels it. No compose project made it.
+    { name: LINK_NETWORK, labels: { 'ci-hub.app-link': 'true', 'ci-hub.app-link.consumer': 'wordpress:ci-marketplace' } },
     { name: 'myproject_default', labels: { 'com.docker.compose.project': 'myproject' } },
     { name: INJECTED_NETWORK, labels: managed },
   ],
@@ -631,6 +634,7 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup that keeps the data unde
         'network rm ci-hub_internal',
         'network rm ci-hub_network',
         'network rm wordpress_ci-marketplace_network',
+        `network rm ${LINK_NETWORK}`,
         'image rm -f sha256:hub',
         'image rm -f sha256:postgres',
         'image rm -f sha256:mariadb',
@@ -1057,6 +1061,65 @@ describeEachShell('uninstall-cleanup.ps1 user files under %s', (_name, shell) =>
   );
 });
 
+// One item that couldn't be deleted kept all of %APPDATA%\companion-hub, and the log didn't say which or why. Only
+// Windows refuses to delete a file that is open.
+describe.skipIf(process.platform !== 'win32').each(SHELLS)('uninstall-cleanup.ps1 data folder with a file in use under %s', (_name, shell) => {
+  const plant = () => {
+    const sandbox = makeSandbox();
+    const roaming = path.join(sandbox.root, 'Roaming');
+    const data = path.join(roaming, 'companion-hub');
+    const outside = path.join(sandbox.root, 'outside');
+    for (const dir of [path.join(data, '.docker'), path.join(data, 'state'), outside]) fs.mkdirSync(dir, { recursive: true });
+    for (const file of [path.join(data, '.env'), path.join(data, '.docker', 'held'), path.join(data, 'state', 'settings.json')]) {
+      fs.writeFileSync(file, 'x');
+    }
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'x');
+    fs.symlinkSync(outside, path.join(data, 'state', 'link'), 'junction');
+    const clean = `Remove-HubUserFiles '${roaming}' '${path.join(sandbox.root, 'Local')}' '${path.join(sandbox.root, 'Startup')}'`;
+    const hold = `$held = [IO.File]::Open('${path.join(data, '.docker', 'held')}', 'Open', 'Read', 'None')`;
+    return { sandbox, data, outside, clean, hold };
+  };
+  const run = (sandbox: Sandbox, lines: string[]) =>
+    runPowerShell(shell, sandbox, harness(lines.join('\n'), { importFunctions: true }), ['-DeleteAppData']).stdout;
+
+  it(
+    'deletes everything else, names the file and why it stayed, and waits for it only once',
+    () => {
+      const { sandbox, data, outside, clean, hold } = plant();
+      const output = run(sandbox, [
+        hold,
+        clean,
+        '$watch = [Diagnostics.Stopwatch]::StartNew()',
+        clean,
+        'Write-Output "second pass $($watch.ElapsedMilliseconds)"',
+      ]);
+      expect((fs.readdirSync(data, { recursive: true }) as string[]).sort()).toEqual(['.docker', path.join('.docker', 'held')]);
+      expect(fs.readdirSync(outside)).toEqual(['keep.txt']);
+      // The reason is Windows' own sentence, in the PC's language.
+      expect(output).toContain(`[cleanup][WARN] Failed to remove ${data} (${path.join(data, '.docker', 'held')}: `);
+      expect(output).not.toContain(`Removed ${data}`);
+      // Two names on the list are this folder's, so a second wait would take 8 seconds.
+      expect(Number(/second pass (\d+)/.exec(output)?.[1])).toBeLessThan(3000);
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'deletes the folder once the file is let go of',
+    () => {
+      const { sandbox, data, outside, clean, hold } = plant();
+      const release =
+        '$null = [powershell]::Create().AddScript({ param($h) Start-Sleep -Milliseconds 1500; $h.Dispose() }).AddArgument($held).BeginInvoke()';
+      const output = run(sandbox, [hold, release, clean]);
+      expect(fs.existsSync(data)).toBe(false);
+      expect(fs.readdirSync(outside)).toEqual(['keep.txt']);
+      expect(output).toContain(`[cleanup][INFO] Removed ${data}`);
+      expect(output).not.toContain('[WARN]');
+    },
+    PS_TIMEOUT,
+  );
+});
+
 // The WSL engine setup adds this inbound rule so the Hub can reach the desktop app's update listener.
 const UPDATE_LISTENER_RULE = 'CompanionHub-UpdateListener-WSL';
 
@@ -1111,7 +1174,8 @@ describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
       const removed = removals(sandbox);
       expect(removed).toContain('rm -f a99000000002');
       // The app network goes once the ci-hub container attached to it is gone, and so do ci-hub_edge and ci-hub_internal.
-      expect(names(engineAfter(sandbox).networks)).toEqual(['bridge', 'host', 'myproject_default', 'none', INJECTED_NETWORK].sort());
+      // This uninstaller has its own list of networks, without the links between apps.
+      expect(names(engineAfter(sandbox).networks)).toEqual(['bridge', 'host', 'myproject_default', 'none', INJECTED_NETWORK, LINK_NETWORK].sort());
       // `scoop update` runs this uninstaller too, so it must never touch data or images.
       expect(removed.filter((call) => call.startsWith('volume rm') || call.startsWith('image rm'))).toEqual([]);
       expect(names(engineAfter(sandbox).volumes)).toEqual(names(FIXTURE.volumes));
@@ -1207,6 +1271,11 @@ describe('Windows uninstall scripts', () => {
     expect(ps).toContain(
       "Remove-HubUserFiles (Join-Path $profilePath 'AppData\\Roaming') (Join-Path $profilePath 'AppData\\Local') (Join-Path $profilePath 'AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup')",
     );
+  });
+
+  it('knows an app link network by the label the Hub gives it', () => {
+    expect(read('packages/backend/src/modules/app-links/app-link.service.ts')).toContain("export const APP_LINK_LABEL = 'ci-hub.app-link';");
+    expect(ps).toContain("'ci-hub.app-link=true'");
   });
 
   it('removes the firewall rule the WSL engine install adds', () => {
