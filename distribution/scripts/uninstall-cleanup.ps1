@@ -440,6 +440,31 @@ function Remove-AnonymousVolumes {
     }
 }
 
+# The Hub queue's volumes that no container uses any more. The queue keeps its data in an anonymous
+# volume. An uninstall that keeps the data leaves that volume behind, and the next install makes a new
+# one. Docker records nothing that ties it to the Hub, so go by what it holds: RabbitMQ data that names
+# both of the Hub's queues (queue.module.ts). One container looks, with the volumes mounted read-only
+# and no network, from the first of $Images that is on this PC.
+function Get-UnusedHubQueueVolumes {
+    param([string[]]$Images)
+    $unused = @(docker volume ls -q --filter dangling=true --filter label=com.docker.volume.anonymous 2>$null |
+        Where-Object { $_ -match '^[0-9a-f]{64}$' })
+    if (-not $unused) { return }
+    # No double quotes, which Windows PowerShell 5.1 would drop.
+    $find = 'for d in /v/*; do if [ -d $d/mnesia ] && grep -rqaF repo-queue $d/mnesia && grep -rqaF app-events-queue $d/mnesia; then echo ${d##*/}; fi; done'
+    foreach ($image in ($Images | Where-Object { $_ })) {
+        $found = @()
+        # Some at a time, as Windows limits the length of a command.
+        for ($i = 0; $i -lt $unused.Count; $i += 25) {
+            $mounts = foreach ($name in ($unused | Select-Object -Skip $i -First 25)) { '-v'; "${name}:/v/${name}:ro" }
+            $found += docker run --rm --pull never --network none --user 0 --entrypoint sh $mounts $image -c $find 2>$null
+            if ($LASTEXITCODE -ne 0) { break }
+        }
+        if ($LASTEXITCODE -eq 0) { return $found | Where-Object { $_ -in $unused } }
+    }
+    Write-CleanupLog 'INFO' "Could not check $($unused.Count) unused anonymous volume(s) for old Hub queue data; they stay"
+}
+
 # Marketplace apps run as their own compose projects (<app>_<store>), separate from
 # the Hub stack. New apps carry `ci-hub.managed=true`; pre-rename apps carry
 # `ci-os-hub.managed=true`. Discover the union, then remove each project's
@@ -518,8 +543,11 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
     # As in the app pass, volumes go only with -DeleteAppData; -v takes anonymous volumes
     # (RabbitMQ's data) with the container.
     $hubAnonymousVolumes = @()
+    $queueImages = @()
     $removeContainer = @('rm', '-f')
     if ($DeleteAppData) {
+        # The image the queue runs, asked while its container is still there.
+        $queueImages = @(docker inspect --format '{{.Image}}' ci-hub-queue 2>$null) + 'rabbitmq:4-alpine'
         $hubAnonymousVolumes = Get-AnonymousVolumes $containerNames
         $removeContainer = @('rm', '-f', '-v')
     }
@@ -570,6 +598,8 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
             Invoke-CleanupCommand @('volume', 'rm', $volume)
         }
         Remove-AnonymousVolumes $hubAnonymousVolumes
+        # Before the images go, as the check runs one of them.
+        foreach ($volume in (Get-UnusedHubQueueVolumes $queueImages)) { Invoke-CleanupCommand @('volume', 'rm', $volume) }
     }
 
     foreach ($img in $hubImages) { if ($img) { Invoke-CleanupCommand @('image', 'rm', '-f', $img) } }

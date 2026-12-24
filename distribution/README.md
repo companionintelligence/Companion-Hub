@@ -216,8 +216,12 @@ project (`ci-hub_edge` and `ci-hub_internal` included), every app network once t
 container that joins them is gone, and the `ci-hub-link_*` networks that link two apps. With `-DeleteAppData` it removes every volume labelled with
 the Hub's compose project too, removes containers with `docker rm -f -v`, and then removes any
 anonymous volume they mounted that is still there: when Compose recreates a container it mounts
-the old anonymous volume by name, and `rm -v` keeps those. Run it with `-DryRun` to list what
-it would remove without removing anything.
+the old anonymous volume by name, and `rm -v` keeps those. An uninstall that keeps the data leaves
+the queue's anonymous volume unused, so `-DeleteAppData` also removes every unused anonymous volume
+that holds RabbitMQ data naming both of the Hub's queues. It looks inside with a short-lived
+container of the queue's image, with the volumes read-only. Without that image on the PC, it logs that
+it couldn't check and keeps them. Run it with `-DryRun` to list what it would remove without
+removing anything.
 It must work under Windows PowerShell 5.1, which the installers use: keep double quotes out
 of any `--format` template it passes to docker, because 5.1 drops them, and name a label
 with a Go raw string in backticks instead.

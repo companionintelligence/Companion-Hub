@@ -84,6 +84,8 @@ interface FakeContainer {
 interface FakeResource {
   name: string;
   labels: Record<string, string>;
+  /** A volume with RabbitMQ data that names the Hub's queues. */
+  hubQueue?: boolean;
 }
 
 interface FakeEngine {
@@ -100,7 +102,9 @@ const anonymous = { 'com.docker.volume.anonymous': '' };
 const RABBITMQ_VOLUME = '3a347be0ac1d86f306c799093a7e7e01756bf37cbf0d6502c93e58e84e9ce6cb';
 /** An anonymous volume the engine made with the WordPress container, which `rm -v` takes with it. */
 const WORDPRESS_ANONYMOUS_VOLUME = '6ac4dec8eac8c88d081e12c0c5f7289813cf40829498ff8f9e4b8d9ffac493e2';
-/** Left by an earlier uninstall: no container mounts it and nothing ties it to the Hub. */
+/** The queue's data from an earlier install. No container mounts it. */
+const OLD_QUEUE_VOLUME = '7f1d2c93b8e04a56917c3de2f0ab48c65d19e7730b2c4f8a96e1d05b7c3a2f48';
+/** No container mounts it either, and it holds something that isn't the Hub's. */
 const ORPHANED_VOLUME = '512303c264585eba54d38783f0eaa650700800989d35a81e13dc688666e74483';
 /**
  * Docker lets a network be called almost anything (Docker 27 takes `x;y`, `a b` and `x$(y)`). Read into a command
@@ -208,6 +212,7 @@ const FIXTURE: FakeEngine = {
     { name: 'myproject_pgdata', labels: { 'com.docker.compose.project': 'myproject' } },
     { name: RABBITMQ_VOLUME, labels: anonymous },
     { name: WORDPRESS_ANONYMOUS_VOLUME, labels: anonymous },
+    { name: OLD_QUEUE_VOLUME, labels: anonymous, hubQueue: true },
     { name: ORPHANED_VOLUME, labels: anonymous },
     { name: ODD_VOLUME, labels: hubProject },
     // An appliance from before the rename to ci-hub, with its database by its whole name and no label.
@@ -283,6 +288,7 @@ function matches(item, filter) {
     return item.labels[value.slice(0, eq)] === value.slice(eq + 1);
   }
   if (kind === 'network') return (item.networks || []).includes(value);
+  if (kind === 'dangling') return !state.containers.some((c) => mounts(c).some((m) => m.name === item.name));
   fail('fake docker: unsupported filter ' + filter);
 }
 
@@ -353,6 +359,15 @@ if (clientOnly) {
   remove('volume', rest.slice(1), (t) => state.volumes.find((v) => v.name === t),
     (v) => (state.containers.some((c) => mounts(c).some((m) => m.name === v.name)) ? 'remove ' + v.name + ': volume is in use' : null),
     (v) => { state.volumes = state.volumes.filter((other) => other !== v); });
+} else if (command === 'run') {
+  // The look inside unused volumes. The image comes right before -c, and only the queue's is on this machine.
+  const image = rest[rest.indexOf('-c') - 1];
+  if (process.env.FAKE_DOCKER_NO_QUEUE_IMAGE || image !== 'sha256:rabbitmq') fail('Unable to find image ' + image + ' locally');
+  for (const mount of rest.filter((arg, i) => rest[i - 1] === '-v')) {
+    const name = mount.split(':')[0];
+    if (mount !== name + ':/v/' + name + ':ro') fail('fake docker: unexpected mount ' + mount);
+    if (state.volumes.find((v) => v.name === name).hubQueue) process.stdout.write(name + '\n');
+  }
 } else if (command === 'image' && sub === 'rm') {
   // Images aren't modelled; the call is only recorded.
 } else {
@@ -507,6 +522,7 @@ const DOCKER_BLOCK = () => extractBlock(read(PS_SCRIPT), '# BEGIN docker cleanup
 
 // The NSIS uninstaller passes -DeleteAppData when "Delete the application data" is ticked.
 describeEachShell('uninstall-cleanup.ps1 Docker cleanup with -DeleteAppData under %s', (_name, shell) => {
+  let calls: string[][];
   let removed: string[];
   let removedArgs: string[][];
   let left: FakeEngine;
@@ -516,7 +532,8 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with -DeleteAppData unde
   beforeAll(() => {
     const sandbox = makeSandbox();
     runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }), ['-DeleteAppData']);
-    removedArgs = dockerCalls(sandbox).filter(isRemoval);
+    calls = dockerCalls(sandbox);
+    removedArgs = calls.filter(isRemoval);
     removed = removedArgs.map((args) => args.join(' '));
     left = engineAfter(sandbox);
 
@@ -584,6 +601,26 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with -DeleteAppData unde
     expect(removed).toContain(`volume rm ${RABBITMQ_VOLUME}`);
     expect(names(left.volumes)).not.toContain(RABBITMQ_VOLUME);
   });
+
+  it("removes the queue's volume an earlier install left, and looks at unused anonymous volumes only", () => {
+    expect(removed).toContain(`volume rm ${OLD_QUEUE_VOLUME}`);
+    expect(dryRunOutput).toContain(`[cleanup][DRYRUN] Would run: docker volume rm ${OLD_QUEUE_VOLUME}`);
+    const looks = calls.filter(([command]) => command === 'run');
+    expect(looks).toHaveLength(1);
+    expect(looks[0]?.filter((arg) => arg.endsWith(':ro')).map((arg) => arg.split(':')[0])).toEqual([OLD_QUEUE_VOLUME, ORPHANED_VOLUME]);
+    expect(looks[0]).toEqual(expect.arrayContaining(['--rm', '--pull', 'never', '--network', 'none']));
+  });
+
+  it(
+    'keeps unused anonymous volumes it has no image to look into, and says so',
+    () => {
+      const sandbox = makeSandbox({ FAKE_DOCKER_NO_QUEUE_IMAGE: '1' });
+      const output = runPowerShell(shell, sandbox, harness(DOCKER_BLOCK(), { importFunctions: true }), ['-DeleteAppData']).stdout;
+      expect(output).toContain('[cleanup][INFO] Could not check 2 unused anonymous volume(s) for old Hub queue data; they stay');
+      expect(names(engineAfter(sandbox).volumes)).toEqual(expect.arrayContaining([OLD_QUEUE_VOLUME, ORPHANED_VOLUME]));
+    },
+    PS_TIMEOUT,
+  );
 
   it('leaves nothing of the Hub or WordPress in the engine, and everything else as it was', () => {
     expect(names(left.containers)).toEqual(['devdb']);
@@ -1338,6 +1375,30 @@ describe('Windows uninstall scripts', () => {
       "Remove-HubUserFiles (Join-Path $profilePath 'AppData\\Roaming') (Join-Path $profilePath 'AppData\\Local') (Join-Path $profilePath 'AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup')",
     );
   });
+
+  // The check itself, run by a real shell on real folders. The fake docker above only knows the answer.
+  it.skipIf(spawnSync('sh', ['-c', 'grep -V']).status !== 0)(
+    "finds the Hub's old queue data by both queue names, inside RabbitMQ's folder only",
+    () => {
+      const queues = read('packages/backend/src/modules/queue/queue.module.ts');
+      for (const queue of ['repo-queue', 'app-events-queue']) expect(queues).toContain(`queueName: '${queue}'`);
+      const find = /\$find = '([^']+)'/.exec(ps)?.[1] ?? '';
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-hub-queue-volumes-'));
+      sandboxes.push(root);
+      const holds: Record<string, [string, string]> = {
+        hub: ['mnesia/rabbit@1', '\0repo-queue\0\x01app-events-queuew\0'],
+        othersrabbit: ['mnesia/rabbit@1', '\0orders\0'],
+        onename: ['mnesia/rabbit@1', '\0repo-queue\0'],
+        notrabbit: ['base', 'repo-queue app-events-queue'],
+      };
+      for (const [name, [dir, content]] of Object.entries(holds)) {
+        fs.mkdirSync(path.join(root, 'v', name, dir), { recursive: true });
+        fs.writeFileSync(path.join(root, 'v', name, dir, 'data'), content);
+      }
+      const result = spawnSync('sh', ['-c', find.replace('/v/*', 'v/*')], { cwd: root, encoding: 'utf-8' });
+      expect(result.stdout.trim(), result.stderr).toBe('hub');
+    },
+  );
 
   it('knows an app link network by the label the Hub gives it', () => {
     expect(read('packages/backend/src/modules/app-links/app-link.service.ts')).toContain("export const APP_LINK_LABEL = 'ci-hub.app-link';");
