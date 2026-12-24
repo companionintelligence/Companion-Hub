@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { parseEnvFile, upsertEnvVar } from './cihub-cli';
+import { type DockerCliRunner, dropQueueVolumeAfter } from './hub-cleanup-lib';
 import { hostPortState, isPortAvailable } from './port-availability';
 
 const HUB_STACK_CONTAINERS = new Set([
@@ -55,6 +56,11 @@ function docker(args: string[]): { ok: boolean; out: string; err: string } {
     err: (result.stderr || '').trim(),
   };
 }
+
+const dockerRunner: DockerCliRunner = (args) => {
+  const { ok, out } = docker(args);
+  return { ok, stdout: out };
+};
 
 function getOurRunningContainerPorts(): Set<number> {
   const ports = new Set<number>();
@@ -267,25 +273,29 @@ export function resolveHubPorts(envFilePath: string): PortHealResult {
 }
 
 export function healHubPortsBeforeStartup(envFilePath: string, log: (message: string) => void = noopLog): PortHealResult {
-  stopRunningHubStack(log);
-  for (const port of configuredPortsFromEnv(envFilePath)) {
-    releaseStalePortPublishers(port, { forceHubStack: true, log });
-  }
-  for (const port of [80, 443]) {
-    releaseStalePortPublishers(port, { log });
-  }
+  dropQueueVolumeAfter(dockerRunner, () => {
+    stopRunningHubStack(log);
+    for (const port of configuredPortsFromEnv(envFilePath)) {
+      releaseStalePortPublishers(port, { forceHubStack: true, log });
+    }
+    for (const port of [80, 443]) {
+      releaseStalePortPublishers(port, { log });
+    }
+  });
   return resolveHubPorts(envFilePath);
 }
 
 export function healHubPortBindConflict(envFilePath: string, errorOutput: string, log: (message: string) => void = noopLog): PortHealResult {
-  stopRunningHubStack(log);
   const conflictPort = parseBindConflictPort(errorOutput);
   const ports = new Set<number>(conflictPort ? [conflictPort] : [80, 443]);
   for (const port of configuredPortsFromEnv(envFilePath)) {
     ports.add(port);
   }
-  for (const port of ports) {
-    releaseStalePortPublishers(port, { forceTraefik: true, forceHubStack: true, log });
-  }
+  dropQueueVolumeAfter(dockerRunner, () => {
+    stopRunningHubStack(log);
+    for (const port of ports) {
+      releaseStalePortPublishers(port, { forceTraefik: true, forceHubStack: true, log });
+    }
+  });
   return resolveHubPorts(envFilePath);
 }
