@@ -749,6 +749,43 @@ fn no_queue_container_or_no_docker_means_no_volume_to_remove() {
 }
 
 #[test]
+fn freeing_a_port_removes_only_the_hubs_own_containers() {
+    let stopped = [
+        "Exited (0) 2 days ago",
+        "Created",
+        "Restarting (1) 5 seconds ago",
+    ];
+    for status in stopped {
+        for ours in [
+            "traefik",
+            "ci-hub",
+            "ci-os-hub",
+            "ci-hub-queue",
+            "ci-hub-db",
+        ] {
+            assert!(
+                should_release_port_publisher(ours, status, false),
+                "{ours} {status}"
+            );
+        }
+        for other in ["nginx", "myproject-web-1", "my-traefik", "ci-hub-backup"] {
+            for force_traefik in [false, true] {
+                assert!(
+                    !should_release_port_publisher(other, status, force_traefik),
+                    "{other} {status}"
+                );
+            }
+        }
+    }
+
+    let running = "Up 3 hours (healthy)";
+    assert!(!should_release_port_publisher("ci-hub", running, true));
+    assert!(!should_release_port_publisher("nginx", running, true));
+    assert!(!should_release_port_publisher("traefik", running, false));
+    assert!(should_release_port_publisher("traefik", running, true));
+}
+
+#[test]
 fn freeing_a_port_the_queue_holds_takes_its_unnamed_volume() {
     let engine = queue_engine();
     let docker = |args: &[&str]| engine.docker(args);

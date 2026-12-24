@@ -107,20 +107,16 @@ export function parseBindConflictPort(output: string): number | undefined {
   return undefined;
 }
 
+/**
+ * Another program's container is never removed, stopped or not, since anything saved only inside it
+ * would be lost. The desktop app does the same (should_release_port_publisher in containers.rs).
+ */
 function shouldRemovePublisher(names: string, status: string, options: { forceTraefik?: boolean; forceHubStack?: boolean }): boolean {
   const { forceTraefik = false, forceHubStack = false } = options;
-  const statusLower = status.toLowerCase();
-  const isRunning = statusLower.startsWith('up');
-  const nameList = names.split(',').map((name) => name.trim());
-  const isTraefik = nameList.some((name) => name.toLowerCase() === 'traefik');
-  const isOurs = nameList.some((name) => HUB_STACK_CONTAINERS.has(name));
-
-  if (forceHubStack && isOurs) return true;
-  if (forceTraefik && isTraefik) return true;
-  if (isTraefik && !isRunning) return true;
-  if (isOurs && !isRunning) return true;
-  if (!isRunning) return true;
-  return false;
+  if (!hasExactHubStackName(names)) return false;
+  const isRunning = status.toLowerCase().startsWith('up');
+  const isTraefik = names.split(',').some((name) => name.trim() === 'traefik');
+  return !isRunning || forceHubStack || (forceTraefik && isTraefik);
 }
 
 function hasExactHubStackName(names: string): boolean {

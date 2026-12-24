@@ -13,7 +13,7 @@ vi.mock('../port-availability', () => ({
 }));
 
 import { spawnSync } from 'node:child_process';
-import { configuredPort, healHubPortsBeforeStartup, parseBindConflictPort, resolveHubPorts } from '../heal-hub-ports';
+import { configuredPort, healHubPortBindConflict, healHubPortsBeforeStartup, parseBindConflictPort, resolveHubPorts } from '../heal-hub-ports';
 import { hostPortState, isPortAvailable } from '../port-availability';
 
 const mockedSpawnSync = vi.mocked(spawnSync);
@@ -233,6 +233,36 @@ describe('heal-hub-ports', () => {
     expect(mockedSpawnSync).toHaveBeenCalledWith('docker', ['rm', '-f', 'abc123'], expect.any(Object));
 
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['before a start', (envFile: string) => healHubPortsBeforeStartup(envFile)],
+    ['after a bind conflict', (envFile: string) => healHubPortBindConflict(envFile, 'Bind for 0.0.0.0:80 failed: port is already allocated')],
+  ])("removes the Hub's stopped containers that hold a port, and nobody else's, %s", (_when, heal) => {
+    const listed = [
+      'f1\tnginx\tExited (0) 2 days ago',
+      'f2\tmyproject-web-1\tCreated',
+      'f3\tmy-traefik\tRestarting (1) 5 seconds ago',
+      'f4\tcaddy\tUp 3 hours',
+      'h1\ttraefik\tExited (0) 2 days ago',
+      'h2\tci-hub\tCreated',
+    ].join('\n');
+    const removed = new Set<string>();
+    mockedSpawnSync.mockImplementation(((_command: string, args: string[]) => {
+      if (args[0] === 'rm') removed.add(args[args.length - 1]);
+      const stdout = args.some((arg) => arg.startsWith('publish=')) ? listed : '';
+      return { status: 0, stdout, stderr: '', output: ['', stdout], pid: 0, signal: null };
+    }) as unknown as typeof spawnSync);
+
+    const tempDir = mkdtempSync(path.join(tmpdir(), 'ci-hub-ports-'));
+    const envFile = path.join(tempDir, '.env.prod');
+    writeFileSync(envFile, ALL_PORTS_ENV);
+    try {
+      heal(envFile);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+    expect([...removed].sort()).toEqual(['h1', 'h2']);
   });
 
   it('does not stop unrelated containers matched by Docker name substring filters', () => {
