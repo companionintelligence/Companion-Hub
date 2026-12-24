@@ -1641,9 +1641,10 @@ describe('Windows uninstall scripts', () => {
 
   // An uninstall that keeps the data waits for the databases to shut down, for minutes when an app asks for that.
   it('both installers wait for the cleanup without a time limit', () => {
-    const macro = extractBlock(read('packages/desktop/src-tauri/windows/installer-hooks.nsh'), '!macro NSIS_HOOK_PREUNINSTALL', '!macroend');
-    expect(macro).toContain('nsExec::ExecToLog \'"$SYSDIR');
-    expect(macro).not.toMatch(/nsExec::\w+\s+\/TIMEOUT/i);
+    const hooks = read('packages/desktop/src-tauri/windows/installer-hooks.nsh').replace(/^\s*;.*$/gm, '');
+    const macro = extractBlock(hooks, '!macro NSIS_HOOK_PREUNINSTALL', '!macroend');
+    expect(macro).toMatch(/nsExec::ExecToLog .*-File "\$0"\$1'/);
+    expect(macro).not.toMatch(/\/TIMEOUT/i);
     // `ignore` waits for the script and drops its exit code. The async values don't wait.
     const msi = read('packages/desktop/src-tauri/windows/cleanup-on-uninstall.wxs');
     expect([...msi.matchAll(/<CustomAction\s[^>]*\sReturn="(\w+)"/g)].map((match) => match[1])).toEqual(['ignore', 'ignore']);
