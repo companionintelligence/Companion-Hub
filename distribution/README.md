@@ -186,13 +186,19 @@ and the hook passes it on to `uninstall-cleanup.ps1` as `-DeleteAppData`.
   app data, backups, media, settings), the tunnel token beside it, the desktop app's own
   `computer.ci.app.hub` folders, and every Docker volume: `ci_hub_pgdata`,
   `hub_tailscale_state`, and each app's named and anonymous volumes. A reinstall comes back
-  paired, with its apps and their data. The apps' containers are gone, so the apps show as
-  stopped until you start them, unless the reinstall is a newer version: the Hub restarts
-  running apps when it boots on a new version. Anonymous volumes can't be attached to the new
-  containers, so they stay behind unused.
+  paired, with its apps and their data, and starts the apps that were running. Anonymous volumes
+  can't be attached to the new containers, so they stay behind unused.
 - Ticked: all of that goes too, on any real uninstall (Windows Settings, the Start menu, the
   same version's "Uninstall Companion Hub", a script). An installer replacing the app with
   another version ignores the box, as described above.
+
+When the data stays, the script shuts everything down before it removes a container, so that
+databases close cleanly. The Hub goes first: until it is down, it can start an app, or record one
+that just went down as stopped, and a reinstall then wouldn't start it. The Hub's database, its queue
+and every app follow, all at once. Each container gets the stop time it was created with: 2 minutes
+for the Hub's database, 10 seconds where nothing is set. An app can ask for more, so an uninstall can
+take several minutes. With `-DeleteAppData` the script kills the containers instead. So does the
+Scoop uninstaller, which is a script of its own.
 
 A silent (`/S`) or passive (`/P`) uninstall skips the confirm page, so it keeps the data unless
 its command line has `/DELETEAPPDATA`; that covers Chocolatey and WinGet. The `.msi` has no such
@@ -228,8 +234,8 @@ the old anonymous volume by name, and `rm -v` keeps those. An uninstall that kee
 the queue's anonymous volume unused, so `-DeleteAppData` also removes every unused anonymous volume
 that holds RabbitMQ data naming both of the Hub's queues. It looks inside with a short-lived
 container of the queue's image, with the volumes read-only. Without that image on the PC, it logs that
-it couldn't check and keeps them. Run it with `-DryRun` to list what it would remove without
-removing anything.
+it couldn't check and keeps them. Run it with `-DryRun` to list what it would stop and
+remove without doing either.
 It must work under Windows PowerShell 5.1, which the installers use: keep double quotes out
 of any `--format` template it passes to docker, because 5.1 drops them, and name a label
 with a Go raw string in backticks instead.

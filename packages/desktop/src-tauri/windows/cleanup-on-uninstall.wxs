@@ -25,7 +25,9 @@
     - Condition (REMOVE="ALL") AND (NOT UPGRADINGPRODUCTCODE): runs only on a real,
       full uninstall — never on a major-upgrade's RemoveExistingProducts pass or a
       repair. Keeps the "updates never purge" guarantee.
-    - Return="ignore": best-effort; cleanup failure never blocks the uninstall.
+    - Return="ignore": best-effort; cleanup failure never blocks the uninstall. Windows
+      Installer still waits for the script to end, with no time limit. The script keeps the
+      data here, so it waits for the databases to shut down.
 
   Two actions cover both possible resource layouts (nested resources\ or flat) — the
   same dual-path lookup hub_manager.rs does, since Tauri resource bundling can produce
