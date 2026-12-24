@@ -2,6 +2,8 @@
 
 Rolling notes on the CI-Hub agent workflow. See [session worksheets](sessions/README.md) for context.
 
+> 2026-12-23 — pool-reach-lights: When a page combines two polls, test them with different read times and let the newer one win; replaying the page's own cadence over many requests found wrong sentences that every single-moment test passed, and a jsdom test that expects something not to be drawn needs a mocked width, or it cannot fail.
+
 > 2026-12-16 — g2-bridge-urn-sync: Added installed app URN to the Portal tunnel sync as a gateway provenance prerequisite; isolated local run and global spec check remain blocked.
 
 > 2026-12-15 — glasses-bridge-owner: Pair the bridge subject with a verified owner link, and check both Hub edge cookies and packaged phone origin allowlists before claiming a reachable sign-in.

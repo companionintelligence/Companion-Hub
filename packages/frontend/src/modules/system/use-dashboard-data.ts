@@ -9,6 +9,8 @@ import {
 } from '@/api-client/@tanstack/react-query.gen';
 import { inferenceStatusOptions } from '@/lib/api-routes/named-status-routes';
 import { fetchAppRuntimeMonitor, type AppRuntimeMonitorSnapshot } from '@/lib/app-runtime-monitor';
+import { POLLING } from '@/lib/polling-budget';
+import { hasOpenPeerRow } from '@/modules/system/pool-flow';
 import { useQuery } from '@tanstack/react-query';
 
 /*
@@ -21,6 +23,12 @@ import { useQuery } from '@tanstack/react-query';
  *                       cheap enough to poll: one SELECT plus in-memory counters, and a
  *                       bounded ring buffer. This is also the only data that changes on
  *                       a human timescale — it is what an operator sits and watches.
+ *                       With `watchLinks`, the routing log alone goes to
+ *                       `POLLING.POOL_LINK_MS` (5s) while a request to or from another Hub is
+ *                       open: the pool drawing shows a reply under way, and 15s is longer
+ *                       than most replies. `/pool/status` never follows it, because the
+ *                       in-flight trend keeps a fixed number of readings and would shrink
+ *                       from ten minutes to three.
  *
  *  ENGINE_POLL_MS (60s) `/apps/resource-monitor`, `/inference/status`, `/inference/memory`.
  *                       Each one costs real work. The container snapshot is a `docker stats`
@@ -244,6 +252,8 @@ export interface RoutingLogEntry {
   path?: string;
   model?: string | null;
   node?: string | null;
+  /** The pool row id of the peer an `outbound` request is with. `null` for this Hub's own engines and on every `inbound` row. */
+  peerId?: string | null;
   backend?: string | null;
   outcome?: string;
   status?: number | null;
@@ -502,7 +512,22 @@ export function loadState(query: { isPending: boolean; isError: boolean }): Load
   return { pending: query.isPending, failed: query.isError };
 }
 
-export function useDashboardData() {
+/** How long until the routing log is read again: the pool cadence, or `POOL_LINK_MS` while the pool drawing has a request between Hubs to follow. */
+export function routingLogPollMs({
+  watchLinks,
+  failed,
+  page,
+}: {
+  watchLinks: boolean;
+  /** The last read failed. The query keeps the page before it, and what was open there is no reason to ask a Hub in trouble more often. */
+  failed: boolean;
+  page: RoutingLogPage | undefined;
+}): number {
+  return watchLinks && !failed && hasOpenPeerRow(page?.entries ?? []) ? POLLING.POOL_LINK_MS : POOL_POLL_MS;
+}
+
+/** `watchLinks`: the pool drawing is on screen. See {@link routingLogPollMs}. */
+export function useDashboardData({ watchLinks = false }: { watchLinks?: boolean } = {}) {
   const containers = useQuery<AppRuntimeMonitorSnapshot>({
     queryKey: ['app-resource-monitor'],
     queryFn: fetchAppRuntimeMonitor,
@@ -522,7 +547,8 @@ export function useDashboardData() {
   const routingLog = useQuery({
     ...getPoolRoutingLogOptions(),
     select: (payload) => payload as unknown as RoutingLogPage,
-    refetchInterval: POOL_POLL_MS,
+    refetchInterval: ({ state }) =>
+      routingLogPollMs({ watchLinks, failed: state.status === 'error', page: state.data as unknown as RoutingLogPage | undefined }),
     retry: false,
   });
 

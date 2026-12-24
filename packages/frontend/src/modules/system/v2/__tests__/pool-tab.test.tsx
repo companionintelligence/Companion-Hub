@@ -2,7 +2,7 @@ import { appendPoolSample, EMPTY_SAMPLE_WINDOW, emptyRoutingBucket, type PoolNod
 import type { PoolReach } from '@/modules/system/use-dashboard-data';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PoolTab } from '../pool-tab';
 
 const card = (key: string, status: string, local = false): PoolNodeCard =>
@@ -47,7 +47,9 @@ function renderTab(props: Partial<Parameters<typeof PoolTab>[0]> = {}) {
         samples={EMPTY_SAMPLE_WINDOW}
         buckets={[]}
         entries={[]}
+        poolReadAt={0}
         routingState={ready}
+        routingReadAt={0}
         {...props}
       />
     </MemoryRouter>,
@@ -130,6 +132,67 @@ describe('AI pool tab', () => {
 
     renderTab({ pool: { enabled: true, directions: { outbound: { enabled: false } } } as Parameters<typeof PoolTab>[0]['pool'] });
     expect(screen.getByText(/Sending work to other Hubs is off/)).toBeTruthy();
+  });
+
+  describe('what is running between the Hubs', () => {
+    const peer = card('core-14', 'connected');
+    const reply = {
+      at: '2026-11-12T04:59:58Z',
+      direction: 'outbound',
+      node: peer.fqdn,
+      peerId: peer.key,
+      outcome: 'served',
+      status: 200,
+      totalMs: null,
+    };
+    const busy = [card('local', 'local', true), { ...peer, inFlight: 1 }];
+    const now = () => screen.queryByTestId('pool-reach-now')?.textContent;
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it('says which Hub is replying, under the drawing and in it', () => {
+      const { container } = renderTab({ cards: busy, entries: [reply] });
+
+      expect(now()).toBe('At the last check: core-14 (replying).');
+      expect(container.querySelector('line[data-spoke="core-14"]')?.getAttribute('data-flow')).toBe('replying');
+    });
+
+    it('says so when nothing runs, but not before the log has been read', () => {
+      const { unmount } = renderTab();
+      expect(now()).toBe('At the last check, no requests were running between this Hub and the others.');
+      unmount();
+
+      // Not even that something is out there, which the badge knows: the next moment would say it better.
+      renderTab({ cards: busy, routingState: { pending: true, failed: false } });
+      expect(now()).toBe('');
+    });
+
+    it('leaves out a request whose end is in a log read after the counters', () => {
+      const ended = { ...reply, totalMs: 4200 };
+      const { unmount } = renderTab({ cards: busy, entries: [ended], poolReadAt: NOW, routingReadAt: NOW + 5000 });
+      expect(now()).toBe('');
+      unmount();
+
+      renderTab({ cards: busy, entries: [ended], poolReadAt: NOW + 5000, routingReadAt: NOW });
+      expect(now()).toBe('At the last check: core-14 (request in progress).');
+    });
+
+    it('drops what the log said before it stopped answering', () => {
+      // As wide as the page draws it. jsdom measures 0, and a drawing that narrow has no lights to lose.
+      vi.spyOn(HTMLDivElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 714 } as DOMRect);
+      const { container } = renderTab({ cards: busy, entries: [reply], routingState: { pending: false, failed: true }, routingReadAt: Date.now() });
+
+      expect(now()).toBe("Live requests can't be read right now.");
+      expect(container.querySelector('[data-testid="pool-lights"]')).toBeNull();
+      expect(container.querySelector('[data-testid="pool-reach-graph"]')?.textContent).not.toContain('replying');
+    });
+
+    it('leaves it to the warning when pooling is off here', () => {
+      renderTab({ pool: { enabled: false } });
+
+      expect(screen.getByText('Pooling is off, so this Hub sends no work to the Hubs below.')).toBeTruthy();
+      expect(now()).toBeUndefined();
+    });
   });
 
   it('says the pool failed to load instead of showing an empty pool', () => {

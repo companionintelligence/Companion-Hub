@@ -1,3 +1,4 @@
+import type { LinkFlow } from '@/modules/system/pool-flow';
 import type { PoolNodeCard } from '@/modules/system/pool-node-series';
 
 /*
@@ -37,6 +38,9 @@ export const REACH_STATUSES: readonly ReachStatus[] = ['connected', 'unreachable
  * the Pool nodes table count it so. It changes how the spoke is drawn and what the label says.
  */
 export type ReachConcern = 'unreported' | 'declining' | 'probe';
+
+/** Why no work travels a spoke when the reason is this Hub's own: pooling is off here, or only sending is. */
+export type ReachRoutingOff = 'pool' | 'outbound' | null;
 
 export interface ReachPeer {
   key: string;
@@ -100,22 +104,31 @@ export const REACH_MAX_SLOTS = 24;
 export const REACH_LABEL_GAP = 10;
 /** Hub circle radius; its name and caption sit inside it. */
 export const REACH_HUB_R = 28;
+/** Radius of a peer's marker. */
+export const REACH_MARKER_R = 5.5;
 
 const PAD_Y = 22;
 const MIN_HEIGHT = 136;
 /** Kept clear at the drawing's left and right edge. */
 const EDGE_PAD = 6;
 /**
- * Horizontal reach of the ring as a share of the width, clamped. Smaller than the hub-to-edge
- * distance by design: what the ring gives up, the widest rows' labels get.
+ * How far out the peers stand from the Hub, side to side.
+ *
+ * On a narrow drawing the labels come first: the spokes get a small share of the width, because what
+ * they give up the longest names get. Once every label has {@link LABEL_ROOM}, more room for a name
+ * buys nothing, so the rest goes to the spokes. They are what the drawing is about, and at a fixed
+ * 66px they were a tangle in the middle of an empty card.
  */
 const RING_SHARE = 0.15;
-const RING_MIN = 44;
-const RING_MAX = 66;
-/** The narrowest a spoke gets at the top and bottom of the ring, so it never runs through the hub's label. */
-const MIN_DX = 30;
-/** How far in from a peer's marker its in-flight badge sits, along its own spoke. */
+/** Below this a one-digit badge slides under the Hub's circle. */
+const RING_MIN = 52;
+const RING_NARROW_MAX = 66;
+const RING_MAX = 180;
+/** Fits "replying · 23 models" in the detail line, and about 24 letters of a name. */
+const LABEL_ROOM = 160;
+/** How far in from a peer's marker its in-flight badge sits, along its own spoke: just clear of the marker on a short one, with some line showing on a long one. */
 const BADGE_INSET = 16;
+const BADGE_INSET_MAX = 28;
 
 export function reachStatus(card: Pick<PoolNodeCard, 'status'>): ReachStatus {
   const status = card.status;
@@ -178,8 +191,13 @@ function problemRank(peer: ReachPeer): number {
   return 4;
 }
 
-function drawPriority(a: ReachPeer, b: ReachPeer): number {
-  return problemRank(a) - problemRank(b) || Number((b.inFlight ?? 0) > 0) - Number((a.inFlight ?? 0) > 0) || byName(a, b);
+/** Work in flight either way: `inFlight` has only what this Hub sent out. */
+function isBusy(peer: ReachPeer, flows?: ReadonlyMap<string, LinkFlow>): boolean {
+  return (peer.inFlight ?? 0) > 0 || flows?.has(peer.key) === true;
+}
+
+function drawPriority(a: ReachPeer, b: ReachPeer, flows?: ReadonlyMap<string, LinkFlow>): number {
+  return problemRank(a) - problemRank(b) || Number(isBusy(b, flows)) - Number(isBusy(a, flows)) || byName(a, b);
 }
 
 /**
@@ -195,7 +213,10 @@ function drawPriority(a: ReachPeer, b: ReachPeer): number {
  * connected peers with a concern, disabled peers, and any with work in flight, are drawn before a
  * healthy idle one is folded away.
  */
-export function reachLayout(peers: ReachPeer[], options: { width?: number; maxSlots?: number } = {}): ReachLayout {
+export function reachLayout(
+  peers: ReachPeer[],
+  options: { width?: number; maxSlots?: number; flows?: ReadonlyMap<string, LinkFlow> } = {},
+): ReachLayout {
   const width = options.width && options.width > 0 ? options.width : REACH_WIDTH;
   const counts: Record<ReachStatus, number> = { connected: 0, unreachable: 0, pending: 0, disabled: 0 };
   let concerns = 0;
@@ -209,7 +230,7 @@ export function reachLayout(peers: ReachPeer[], options: { width?: number; maxSl
   const overflowing = ordered.length > capacity;
   const drawn = overflowing
     ? [...ordered]
-        .sort(drawPriority)
+        .sort((a, b) => drawPriority(a, b, options.flows))
         .slice(0, capacity - 1)
         .sort(byName)
     : ordered;
@@ -221,15 +242,15 @@ export function reachLayout(peers: ReachPeer[], options: { width?: number; maxSl
   const rows = Math.max(1, rightCount, leftCount);
   const height = Math.max(MIN_HEIGHT, rows * REACH_ROW + PAD_Y * 2);
   const hub = { x: width / 2, y: height / 2 };
-  const ringX = Math.min(RING_MAX, Math.max(RING_MIN, width * RING_SHARE));
+  const narrow = Math.min(RING_NARROW_MAX, Math.max(RING_MIN, width * RING_SHARE));
+  const ringX = Math.min(RING_MAX, Math.max(narrow, width / 2 - EDGE_PAD - REACH_LABEL_GAP - LABEL_ROOM));
 
   const position = (index: number, count: number, side: 'left' | 'right') => {
     const y = hub.y - ((count - 1) * REACH_ROW) / 2 + index * REACH_ROW;
     // One straight column per side: every marker on a side shares its x, so labels read as a lined-up
     // column instead of stepping in and out with an ellipse. Auditing a pool means reading names down
     // a column; the ring shape was costing exactly that (same fix as the Portal's copy of this file).
-    const dx = Math.max(MIN_DX, ringX);
-    const x = side === 'right' ? hub.x + dx : hub.x - dx;
+    const x = side === 'right' ? hub.x + ringX : hub.x - ringX;
     const room = side === 'right' ? width - EDGE_PAD - (x + REACH_LABEL_GAP) : x - REACH_LABEL_GAP - EDGE_PAD;
 
     return { x, y, side, room };
@@ -245,14 +266,36 @@ export function reachLayout(peers: ReachPeer[], options: { width?: number; maxSl
   return { width, height, hub, placed, overflow, peers: ordered, counts, concerns };
 }
 
-/** Where a peer's in-flight badge goes: on its own spoke, {@link BADGE_INSET} in from the marker. */
+/**
+ * Where a peer's in-flight badge goes: on its own spoke, in from the marker by {@link BADGE_INSET} or a little more.
+ *
+ * On a steep spoke that would also carry it up or down to the next peer's marker, so it stops at half
+ * a row, where its own marker is still the nearest.
+ */
 export function badgeCentre(peer: { x: number; y: number }, hub: { x: number; y: number }): { x: number; y: number } {
   const dx = hub.x - peer.x;
   const dy = hub.y - peer.y;
   const length = Math.hypot(dx, dy) || 1;
-  const inset = Math.min(BADGE_INSET, length / 2);
+  const halfRow = ((REACH_ROW / 2) * length) / Math.abs(dy);
+  const inset = Math.min(length / 2, halfRow, BADGE_INSET_MAX, Math.max(BADGE_INSET, length * 0.16));
 
   return { x: peer.x + (dx / length) * inset, y: peer.y + (dy / length) * inset };
+}
+
+/** The part of a spoke that shows: from the edge of the peer's marker to the edge of the Hub's circle. */
+export interface VisibleSpoke {
+  peerEnd: { x: number; y: number };
+  hubEnd: { x: number; y: number };
+  length: number;
+}
+
+export function visibleSpoke(peer: { x: number; y: number }, hub: { x: number; y: number }): VisibleSpoke {
+  const dx = hub.x - peer.x;
+  const dy = hub.y - peer.y;
+  const whole = Math.hypot(dx, dy) || 1;
+  const at = (distance: number) => ({ x: peer.x + (dx / whole) * distance, y: peer.y + (dy / whole) * distance });
+
+  return { peerEnd: at(REACH_MARKER_R), hubEnd: at(whole - REACH_HUB_R), length: Math.max(0, whole - REACH_MARKER_R - REACH_HUB_R) };
 }
 
 // ── Fitting text to a slot ────────────────────────────────────────────────────

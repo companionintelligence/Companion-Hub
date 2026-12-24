@@ -4,7 +4,8 @@ import { StepAreaChart } from '@/components/ui/dense/dense';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/Table';
 import { cn } from '@/lib/utils';
 import { POOL_SETTINGS_PATH } from '@/modules/settings/helpers/hub-pool-shared';
-import { PoolReachGraph, PoolReachLegend } from '@/modules/system/panels/pool-reach';
+import { PoolReachGraph, PoolReachLegend, PoolReachNow } from '@/modules/system/panels/pool-reach';
+import { isPoolQuiet, type LinkFlow, poolFlow } from '@/modules/system/pool-flow';
 import {
   computeCountChartScale,
   nodeInFlightSeries,
@@ -60,7 +61,9 @@ export function PoolTab({
   samples,
   buckets,
   entries,
+  poolReadAt,
   routingState,
+  routingReadAt,
 }: {
   pool: PoolStatusSummary | undefined;
   state: QueryState;
@@ -74,7 +77,11 @@ export function PoolTab({
   /** Routing decisions per minute over the last half hour, all directions. */
   buckets: RoutingBucket[];
   entries: RoutingLogEntry[];
+  /** When the pool's status, with the in-flight counters, was last read. */
+  poolReadAt: number;
   routingState: QueryState;
+  /** When the routing log was last read, or 0 before the first reading. */
+  routingReadAt: number;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState<string[]>([]);
@@ -128,6 +135,10 @@ export function PoolTab({
   }
 
   const routingOff = pool?.enabled === false ? 'pool' : pool?.directions?.outbound?.enabled === false ? 'outbound' : null;
+  // Before its first reading the log says nothing about any link. After a failed one, what it said before is no longer "the last check".
+  const flows = routingState.pending
+    ? new Map<string, LinkFlow>()
+    : poolFlow(cards, routingState.failed ? [] : entries, { counters: poolReadAt, log: routingReadAt });
   const rows = [...cards].sort((a, b) => stateOf(a.status).rank - stateOf(b.status).rank || a.label.localeCompare(b.label));
   const toggle = (key: string) => setOpen((current) => (current.includes(key) ? current.filter((k) => k !== key) : [...current, key]));
   const shownModels = allModels ? models : models.slice(0, 8);
@@ -153,7 +164,17 @@ export function PoolTab({
           {routingOff ? (
             <p className="mb-3 text-sm text-warning">{routingOff === 'pool' ? t('RESOURCES_POOL_ROUTING_OFF') : t('RESOURCES_POOL_OUTBOUND_OFF')}</p>
           ) : null}
-          <PoolReachGraph cards={cards} routingOff={routingOff} className="mx-auto max-w-2xl" />
+          <PoolReachGraph
+            cards={cards}
+            routingOff={routingOff}
+            flows={flows}
+            readAt={routingState.failed ? undefined : routingReadAt}
+            className="mx-auto max-w-2xl"
+          />
+          {/* With pooling off the line above the drawing has already said that nothing runs here. */}
+          {routingOff === 'pool' ? null : (
+            <PoolReachNow cards={cards} flows={flows} quiet={!routingState.pending && isPoolQuiet(cards, entries)} failed={routingState.failed} />
+          )}
           <PoolReachLegend cards={cards} figures={reach} />
         </CardContent>
         <Table>

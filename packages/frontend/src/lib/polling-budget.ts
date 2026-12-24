@@ -16,4 +16,6 @@ export const POLLING = {
   POOL_SETUP_READINESS_MS: 5000,
   /** Home page Hub Pool suggestion: how often to re-read pool status. Cheap; never the discovery route. */
   POOL_NUDGE_MS: 30_000,
+  /** AI pool tab: how often to re-read the routing log while a request to or from another Hub is open. Back to the pool cadence when none is. */
+  POOL_LINK_MS: 5000,
 } as const;

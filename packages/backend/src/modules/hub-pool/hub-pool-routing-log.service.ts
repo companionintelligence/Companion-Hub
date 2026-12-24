@@ -9,8 +9,9 @@ import { POOL_OUTPUT_FAULTS, type PoolOutputFault } from './hub-pool-output-chec
  * The default ring size, and the default page `GET routing-log` returns when no `limit` is given.
  *
  * Kept as the default page even when `HUB_POOL_ROUTING_LOG_SIZE` raises the ring: the dashboard polls
- * this route every 15 s without a limit, and a row is ~540 bytes of JSON, so serving a 10,000-row
- * ring by default would put 5 MB on every poll. A caller that wants more asks for it.
+ * this route every 15 s without a limit (every 5 s while its AI pool tab follows a request between
+ * Hubs), and a row is ~540 bytes of JSON, so serving a 10,000-row ring by default would put 5 MB on
+ * every poll. A caller that wants more asks for it.
  */
 export const ROUTING_LOG_CAPACITY = 200;
 

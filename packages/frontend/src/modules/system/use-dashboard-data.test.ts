@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { client } from '@/api-client/client.gen';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderHook } from '@testing-library/react';
+import { createElement } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   countedInModelMemory,
   estimatedPromptTokens,
@@ -12,6 +16,8 @@ import {
   type PoolPeerSummary,
   poolReach,
   routingLogKeys,
+  routingLogPollMs,
+  useDashboardData,
 } from './use-dashboard-data';
 
 /*
@@ -194,6 +200,63 @@ describe('routingLogKeys', () => {
 
   it('has no keys for an empty log', () => {
     expect(routingLogKeys([])).toEqual([]);
+  });
+});
+
+describe('routingLogPollMs', () => {
+  const open = { entries: [{ at: 't1', direction: 'outbound', peerId: 'p1', outcome: 'served', totalMs: null }] };
+  const ended = { entries: [{ at: 't1', direction: 'outbound', peerId: 'p1', outcome: 'served', totalMs: 900 }] };
+
+  it('reads the log every 5 s only while the pool drawing has a request to follow', () => {
+    expect(routingLogPollMs({ watchLinks: true, failed: false, page: open })).toBe(5000);
+
+    expect(routingLogPollMs({ watchLinks: true, failed: false, page: ended })).toBe(15_000);
+    expect(routingLogPollMs({ watchLinks: true, failed: false, page: undefined })).toBe(15_000);
+    expect(routingLogPollMs({ watchLinks: false, failed: false, page: open })).toBe(15_000);
+    expect(routingLogPollMs({ watchLinks: true, failed: true, page: open })).toBe(15_000);
+  });
+});
+
+// With the hook itself, because only that knows whether the last read failed.
+describe('useDashboardData', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    client.setConfig({ baseUrl: undefined });
+  });
+
+  it('reads the log every 5 s while a request is open, and every 15 s once the log has stopped answering', async () => {
+    const page = { entries: [{ at: 't1', direction: 'outbound', peerId: 'p1', outcome: 'served', totalMs: null }] };
+    let reads = 0;
+    let status = 200;
+    vi.useFakeTimers();
+    client.setConfig({ baseUrl: 'http://hub.test' });
+    vi.stubGlobal('fetch', async (request: Request) => {
+      // Nothing else it reads matters here, so none of it is ever answered.
+      if (!request.url.includes('routing-log')) return new Promise<Response>(() => {});
+      reads += 1;
+
+      return Response.json(page, { status });
+    });
+    const queries = new QueryClient();
+    const { unmount } = renderHook(() => useDashboardData({ watchLinks: true }), {
+      wrapper: ({ children }) => createElement(QueryClientProvider, { client: queries }, children),
+    });
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(reads).toBe(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(reads).toBe(2);
+
+    status = 500;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(reads).toBe(3);
+    // The request is still open in the last page it got, which is no reason to ask a Hub in trouble more often.
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(reads).toBe(3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reads).toBe(4);
+    unmount();
   });
 });
 
