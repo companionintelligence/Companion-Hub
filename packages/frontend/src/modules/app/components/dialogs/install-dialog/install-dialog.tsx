@@ -12,7 +12,7 @@ import type { TranslatableError } from '@/types/error.types';
 import { AlertCircle } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type React from 'react';
-import { useCallback, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Trans, useTranslation } from 'react-i18next';
 import { InstallFormButtons } from '../../install-form-buttons/install-form-buttons';
@@ -34,8 +34,8 @@ interface IProps {
    */
   boundCustomDomain?: string | null;
   /**
-   * The mode a failed install asked for, for its retry. Left out, the dialog opens on what a new install
-   * gets, which is Public Web on a paired Hub whatever the person picked the first time.
+   * The mode a failed install asked for, for its retry, or the one picked in setup. Left out, the dialog opens
+   * on what a new install gets, which is Public Web on a paired Hub whatever the person picked the first time.
    */
   retryExposureMode?: string;
   /**
@@ -43,9 +43,25 @@ interface IProps {
    * another program held that one. The dialog would otherwise show the address the app left.
    */
   retryPort?: number;
+  /** The install request is on its way to the Hub, and the dialog has closed. */
+  onRequested?: () => void;
+  /**
+   * The request failed. The error has no `http` when no answer came, in which case the Hub may have taken it. Not
+   * called when the Hub refused because an install of the app is already under way.
+   */
+  onRefused?: (error: TranslatableError) => void;
 }
 
-export const InstallDialog: React.FC<IProps> = ({ info, isOpen, onClose, boundCustomDomain, retryExposureMode, retryPort }) => {
+export const InstallDialog: React.FC<IProps> = ({
+  info,
+  isOpen,
+  onClose,
+  boundCustomDomain,
+  retryExposureMode,
+  retryPort,
+  onRequested,
+  onRefused,
+}) => {
   const { t } = useTranslation();
   const { cloudflareAvailable } = useAppContext();
   const queryClient = useQueryClient();
@@ -72,11 +88,13 @@ export const InstallDialog: React.FC<IProps> = ({ info, isOpen, onClose, boundCu
         // dashboard as a permanent "installing" spinner, and the store page would keep counting the
         // app as installed.
         removeOptimisticInstalledApp(queryClient, info.urn);
+        onRefused?.(e);
       }
       invalidateAppQueries(queryClient, info.urn);
     },
     onMutate: async () => {
       onClose();
+      onRequested?.();
       // A read of the app still on its way would land after the write below and put the page back
       // on Install. Cancelled first, as its revert would otherwise land on top of the write.
       await queryClient.cancelQueries({ queryKey: appQueryKey });
@@ -97,6 +115,14 @@ export const InstallDialog: React.FC<IProps> = ({ info, isOpen, onClose, boundCu
       invalidateAppQueries(queryClient, info.urn);
     },
   });
+
+  // Goes up each time the dialog closes. On Public Web the form checks the address for some seconds before it hands the
+  // answers over. Someone who closes the dialog meanwhile, such as to correct one, must not get an install with the old ones.
+  const closes = useRef(0);
+  useEffect(() => {
+    if (!isOpen) closes.current++;
+  }, [isOpen]);
+  const closesBefore = closes.current;
 
   /*
    * Memoized because `InstallForm` re-seeds whenever this object's identity
@@ -147,7 +173,10 @@ export const InstallDialog: React.FC<IProps> = ({ info, isOpen, onClose, boundCu
           )}
           {info.mcp ? <McpSetupPanel info={info} /> : null}
           <InstallForm
-            onSubmit={(data) => installMutation.mutate({ path: { urn: info.urn }, body: normalizeFormValues(data) })}
+            onSubmit={(data) => {
+              if (closes.current !== closesBefore) return;
+              installMutation.mutate({ path: { urn: info.urn }, body: normalizeFormValues(data) });
+            }}
             formFields={info.form_fields}
             info={info}
             initialValues={initialValues}

@@ -40,8 +40,11 @@ export interface OnboardingApp {
   exposureMode?: ExposureMode;
 }
 
-/** Fine-grained install status for each app during the install step. */
-export type AppInstallStatus = 'queued' | 'installing' | 'running' | 'incomplete' | 'failed';
+/**
+ * Fine-grained install status for each app during the install step. `needs-answers` is an app the Hub has not been
+ * asked for, or refused, until the person answers its questions.
+ */
+export type AppInstallStatus = 'queued' | 'needs-answers' | 'installing' | 'running' | 'incomplete' | 'failed';
 
 /** Per-app result surfaced after the install step finishes. */
 export interface AppInstallResult {

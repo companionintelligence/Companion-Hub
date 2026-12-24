@@ -70,11 +70,7 @@ import { humanBytes } from '@/components/ui/dense/dense';
 import { useHubAccess } from '@/lib/hooks/use-hub-access';
 import { invalidateStoreCatalogQueries } from '@/lib/invalidate-store-catalog-queries';
 import { appUpdateState } from '../../helpers/app-update-state';
-
-function isArchitectureSupported(supported: string[] | undefined, hostArch: string | undefined): boolean {
-  if (!hostArch || !supported?.length) return true;
-  return supported.includes(hostArch);
-}
+import { isArchitectureSupported } from '../../helpers/architecture-support';
 
 /**
  * Whether THIS browser can plausibly reach an app's LAN address

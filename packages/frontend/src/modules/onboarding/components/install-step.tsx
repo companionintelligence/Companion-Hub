@@ -1,4 +1,6 @@
-import { getInstalledApps, installApp } from '@/api-client/sdk.gen';
+import { getAppListing, getInstalledApps, installApp } from '@/api-client/sdk.gen';
+import { formatApiError } from '@/lib/format-api-error';
+import { asLegacyTranslate } from '@/lib/i18n/legacy-translate';
 import { fetchInferencePreferences, pinInferenceModel, saveCloudProviderConfig, saveInferencePreferences } from '@/lib/inference/inference-api';
 import {
   automaticRunnersForBackend,
@@ -14,7 +16,11 @@ import { Button } from '@/components/ui/Button';
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { getInstalledAppsQueryKey, appContextQueryKey } from '@/api-client/@tanstack/react-query.gen';
+import { InstallDialog } from '@/modules/app/components/dialogs/install-dialog/install-dialog';
+import { isInstallFormValid } from '@/modules/app/components/install-form/form-validators';
 import { addOptimisticInstalledApp, removeOptimisticInstalledApp } from '@/modules/app/helpers/optimistic-installed-apps';
+import type { AppInfo } from '@/types/app.types';
+import { TranslatableError } from '@/types/error.types';
 import { Download, Loader2 } from 'lucide-react';
 import { FailureLog } from './ai-setup/failure-log';
 import { isLocalOmlxUrl } from './ai-setup/omlx-admin-key-prompt';
@@ -54,6 +60,14 @@ interface AppInstallState {
   app: OnboardingApp;
   status: AppInstallStatus;
   error?: string;
+  /** The app's listing, which the install dialog opens on. Set once the app turned out to need answers. */
+  info?: AppInfo;
+}
+
+/** What the install dialog reports about the row it was opened for. */
+interface AnswerEvents {
+  requested: (index: number) => void;
+  refused: (index: number, error: unknown) => void;
 }
 
 function buildSummary(states: AppInstallState[], continuedInBackground = false): InstallSummary {
@@ -77,6 +91,11 @@ const SLOW_POLL_INTERVAL_MS = 5000;
 const SLOW_POLL_AFTER_MS = 120_000;
 /** An app still installing after this long reads "Not yet confirmed". The step keeps asking about it. */
 const APP_CONFIRM_WINDOW_MS = 120_000;
+/**
+ * When the install dialog's request got no answer, the Hub may be installing the app all the same. It lists an app only
+ * once it has downloaded the app's files and checked its images, so the step looks for it this long before it asks again.
+ */
+const LOST_ANSWER_WINDOW_MS = 60_000;
 /**
  * Statuses an app rests in that are not on the way to Running. Past the confirm window an app in one of them, or one
  * the Hub does not list, is no longer followed: it would hold the step open for good.
@@ -166,6 +185,11 @@ export const InstallStep = ({
     modelsDone: false,
     runnerResults: [],
   });
+  // The row whose questions the install dialog shows, or showed last: it stays mounted to animate out.
+  const [answering, setAnswering] = useState<{ index: number; app: OnboardingApp; info: AppInfo; open: boolean } | null>(null);
+  // The run owns the rows, so it takes what the dialog reports. Null until the AI settings are saved, as an app is
+  // installed with those.
+  const [answerEvents, setAnswerEvents] = useState<AnswerEvents | null>(null);
   const started = useRef(false);
   // Set only when the step goes away. A prop change must not stop the run: `started` keeps the
   // effect from starting another, so the step would sit on its spinners for good.
@@ -179,8 +203,10 @@ export const InstallStep = ({
   // The phone app is a Tauri webview too, but it has no runner installer.
   const canAutoInstallRunners = isTauriDesktopApp();
 
+  const exposureModeOf = (app: OnboardingApp) => app.exposureMode ?? defaultExposureMode;
+
   const buildInstallBody = (app: OnboardingApp) => {
-    const mode = app.exposureMode ?? defaultExposureMode;
+    const mode = exposureModeOf(app);
     const body: Record<string, unknown> = {
       localSubdomain: app.localSubdomain || app.appSlug,
       exposureMode: mode,
@@ -250,6 +276,74 @@ export const InstallStep = ({
           ? undefined
           : preferenceModelId(aiSetupConfig?.preferredVisionModelId, availablePreferenceModelIds, tracked),
       });
+      const finalStates: AppInstallState[] = apps.map((app) => ({ app, status: 'queued' as AppInstallStatus }));
+      const stateAt = (index: number, app: OnboardingApp): AppInstallState => finalStates[index] ?? { app, status: 'queued' };
+
+      // Null when the Hub did not answer, which says nothing about any app.
+      const readInstalledStatuses = async (): Promise<Map<string, InstalledStatus> | null> => {
+        try {
+          const installedResult = await withTimeout(sdkResult(getInstalledApps()), REQUEST_TIMEOUT_MS);
+          if (!installedResult.ok) return null;
+          const data = (installedResult.data ?? {}) as { installed?: Array<{ info?: { urn?: string }; app?: { status?: string } }> };
+          const installed = data.installed || [];
+          const statusMap = new Map<string, InstalledStatus>();
+          for (const item of installed) {
+            const urn = item.info?.urn;
+            if (!urn) continue;
+            const appStatus = item.app?.status ?? '';
+            if (appStatus === 'running') {
+              statusMap.set(urn, 'running');
+            } else if (appStatus === 'install_failed') {
+              statusMap.set(urn, 'install_failed');
+            } else if (RESTING_APP_STATUSES.has(appStatus)) {
+              statusMap.set(urn, 'resting');
+            } else {
+              statusMap.set(urn, 'installing');
+            }
+          }
+          return statusMap;
+        } catch {
+          return null;
+        }
+      };
+
+      // ─── App Questions ────────────────────────────────────────────────
+      // The wizard asks none of an app's own questions, and the Hub refuses an install that leaves a required one
+      // without an answer, such as a password to choose. The install dialog asks those.
+
+      // Null when the Hub did not answer. The install is then asked for as it is, and the Hub checks it.
+      const readListing = async (urn: string): Promise<AppInfo | null> => {
+        try {
+          const listing = await withTimeout(sdkResult(getAppListing({ path: { urn } })), REQUEST_TIMEOUT_MS);
+          const { info } = (listing.data ?? {}) as { info?: AppInfo };
+          return listing.ok && info ? info : null;
+        } catch {
+          return null;
+        }
+      };
+
+      const waitForAnswers = (index: number, app: OnboardingApp, info: AppInfo, error?: string) => {
+        // Nothing is installing, so a reload has to look at this app again instead of following it.
+        if (app.urn) releaseOnboardingInstallUrn(app.urn);
+        finalStates[index] = { ...stateAt(index, app), status: 'needs-answers', info, error };
+        setStates([...finalStates]);
+      };
+
+      // Setup can run again on a Hub that has some of the apps. Those have their answers. Read once an app has a question.
+      let installedAtStart: ReturnType<typeof readInstalledStatuses> | undefined;
+
+      // Read beside the AI setup below, which can take minutes, so the row says so before someone presses Continue.
+      const needsAnswers = apps.map(async (app, index) => {
+        if (!app.urn || preexistingClaims.has(app.urn)) return false;
+        const info = await readListing(app.urn);
+        // As the Hub checks it, which takes the port from the listing too.
+        if (!info || isInstallFormValid({ ...buildInstallBody(app), port: info.port }, info.form_fields ?? [])) return false;
+        installedAtStart ??= readInstalledStatuses();
+        if ((await installedAtStart)?.has(app.urn)) return false;
+        waitForAnswers(index, app, info);
+        return true;
+      });
+
       // What the last save stored, so the download polling can correct it.
       let savedModels: PreferenceModels | null = null;
       // The tracked-models read before the installs. The download polling takes it as its first round.
@@ -386,38 +480,7 @@ export const InstallStep = ({
       }
 
       // ─── App Install Phase ────────────────────────────────────────────
-      const finalStates: AppInstallState[] = apps.map((app) => ({ app, status: 'queued' as AppInstallStatus }));
-      const stateAt = (index: number, app: OnboardingApp): AppInstallState => finalStates[index] ?? { app, status: 'queued' };
-
-      // Null when the Hub did not answer, which says nothing about any app.
-      const readInstalledStatuses = async (): Promise<Map<string, InstalledStatus> | null> => {
-        try {
-          const installedResult = await withTimeout(sdkResult(getInstalledApps()), REQUEST_TIMEOUT_MS);
-          if (!installedResult.ok) return null;
-          const data = (installedResult.data ?? {}) as { installed?: Array<{ info?: { urn?: string }; app?: { status?: string } }> };
-          const installed = data.installed || [];
-          const statusMap = new Map<string, InstalledStatus>();
-          for (const item of installed) {
-            const urn = item.info?.urn;
-            if (!urn) continue;
-            const appStatus = item.app?.status ?? '';
-            if (appStatus === 'running') {
-              statusMap.set(urn, 'running');
-            } else if (appStatus === 'install_failed') {
-              statusMap.set(urn, 'install_failed');
-            } else if (RESTING_APP_STATUSES.has(appStatus)) {
-              statusMap.set(urn, 'resting');
-            } else {
-              statusMap.set(urn, 'installing');
-            }
-          }
-          return statusMap;
-        } catch {
-          return null;
-        }
-      };
-
-      const alreadyInstalled = (await readInstalledStatuses()) ?? new Map<string, InstalledStatus>();
+      const alreadyInstalled = (await readInstalledStatuses()) ?? (await installedAtStart) ?? new Map<string, InstalledStatus>();
 
       const enqueueApp = async (index: number, app: OnboardingApp) => {
         if (!app.urn) {
@@ -426,6 +489,7 @@ export const InstallStep = ({
           return;
         }
 
+        const waitsForAnswers = await needsAnswers[index];
         const known = alreadyInstalled.get(app.urn);
         // Claimed on an earlier load, or already on the Hub. Asking again starts a second install,
         // or a start, of the one that is already underway.
@@ -439,6 +503,7 @@ export const InstallStep = ({
           setStates([...finalStates]);
           return;
         }
+        if (waitsForAnswers) return;
 
         finalStates[index] = { ...stateAt(index, app), status: 'installing' };
         setStates([...finalStates]);
@@ -466,13 +531,20 @@ export const InstallStep = ({
           );
 
           if (!installResult.ok) {
-            const data = (installResult.data ?? {}) as { message?: string };
-            throw new Error(data.message || `HTTP ${installResult.status}`);
+            throw installResult.error ?? new Error(`HTTP ${installResult.status}`);
           }
         } catch (e) {
-          releaseOnboardingInstallUrn(app.urn);
-          finalStates[index] = { ...stateAt(index, app), status: 'failed', error: (e as Error).message };
-          setStates([...finalStates]);
+          // The listing was not read, or the Hub has since downloaded a newer version of the app that asks for more.
+          const missesAnswers = (e as Error).message === 'APP_INSTALL_FORM_ERROR_INVALID';
+          const askedFor = missesAnswers ? await readListing(app.urn) : null;
+          if (askedFor) {
+            waitForAnswers(index, app, askedFor);
+          } else {
+            releaseOnboardingInstallUrn(app.urn);
+            const error = missesAnswers ? t('ONBOARDING_INSTALL_QUESTIONS_NOT_LOADED') : formatApiError(e, asLegacyTranslate(t));
+            finalStates[index] = { ...stateAt(index, app), status: 'failed', error };
+            setStates([...finalStates]);
+          }
           // The app never made it into the database, so retract the row we invented for it. Left in
           // the cache it renders on the dashboard as a spinner for an app that will never exist.
           removeOptimisticInstalledApp(queryClient, app.urn);
@@ -484,9 +556,6 @@ export const InstallStep = ({
           }
         }
       };
-
-      // Enqueue every selected app immediately; the backend serializes Docker pulls.
-      await Promise.all(apps.map((app, index) => enqueueApp(index, app)));
 
       // ─── Model Downloads ──────────────────────────────────────────────
       // Followed for as long as the step is open. A large model takes longer than any fixed wait, and a
@@ -699,21 +768,39 @@ export const InstallStep = ({
       const givenUp = new Set<number>();
       const unsettled = (state: AppInstallState, index: number) =>
         !givenUp.has(index) && !!state.app.urn && (state.status === 'installing' || state.status === 'incomplete');
+      // An app's confirm window runs from when the install dialog asked for it, or from when the Hub had answered the
+      // requests for all the others.
+      const answeredAt = new Map<number, number>();
+      let othersAskedAt: number | undefined;
+      // The dialog's requests that got no answer from the Hub, with the error.
+      const lostAnswers = new Map<number, unknown>();
 
+      let modelsFollowed = false;
+      // The title says Installation Complete once every app is running or failed and every download has settled.
+      const finish = () => {
+        if (!cancelled() && modelsFollowed && !finalStates.some(unsettled)) setDone(true);
+      };
+
+      let followingApps = false;
       // Followed for as long as the step is open. On a slow machine (Docker Desktop on a Mac) an app can
       // outlast the confirm window, and its row still has to turn Running or Failed when the Hub says so.
+      // An app the install dialog asks for joins the loop underway, or starts another.
       const followApps = async () => {
-        const followStart = Date.now();
+        if (followingApps) return;
+        followingApps = true;
         while (finalStates.some(unsettled)) {
           const statusMap = await readInstalledStatuses();
           if (cancelled()) return;
-          const overdue = Date.now() - followStart >= APP_CONFIRM_WINDOW_MS;
+          const now = Date.now();
+          const waited = (index: number) => now - (answeredAt.get(index) ?? othersAskedAt ?? now);
+          const isOverdue = (index: number) => waited(index) >= APP_CONFIRM_WINDOW_MS;
           let changed = false;
           let settledNow = false;
 
           for (let index = 0; index < finalStates.length; index++) {
             const state = finalStates[index];
             if (!state?.app.urn || !unsettled(state, index)) continue;
+            const overdue = isOverdue(index);
             const confirmed = statusMap?.get(state.app.urn);
             if (confirmed === 'running') {
               finalStates[index] = { ...state, status: 'running', error: undefined };
@@ -721,6 +808,8 @@ export const InstallStep = ({
             } else if (confirmed === 'install_failed') {
               finalStates[index] = { ...state, status: 'failed', error: t('ONBOARDING_INSTALL_FAILED_RETRY_MY_APPS') };
               settledNow = true;
+            } else if (state.info && lostAnswers.has(index) && statusMap && !confirmed && waited(index) >= LOST_ANSWER_WINDOW_MS) {
+              waitForAnswers(index, state.app, state.info, formatApiError(lostAnswers.get(index), asLegacyTranslate(t)));
             } else if (overdue && statusMap && (confirmed === undefined || confirmed === 'resting')) {
               givenUp.add(index);
               finalStates[index] = { ...state, status: 'incomplete', error: t('ONBOARDING_INSTALL_STARTED_NOT_CONFIRMED') };
@@ -736,16 +825,52 @@ export const InstallStep = ({
           if (!finalStates.some(unsettled)) break;
           if (settledNow) refreshInstalledApps();
           // An app past the confirm window can take many minutes more, so it is asked about less often.
-          await minDelay(overdue ? SLOW_POLL_INTERVAL_MS : POLL_INTERVAL_MS);
+          const allOverdue = finalStates.every((state, index) => !unsettled(state, index) || isOverdue(index));
+          await minDelay(allOverdue ? SLOW_POLL_INTERVAL_MS : POLL_INTERVAL_MS);
           if (cancelled()) return;
         }
+        followingApps = false;
         refreshInstalledApps();
+        finish();
       };
 
-      // The title says Installation Complete once every app is running or failed and every download has settled.
-      await Promise.all([followModels(), followApps()]);
-      if (cancelled()) return;
-      setDone(true);
+      setAnswerEvents({
+        requested: (index) => {
+          const state = finalStates[index];
+          if (!state?.app.urn) return;
+          claimOnboardingInstallUrn(state.app.urn);
+          answeredAt.set(index, Date.now());
+          lostAnswers.delete(index);
+          givenUp.delete(index);
+          finalStates[index] = { ...state, status: 'installing', error: undefined };
+          setStates([...finalStates]);
+          setDone(false);
+          void followApps();
+        },
+        refused: (index, error) => {
+          const state = finalStates[index];
+          if (!state?.info) return;
+          if (error instanceof TranslatableError && error.http) {
+            waitForAnswers(index, state.app, state.info, formatApiError(error, asLegacyTranslate(t)));
+          } else {
+            // No answer is no refusal. Asked again at once, someone could give an app the Hub did install another
+            // password than the one it was set up with. followApps asks again if the Hub turns out not to have it.
+            lostAnswers.set(index, error);
+            // It has stopped by now if the request took longer than the confirm window to fail.
+            givenUp.delete(index);
+            void followApps();
+          }
+        },
+      });
+
+      // Enqueue every other selected app immediately; the backend serializes Docker pulls.
+      await Promise.all(apps.map((app, index) => enqueueApp(index, app)));
+      othersAskedAt = Date.now();
+
+      void followApps();
+      await followModels();
+      modelsFollowed = true;
+      finish();
     };
 
     void installAll();
@@ -757,6 +882,12 @@ export const InstallStep = ({
         return (
           <span className="text-muted-foreground" data-testid="status-queued">
             ○
+          </span>
+        );
+      case 'needs-answers':
+        return (
+          <span className="text-warning" data-testid="status-needs-answers">
+            ?
           </span>
         );
       case 'installing':
@@ -825,6 +956,8 @@ export const InstallStep = ({
     switch (status) {
       case 'queued':
         return t('ONBOARDING_INSTALL_STATUS_QUEUED');
+      case 'needs-answers':
+        return t('ONBOARDING_INSTALL_STATUS_NEEDS_ANSWERS');
       case 'installing':
         return t('ONBOARDING_INSTALL_STATUS_INSTALLING');
       case 'running':
@@ -839,6 +972,7 @@ export const InstallStep = ({
   const runningCount = states.filter((s) => s.status === 'running').length;
   const failedCount = states.filter((s) => s.status === 'failed').length;
   const incompleteCount = states.filter((s) => s.status === 'incomplete').length;
+  const needsAnswersCount = states.filter((s) => s.status === 'needs-answers').length;
   const processedCount = runningCount + failedCount + incompleteCount;
   const progress = apps.length > 0 ? Math.round((processedCount / apps.length) * 100) : 0;
   const hasAiWork = aiPhase.status !== 'skipped';
@@ -864,6 +998,7 @@ export const InstallStep = ({
   if (runningCount > 0) summaryParts.push(t('ONBOARDING_COMPLETE_RUNNING_COUNT', { count: runningCount }));
   if (incompleteCount > 0) summaryParts.push(t('ONBOARDING_INSTALL_NOT_CONFIRMED_COUNT', { count: incompleteCount }));
   if (failedCount > 0) summaryParts.push(t('ONBOARDING_COMPLETE_FAILED_COUNT', { count: failedCount }));
+  if (needsAnswersCount > 0) summaryParts.push(t('ONBOARDING_INSTALL_NEEDS_ANSWERS_COUNT', { count: needsAnswersCount }));
 
   const progressText = (() => {
     if (!start) {
@@ -882,7 +1017,7 @@ export const InstallStep = ({
       return aiInProgress ? t('ONBOARDING_CONFIGURING_AI_SETUP') : t('ONBOARDING_NO_APPS_SELECTED_FOR_INSTALL');
     }
 
-    if (processedCount < apps.length) {
+    if (processedCount + needsAnswersCount < apps.length) {
       return t('ONBOARDING_INSTALLING_PROGRESS', { current: processedCount + 1, total: apps.length });
     }
 
@@ -913,7 +1048,9 @@ export const InstallStep = ({
               ? t('ONBOARDING_NO_APPS_SELECTED_TITLE')
               : start
                 ? done
-                  ? t('ONBOARDING_INSTALLATION_COMPLETE')
+                  ? needsAnswersCount > 0
+                    ? t('ONBOARDING_INSTALL_NEEDS_ANSWERS_TITLE')
+                    : t('ONBOARDING_INSTALLATION_COMPLETE')
                   : t('ONBOARDING_INSTALLING_APPS')
                 : t('ONBOARDING_REVIEW_APPS')}
           </h2>
@@ -1038,7 +1175,7 @@ export const InstallStep = ({
 
       {/* App Install Phase */}
       <div className="space-y-1 max-h-[350px] overflow-y-auto pr-2" data-testid="install-app-list">
-        {states.map((state) => (
+        {states.map((state, index) => (
           <div
             key={state.app.appSlug}
             className="flex items-center gap-3 px-3 py-2 rounded-lg transition-colors"
@@ -1048,15 +1185,52 @@ export const InstallStep = ({
             <OnboardingAppIcon app={state.app} size={36} />
             <div className="flex-1 min-w-0">
               <div className="text-sm font-medium">{state.app.name}</div>
-              <div className="text-xs text-muted-foreground">{statusLabel(state.status)}</div>
+              <div className="text-xs text-muted-foreground">
+                {state.status === 'needs-answers' && !answerEvents && hasAiWork
+                  ? t('ONBOARDING_INSTALL_STATUS_NEEDS_ANSWERS_LATER')
+                  : statusLabel(state.status)}
+              </div>
               {state.error && <div className="text-xs text-destructive">{state.error}</div>}
             </div>
+            {state.status === 'needs-answers' && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                disabled={!answerEvents}
+                aria-label={t('ONBOARDING_INSTALL_ANSWER_NAMED', { name: state.app.name })}
+                onClick={() => {
+                  if (state.info) setAnswering({ index, app: state.app, info: state.info, open: true });
+                }}
+                data-testid={`install-answer-${state.app.appSlug}`}
+              >
+                {t('ONBOARDING_INSTALL_ANSWER')}
+              </Button>
+            )}
           </div>
         ))}
       </div>
 
+      {answering && (
+        // Keyed, so an app whose request is still out keeps its own when the next app's questions open.
+        <InstallDialog
+          key={answering.info.urn}
+          info={answering.info}
+          isOpen={answering.open}
+          onClose={() => setAnswering({ ...answering, open: false })}
+          retryExposureMode={exposureModeOf(answering.app)}
+          onRequested={() => answerEvents?.requested(answering.index)}
+          onRefused={(error) => answerEvents?.refused(answering.index, error)}
+        />
+      )}
+
       {start && (
-        <div className="mt-6 flex items-center justify-end border-t border-border pt-5">
+        <div className="mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-border pt-5">
+          {needsAnswersCount > 0 && (
+            <p className="min-w-[14rem] flex-1 text-sm text-muted-foreground" data-testid="install-needs-answers-hint">
+              {t('ONBOARDING_INSTALL_NEEDS_ANSWERS_HINT')}
+            </p>
+          )}
           <Button
             intent="primary"
             onClick={() => {

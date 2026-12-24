@@ -6,14 +6,15 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { OnboardingApp } from '../../helpers/types';
 import { RecommendationsStep } from '../recommendations-step';
 
-const { mockCatalogState, mockRefetch } = vi.hoisted(() => ({
+const { mockCatalogState, mockRefetch, mockHub } = vi.hoisted(() => ({
+  mockHub: { architecture: 'amd64' },
   mockCatalogState: {
     isLoading: false,
     isRetryingEmptyCatalog: false,
     isCatalogSettled: true,
     isError: false,
     isCatalogUnavailable: false,
-    apps: undefined as Array<{ id?: string; name: string; urn: string; short_desc: string }> | undefined,
+    apps: undefined as Array<{ id?: string; name: string; urn: string; short_desc: string; supported_architectures?: string[] }> | undefined,
   },
   mockRefetch: vi.fn(),
 }));
@@ -33,6 +34,10 @@ vi.mock('../../helpers/use-marketplace-catalog-apps', () => ({
     isCatalogUnavailable: mockCatalogState.isCatalogUnavailable,
     refetch: mockRefetch,
   }),
+}));
+
+vi.mock('@/context/app-context', () => ({
+  useAppContext: () => ({ architecture: mockHub.architecture }),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -86,6 +91,7 @@ describe('RecommendationsStep (embedded emit)', () => {
     mockCatalogState.isError = false;
     mockCatalogState.isCatalogUnavailable = false;
     mockCatalogState.apps = undefined;
+    mockHub.architecture = 'amd64';
     mockRefetch.mockReset();
   });
 
@@ -192,5 +198,50 @@ describe('RecommendationsStep (embedded emit)', () => {
     expect(screen.getAllByTestId('recommended-app')).toHaveLength(20);
     expect(screen.queryByTestId('recommended-app-unavailable')).not.toBeInTheDocument();
     expect(screen.queryByTestId('show-more-recommendations')).not.toBeInTheDocument();
+  });
+
+  describe('on a Hub whose processor some picks have no build for', () => {
+    const catalog = [
+      { id: 'mattermost', name: 'Mattermost', urn: 'mattermost:ci-marketplace', short_desc: 'Chat', supported_architectures: ['amd64'] },
+      { id: 'immich', name: 'Immich', urn: 'immich:ci-marketplace', short_desc: 'Photos', supported_architectures: ['amd64', 'arm64'] },
+    ];
+
+    it('leaves those picks out, and keeps the ones it can run or the catalog has not synced', () => {
+      mockHub.architecture = 'arm64';
+      mockCatalogState.apps = catalog;
+
+      renderWithRouter(<RecommendationsStep embedded detectedServices={[]} onChange={vi.fn()} />);
+
+      expect(screen.queryByTestId('recommended-app-row-mattermost')).not.toBeInTheDocument();
+      expect(screen.getByTestId('recommended-app-row-immich')).toBeInTheDocument();
+      expect(screen.getByTestId('recommended-app-row-gitea')).toBeInTheDocument();
+    });
+
+    it('offers the same picks on a Hub that can run them', () => {
+      mockCatalogState.apps = catalog;
+
+      renderWithRouter(<RecommendationsStep embedded detectedServices={[]} onChange={vi.fn()} />);
+
+      expect(screen.getByTestId('recommended-app-row-mattermost')).toBeInTheDocument();
+    });
+
+    it('takes a pick out of the selection once the catalog says the Hub cannot run it', async () => {
+      const user = userEvent.setup();
+      const onEmit = vi.fn();
+      mockHub.architecture = 'arm64';
+      mockCatalogState.apps = [];
+      const { rerender } = renderWithRouter(<Harness onEmit={onEmit} />);
+      await user.click(screen.getByTestId('recommended-app-checkbox-mattermost'));
+      expect(onEmit).toHaveBeenLastCalledWith([expect.objectContaining({ appSlug: 'mattermost' })]);
+
+      mockCatalogState.apps = catalog;
+      rerender(
+        <MemoryRouter>
+          <Harness onEmit={onEmit} />
+        </MemoryRouter>,
+      );
+
+      expect(onEmit).toHaveBeenLastCalledWith([]);
+    });
   });
 });
