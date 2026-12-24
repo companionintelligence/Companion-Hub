@@ -2495,6 +2495,18 @@ export type TrainingJobManifestBody = {
     };
 };
 
+export type AppReverseGeocodeBody = {
+    [key: string]: unknown;
+};
+
+export type AppReverseGeocodeDto = {
+    [key: string]: unknown;
+};
+
+export type AppGeocodeErrorDto = {
+    [key: string]: unknown;
+};
+
 export type McpToolCallBody = {
     arguments?: {
         [key: string]: unknown;
@@ -6877,6 +6889,42 @@ export type Disconnect2Data = {
 export type Disconnect2Responses = {
     201: unknown;
 };
+
+export type AppReverseGeocodeData = {
+    body: AppReverseGeocodeBody;
+    path: {
+        urn: string;
+    };
+    query?: never;
+    url: '/api/geocode/apps/{urn}/reverse';
+};
+
+export type AppReverseGeocodeErrors = {
+    /**
+     * Refused: `invalid_request`
+     */
+    400: AppGeocodeErrorDto;
+    /**
+     * Refused: `daily_limit`, `portal_rate_limited`
+     */
+    429: AppGeocodeErrorDto;
+    /**
+     * Refused: `portal_refused`, `portal_unsupported`, `portal_failed`
+     */
+    502: AppGeocodeErrorDto;
+    /**
+     * Refused: `hub_not_paired`, `portal_unreachable`
+     */
+    503: AppGeocodeErrorDto;
+};
+
+export type AppReverseGeocodeError = AppReverseGeocodeErrors[keyof AppReverseGeocodeErrors];
+
+export type AppReverseGeocodeResponses = {
+    200: AppReverseGeocodeDto;
+};
+
+export type AppReverseGeocodeResponse = AppReverseGeocodeResponses[keyof AppReverseGeocodeResponses];
 
 export type ListData = {
     body?: never;

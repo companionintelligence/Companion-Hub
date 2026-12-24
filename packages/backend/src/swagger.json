@@ -7370,6 +7370,86 @@
         ]
       }
     },
+    "/api/geocode/apps/{urn}/reverse": {
+      "post": {
+        "operationId": "appReverseGeocode",
+        "parameters": [
+          {
+            "name": "urn",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppReverseGeocodeBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppReverseGeocodeDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Refused: `invalid_request`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppGeocodeErrorDto"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Refused: `daily_limit`, `portal_rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppGeocodeErrorDto"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Refused: `portal_refused`, `portal_unsupported`, `portal_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppGeocodeErrorDto"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refused: `hub_not_paired`, `portal_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppGeocodeErrorDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AppGeocode"
+        ]
+      }
+    },
     "/api/app-links": {
       "get": {
         "operationId": "list",
@@ -19019,6 +19099,18 @@
           "resourcePolicy"
         ],
         "additionalProperties": false
+      },
+      "AppReverseGeocodeBody": {
+        "type": "object",
+        "properties": {}
+      },
+      "AppReverseGeocodeDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "AppGeocodeErrorDto": {
+        "type": "object",
+        "properties": {}
       },
       "McpToolCallBody": {
         "type": "object",
