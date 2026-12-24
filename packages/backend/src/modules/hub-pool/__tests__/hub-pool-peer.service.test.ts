@@ -1053,6 +1053,11 @@ describe('HubPoolPeerService', () => {
         expect(encryption.decrypt).not.toHaveBeenCalled();
       });
 
+      it('tells the Portal report it needs pairing again, from the row alone, before any probe', () => {
+        expect(service.rePairReason(v1Peer({ status: 'connected' }))).toBe('key_retired');
+        expect(service.rePairReason(v1Peer({ status: 'unreachable' }))).toBe('key_retired');
+      });
+
       it('shows no key fingerprint for it, since half a key set is not one', async () => {
         repo.listAll.mockResolvedValue([v1Peer()]);
 
@@ -1164,6 +1169,46 @@ describe('HubPoolPeerService', () => {
       repo.listAll.mockResolvedValue([peer]);
 
       expect((await service.getPoolStatus()).peers[0]?.probeFailure).toBeNull();
+    });
+
+    it.each([
+      ['identity-mismatch', 'identity_changed'],
+      [undefined, 'unauthorized'],
+    ])('tells the Portal report a refused link needs pairing again only once the row is unreachable (%s)', async (header, kind) => {
+      const peer = stalePeer();
+      vi.mocked(global.fetch).mockResolvedValue(refusal(header));
+
+      await refresh(peer);
+      await refresh(peer);
+
+      expect(service.rePairReason(peer)).toBeUndefined();
+      expect(service.rePairReason({ ...peer, status: 'unreachable' })).toBe(kind);
+    });
+
+    it('tells the Portal report a changed identity at the first refusal, and a bare 401 only at the second', async () => {
+      // Both rows were already `unreachable`, as a peer that is restarting is. One 401 from it can be that restart.
+      const recreated = stalePeer({ id: 'recreated', status: 'unreachable', consecutiveFailures: 3 });
+      const restarting = stalePeer({ id: 'restarting', status: 'unreachable', consecutiveFailures: 3 });
+      vi.mocked(global.fetch).mockResolvedValueOnce(refusal('identity-mismatch')).mockResolvedValueOnce(refusal()).mockResolvedValueOnce(refusal());
+
+      await refresh(recreated);
+      await refresh(restarting);
+
+      expect(service.rePairReason(recreated)).toBe('identity_changed');
+      expect(service.rePairReason(restarting)).toBeUndefined();
+
+      await refresh(restarting);
+
+      expect(service.rePairReason(restarting)).toBe('unauthorized');
+    });
+
+    it('gives the Portal report no reason for a peer that simply does not answer', async () => {
+      const peer = stalePeer({ status: 'unreachable', consecutiveFailures: 3 });
+      vi.mocked(global.fetch).mockRejectedValue(new TypeError('fetch failed'));
+
+      await refresh(peer);
+
+      expect(service.rePairReason(peer)).toBeUndefined();
     });
 
     it.each([

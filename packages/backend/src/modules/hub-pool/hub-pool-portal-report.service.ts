@@ -20,8 +20,9 @@ const MODEL_LIST_TIMEOUT_MS = 2_000;
 
 /**
  * What this Hub tells Portal about its pool on the check-in: which devices of its organization it is
- * paired with, whether it reaches each one, the names of the models it offers them, and how fast it
- * last wrote a reply. No tailnet names, keys, hardware, load, or anything said leave the Hub this way.
+ * paired with, whether it reaches each one and, for one that waiting will not bring back, why, the
+ * names of the models it offers them, and how fast it last wrote a reply. No tailnet names, keys,
+ * hardware, load, or anything said leave the Hub this way.
  *
  * A peer row is keyed by its tailnet name and holds no Portal device id. So the names are matched here
  * against the list Portal already gives this Hub for pool discovery (`GET /devices/pool-peers`), and
@@ -62,7 +63,13 @@ export class HubPoolPortalReportService implements HubPoolReportReader {
 
     const peers = pooled.flatMap((peer): HubPoolReportPeer[] => {
       const deviceId = idsByName.get(peerName(peer));
-      return deviceId ? [{ deviceId, status: peer.status === 'connected' ? 'connected' : 'unreachable' }] : [];
+      if (!deviceId) {
+        return [];
+      }
+      const reason = this.peerService.rePairReason(peer);
+      // A retired pairing carries nothing, even where no poll has said so since the upgrade.
+      const status = peer.status === 'connected' && !reason ? 'connected' : 'unreachable';
+      return [{ deviceId, status, ...(reason && { reason }) }];
     });
 
     // Peers that Portal names none of are not "no peers": an empty list would unpool a Hub that is pooled.

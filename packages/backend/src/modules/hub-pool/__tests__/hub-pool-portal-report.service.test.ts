@@ -80,6 +80,17 @@ describe('HubPoolPortalReportService', () => {
     expect(portal.requestDispatchDevices).toHaveBeenCalledWith({ timeoutMs: 2_000 });
   });
 
+  it('sends why a link needs pairing again, and calls it unreachable even before a poll has said so', async () => {
+    // A pairing made before key sets still reads `connected` between the upgrade and the first poll.
+    peerService.listPeers.mockResolvedValue([peer(A, 'connected'), peer(B, 'unreachable')]);
+    peerService.rePairReason.mockImplementation((row) => (row.nodeFqdn === A ? 'key_retired' : undefined));
+
+    await expect(peersOf()).resolves.toStrictEqual([
+      { deviceId: 'dev-a', status: 'unreachable', reason: 'key_retired' },
+      { deviceId: 'dev-b', status: 'unreachable' },
+    ]);
+  });
+
   it('says how fast this Hub last wrote a reply, and nothing about a peer it timed', async () => {
     throughput.recordDecode({ nodeKey: 'peer-row-1', backend: 'ollama', model: 'qwen3:8b' }, { tokens: 900, ms: 1000 });
     expect((await service.readPoolReport())?.speed).toBeUndefined();

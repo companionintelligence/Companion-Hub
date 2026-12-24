@@ -319,6 +319,22 @@ describe('buildCheckInPayload ai_pool', () => {
     expect(withPool({ peers: [entry] }).ai_pool).toStrictEqual({ peers: [{ device_id: 'peer-a', status: 'connected' }] });
   });
 
+  it('sends why a link needs pairing again, and no reason key for a link that has none', () => {
+    const payload = withPool({
+      peers: [
+        { deviceId: 'peer-a', status: 'connected' },
+        { deviceId: 'peer-b', status: 'unreachable', reason: 'key_retired' },
+      ],
+    });
+
+    expect(payload.ai_pool).toStrictEqual({
+      peers: [
+        { device_id: 'peer-a', status: 'connected' },
+        { device_id: 'peer-b', status: 'unreachable', reason: 'key_retired' },
+      ],
+    });
+  });
+
   it('sends an empty peer list, which says this Hub is pooled with nobody', () => {
     expect(withPool({ peers: [] }).ai_pool).toStrictEqual({ peers: [] });
   });
