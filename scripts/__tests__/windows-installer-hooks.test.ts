@@ -85,8 +85,14 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
     fs.writeFileSync(
       scriptPath(install, layout),
       [
-        'param([switch]$DeleteAppData)',
+        'param([switch]$DeleteAppData, [switch]$CheckEngine)',
         `$work = '${work.replaceAll("'", "''")}'`,
+        // -CheckEngine removes nothing. A planted `engine-down` file makes it say the engine doesn't answer.
+        'if ($CheckEngine) {',
+        `  $data = Test-Path (Join-Path $work 'hub-data')`,
+        `  Add-Content -Path (Join-Path $work 'events.log') -Value "engine check, data there: $data"`,
+        `  if (Test-Path (Join-Path $work 'engine-down')) { exit 3 } else { exit 0 }`,
+        '}',
         `Add-Content -Path (Join-Path $work 'events.log') -Value "cleanup DeleteAppData=$([bool]$DeleteAppData)"`,
         `if ($DeleteAppData -or $${build === '0.3.4'}) { Remove-Item -Recurse -Force (Join-Path $work 'hub-data') }`,
         '',
@@ -105,7 +111,8 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
   };
 
   /** A deployment tool's uninstall: in place, like the installer's, but no installer runs. */
-  const scriptedUninstall = (ticked: boolean) => run(`"${install}\\uninstall.exe" /S ${ticked ? '/DELETEAPPDATA ' : ''}_?=${install}`);
+  const scriptedUninstall = (ticked: boolean, flag = '/S') =>
+    run(`"${install}\\uninstall.exe" ${flag} ${ticked ? '/DELETEAPPDATA ' : ''}_?=${install}`);
 
   beforeAll(() => {
     for (const [build, { hook, version }] of Object.entries(BUILDS)) {
@@ -158,6 +165,32 @@ describe.skipIf(!makensis)('Windows installer hooks, built and run', () => {
     },
     30_000,
   );
+
+  // The prompt itself needs a window. A silent uninstall takes its default, which is to go on.
+  it.each([true, false])(
+    'asks whether the Hub engine answers before it deletes anything, and a silent uninstall goes on either way (engine down: %s)',
+    (down) => {
+      plant('current');
+      if (down) fs.writeFileSync(path.join(work, 'engine-down'), '');
+      scriptedUninstall(true);
+      expect(events()).toMatch(/check-running\s+engine check, data there: True\s+cleanup DeleteAppData=True/);
+      expect(events().match(/engine check/g)).toHaveLength(1);
+      expect(exists('hub-data', 'hub.env')).toBe(false);
+    },
+    30_000,
+  );
+
+  it('does not ask about the engine when the data stays, or in a passive uninstall', () => {
+    plant('current');
+    scriptedUninstall(false);
+    expect(events()).toContain('cleanup DeleteAppData=False');
+    expect(events()).not.toContain('engine check');
+
+    plant('current');
+    scriptedUninstall(true, '/P');
+    expect(events()).toContain('cleanup DeleteAppData=True');
+    expect(events()).not.toContain('engine check');
+  }, 30_000);
 
   it.each(['0.3.4', '0.3.5', 'current'] as const)(
     'keeps the Hub data when a newer version installs over %s with "Uninstall before installing" and the box ticked',

@@ -225,9 +225,23 @@ with a Go raw string in backticks instead.
 Where the desktop app set up the Docker engine in WSL, `docker.exe` is in
 `%ProgramW6432%\Docker\Docker\resources\bin` and not on PATH. The script and the Scoop
 uninstaller look there when PATH has no `docker`. That engine answers only while its WSL distro
-runs. When docker gets no answer, the script logs a `WARN` naming the docker context and saying
+runs. When docker gets no answer, the script logs a `WARN` naming the engine and saying
 the Hub's and the apps' containers may remain, then carries on. To remove them later, start the
 distro (`wsl -l -v` lists it) and run `uninstall-cleanup.ps1` from this repository.
+
+A PC can have more than one Docker engine, and docker's current context need not be the Hub's.
+`uninstall-cleanup.ps1` uses the engine the Hub recorded in
+`%APPDATA%\companion-hub\state\docker-engine.json`, with the client certificate when that is the
+engine in WSL. Without a usable record it uses docker's current context. The Scoop uninstaller
+always uses the current context.
+
+With "Delete the application data" ticked, the NSIS uninstaller first runs the script with
+`-CheckEngine`, which removes nothing and exits with code 3 when the recorded engine doesn't
+answer. The uninstaller then asks whether to retry, go on, or stop, before anything is removed. If
+it goes on, the Hub's database stays in that engine and a later install picks it up. A silent
+uninstall goes on, and a passive one doesn't ask. The record of the engine goes with the data, so
+to clean up afterwards, set `DOCKER_CONTEXT` to the engine's context (`wsl-engine` for the one in
+WSL, `docker context ls` lists them) before you run the script.
 
 **The Cloudflare tunnel token is removed too** (on Windows only with `-DeleteAppData`). The desktop keeps it in a folder named
 `tunnel` *beside* its data folder (`~/.local/share/tunnel`, `%APPDATA%\tunnel`,
