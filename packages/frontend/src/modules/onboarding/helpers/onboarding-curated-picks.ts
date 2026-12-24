@@ -18,7 +18,7 @@ export const ONBOARDING_CURATED_PICKS: readonly OnboardingCuratedPick[] = [
 
 /**
  * The compact shortlist shown in the FTUE. This follows the Hub's Alternatives chart while keeping
- * the first-run choice focused: twenty high-value apps across the chart's category sequence.
+ * the first-run choice focused: high-value apps across the chart's category sequence.
  * Catalog metadata is layered on at runtime, so entries that are not synced into this Hub are
  * still visible with a truthful "Soon" state instead of disappearing from the comparison.
  */
@@ -37,7 +37,6 @@ export const ONBOARDING_TOP_ALTERNATIVES: readonly OnboardingTopAlternative[] = 
   { category: 'utilities', proprietary: ['Adobe Acrobat', 'Smallpdf'], slug: 'stirling-pdf', name: 'Stirling PDF' },
   { category: 'social', proprietary: ['Slack', 'Discord'], slug: 'mattermost', name: 'Mattermost' },
   { category: 'social', proprietary: ['Zoom', 'Microsoft Teams'], slug: 'jitsi', name: 'Jitsi Meet' },
-  { category: 'development', proprietary: ['Jira', 'Asana', 'Trello'], slug: 'plane', name: 'Plane' },
   { category: 'development', proprietary: ['GitHub', 'GitLab (SaaS)'], slug: 'gitea', name: 'Gitea' },
   { category: 'development', proprietary: ['VS Code (Proprietary)', 'Cursor'], slug: 'code-server', name: 'code-server' },
   { category: 'data', proprietary: ['Airtable'], slug: 'nocodb', name: 'NocoDB' },

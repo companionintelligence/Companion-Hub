@@ -195,7 +195,7 @@ only once its turn comes, so the first save leaves out a chosen model still in t
 wait ends with a different answer, the step saves the model defaults again.
 
 `RecommendationsStep` uses the Alternatives chart treatment for its optional app discovery section:
-it shows a curated 20-app shortlist across ten categories, grouped in compact paired comparison rows. Category
+it shows a curated shortlist across ten categories, grouped in compact paired comparison rows. Category
 counts, repeated column labels, and the agent-selection summary are intentionally omitted so this
 optional section stays focused and compact. Portal or synced catalog metadata supplies the app icon
 and display name, including tiny Portal/fallback marks for the private apps being replaced; canonical

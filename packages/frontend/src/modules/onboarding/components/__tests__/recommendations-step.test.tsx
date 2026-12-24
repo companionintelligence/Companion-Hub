@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { OnboardingApp } from '../../helpers/types';
+import { ONBOARDING_TOP_ALTERNATIVES } from '../../helpers/onboarding-curated-picks';
 import { RecommendationsStep } from '../recommendations-step';
 
 const { mockCatalogState, mockRefetch } = vi.hoisted(() => ({
@@ -159,7 +160,7 @@ describe('RecommendationsStep (embedded emit)', () => {
     expect(screen.queryByText('ONBOARDING_NO_MATCHING_STORE_APPS')).not.toBeInTheDocument();
   });
 
-  it('renders the 20-item chart and keeps every synced alternative selectable', () => {
+  it('renders every pick in the chart and keeps every synced alternative selectable', () => {
     mockCatalogState.apps = [
       { id: 'immich', name: 'Immich', urn: 'urn:store:immich', short_desc: 'Photos' },
       { id: 'mattermost', name: 'Mattermost', urn: 'urn:store:mattermost', short_desc: 'Chat' },
@@ -171,8 +172,8 @@ describe('RecommendationsStep (embedded emit)', () => {
     renderWithRouter(<RecommendationsStep embedded detectedServices={[]} onChange={vi.fn()} />);
 
     expect(screen.getByTestId('recommended-alternatives-chart')).toBeInTheDocument();
-    expect(screen.getAllByTestId('recommended-app')).toHaveLength(20);
-    expect(screen.getAllByRole('checkbox')).toHaveLength(20);
+    expect(screen.getAllByTestId('recommended-app')).toHaveLength(ONBOARDING_TOP_ALTERNATIVES.length);
+    expect(screen.getAllByRole('checkbox')).toHaveLength(ONBOARDING_TOP_ALTERNATIVES.length);
     expect(screen.getByTestId('recommended-app-checkbox-wallos')).toBeInTheDocument();
     expect(screen.queryByTestId('recommended-app-checkbox-pocketbase')).not.toBeInTheDocument();
     expect(screen.getByTestId('recommended-private-icon-microsoft-office')).toBeInTheDocument();
@@ -189,7 +190,7 @@ describe('RecommendationsStep (embedded emit)', () => {
   it('keeps the full shortlist visible when only one alternative is synced', () => {
     renderWithRouter(<RecommendationsStep embedded detectedServices={[]} onChange={vi.fn()} />);
 
-    expect(screen.getAllByTestId('recommended-app')).toHaveLength(20);
+    expect(screen.getAllByTestId('recommended-app')).toHaveLength(ONBOARDING_TOP_ALTERNATIVES.length);
     expect(screen.queryByTestId('recommended-app-unavailable')).not.toBeInTheDocument();
     expect(screen.queryByTestId('show-more-recommendations')).not.toBeInTheDocument();
   });
