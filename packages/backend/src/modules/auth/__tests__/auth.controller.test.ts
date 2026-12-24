@@ -3332,16 +3332,17 @@ describe('AuthController', () => {
     // An access token does not say which Portal client it was issued to: any client's token for the same
     // person (an app's, the extension's, Capture's) was a Hub sign-in on its own.
     it.each([
-      ['no id_token comes with it', { 'x-portal-id-token': undefined }, 'portal-sub'],
-      ["the id_token is not one Portal signed for the Hub's client", {}, null],
-      ['the id_token names someone else', {}, 'someone-else'],
-    ])('refuses an access token alone when %s', async (_label, headers, idSub) => {
+      ['no id_token comes with it', { 'x-portal-id-token': undefined }, 'portal-sub', 'no id_token came with it'],
+      ["the id_token is not one Portal signed for the Hub's client", {}, null, "not one Portal signed for the Hub's client"],
+      ['the id_token names someone else', {}, 'someone-else', 'name different people'],
+    ])('refuses an access token alone when %s, and logs that', async (_label, headers, idSub, logged) => {
       userinfoFor('portal-sub');
       signedInAs(idSub);
       const res = { cookie: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
       const sent = { ...req, headers: { ...req.headers, ...headers } } as unknown as Request;
 
       await expect(authController.establishPortalDesktopSession(sent, res)).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(`^Portal desktop session refused: .*${logged}`));
       expect(authService.admitHubPerson).not.toHaveBeenCalled();
       expect(sessionManager.createSession).not.toHaveBeenCalled();
     });
@@ -3377,15 +3378,16 @@ describe('AuthController', () => {
     });
 
     it.each([
-      ['issued to another client, with `ci-hub` among its audiences', { client: 'ci-server', emailVerified: true }],
-      ['issued to no client that can be named', { client: null, emailVerified: true }],
-      ['carrying an address Portal did not verify', { client: 'ci-hub', emailVerified: false }],
-    ])('refuses an id_token %s, even when userinfo names the same person', async (_label, claims) => {
+      ['issued to another client, with `ci-hub` among its audiences', { client: 'ci-server', emailVerified: true }, 'issued to another client'],
+      ['issued to no client that can be named', { client: null, emailVerified: true }, 'issued to another client'],
+      ['carrying an address Portal did not verify', { client: 'ci-hub', emailVerified: false }, 'address Portal did not verify'],
+    ])('refuses an id_token %s, even when userinfo names the same person, and logs that', async (_label, claims, logged) => {
       userinfoFor('portal-sub');
       vi.mocked(verifyPortalIdToken).mockResolvedValue({ sub: 'portal-sub', email: 'demo-1@lifescope.io', name: null, ...claims });
       const res = { cookie: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
 
       await expect(authController.establishPortalDesktopSession(req, res)).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(logged));
       expect(authService.admitHubPerson).not.toHaveBeenCalled();
       expect(sessionManager.createSession).not.toHaveBeenCalled();
     });
@@ -3429,16 +3431,39 @@ describe('AuthController', () => {
     });
 
     it.each([
-      ['the Portal refused the token', { ok: false as const, reason: 'userinfo_failed' as const, status: 401 }],
-      ['the Portal did not mark the address verified', { ok: false as const, reason: 'email_unverified' as const, status: 200 }],
-      ['the Portal gave no address', { ok: false as const, reason: 'missing_email' as const, status: 200 }],
-      ['the Portal did not answer', { ok: false as const, reason: 'network_error' as const, detail: 'ETIMEDOUT' }],
-    ])('refuses when %s', async (_label, userinfo) => {
+      ['the Portal refused the token', { ok: false as const, reason: 'userinfo_failed' as const, status: 401 }, 'userinfo_failed, HTTP 401'],
+      [
+        'the Portal did not mark the address verified',
+        { ok: false as const, reason: 'email_unverified' as const, status: 200 },
+        'email_unverified, HTTP 200',
+      ],
+      ['the Portal gave no address', { ok: false as const, reason: 'missing_email' as const, status: 200 }, 'missing_email, HTTP 200'],
+      ['the Portal did not answer', { ok: false as const, reason: 'network_error' as const, detail: 'ETIMEDOUT' }, 'network_error, ETIMEDOUT'],
+    ])('refuses when %s, and logs what the Portal said', async (_label, userinfo, logged) => {
       vi.mocked(fetchPortalUserinfo).mockResolvedValue(userinfo);
       const res = { cookie: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
 
       await expect(authController.establishPortalDesktopSession(req, res)).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(logger.warn).toHaveBeenCalledWith(`Portal desktop session refused: Portal's userinfo check failed (${logged})`);
       expect(authService.admitHubPerson).not.toHaveBeenCalled();
+      expect(sessionManager.createSession).not.toHaveBeenCalled();
+    });
+
+    // The app shows this refusal in words. The Hub's log said nothing, so the owner of the Hub had no trace of it.
+    it('logs a sign-in it could not admit, without the address or a token, and passes the refusal on', async () => {
+      userinfoFor('portal-sub');
+      const refusal = new TranslatableError('AUTH_ERROR_ORG_CHECK_UNAVAILABLE', {}, 503);
+      authService.admitHubPerson.mockRejectedValue(refusal);
+      const res = { cookie: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
+
+      await expect(authController.establishPortalDesktopSession(req, res)).rejects.toBe(refusal);
+      expect(logger.warn).toHaveBeenCalledWith('Portal desktop session refused: AUTH_ERROR_ORG_CHECK_UNAVAILABLE', {
+        portalEmailHash: expect.any(String),
+      });
+      const logged = JSON.stringify(logger.warn.mock.calls);
+      for (const secret of ['demo-1@lifescope.io', 'portal-access-token', 'portal.desktop.id-token']) {
+        expect(logged).not.toContain(secret);
+      }
       expect(sessionManager.createSession).not.toHaveBeenCalled();
     });
 

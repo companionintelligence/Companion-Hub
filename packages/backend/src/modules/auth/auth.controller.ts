@@ -1753,6 +1753,15 @@ export class AuthController {
   }
 
   /**
+   * The answer to a desktop sign-in this Hub can't use. The app gets one sentence for all of them, so the log is the
+   * only place that says which check failed.
+   */
+  private refuseDesktopSession(reason: string): UnauthorizedException {
+    this.logger.warn(`Portal desktop session refused: ${reason}`);
+    return new UnauthorizedException('Portal sign-in could not be used on this Hub');
+  }
+
+  /**
    * The desktop app ran its own sign-in: PKCE S256 with a 127.0.0.1 loopback redirect, against Portal as the
    * public client `ci-hub` (no secret). It sends the access token that came back as a Bearer header, and the
    * id_token from the same exchange in `X-Portal-Id-Token`, so no token goes into a URL.
@@ -1768,44 +1777,67 @@ export class AuthController {
   async establishPortalDesktopSession(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const bearer = extractBearerToken(typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined);
     const portalBase = (this.config.get('ciCloudUrl') || '').replace(/\/+$/, '');
-    if (!bearer || !portalBase) {
+    if (!bearer) {
+      // Not from the app, which always sends one, so not worth a log line for anyone who asks.
       throw new UnauthorizedException('Portal sign-in could not be used on this Hub');
+    }
+    if (!portalBase) {
+      throw this.refuseDesktopSession('this Hub has no Portal configured');
     }
 
     const idTokenHeader = req.headers[PORTAL_ID_TOKEN_HEADER];
     const idToken = typeof idTokenHeader === 'string' ? idTokenHeader.trim() : '';
     if (!idToken) {
-      throw new UnauthorizedException('Portal sign-in could not be used on this Hub');
+      throw this.refuseDesktopSession('no id_token came with it');
     }
 
     const userinfo = await fetchPortalUserinfo({ publicPortalBaseUrl: portalBase, accessToken: bearer });
     if (!userinfo.ok) {
-      throw new UnauthorizedException('Portal sign-in could not be used on this Hub');
+      const answer = [userinfo.reason, userinfo.status ? `HTTP ${userinfo.status}` : null, userinfo.detail].filter(Boolean).join(', ');
+      throw this.refuseDesktopSession(`Portal's userinfo check failed (${answer})`);
     }
     if (!userinfo.subject) {
-      throw new UnauthorizedException('Portal sign-in could not be used on this Hub');
+      throw this.refuseDesktopSession("Portal's userinfo names no subject");
     }
 
     const idClaims = await verifyPortalIdToken(idToken, { publicCiCloudUrl: portalBase, audiences: [HUB_PORTAL_CLIENT_ID] });
     // Issued to `ci-hub` itself, with a verified address, as the mobile route requires: an id_token that
     // merely lists `ci-hub` among its audiences, and was issued to another client, is not the app's own.
-    if (!idClaims || idClaims.sub !== userinfo.subject || idClaims.client !== HUB_PORTAL_CLIENT_ID || idClaims.emailVerified !== true) {
-      throw new UnauthorizedException('Portal sign-in could not be used on this Hub');
+    if (!idClaims) {
+      throw this.refuseDesktopSession("the id_token is not one Portal signed for the Hub's client");
+    }
+    if (idClaims.sub !== userinfo.subject) {
+      throw this.refuseDesktopSession('the id_token and userinfo name different people');
+    }
+    if (idClaims.client !== HUB_PORTAL_CLIENT_ID) {
+      throw this.refuseDesktopSession('the id_token was issued to another client');
+    }
+    if (idClaims.emailVerified !== true) {
+      throw this.refuseDesktopSession('the id_token carries an address Portal did not verify');
     }
     // Addressed to this Hub: the desktop app names it as `resource` (`/portal/desktop-config`'s deviceId).
     const desktopDeviceId = await this.readDeviceId();
     const desktopRefusal = applianceAudienceRefusal(idClaims, desktopDeviceId);
     if (desktopRefusal) {
-      this.logger.warn(`Portal desktop session refused: the id_token is ${desktopRefusal} (not addressed to this Hub)`);
-      throw new UnauthorizedException('Portal sign-in could not be used on this Hub');
+      throw this.refuseDesktopSession(`the id_token is ${desktopRefusal} (not addressed to this Hub)`);
     }
 
-    const operator = await this.authService.admitHubPerson({
-      issuer: userinfo.issuer || portalBase,
-      subject: userinfo.subject,
-      email: userinfo.email,
-      emailVerified: true,
-    });
+    let operator: Awaited<ReturnType<AuthService['admitHubPerson']>>;
+    try {
+      operator = await this.authService.admitHubPerson({
+        issuer: userinfo.issuer || portalBase,
+        subject: userinfo.subject,
+        email: userinfo.email,
+        emailVerified: true,
+      });
+    } catch (error) {
+      const code = translatableErrorKey(error);
+      // Anything without a code is a fault, not a refusal: the exception filter logs it.
+      if (code) {
+        this.logger.warn(`Portal desktop session refused: ${code}`, { portalEmailHash: hashEmailForLog(userinfo.email) });
+      }
+      throw error;
+    }
     const sessionId = await this.sessionManager.createSession(operator.id);
     this.logger.info("Portal desktop session planted from the app's own sign-in", {
       portalEmailHash: hashEmailForLog(userinfo.email),

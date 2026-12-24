@@ -1,3 +1,5 @@
+import { TokenRequestError } from '@companionintelligence/auth/token';
+import { DesktopSignInError } from '@/lib/desktop-sign-in-error';
 import { PORTAL_RE_PAIR_COMMAND } from '@/lib/registration-status';
 
 /**
@@ -22,6 +24,26 @@ export function hubWordedSignInRefusal(message: unknown): string | null {
  */
 export function signInRefusalValues(messageKey: string, values: Record<string, unknown> = {}): Record<string, unknown> {
   return messageKey === 'AUTH_ERROR_PORTAL_REJECTED_HUB' ? { command: PORTAL_RE_PAIR_COMMAND, ...values } : values;
+}
+
+/**
+ * What to say when the desktop app's own Portal sign-in fails, as a translation key and its values. It names the side
+ * that refused and the code it gave, since the browser has already said the sign-in worked. Null for a failure with
+ * no known side, which gets the generic sentence.
+ */
+export function desktopSignInFailure(error: unknown): { key: string; values: Record<string, unknown> } | null {
+  if (error instanceof DesktopSignInError) {
+    if (error.messageKey) {
+      return { key: error.messageKey, values: signInRefusalValues(error.messageKey) };
+    }
+    return error.refusedByHub ? { key: 'AUTH_PORTAL_ERROR_HUB_REFUSED', values: { detail: `HTTP ${error.status}` } } : null;
+  }
+  // `oauthError` is a bare OAuth code: the token client drops anything else in the reply.
+  if (error instanceof TokenRequestError && error.status !== undefined) {
+    const detail = error.oauthError ? `HTTP ${error.status}, ${error.oauthError}` : `HTTP ${error.status}`;
+    return { key: 'AUTH_PORTAL_ERROR_TOKEN_REFUSED', values: { detail } };
+  }
+  return null;
 }
 
 export function portalErrorTranslationKey(portalError: string): string {

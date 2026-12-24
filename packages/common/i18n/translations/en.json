@@ -730,6 +730,8 @@
   "AUTH_PORTAL_ERROR_NOT_ORG_MEMBER": "This CI Account is not a member of this Hub's organization. Ask an admin to invite you, then sign in again.",
   "AUTH_PORTAL_ERROR_STATE_EXPIRED": "Your sign-in session expired. Please try again.",
   "AUTH_PORTAL_ERROR_CALLBACK_ERROR": "Sign-in with CI Account failed. Please try again.",
+  "AUTH_PORTAL_ERROR_TOKEN_REFUSED": "CI Portal didn't finish the sign-in for this Hub ({{detail}}). Try again. If it keeps failing, check that this Hub is paired with your organization.",
+  "AUTH_PORTAL_ERROR_HUB_REFUSED": "You signed in to CI Portal, but this Hub didn't accept it ({{detail}}). The Hub's log says why.",
   "AUTH_PORTAL_ERROR_NOT_CONFIGURED": "CI Account sign-in is not configured on this Hub. Contact your administrator or use local credentials.",
   "AUTH_PORTAL_ERROR_ORG_CHECK_UNAVAILABLE": "Could not reach CI Portal to confirm your organization membership. This is a connection problem, not your account — please try again in a moment.",
   "AUTH_REGISTER_NOTE": "Note: this is a local administrator account, separate from your CI Account.",

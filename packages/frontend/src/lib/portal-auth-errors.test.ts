@@ -66,6 +66,15 @@ describe('signInRefusalValues', () => {
     expect(message).not.toContain('cihub');
   });
 
+  it.each([
+    ['en.json', en],
+    ['en-US.json', enUS],
+  ])('has the sentences for a desktop sign-in somebody refused, with room for the code, in %s', (_file, translations) => {
+    for (const key of ['AUTH_PORTAL_ERROR_TOKEN_REFUSED', 'AUTH_PORTAL_ERROR_HUB_REFUSED']) {
+      expect((translations as Record<string, string>)[key]).toContain('{{detail}}');
+    }
+  });
+
   it('renders the command into the sentence', () => {
     const sentence = i18next.t('AUTH_ERROR_PORTAL_REJECTED_HUB', signInRefusalValues('AUTH_ERROR_PORTAL_REJECTED_HUB'));
 
