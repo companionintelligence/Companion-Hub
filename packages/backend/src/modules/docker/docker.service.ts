@@ -116,6 +116,8 @@ export interface PreUpdateVolumeSnapshotResult {
 export interface ContainerHealthProbeDetail {
   id: string;
   name: string;
+  /** The compose service the container belongs to, when it says so. */
+  service?: string;
   status: string;
   state: string;
   healthStatus: string | null;
@@ -3572,7 +3574,8 @@ export class DockerService {
    * Verifies health probe status for all containers in an app's Compose project.
    *
    * Containers with a health check defined in Docker/Compose must be in 'healthy' status.
-   * Containers without a health check must be in a 'running' status.
+   * Containers without a health check must be running or have exited 0. A one-shot service
+   * (see `oneShotServiceNames`) that exited 0 passes with or without a health check.
    *
    * The probe checks up to `maxAttempts` times, `delayMs` apart. It fails if anything is still not
    * healthy then. With `waitWhileStarting`, a running container whose health check Docker still
@@ -3600,6 +3603,8 @@ export class DockerService {
     // How long the caller can let a container stay `starting`, whatever its own health check allows.
     const callerWaitMs = options?.waitUntil === undefined ? Number.POSITIVE_INFINITY : Math.max(0, options.waitUntil - probeStartedAt);
     let announcedStartingWait = false;
+    // Read from the installed files, which during an update are already the new version's.
+    const oneShotServices = await this.appFilesManager.getOneShotServiceNames(appUrn);
 
     for (let attempt = 1; ; attempt++) {
       if (signal?.aborted) {
@@ -3663,6 +3668,7 @@ export class DockerService {
         containerDetails.push({
           id: container.Id,
           name,
+          service: container.Labels?.['com.docker.compose.service'],
           status,
           state,
           healthStatus,
@@ -3686,6 +3692,11 @@ export class DockerService {
       // app-status-sync.service.ts / managed-app-containers.ts already use to decide app status.
       const unhealthyContainers = containerDetails.filter((c) => {
         if (waitingFor.includes(c)) {
+          return false;
+        }
+        // Docker marks every stopped container that has a health check `unhealthy`, and a setup or
+        // migration container inherits its image's. A one-shot that succeeded is done all the same.
+        if (c.state === 'exited' && c.exitCode === 0 && oneShotServices.has(c.service ?? '')) {
           return false;
         }
         if (c.hasHealthCheck) {

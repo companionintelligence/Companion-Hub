@@ -2540,6 +2540,10 @@ describe('DockerService', () => {
   describe('verifyContainerHealthProbe', () => {
     const testUrn = 'test-app:test-store' as any;
 
+    beforeEach(() => {
+      appFilesManager.getOneShotServiceNames.mockResolvedValue(new Set());
+    });
+
     it('returns ok and healthy when all containers with health checks are healthy', async () => {
       dockerode.listContainers.mockResolvedValue([
         {
@@ -2749,6 +2753,63 @@ describe('DockerService', () => {
       expect(result.ok).toBe(false);
       expect(result.healthy).toBe(false);
       expect(result.message).toContain('Health probe failed');
+    });
+
+    // A setup or migration container often runs the app's own image, HEALTHCHECK included, and Docker
+    // marks every stopped container that has one `unhealthy`, whatever its exit code.
+    describe('with a health check on a container that has stopped', () => {
+      const inspected = (state: 'running' | 'exited', health: 'healthy' | 'unhealthy', exitCode = 0) => ({
+        State: { Status: state, Running: state === 'running', ExitCode: exitCode, Health: { Status: health, FailingStreak: 0, Log: [] } },
+        Config: { Healthcheck: { Test: ['CMD-SHELL', 'curl -f http://localhost:3000/health'] } },
+      });
+
+      // A `migrate` that has stopped beside a healthy `web`, as Docker reports them after `compose up`.
+      const withStoppedMigration = (exitCode: number) => {
+        dockerode.listContainers.mockResolvedValue(
+          (['migrate', 'web'] as const).map((name) => ({
+            Id: name,
+            Names: [`/test-app-${name}-1`],
+            State: name === 'web' ? 'running' : 'exited',
+            Status: '',
+            Labels: { 'com.docker.compose.service': name },
+          })) as any,
+        );
+        dockerode.getContainer.mockImplementation(
+          (id: string) =>
+            ({
+              inspect: vi.fn().mockResolvedValue(id === 'web' ? inspected('running', 'healthy') : inspected('exited', 'unhealthy', exitCode)),
+            }) as any,
+        );
+      };
+
+      it('passes a one-shot that exited 0', async () => {
+        appFilesManager.getOneShotServiceNames.mockResolvedValue(new Set(['migrate']));
+        withStoppedMigration(0);
+
+        const result = await service.verifyContainerHealthProbe(testUrn);
+
+        expect(result.healthy).toBe(true);
+        expect(appFilesManager.getOneShotServiceNames).toHaveBeenCalledWith(testUrn);
+      });
+
+      it('fails a one-shot that exited with an error', async () => {
+        appFilesManager.getOneShotServiceNames.mockResolvedValue(new Set(['migrate']));
+        withStoppedMigration(1);
+
+        const result = await service.verifyContainerHealthProbe(testUrn);
+
+        expect(result.healthy).toBe(false);
+        expect(result.message).toBe(`Health probe failed for ${testUrn}: test-app-migrate-1 (unhealthy)`);
+      });
+
+      it('fails a service that exited 0 but is meant to keep running', async () => {
+        withStoppedMigration(0);
+
+        const result = await service.verifyContainerHealthProbe(testUrn);
+
+        expect(result.healthy).toBe(false);
+        expect(result.message).toBe(`Health probe failed for ${testUrn}: test-app-migrate-1 (unhealthy)`);
+      });
     });
 
     // After an update the Hub probes 5 times, 2 s apart. An app whose health check still said
