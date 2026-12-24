@@ -1,14 +1,15 @@
 import { Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import { LoggerService } from '@/core/logger/logger.service';
-import type {
-  CuratedModel,
-  HardwareProfile,
-  HardwareTier,
-  HostPlatform,
-  InferenceBackendType,
-  ModelModality,
-  ModelState,
-  TrackedModel,
+import {
+  cardTooSmallForModels,
+  type CuratedModel,
+  type HardwareProfile,
+  type HardwareTier,
+  type HostPlatform,
+  type InferenceBackendType,
+  type ModelModality,
+  type ModelState,
+  type TrackedModel,
 } from '@ci-hub/common/types';
 import { sameModelId } from '@/common/helpers/hub-pool';
 import { omlxModelsMatch } from '@/common/helpers/omlx-model-id';
@@ -440,7 +441,7 @@ export class ModelRegistryService implements OnModuleInit {
         bandwidthConstrained: ordinaryRam,
       };
     }
-    if (profile.gpu.available && profile.gpu.vramMb > 0 && GPU_INFERENCE_VENDORS.has(profile.gpu.vendor)) {
+    if (profile.gpu.available && profile.gpu.vramMb > 0 && GPU_INFERENCE_VENDORS.has(profile.gpu.vendor) && !cardTooSmallForModels(profile)) {
       // Discrete GPU (nvidia/amd): the model must fit in dedicated VRAM.
       return {
         budgetMb: Math.floor(profile.gpu.vramMb * VRAM_BUDGET_FRACTION),
@@ -449,7 +450,8 @@ export class ModelRegistryService implements OnModuleInit {
         bandwidthConstrained: false,
       };
     }
-    // No GPU Ollama can offload to (none, or unsupported like Intel): run on the CPU out of system RAM.
+    // No GPU Ollama can offload to (none, or unsupported like Intel), or one too small to be worth it: run on the CPU
+    // out of system RAM.
     return { budgetMb: ordinaryRamBudgetMb(totalRamMb), cpuOnly: true, vendor: 'cpu', bandwidthConstrained: false };
   }
 
@@ -472,7 +474,7 @@ export class ModelRegistryService implements OnModuleInit {
       if (picks.length > 0 || budget.cpuOnly) {
         return picks;
       }
-      // A discrete GPU too small to hold any model (e.g. 2GB VRAM): fall back to CPU inference out of
+      // A discrete GPU too small to hold any of this engine's models: fall back to CPU inference out of
       // system RAM so a tiny-GPU box still gets a usable, size-capped pick.
       return this.pickBestFittingLlms(
         {

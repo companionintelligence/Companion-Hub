@@ -3,13 +3,16 @@ import { LoggerService } from '@/core/logger/logger.service';
 import {
   type BackendHealthStatus,
   type BackendResidency,
+  cardTooSmallForModels,
   type CuratedModel,
+  discreteVramUnknown,
   type HardwareProfile,
   INFERENCE_BACKEND_TYPES,
   type InferenceBackendType,
   type MemoryBudget,
   type ModelMemoryUsage,
   type ModelMemoryUsageEntry,
+  modelPoolFor,
   type ResidentModel,
   type TrackedModel,
 } from '@ci-hub/common/types';
@@ -291,12 +294,13 @@ export class MemoryManagerService {
    *
    * A discrete card's ceiling is the card. A card whose memory is unknown is budgeted on RAM, but
    * what the model holds there is mostly VRAM that never left MemAvailable, so it is not added back.
+   * Beside a card too small for models, the part in RAM is known and is added back.
    * A host that does not sample its RAM keeps its static figure. None of these counts what is
    * loaded, so all are answered as before.
    */
   async modelCeilingMb(profile: HardwareProfile, backend: InferenceBackendType, backendModelId: string): Promise<number> {
     const ceiling = modelMemoryCeilingMb(profile);
-    const ramIsTheModelsMemory = profile.gpu.unifiedMemory || !profile.gpu.available;
+    const ramIsTheModelsMemory = profile.gpu.unifiedMemory || !profile.gpu.available || cardTooSmallForModels(profile);
     if (!ramIsTheModelsMemory || !profile.ram.sampledAt) {
       return ceiling;
     }
@@ -320,7 +324,8 @@ export class MemoryManagerService {
    */
   private async residentsNow(profile: HardwareProfile): Promise<Map<InferenceBackendType, Map<string, number | null>>> {
     const pool = modelPoolFor(profile);
-    const observation = await this.observe(profile.gpu.vendor);
+    const observed = await this.observe(profile.gpu.vendor);
+    const observation = cardTooSmallForModels(profile) ? besideSmallCard(observed) : observed;
     const usage = deriveModelMemoryUsage({ pool, observation, tracked: this.modelRegistry.getLoadedModels() });
     const catalog = this.modelRegistry.getCatalog();
     const residents = new Map<InferenceBackendType, Map<string, number | null>>();
@@ -590,9 +595,10 @@ export class MemoryManagerService {
   private async observeUsage(profile: HardwareProfile): Promise<ModelMemoryUsage> {
     const [observation] = await Promise.all([this.observe(profile.gpu.vendor), this.restoreSightings(profile)]);
     const pool = modelPoolFor(profile);
+    const smallCard = cardTooSmallForModels(profile);
     const usage = deriveModelMemoryUsage({
       pool,
-      observation,
+      observation: smallCard ? besideSmallCard(observation) : observation,
       tracked: this.modelRegistry.getLoadedModels(),
     });
     let moved = false;
@@ -603,6 +609,10 @@ export class MemoryManagerService {
       moved ||= sightingMovedMaterially(this.persistedSightings.get(key), sighting);
     }
     if (moved) this.persistSightings(profile);
+    if (smallCard) {
+      // What the models hold on the card is no part of the RAM they are checked against, but it is still in use.
+      usage.backends.push(...deriveModelMemoryUsage({ pool: 'vram', observation, tracked: [] }).backends);
+    }
     return usage;
   }
 
@@ -890,24 +900,18 @@ function attributeSightings(
 }
 
 /**
- * Where models live on this node, as far as the budget can tell. Mirrors the branch the budget has
- * always taken, with one addition: a discrete card whose memory is unknown ({@link discreteVramUnknown})
- * is budgeted on system RAM, like a node without a GPU. Budgeted on its 0 MB it refused every load
- * ("needs 1348 MB but only 0 MB is free") while Ollama, which places what the card cannot take in
- * RAM, could have served it.
+ * `observation` as ordinary memory sees it beside a card too small for models. Ollama still puts what it can of a
+ * model on that card, so each model counts for the rest. The vendor tool's figures are the card's, so none is left.
  */
-export function modelPoolFor(profile: HardwareProfile): 'vram' | 'ram' {
-  return profile.gpu.unifiedMemory || !profile.gpu.available || discreteVramUnknown(profile) ? 'ram' : 'vram';
-}
-
-/**
- * A discrete card the Hub found but could not size: no nvidia-smi figure in the container and no
- * host probe (`nvidia.json`), which a driver update without a reboot, or any nvidia-smi failure,
- * leaves missing. The AI tab says "VRAM Unknown"; loads are budgeted on RAM and pins refused.
- */
-export function discreteVramUnknown(profile: HardwareProfile): boolean {
-  const { gpu } = profile;
-  return gpu.available && !gpu.unifiedMemory && !(gpu.vramMb > 0) && !((gpu.poolVramMb ?? 0) > 0);
+function besideSmallCard(observation: LiveObservation): LiveObservation {
+  const inRam = (model: ResidentModel): ResidentModel => ({
+    ...model,
+    totalBytes: model.totalBytes === null ? null : Math.max(0, model.totalBytes - (model.engineGpuBytes ?? 0)),
+  });
+  const residency = new Map(
+    [...observation.residency].map(([type, report]) => [type, { ...report, models: report.models?.map(inRam) ?? null }] as const),
+  );
+  return { ...observation, residency, samples: [] };
 }
 
 /**

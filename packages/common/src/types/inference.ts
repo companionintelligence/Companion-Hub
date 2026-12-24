@@ -135,7 +135,7 @@ export interface ModelMemoryUsageEntry {
   backend: InferenceBackendType;
   /** Engine-native ids the engine holds in memory — or serves, for an engine started with its model. */
   models: string[];
-  /** The pool the figure was counted against: RAM on a unified-memory or CPU-only node, VRAM otherwise. */
+  /** The pool the figure was counted against (`modelPoolFor`). */
   pool: 'vram' | 'ram';
   /** MB added to the pool's used figure. `null`, never 0, when `source` is `unmeasured`. */
   usedMb: number | null;
@@ -151,7 +151,10 @@ export interface ModelMemoryUsageEntry {
  */
 export interface ModelMemoryUsage {
   sampledAt: string;
-  /** One entry per engine holding a model. An engine with nothing resident is absent, not zero. */
+  /**
+   * One entry per engine holding a model. An engine with nothing resident is absent, not zero. Beside a card too
+   * small for models (`cardTooSmallForModels`) an engine has a `ram` entry and one for what it put on the card.
+   */
   backends: ModelMemoryUsageEntry[];
 }
 
@@ -478,9 +481,10 @@ export interface ResidentModel {
   engineGpuBytes: number | null;
   /**
    * Total bytes the engine attributes to the model. Do NOT infer CPU offload from
-   * `totalBytes - engineGpuBytes`: on every node in the current fleet those two are equal
+   * `totalBytes - engineGpuBytes` on unified memory: on every node in the current fleet those two are equal
    * while up to 83% of the allocation is physically in host RAM, so the difference is a
-   * scheduler bookkeeping artefact, not a placement measurement.
+   * scheduler bookkeeping artefact, not a placement measurement. Beside a discrete card the difference is what
+   * the engine kept in RAM, the split `ollama ps` shows.
    */
   totalBytes: number | null;
   /** When the engine will evict it unless used again. `null` when it does not expire or does not say. */

@@ -585,6 +585,7 @@ describe('ModelRegistryService', () => {
         const LAPTOPS: Array<[string, Hardware, HardwareTier]> = [
           ['ordinary graphics', CPU_ONLY, 'cpu-only'],
           ['AMD graphics', AMD_GRAPHICS, 'low'],
+          ['a 2 GB NVIDIA card', { vendor: 'nvidia', vramMb: 2 * GB, platform: 'win32' }, 'cpu-only'],
         ];
         const ENGINES = [
           ['ollama', 'qwen3-5-4b'],
