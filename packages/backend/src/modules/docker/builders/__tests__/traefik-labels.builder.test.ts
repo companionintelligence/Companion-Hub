@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   APP_STARTING_MIDDLEWARE,
   GLASSES_BRIDGE_FORWARD_AUTH_MIDDLEWARE,
@@ -75,7 +75,7 @@ describe('TraefikLabelsBuilder — forward-auth middleware', () => {
         expect(labels[`traefik.http.routers.${router}.service`]).toBe('ci-planning-ci-marketplace');
         expect(labels[`traefik.http.routers.${router}.priority`]).toBeUndefined();
       }
-      expect(labels['traefik.http.routers.ci-planning-ci-marketplace-sw-reset.tls.certresolver']).toBe('myresolver');
+      expect(labels['traefik.http.routers.ci-planning-ci-marketplace-sw-reset.tls']).toBe('true');
     });
 
     it('rank above the app router only by their longer rule', () => {
@@ -417,5 +417,42 @@ describe('publicPathsLabels', () => {
     expect(publicPathsLabels({ enableAuth: false, publicPaths: ['/hook'] })).toEqual({});
     expect(publicPathsLabels({ enableAuth: true, publicPaths: [] })).toEqual({});
     expect(publicPathsLabels({ enableAuth: true })).toEqual({});
+  });
+});
+
+describe('TraefikLabelsBuilder — certificates', () => {
+  const appRouter = 'traefik.http.routers.ci-planning-ci-marketplace';
+  // Both `websecure` routers: the app's own and its service worker reset.
+  const tlsRouters = [appRouter, `${appRouter}-sw-reset`];
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("asks Let's Encrypt when ACME_EMAIL is set and the name is public", () => {
+    vi.stubEnv('ACME_EMAIL', 'operator@example.org');
+
+    const labels = build({ enableAuth: true, cloudflareOriginHostname: 'ci-planning-hub.example.org' });
+
+    for (const router of tlsRouters) {
+      expect(labels[`${router}.tls.certresolver`]).toBe('myresolver');
+      expect(labels[`${router}.tls`]).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ['no ACME_EMAIL', undefined, 'ci-planning-hub.example.org'],
+    ['a blank ACME_EMAIL', ' ', 'ci-planning-hub.example.org'],
+    ['a .localhost name', 'operator@example.org', 'ci-planning-hub.localhost'],
+    ['a LAN name', 'operator@example.org', 'ci-planning-hub.ci.lan'],
+  ])('serves HTTPS without asking for a certificate with %s', (_case, email, hostname) => {
+    vi.stubEnv('ACME_EMAIL', email);
+
+    const labels = build({ enableAuth: true, cloudflareOriginHostname: hostname });
+
+    for (const router of tlsRouters) {
+      expect(labels[`${router}.tls`]).toBe('true');
+      expect(labels[`${router}.tls.certresolver`]).toBeUndefined();
+    }
   });
 });
