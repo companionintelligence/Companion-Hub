@@ -36,7 +36,8 @@ export class AppGeocodeRefusal extends Error {
  * Points one app may send in a UTC day, the day Portal counts its budgets in. Portal gives this device 500 paid
  * lookups a day and first-party Memory spends from the same budget when it names a location history, so one app
  * must not be able to use all of it. A scan names one point, and a scan of a place already named needs none.
- * Counted per point sent, cached at Portal or not: the Hub cannot tell which a point will be.
+ * Counted per point sent, cached at Portal or not: the Hub cannot tell which a point will be. A point Portal never
+ * looked up (no answer, a 429, 401, 403 or 404, or a result marked `refused`) is given back.
  */
 export const APP_GEOCODE_DAILY_POINTS = 100;
 
@@ -84,18 +85,30 @@ export class AppGeocodeService {
     }
 
     const points = parsed.data.points.map(({ lat, lng }) => ({ lat: toCell(lat), lng: toCell(lng) }));
-    this.spend(appUrn, points.length);
+    const day = this.spend(appUrn, points.length);
 
     let answer: { status: number; data: unknown };
     try {
       answer = await this.portal.postReverseGeocode(points);
     } catch (error) {
+      // Nothing answered, so nothing was looked up.
+      this.refund(appUrn, day, points.length);
       if (error instanceof PortalUnreachableError) {
         throw new AppGeocodeRefusal('portal_unreachable', 'Companion Portal could not be reached. Try again later.');
       }
       throw error;
     }
 
+    // Portal turns these away before it looks anything up. Charged for them, an app retrying through an outage or
+    // Portal's per-minute limit would be locked out for the rest of the day once Portal answered again.
+    if (
+      answer.status === HttpStatus.TOO_MANY_REQUESTS ||
+      answer.status === HttpStatus.UNAUTHORIZED ||
+      answer.status === HttpStatus.FORBIDDEN ||
+      answer.status === HttpStatus.NOT_FOUND
+    ) {
+      this.refund(appUrn, day, points.length);
+    }
     if (answer.status === HttpStatus.TOO_MANY_REQUESTS) {
       throw new AppGeocodeRefusal('portal_rate_limited', "Companion Portal is limiting this Hub's lookups. Try again later.");
     }
@@ -111,11 +124,13 @@ export class AppGeocodeService {
       this.logger.warn(`[AppGeocode] Companion Portal's answer could not be used (${answer.status})`);
       throw new AppGeocodeRefusal('portal_failed', 'Companion Portal did not answer the lookup.');
     }
+    // A point Portal's own daily budget did not cover comes back `refused`, and the provider was never asked.
+    this.refund(appUrn, day, result.data.results.filter((item) => item.refused).length);
     return result.data;
   }
 
-  /** Takes `points` from the app's allowance for today, or refuses when they would go past it. */
-  private spend(appUrn: string, points: number): void {
+  /** Takes `points` from the app's allowance for today, or refuses when they would go past it. Returns the day charged. */
+  private spend(appUrn: string, points: number): string {
     const day = utcDay(new Date());
     const entry = this.used.get(appUrn);
     const spent = entry?.day === day ? entry.points : 0;
@@ -124,5 +139,14 @@ export class AppGeocodeService {
       throw new AppGeocodeRefusal('daily_limit', `This app has used its ${APP_GEOCODE_DAILY_POINTS} address lookups for today (UTC).`);
     }
     this.used.set(appUrn, { day, points: spent + points });
+    return day;
+  }
+
+  /** Gives back `points` Portal never looked up, to the day they were taken from. A day that has since ended keeps them. */
+  private refund(appUrn: string, day: string, points: number): void {
+    const entry = this.used.get(appUrn);
+    if (points > 0 && entry?.day === day) {
+      this.used.set(appUrn, { day, points: Math.max(0, entry.points - points) });
+    }
   }
 }

@@ -19102,15 +19102,165 @@
       },
       "AppReverseGeocodeBody": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "points": {
+            "minItems": 1,
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "lat": {
+                  "type": "number",
+                  "minimum": -90,
+                  "maximum": 90
+                },
+                "lng": {
+                  "type": "number",
+                  "minimum": -180,
+                  "maximum": 180
+                }
+              },
+              "required": [
+                "lat",
+                "lng"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "points"
+        ],
+        "additionalProperties": false
       },
       "AppReverseGeocodeDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "OK",
+                    "ZERO_RESULTS",
+                    "REQUEST_DENIED",
+                    "INVALID_REQUEST",
+                    "OVER_QUERY_LIMIT",
+                    "UNKNOWN_ERROR"
+                  ]
+                },
+                "cached": {
+                  "type": "boolean"
+                },
+                "refused": {
+                  "type": "boolean"
+                },
+                "lat": {
+                  "type": "number"
+                },
+                "lng": {
+                  "type": "number"
+                },
+                "normalizedAddress": {
+                  "type": "string"
+                },
+                "locationType": {
+                  "type": "string"
+                },
+                "partialMatch": {
+                  "type": "boolean"
+                },
+                "components": {
+                  "type": "object",
+                  "additionalProperties": {}
+                },
+                "errorMessage": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "query",
+                "status",
+                "cached"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "stats": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "number"
+              },
+              "unique": {
+                "type": "number"
+              },
+              "cached": {
+                "type": "number"
+              },
+              "fetched": {
+                "type": "number"
+              },
+              "refused": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "total",
+              "unique",
+              "cached",
+              "fetched"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "results",
+          "stats"
+        ],
+        "additionalProperties": false
       },
       "AppGeocodeErrorDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "invalid_request",
+                  "daily_limit",
+                  "hub_not_paired",
+                  "portal_unreachable",
+                  "portal_rate_limited",
+                  "portal_refused",
+                  "portal_unsupported",
+                  "portal_failed"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "additionalProperties": false
       },
       "McpToolCallBody": {
         "type": "object",

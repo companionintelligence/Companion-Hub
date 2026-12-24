@@ -2496,15 +2496,42 @@ export type TrainingJobManifestBody = {
 };
 
 export type AppReverseGeocodeBody = {
-    [key: string]: unknown;
+    points: Array<{
+        lat: number;
+        lng: number;
+    }>;
 };
 
 export type AppReverseGeocodeDto = {
-    [key: string]: unknown;
+    results: Array<{
+        query: string;
+        status: 'OK' | 'ZERO_RESULTS' | 'REQUEST_DENIED' | 'INVALID_REQUEST' | 'OVER_QUERY_LIMIT' | 'UNKNOWN_ERROR';
+        cached: boolean;
+        refused?: boolean;
+        lat?: number;
+        lng?: number;
+        normalizedAddress?: string;
+        locationType?: string;
+        partialMatch?: boolean;
+        components?: {
+            [key: string]: unknown;
+        };
+        errorMessage?: string;
+    }>;
+    stats: {
+        total: number;
+        unique: number;
+        cached: number;
+        fetched: number;
+        refused?: number;
+    };
 };
 
 export type AppGeocodeErrorDto = {
-    [key: string]: unknown;
+    error: {
+        code: 'invalid_request' | 'daily_limit' | 'hub_not_paired' | 'portal_unreachable' | 'portal_rate_limited' | 'portal_refused' | 'portal_unsupported' | 'portal_failed';
+        message: string;
+    };
 };
 
 export type McpToolCallBody = {

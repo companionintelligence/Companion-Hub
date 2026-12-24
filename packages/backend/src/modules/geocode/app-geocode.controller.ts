@@ -2,7 +2,7 @@ import { applyDecorators, Body, Controller, HttpCode, HttpStatus, Param, Post, R
 import { ApiBody, ApiResponse } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { InternalOriginGuard } from '@/modules/auth/internal-origin.guard';
-import { ManagedAppKeyGuard } from '@/modules/memory-connect/managed-app-key.guard';
+import { AppScopedKeyGuard } from './app-scoped-key.guard';
 import { APP_GEOCODE_REFUSAL_STATUS, type AppGeocodeErrorCode, AppGeocodeRefusal, AppGeocodeService } from './app-geocode.service';
 import { APP_GEOCODE_ERROR_CODES, AppGeocodeErrorDto, AppReverseGeocodeBody, AppReverseGeocodeDto } from './dto/app-geocode.dto';
 
@@ -20,10 +20,23 @@ function refusedWith(...codes: AppGeocodeErrorCode[]) {
 }
 
 /**
+ * The URN {@link AppScopedKeyGuard} matched to the key's owner. Express decodes the path once and the guard decodes it
+ * again, so `ci-web-xr-scan%253Acompanion` reaches here as `ci-web-xr-scan%3Acompanion` and still passes. Keyed on the
+ * path as Express gave it, every spelling of an app's URN would get an allowance of its own.
+ */
+function ownerUrn(urn: string): string {
+  try {
+    return decodeURIComponent(urn);
+  } catch {
+    return urn;
+  }
+}
+
+/**
  * `POST /api/geocode/apps/:urn/reverse`: street addresses for points, for an installed app's server.
  *
  * Only from inside the appliance ({@link InternalOriginGuard}: no tunnel marker, no public forwarded hop), and only with
- * the app's own managed key (`HUB_APP_KEY`), bound to the URN in the path ({@link ManagedAppKeyGuard}). The Hub asks
+ * the app's own `app`-scoped managed key (`HUB_APP_KEY`), bound to the URN in the path ({@link AppScopedKeyGuard}). The Hub asks
  * Companion Portal with its device key, which the app never sees. The route's own refusals are
  * `{ error: { code, message } }`. The guards' come first, in Nest's shape: 403 from outside the appliance, 401 for a
  * missing key or another app's.
@@ -32,7 +45,7 @@ function refusedWith(...codes: AppGeocodeErrorCode[]) {
 export class AppGeocodeController {
   constructor(private readonly geocode: AppGeocodeService) {}
 
-  @UseGuards(InternalOriginGuard, ManagedAppKeyGuard)
+  @UseGuards(InternalOriginGuard, AppScopedKeyGuard)
   @Post('apps/:urn/reverse')
   @HttpCode(HttpStatus.OK)
   @ApiBody({ type: AppReverseGeocodeBody })
@@ -43,7 +56,7 @@ export class AppGeocodeController {
     // Addresses of where someone stood: never kept by a cache on the way back.
     res.setHeader('Cache-Control', 'no-store');
     try {
-      return await this.geocode.reverse(urn, body);
+      return await this.geocode.reverse(ownerUrn(urn), body);
     } catch (error) {
       if (!(error instanceof AppGeocodeRefusal)) {
         throw error;

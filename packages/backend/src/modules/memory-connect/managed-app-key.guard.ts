@@ -3,6 +3,7 @@ import type { Request } from 'express';
 import { ApiKeyStoreUnavailableError } from '@/modules/api-keys/api-key.errors';
 import { ApiKeyService } from '@/modules/api-keys/api-key.service';
 import { LoggerService } from '@/core/logger/logger.service';
+import type { ApiKeyScope } from '@/modules/api-keys/api-key.scopes';
 
 /**
  * Authorizes a wrapper -> Hub call by the calling app's own managed key
@@ -20,6 +21,9 @@ import { LoggerService } from '@/core/logger/logger.service';
  */
 @Injectable()
 export class ManagedAppKeyGuard implements CanActivate {
+  /** The scopes a key may carry to be admitted. A route that must not take the legacy `mcp` carve-out narrows it. */
+  protected readonly acceptedScopes: ApiKeyScope[] = ['app', 'mcp'];
+
   constructor(
     private readonly apiKeys: ApiKeyService,
     private readonly logger: LoggerService,
@@ -35,7 +39,7 @@ export class ManagedAppKeyGuard implements CanActivate {
     // #933: mirror McpAuthGuard — a key store outage is a 503, not a key rejection.
     let ownerAppUrn: string | null;
     try {
-      ownerAppUrn = await this.apiKeys.resolveManagedAppUrn(rawKey, ['app', 'mcp']);
+      ownerAppUrn = await this.apiKeys.resolveManagedAppUrn(rawKey, this.acceptedScopes);
     } catch (err) {
       if (err instanceof ApiKeyStoreUnavailableError) {
         this.logger.error('[ManagedAppKeyGuard] API key store unreachable', err.cause instanceof Error ? err.cause.message : '');

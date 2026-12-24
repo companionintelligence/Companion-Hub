@@ -18,13 +18,19 @@ import { LoggerService } from '@/core/logger/logger.service';
 import { PortalClientService } from '@/core/portal/portal-client.service';
 import { ApiKeyService } from '@/modules/api-keys/api-key.service';
 import { InternalOriginGuard } from '@/modules/auth/internal-origin.guard';
-import { ManagedAppKeyGuard } from '@/modules/memory-connect/managed-app-key.guard';
+import { AppScopedKeyGuard } from '../app-scoped-key.guard';
 import { AppGeocodeController } from '../app-geocode.controller';
 import { APP_GEOCODE_DAILY_POINTS, AppGeocodeService, toCell } from '../app-geocode.service';
 
 const SCAN = 'ci-web-xr-scan:companion';
 const OTHER = 'ci-memory:companion';
-const KEYS: Record<string, string> = { 'scan-key': SCAN, 'memory-key': OTHER };
+const AGENT = 'third-party-agent:other-store';
+/** Each key's owner and scopes. An MCP client a third-party store installed holds `mcp` alone. */
+const KEYS: Record<string, { urn: string; scopes: string[] }> = {
+  'scan-key': { urn: SCAN, scopes: ['app'] },
+  'memory-key': { urn: OTHER, scopes: ['mcp', 'app'] },
+  'agent-key': { urn: AGENT, scopes: ['mcp'] },
+};
 const DEVICE_KEY = 'device-key-under-test';
 
 /** What the stand-in Portal was asked, and what it answers next. */
@@ -69,7 +75,7 @@ const logger = mock<LoggerService>();
     AppGeocodeService,
     PortalClientService,
     InternalOriginGuard,
-    ManagedAppKeyGuard,
+    AppScopedKeyGuard,
     { provide: ConfigurationService, useValue: config },
     { provide: ApiKeyService, useValue: apiKeys },
     { provide: LoggerService, useValue: logger },
@@ -98,7 +104,11 @@ beforeAll(async () => {
   const portalUrl = `http://127.0.0.1:${await listen(portal)}`;
   config.getConfig.mockReturnValue({ ciCloudUrl: portalUrl } as never);
   config.get.mockImplementation(((key: string) => (key === 'ciHubApiKey' ? deviceKey : undefined)) as never);
-  apiKeys.resolveManagedAppUrn.mockImplementation((async (raw: string) => KEYS[raw] ?? null) as never);
+  // As ApiKeyService does: the key's owner, when it carries one of the scopes the guard accepts.
+  apiKeys.resolveManagedAppUrn.mockImplementation((async (raw: string, accepted: string[]) => {
+    const key = KEYS[raw];
+    return key && accepted.some((scope) => key.scopes.includes(scope)) ? key.urn : null;
+  }) as never);
 
   const moduleRef = await Test.createTestingModule({ imports: [TestModule] }).compile();
   app = moduleRef.createNestApplication({ logger: false });
@@ -154,6 +164,12 @@ describe('POST /api/geocode/apps/:urn/reverse', () => {
     expect((await ask(SCAN, { points: [{ lat: 1, lng: 1 }] }, { authorization: 'Bearer memory-key' })).status).toBe(401);
     expect((await ask(SCAN, { points: [{ lat: 1, lng: 1 }] }, {})).status).toBe(401);
     expect((await ask(OTHER, { points: [{ lat: 1, lng: 1 }] })).status).toBe(401);
+    expect(portalSeen).toEqual([]);
+  });
+
+  it('refuses an mcp-scoped key, even for its own app, so no MCP client spends Portal lookups', async () => {
+    expect((await ask(AGENT, { points: [{ lat: 1, lng: 1 }] }, { authorization: 'Bearer agent-key' })).status).toBe(401);
+    expect(apiKeys.resolveManagedAppUrn).toHaveBeenLastCalledWith('agent-key', ['app']);
     expect(portalSeen).toEqual([]);
   });
 
@@ -224,5 +240,41 @@ describe('POST /api/geocode/apps/:urn/reverse', () => {
 
     vi.setSystemTime(new Date('2031-03-03T00:00:01Z'));
     expect((await ask(SCAN, { points: [{ lat: 1, lng: 1 }] })).status).toBe(200);
+  });
+
+  it('counts every spelling of the URN the key guard accepts against the one allowance', async () => {
+    vi.useFakeTimers({ now: new Date('2031-04-02T10:00:00Z'), toFake: ['Date'] });
+    const tenPoints = { points: Array.from({ length: 10 }, (_, i) => ({ lat: 10 + i, lng: 20 })) };
+    for (let sent = 0; sent < APP_GEOCODE_DAILY_POINTS; sent += 10) {
+      expect((await ask(SCAN, tenPoints)).status).toBe(200);
+    }
+    // `ask` encodes once more, so the path carries `%253A`. Express decodes it to `%3A` and the guard to `:`.
+    const respelled = await ask(SCAN.replace(':', '%3A'), { points: [{ lat: 1, lng: 1 }] });
+    expect(respelled.status).toBe(429);
+    expect(await respelled.json()).toMatchObject({ error: { code: 'daily_limit' } });
+  });
+
+  it('gives back the points of a lookup Portal turned away or never looked up', async () => {
+    vi.useFakeTimers({ now: new Date('2031-05-02T10:00:00Z'), toFake: ['Date'] });
+    const tenPoints = { points: Array.from({ length: 10 }, (_, i) => ({ lat: 10 + i, lng: 20 })) };
+    portalAnswer = () => ({ status: 429, body: { error: 'slow down' } });
+    for (let sent = 0; sent < APP_GEOCODE_DAILY_POINTS; sent += 10) {
+      expect((await ask(SCAN, tenPoints)).status).toBe(429);
+    }
+    portalAnswer = (body) => {
+      const full = okAnswer(body).body as { results: Array<Record<string, unknown>>; stats: Record<string, number> };
+      return {
+        status: 200,
+        body: {
+          results: full.results.map((item) => ({ ...item, status: 'OVER_QUERY_LIMIT', refused: true })),
+          stats: { ...full.stats, fetched: 0, refused: full.stats.unique },
+        },
+      };
+    };
+    for (let sent = 0; sent < APP_GEOCODE_DAILY_POINTS; sent += 10) {
+      expect((await ask(SCAN, tenPoints)).status).toBe(200);
+    }
+    portalAnswer = okAnswer;
+    expect((await ask(SCAN, tenPoints)).status).toBe(200);
   });
 });
