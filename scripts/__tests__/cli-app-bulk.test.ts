@@ -22,12 +22,6 @@ vi.mock('../lib/hub-bulk-apps.js', async (importOriginal) => ({
 vi.mock('../lib/hub-context.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/hub-context.js')>()),
   resolveHubContext: () => ({ env: 'prod', appliance: true, envFile: '/data/.env.dev', composeFiles: [], cwd: '/data', dataDir: '/data' }),
-  requireRepoOrApplianceContext: () => {},
-}));
-
-vi.mock('../lib/cli-repo-context.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../lib/cli-repo-context.js')>()),
-  requireRepoRoot: () => {},
 }));
 
 import { runBulkAppCommand } from '../lib/cli-app-bulk.js';

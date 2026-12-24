@@ -474,6 +474,11 @@ These need the Hub running and the device key this machine holds, so run them on
 the Hub accepted the request; the apps change state in the background (`cihub app status` shows them move).
 Unlike `app stop-managed`, which stops containers behind the Hub's back, the Hub knows what it asked for.
 
+They find the Hub the way `cihub pool` does, so no seeded install is required. On a source-built Hub, run from a
+folder other than its checkout, set `ROOT_FOLDER_HOST` to the Hub's data folder, where the device key is. From
+another folder the port is read from the install's env file and is `5002` without one, so drive a source-built Hub
+on another `API_PORT` from its checkout.
+
 `app status` shows each container with a color-coded status and the bound ports:
 
 ```
