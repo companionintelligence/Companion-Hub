@@ -25,8 +25,8 @@ Local full stack: `pnpm run test:e2e` (docker-compose + Playwright via `scripts/
 
 | Workflow | Trigger | What runs |
 |----------|---------|-----------|
-| `ci.yml` | Every PR | lint, tsc, unit tests (not e2e) |
-| `image-boot.yml` | Every PR | Builds the Dockerfile `runner` stage and boots it against Postgres + RabbitMQ (`scripts/smoke-boot-image.sh`) |
+| `ci.yml` | Every Desktop Release, and manual dispatch | lint, tsc, unit tests (not e2e) |
+| `image-boot.yml` | Every Desktop Release, and manual dispatch | Builds the Dockerfile `runner` stage and boots it against Postgres + RabbitMQ (`scripts/smoke-boot-image.sh`) |
 | `e2e-platform.yml` | Manual dispatch on `dev` or `main` | Runs app install, lifecycle, networking, storage, and web UI checks against the Hub on the self-hosted `ci-core` runner |
 | `e2e.yml` | Manual dispatch (its nightly trigger is gated off by `ci-local`) | Default Playwright |
 | `e2e-extended.yml` | Manual dispatch (its nightly and label triggers are gated off by `ci-local`) | Cross-domain + future |

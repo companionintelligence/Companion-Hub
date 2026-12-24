@@ -38,6 +38,10 @@ The called workflow declares the same names under `on.workflow_call.secrets` and
 
 `ci-local restore` replaces the active `on:` block with the commented original. Before you restore a workflow that declares `on.workflow_call.secrets`, copy the declaration into the commented original, or the restore drops it and its callers stop starting.
 
+### Give a called workflow its own concurrency group
+
+In a called workflow, `github.workflow` is the name of the caller. Workflows that one caller runs side by side, each with the group `${{ github.workflow }}-${{ github.ref }}`, are therefore in the same group and cancel each other. Add the workflow's own name to the group, as `ci.yml` does. `scripts/__tests__/release-workflows.test.ts` checks this for Desktop Release.
+
 ### Allow-list
 
 `.github/workflow-hygiene.allow.json` lists what the guard accepts, under `secretsInherit`, `pem`, and `missingPermissions`. Each entry names a file, optionally a job, and a reason of at least eight characters. The list can only shrink: an entry that no longer matches anything fails the check, so remove it when you fix what it covered.
