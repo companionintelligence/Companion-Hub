@@ -539,6 +539,137 @@ describe('ReposHelpers', () => {
     });
   });
 
+  describe('installed apps the store no longer offers', () => {
+    const MARK_PATH = path.join('/tmp/data', 'repos', 'ci-marketplace', 'catalog-withdrawn.json');
+    const INSTALLED_PATH = path.join('/tmp/data', 'apps', 'ci-marketplace');
+    const noSuchApp = { status: 404, statusText: 'Not Found', data: { error: 'App not found' } };
+
+    type Answer = { status: number; statusText?: string; data?: unknown } | Error;
+
+    /** Portal lists `listed`, the Hub has `installed`, and `answers` is what Portal says when asked for an app. */
+    const sync = async ({
+      listed = ['kept'],
+      installed = ['kept', 'gone'],
+      marked,
+      answers = {},
+    }: {
+      listed?: string[];
+      installed?: string[];
+      marked?: string[];
+      answers?: Record<string, Answer>;
+    } = {}) => {
+      axiosMock.request.mockResolvedValue({ status: 200, statusText: 'OK', data: listed.map((slug) => ({ slug, name: slug })) });
+      filesystemService.pathExists.mockImplementation(async (filePath) => filePath === INSTALLED_PATH);
+      filesystemService.listFiles.mockResolvedValue(installed);
+      filesystemService.readJsonFile.mockImplementation(async (filePath) =>
+        filePath === MARK_PATH && marked ? { version: 1, source: 'http://cloud.api', slugs: marked } : null,
+      );
+      axiosMock.get.mockImplementation(async (url) => {
+        const slug = /\/store\/([^/]+)\/install$/.exec(url)?.[1];
+        // Anything else the sync fetches, such as a description.
+        if (!slug) return { status: 404, data: '', headers: {} };
+        const answer = answers[slug] ?? noSuchApp;
+        if (answer instanceof Error) throw answer;
+        return answer;
+      });
+      return service.pullRepo('http://cloud.api', 'ci-marketplace', 'ci_cloud_api');
+    };
+
+    const asked = () => axiosMock.get.mock.calls.map(([url]) => /\/store\/([^/]+)\/install$/.exec(url)?.[1]).filter((slug) => slug !== undefined);
+    const marks = () =>
+      vi
+        .mocked(fs.promises.writeFile)
+        .mock.calls.filter(([filePath]) => String(filePath).startsWith(`${MARK_PATH}.`))
+        .map(([, content]) => JSON.parse(String(content)));
+
+    afterEach(() => {
+      axiosMock.get.mockReset();
+      axiosMock.request.mockReset();
+      vi.mocked(fs.promises.rename).mockReset();
+    });
+
+    it('marks an installed app Portal has no such app for, asking as an update would, and touches nothing of it', async () => {
+      const result = await sync();
+
+      expect(result.success).toBe(true);
+      expect(asked()).toEqual(['gone']);
+      expect(axiosMock.get).toHaveBeenCalledWith(
+        'http://cloud.api/store/gone/install',
+        expect.objectContaining({
+          headers: expect.objectContaining({ 'x-device-id': 'test-uuid', 'x-device-key': 'hub-api-key' }),
+          params: { organizationId: 'org-of-this-hub' },
+        }),
+      );
+      expect(marks()).toEqual([{ version: 1, source: 'http://cloud.api', slugs: ['gone'] }]);
+      expect(fs.promises.rename).toHaveBeenCalledWith(expect.stringContaining(`${MARK_PATH}.`), MARK_PATH);
+      // Neither the installed app nor the copy an earlier sync left of it is written or removed.
+      const written = [...vi.mocked(fs.promises.writeFile).mock.calls, ...vi.mocked(fs.promises.mkdir).mock.calls].map(([filePath]) =>
+        String(filePath),
+      );
+      expect(written.filter((filePath) => filePath.startsWith(INSTALLED_PATH) || filePath.includes(`${path.sep}gone`))).toEqual([]);
+      expect(fs.promises.rm).not.toHaveBeenCalled();
+      expect(filesystemService.removeDirectory).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['hands over its files', { status: 200, data: { files: {} } }],
+      ['names a price', { status: 402, data: { error: 'Payment Required' } }],
+    ])('does not mark an app the listing left out, and lifts its mark, when Portal %s', async (_case, answer) => {
+      await sync({ answers: { gone: answer } });
+      expect(marks()).toEqual([]);
+
+      await sync({ marked: ['gone'], answers: { gone: answer } });
+      expect(asked()).toEqual(['gone', 'gone']);
+      expect(marks()).toEqual([{ version: 1, source: 'http://cloud.api', slugs: [] }]);
+    });
+
+    it.each<[string, Answer]>([
+      ['the request fails', new Error('socket hang up')],
+      ['the key is refused', { status: 401, data: { error: 'Invalid device key' } }],
+      ['Portal errors', { status: 503, data: { error: 'Entitlement check unavailable' } }],
+      ['some other page is missing', { status: 404, data: '<html>404 Not Found</html>' }],
+      ['a 404 says something else', { status: 404, data: { error: 'Not Found' } }],
+    ])('neither marks an app nor lifts its mark when %s', async (_case, answer) => {
+      await sync({ answers: { gone: answer } });
+      expect(marks()).toEqual([]);
+
+      await sync({ marked: ['gone'], answers: { gone: answer } });
+      expect(asked()).toEqual(['gone', 'gone']);
+      expect(marks()).toEqual([]);
+    });
+
+    it.each([
+      ['listed again', { listed: ['kept', 'gone'] }],
+      ['uninstalled', { installed: ['kept'] }],
+    ])('lifts the mark, asking nothing, once the app is %s', async (_case, state) => {
+      await sync({ ...state, marked: ['gone'] });
+
+      expect(asked()).toEqual([]);
+      expect(marks()).toEqual([{ version: 1, source: 'http://cloud.api', slugs: [] }]);
+    });
+
+    it('asks about nothing and keeps its marks when the listing is empty or does not come', async () => {
+      await sync({ listed: [], marked: ['gone'] });
+
+      axiosMock.request.mockResolvedValue({ status: 500, statusText: 'Internal Server Error' });
+      await service.pullRepo('http://cloud.api', 'ci-marketplace', 'ci_cloud_api');
+
+      expect(asked()).toEqual([]);
+      expect(marks()).toEqual([]);
+    });
+
+    it('does not fail the sync when the mark cannot be written', async () => {
+      vi.mocked(fs.promises.rename).mockImplementation(async (_from, to) => {
+        if (to === MARK_PATH) throw new Error('EACCES');
+      });
+
+      const result = await sync();
+      expect(result.success).toBe(true);
+      expect(logger.warn).toHaveBeenCalledWith('Failed to record withdrawn apps: EACCES');
+      expect(fs.promises.rm).toHaveBeenCalledWith(expect.stringContaining(`${MARK_PATH}.`), { force: true });
+    });
+  });
+
   describe('downloadAppFiles', () => {
     it('should fetch install files and write them', async () => {
       axiosMock.get.mockResolvedValue({
@@ -685,6 +816,23 @@ describe('ReposHelpers', () => {
         expect(result.success).toBe(false);
         expect(result.message).toContain('getaddrinfo ENOTFOUND hub.ci.computer');
         expect(result.success === false && result.errorCode).toBe(PORTAL_UNREACHABLE_CODE);
+      });
+
+      it('an app Portal has no row for is named as withdrawn, and nothing is written', async () => {
+        axiosMock.get.mockResolvedValue({ status: 404, statusText: 'Not Found', data: { error: 'App not found' } });
+
+        const result = await service.downloadAppFiles('http://cloud.api', 'ci-marketplace', 'withdrawn-app');
+
+        expect(result).toEqual({ success: false, message: 'APP_ERROR_WITHDRAWN_FROM_MARKETPLACE' });
+        expect(fs.promises.writeFile).not.toHaveBeenCalled();
+      });
+
+      it('a 404 that is not Portal saying so stays a Portal HTTP error', async () => {
+        axiosMock.get.mockResolvedValue({ status: 404, statusText: 'Not Found', data: '<html></html>' });
+
+        const result = await service.downloadAppFiles('http://cloud.api', 'ci-marketplace', 'app1');
+
+        expect(result).toEqual({ success: false, message: 'Failed to fetch app files: 404 Not Found', errorCode: PORTAL_HTTP_ERROR_CODE });
       });
 
       it('an auth or payment status keeps its translation key and carries no Portal error code', async () => {

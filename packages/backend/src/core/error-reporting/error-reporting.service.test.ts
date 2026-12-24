@@ -298,6 +298,10 @@ describe('ErrorReportingService', () => {
     expect(lastScope().setFingerprint).toHaveBeenCalledWith(['app-failure', 'install', 'app-not-in-catalog']);
   });
 
+  it('groups an update or install of a withdrawn app with the other missing catalog entries', () => {
+    expect(classifyAppFailure('APP_ERROR_WITHDRAWN_FROM_MARKETPLACE')).toEqual({ category: 'app_config', errorClass: 'app-not-in-catalog' });
+  });
+
   it('keeps unclassified failures as errors with per-app grouping', () => {
     const configuration = {
       get: vi.fn(() => ({})),

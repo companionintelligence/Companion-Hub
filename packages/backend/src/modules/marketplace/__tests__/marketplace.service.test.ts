@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MarketplaceService } from '../marketplace.service';
 import { ConfigurationService } from '@/core/config/configuration.service';
@@ -750,6 +751,53 @@ describe('MarketplaceService', () => {
       await expect(service.getAppUpdateInfo('ci-memory:ci-marketplace' as any)).resolves.toMatchObject({
         latestVersion: 42,
         latestDockerVersion: '2026.8.23',
+      });
+    });
+
+    describe('an app the store sync marked as no longer offered', () => {
+      const MARK_PATH = path.join('/data', 'repos', 'ci-marketplace', 'catalog-withdrawn.json');
+      // The copy an earlier sync left behind, newer than what is installed.
+      const leftBehind = { latestVersion: 12, latestDockerVersion: '2026.12.14', minHubVersion: '0.3.0', appRepoDir: '/repo' };
+      const mark = (source: string) =>
+        filesystemService.readJsonFile.mockImplementation(async (filePath) =>
+          filePath === MARK_PATH ? { version: 1, source, slugs: ['withdrawn-app'] } : null,
+        );
+
+      beforeEach(async () => {
+        configService.getConfig.mockReturnValue({ architecture: 'amd64', directories: { dataDir: '/data' } } as any);
+        appStoreService.getAllAppStores.mockResolvedValue([
+          { slug: 'ci-marketplace', name: 'CI Marketplace', url: 'http://portal', enabled: true, type: 'ci_cloud_api', branch: 'main' } as any,
+        ]);
+        await service.initialize();
+        portalCatalog.isCiMarketplaceUrn.mockReturnValue(true);
+        portalCatalog.getUpdateInfoForUrn.mockReturnValue(null);
+        spies.getAppUpdateInfo.mockResolvedValue(leftBehind);
+      });
+
+      it('offers no update from the copy left behind', async () => {
+        mark('http://portal');
+
+        const info = await service.getAppUpdateInfo('withdrawn-app:ci-marketplace' as any);
+
+        expect(info).toMatchObject({ latestVersion: 0, latestDockerVersion: undefined, minHubVersion: null, withdrawnFromCatalog: true });
+      });
+
+      it('leaves other apps, and marks another Portal made, alone', async () => {
+        mark('http://portal');
+        await expect(service.getAppUpdateInfo('ci-memory:ci-marketplace' as any)).resolves.toEqual(leftBehind);
+
+        mark('http://another-portal');
+        await expect(service.getAppUpdateInfo('withdrawn-app:ci-marketplace' as any)).resolves.toEqual(leftBehind);
+      });
+
+      it('offers what Portal lists now over an older mark', async () => {
+        mark('http://portal');
+        portalCatalog.getUpdateInfoForUrn.mockReturnValue({ latestVersion: 13, latestDockerVersion: '2026.12.23', minHubVersion: null });
+
+        const info = await service.getAppUpdateInfo('withdrawn-app:ci-marketplace' as any);
+
+        expect(info).toMatchObject({ latestVersion: 13, latestDockerVersion: '2026.12.23' });
+        expect(info).not.toHaveProperty('withdrawnFromCatalog');
       });
     });
   });

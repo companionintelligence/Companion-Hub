@@ -26,6 +26,7 @@ const hoisted = vi.hoisted(() => ({
   unignoreAppVersion: vi.fn(),
   invalidateStoreCatalog: vi.fn(),
   toastSuccess: vi.fn(),
+  toastInfo: vi.fn(),
   invalidateAppQueries: vi.fn(),
   invalidateUpdatesAvailable: vi.fn(),
   navigate: vi.fn(),
@@ -190,6 +191,7 @@ vi.mock('sonner', () => ({
   toast: {
     error: (...args: unknown[]) => hoisted.toastError(...args),
     success: (...args: unknown[]) => hoisted.toastSuccess(...args),
+    info: (...args: unknown[]) => hoisted.toastInfo(...args),
   },
 }));
 
@@ -376,6 +378,7 @@ describe('AppActions', () => {
     hoisted.unignoreAppVersion.mockReset();
     hoisted.invalidateStoreCatalog.mockReset();
     hoisted.toastSuccess.mockReset();
+    hoisted.toastInfo.mockReset();
     hoisted.queryClient.fetchQuery.mockReset();
     hoisted.invalidateAppQueries.mockReset();
     hoisted.invalidateUpdatesAvailable.mockReset();
@@ -1150,6 +1153,18 @@ describe('AppActions', () => {
         hoisted.checkOpts?.onSuccess?.({ fresh: upToDate, storesChecked: true });
 
         expect(hoisted.toastSuccess).toHaveBeenCalledWith('APP_UPDATE_UP_TO_DATE Test App');
+      });
+
+      it('says a withdrawn app is no longer offered, not that it is up to date', () => {
+        renderOffer({ latestVersion: 9, latestDockerVersion: '2026.11.2' }, 9);
+
+        hoisted.checkOpts?.onSuccess?.({
+          fresh: { ...upToDate, metadata: { latestVersion: 0, withdrawnFromCatalog: true } },
+          storesChecked: true,
+        });
+
+        expect(hoisted.toastInfo).toHaveBeenCalledWith('APP_ERROR_WITHDRAWN_FROM_MARKETPLACE');
+        expect(hoisted.toastSuccess).not.toHaveBeenCalled();
       });
 
       // The cleared skip still brings its version back; only the stores' answer is missing.

@@ -14,6 +14,7 @@ import { CI_MARKETPLACE_STORE_SLUG } from '@/core/portal/portal.constants';
 import { AppStoreFilesManager, type DemoVideoFile } from '../app-stores/app-store-files-manager';
 import { AppStoreService, RESERVED_APP_STORE_SLUGS } from '../app-stores/app-store.service';
 import { catalogSnapshotIndexPath, parseCatalogSnapshotIndex } from '../app-stores/catalog-snapshot-index';
+import { catalogWithdrawnPath, parseCatalogWithdrawnSlugs } from '../app-stores/catalog-withdrawn-apps';
 import {
   extractScreenshotFilename,
   isAbsoluteMediaUrl,
@@ -539,6 +540,10 @@ export class MarketplaceService implements OnModuleInit {
     // Cache-only read (never a blocking network call) — see PortalCatalogService.getUpdateInfoForUrn.
     const portalInfo = this.portalCatalog.getUpdateInfoForUrn(appUrn);
     if (!portalInfo) {
+      // The synced copy of a withdrawn app stays, and nothing in it can be installed any more.
+      if (await this.isWithdrawnFromCatalog(appUrn, store.storeConfig.url)) {
+        return { ...localInfo, latestVersion: 0, latestDockerVersion: undefined, minHubVersion: null, withdrawnFromCatalog: true };
+      }
       return localInfo;
     }
 
@@ -556,6 +561,14 @@ export class MarketplaceService implements OnModuleInit {
       latestDockerVersion: portalInfo.latestDockerVersion,
       minHubVersion: portalInfo.minHubVersion ?? localInfo.minHubVersion,
     };
+  }
+
+  /** Whether the last store sync found Portal no longer offers this installed app (`catalog-withdrawn-apps.ts`). */
+  private async isWithdrawnFromCatalog(appUrn: AppUrn, storeUrl: string): Promise<boolean> {
+    const { appStoreId, appName } = extractAppUrn(appUrn);
+    const { directories } = this.configuration.getConfig();
+    const markPath = catalogWithdrawnPath(path.join(directories.dataDir, 'repos', appStoreId));
+    return parseCatalogWithdrawnSlugs(await this.filesystem.readJsonFile(markPath), storeUrl).includes(appName);
   }
 
   public async copyAppFromRepoToInstalled(appUrn: AppUrn) {

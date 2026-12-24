@@ -11340,6 +11340,9 @@
                     "iconUrl": {
                       "type": "string",
                       "format": "uri"
+                    },
+                    "withdrawnFromCatalog": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -12726,6 +12729,9 @@
                     "iconUrl": {
                       "type": "string",
                       "format": "uri"
+                    },
+                    "withdrawnFromCatalog": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -14415,6 +14421,9 @@
               "iconUrl": {
                 "type": "string",
                 "format": "uri"
+              },
+              "withdrawnFromCatalog": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -19544,6 +19553,9 @@
           "iconUrl": {
             "type": "string",
             "format": "uri"
+          },
+          "withdrawnFromCatalog": {
+            "type": "boolean"
           }
         },
         "required": [

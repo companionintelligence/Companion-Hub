@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pLimit } from '@/common/helpers/file-helpers';
+import { notEmpty, pLimit } from '@/common/helpers/file-helpers';
 import { describeNetworkError } from '@/common/helpers/network-error';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { FilesystemService } from '@/core/filesystem/filesystem.service';
@@ -21,6 +21,7 @@ import git from 'isomorphic-git';
 import http from 'isomorphic-git/http/node';
 import { RegistrationService } from '../registration/registration.service';
 import { buildCatalogSnapshotIndex, catalogSnapshotIndexPath, isSafeCatalogSlug } from './catalog-snapshot-index';
+import { type CatalogWithdrawnApps, catalogWithdrawnPath, parseCatalogWithdrawnSlugs } from './catalog-withdrawn-apps';
 
 /**
  * Outcome of a repo or Portal operation. On failure `message` is either a translation key the
@@ -29,6 +30,10 @@ import { buildCatalogSnapshotIndex, catalogSnapshotIndexPath, isSafeCatalogSlug 
  * have to parse the message.
  */
 export type RepoOperationResult = { success: true; message: string } | { success: false; message: string; errorCode?: PortalRequestErrorCode };
+
+/** Portal's install endpoint saying it has no such app, rather than any other 404 on the way there. */
+const isNoSuchPortalApp = (response: { status: number; data?: unknown }) =>
+  response.status === 404 && (response.data as { error?: unknown } | null | undefined)?.error === 'App not found';
 
 @Injectable()
 export class ReposHelpers {
@@ -405,7 +410,7 @@ export class ReposHelpers {
     }
   }
 
-  private async downloadCiCloudCatalog(url: string, _id: string, repoPath: string) {
+  private async downloadCiCloudCatalog(url: string, id: string, repoPath: string) {
     try {
       this.logger.debug(`Fetching CI Cloud Repo from ${url} to ${repoPath}`);
 
@@ -569,6 +574,8 @@ export class ReposHelpers {
         }),
       );
 
+      await this.recordWithdrawnApps(url, id, repoPath, apps);
+
       const failure = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
       if (failure) {
         return this.handleRepoError(failure.reason);
@@ -596,6 +603,90 @@ export class ReposHelpers {
     }
   }
 
+  /**
+   * Mark the installed apps the listing lacks and Portal has no such app for, so the newer revision an
+   * earlier sync left behind is no longer offered as an update (`catalog-withdrawn-apps.ts`).
+   *
+   * The listing alone is not proof: it can come back short, and it is asked for without the device
+   * key, so it lacks any app Portal offers only to particular devices. So each such app is asked for
+   * as an update would ask. Only "no such app" marks it, and no answer (an outage, a refused key)
+   * leaves its mark as it was.
+   */
+  private async recordWithdrawnApps(url: string, storeId: string, repoPath: string, listed: Array<{ id?: unknown; slug?: unknown }>) {
+    // An empty catalog is likelier a Portal that cannot read its own than every app withdrawn at once.
+    if (listed.length === 0) {
+      return;
+    }
+
+    const markPath = catalogWithdrawnPath(repoPath);
+    const tmpPath = `${markPath}.${crypto.randomUUID()}.tmp`;
+    try {
+      const installedPath = path.join(this.configuration.get('directories').dataDir, 'apps', storeId);
+      const installed = (await this.filesystem.pathExists(installedPath)) ? await this.filesystem.listFiles(installedPath) : [];
+      const offered = new Set(listed.map((app) => app.slug || app.id));
+      const marked = new Set(parseCatalogWithdrawnSlugs(await this.filesystem.readJsonFile(markPath), url));
+
+      const limit = pLimit(4);
+      const checked = await Promise.all(
+        installed
+          .filter((slug) => isSafeCatalogSlug(slug) && !offered.has(slug))
+          .map((slug) =>
+            limit(async () => {
+              try {
+                const response = await this.requestInstallBundle(url, slug);
+                if (isNoSuchPortalApp(response)) {
+                  return slug;
+                }
+                // Offered after all. A 402 names a price, so there is an app to buy.
+                if (response.status === 402 || (response.status >= 200 && response.status < 300)) {
+                  return null;
+                }
+              } catch (error) {
+                this.logger.debug(`Could not ask Portal whether it still offers ${slug}: ${describeNetworkError(error)}`);
+              }
+              return marked.has(slug) ? slug : null;
+            }),
+          ),
+      );
+
+      const slugs = checked.filter(notEmpty);
+      if (slugs.length === marked.size && slugs.every((slug) => marked.has(slug))) {
+        return;
+      }
+      for (const slug of slugs.filter((slug) => !marked.has(slug))) {
+        this.logger.info(`${slug} is no longer offered by the ${storeId} store, so no update is offered for it`);
+      }
+
+      const mark: CatalogWithdrawnApps = { version: 1, source: url, slugs };
+      await fs.promises.writeFile(tmpPath, JSON.stringify(mark));
+      await fs.promises.rename(tmpPath, markPath);
+    } catch (error) {
+      // Never fails the sync. The previous mark stays, and a listed app is offered whatever it says.
+      this.logger.warn(`Failed to record withdrawn apps: ${error instanceof Error ? error.message : String(error)}`);
+      await Promise.allSettled([fs.promises.rm(tmpPath, { force: true })]);
+    }
+  }
+
+  /** The request an install or update makes for an app's files, as this device. */
+  private async requestInstallBundle(repoUrl: string, appSlug: string) {
+    const deviceId = await this.registrationService.getDeviceId();
+    const ciHubApiKey = this.configuration.getConfig().ciHubApiKey;
+    const headers: Record<string, string> = {
+      'x-device-id': deviceId,
+    };
+    if (typeof ciHubApiKey === 'string' && ciHubApiKey) {
+      headers.Authorization = `Bearer ${ciHubApiKey}`;
+      headers['x-device-key'] = ciHubApiKey;
+    }
+    const organizationId = await this.whois.deviceOrganizationId();
+    return axios.get<{ files?: Record<string, string>; code?: unknown }>(`${repoUrl}/store/${appSlug}/install`, {
+      timeout: 20_000,
+      validateStatus: () => true,
+      headers,
+      ...(organizationId ? { params: { organizationId } } : {}),
+    });
+  }
+
   public async downloadAppFiles(repoUrl: string, repoSlug: string, appSlug: string): Promise<RepoOperationResult> {
     try {
       const repoPath = this.getRepoPath(repoSlug);
@@ -604,22 +695,7 @@ export class ReposHelpers {
       this.logger.debug(`Downloading app files for ${appSlug} from ${repoUrl}`);
 
       // Fetch full install data
-      const deviceId = await this.registrationService.getDeviceId();
-      const ciHubApiKey = this.configuration.getConfig().ciHubApiKey;
-      const headers: Record<string, string> = {
-        'x-device-id': deviceId,
-      };
-      if (typeof ciHubApiKey === 'string' && ciHubApiKey) {
-        headers.Authorization = `Bearer ${ciHubApiKey}`;
-        headers['x-device-key'] = ciHubApiKey;
-      }
-      const organizationId = await this.whois.deviceOrganizationId();
-      const response = await axios.get<{ files?: Record<string, string>; code?: unknown }>(`${repoUrl}/store/${appSlug}/install`, {
-        timeout: 20_000,
-        validateStatus: () => true,
-        headers,
-        ...(organizationId ? { params: { organizationId } } : {}),
-      });
+      const response = await this.requestInstallBundle(repoUrl, appSlug);
       if (response.status < 200 || response.status >= 300) {
         // Ahead of the plain 403 below: this one says what to do about it.
         const organizationRefusal = portalOrganizationRefusal(response.status, response.data?.code);
@@ -634,6 +710,9 @@ export class ReposHelpers {
         }
         if (response.status === 403) {
           return { success: false, message: 'APP_INSTALL_PORTAL_DOWNLOAD_FORBIDDEN' };
+        }
+        if (isNoSuchPortalApp(response)) {
+          return { success: false, message: 'APP_ERROR_WITHDRAWN_FROM_MARKETPLACE' };
         }
         // Portal answered; the status is the whole story, and it is Portal's to explain. Named
         // so Sentry groups "Portal said 500" apart from "Portal never answered".
