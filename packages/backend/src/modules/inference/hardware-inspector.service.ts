@@ -53,6 +53,8 @@ const HOST_NVIDIA_PROBE_BOOT_TOLERANCE_MS = 5 * 60 * 1000;
 // the reliable 64-bit registry path (a genuine >=4 GB card), so it is trusted as-is.
 const WMI_VRAM_CAP_MIN_MB = 4000;
 const WMI_VRAM_CAP_MAX_MB = 4095;
+// The smallest separate Intel cards (Arc A310, A350M, and A370M) have 4 GB.
+const SMALLEST_INTEL_CARD_MB = 4096;
 
 type IntegratedGpuInference = {
   vendor: 'amd' | 'intel';
@@ -600,11 +602,12 @@ export class HardwareInspectorService implements HostOsReader {
 
   /**
    * The graphics in an Intel processor, whose name doesn't mention them ("Core(TM) i5-1135G7"). They have no memory of
-   * their own, so lspci gives them their window into the computer's, usually 256 MB. No Intel card has so little. Taken for
-   * one, they left models 0 MB, and the Hub refused to download the model it had suggested itself.
+   * their own, so lspci gives them their window into the computer's, usually 256 MB but up to 2 GB on some computers. No
+   * Intel card has so little. Taken for one, they left models next to nothing, and the Hub refused to download the model it
+   * had suggested itself.
    */
   private inferIntelGraphicsFromReading(gpu: HardwareProfile['gpu']): IntegratedGpuInference | null {
-    return gpu.vendor === 'intel' && gpu.vramMb < MIN_PLAUSIBLE_DISCRETE_VRAM_MB ? { vendor: 'intel', model: gpu.model } : null;
+    return gpu.vendor === 'intel' && gpu.vramMb < SMALLEST_INTEL_CARD_MB ? { vendor: 'intel', model: gpu.model } : null;
   }
 
   /**

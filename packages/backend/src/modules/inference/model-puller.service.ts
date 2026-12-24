@@ -3,11 +3,11 @@ import type { KvCacheChoice } from './backends/lemonade-kv-cache.util';
 import { LoggerService } from '@/core/logger/logger.service';
 import { HostMetricsService } from '@/modules/system/host-metrics.service';
 import {
-  cardTooSmallForModels,
   type CuratedModel,
   type HardwareProfile,
   type HardwareTier,
   type InferenceBackendType,
+  modelPoolFor,
   type PullProgress,
 } from '@ci-hub/common/types';
 import { embedderRunsOnCpu } from './embedder-placement';
@@ -92,12 +92,13 @@ export class ModelPullerService {
   /**
    * The node's model memory twice over: `availableMb` is what is free right now (reported, never
    * gated on — see evaluatePull), `capacityMb` is the whole budget with nothing loaded, which a model's
-   * weights must fit to be loadable here at all. `onGpu` says the budget is a discrete card's: a card
-   * too small for models leaves them to RAM, as the load check does.
+   * weights must fit to be loadable here at all. `onGpu` says the budget is a discrete card's. The load
+   * check's own rule decides that: by another one, a card of unknown size had 0 MB here, and the Hub
+   * refused to download models it would have loaded into RAM.
    */
   private async getModelMemoryMb(profile: HardwareProfile): Promise<{ availableMb: number; capacityMb: number; onGpu: boolean }> {
     const budget = await this.memoryManager.calculateBudget(profile);
-    if (profile.gpu.available && !profile.gpu.unifiedMemory && !cardTooSmallForModels(profile)) {
+    if (modelPoolFor(profile) === 'vram') {
       return {
         availableMb: Math.max(0, budget.modelBudgetVramMb - budget.modelUsedVramMb),
         capacityMb: budget.modelBudgetVramMb,

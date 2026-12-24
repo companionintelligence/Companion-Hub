@@ -1015,10 +1015,10 @@ to. The load's origin decides whose window it is, as below, and what may be unlo
   with nothing loaded, and `MemoryManagerService.loadHeadroomMb` for what is free now. Sizing against
   the whole card refused qwen3.8:27b on an empty 24 GB RX 7900 XTX: 32768 tokens cost 24,371 MB
   against a 24,048 MB budget. `modelPoolFor` (`packages/common/src/inference/model-pool.ts`) says whether
-  the budget is the card's memory or the computer's. Beside an NVIDIA card too small for models
-  (**Small NVIDIA cards** in [MODEL_REGISTRY.md](../MODEL_REGISTRY.md)) it is the computer's, although
-  Ollama puts part of each model on the card. The part in RAM counts as `modelUsedRamMb` and the part on
-  the card as `modelUsedVramMb`. A measurement there is the whole model.
+  the budget is the card's memory or the computer's. Beside a card too small for models
+  (**Cards too small for models** in [MODEL_REGISTRY.md](../MODEL_REGISTRY.md)) it is the computer's,
+  although Ollama puts part of each model on the card. The part in RAM counts as `modelUsedRamMb` and the
+  part on the card as `modelUsedVramMb`. A measurement there is the whole model.
 - **Step-down before eviction.** The Hub wants the window it hands its apps, then halves it (65536,
   32768, down to 4096) to the largest that fits what is free now. It evicts only when not even 4096
   fits, and then sizes for the largest window an empty card holds.
@@ -1049,8 +1049,8 @@ to. The load's origin decides whose window it is, as below, and what may be unlo
   is tried at 4096 instead of refused. The Hub evicts nothing for it: Ollama makes room among its own
   idle runners and puts what the card cannot take in system RAM. The model is measured as soon as it
   lands, and a warning is logged when Ollama could not put it wholly on the card. Lemonade, unified
-  memory, and an NVIDIA card too small for models keep the refusal: Lemonade loads the whole model on
-  the card, and in the other two cases the spill would come out of the memory the OS itself runs in.
+  memory, and a card too small for models keep the refusal: Lemonade loads the whole model on the card,
+  and in the other two cases the spill would come out of the memory the OS itself runs in.
   So does an Ollama the Hub holds a pin on, since Ollama could make room by unloading the pinned model.
   An agent's MCP key and an app's request keep it too: the room Ollama makes can include runners apps
   loaded, which only an operator may have unloaded. On the request path a refusal is forwarded to the

@@ -82,7 +82,7 @@ export type LoadOutcome =
  * Ollama, the desktop session and SSH with it. A discrete card is left out: Ollama puts what the card
  * cannot hold in system RAM, which costs speed. A request on an 8 GB card for a model the catalog
  * overstates is served that way today. A card too small for models (`cardTooSmallForModels`) stays left out:
- * no chat model passed the check against its memory, so Ollama has always served those requests.
+ * the models the Hub suggests never passed the check against its memory, so Ollama has always served those requests.
  */
 export function loadsIntoSystemRam(profile: HardwareProfile): boolean {
   return profile.gpu.unifiedMemory || !profile.gpu.available;
