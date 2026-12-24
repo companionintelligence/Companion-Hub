@@ -181,7 +181,8 @@ and the hook passes it on to `uninstall-cleanup.ps1` as `-DeleteAppData`.
 - Unticked: the uninstall removes the program, the Hub's and every app's containers and
   networks, their images, the `Companion Hub\bin` entry on the user PATH and the
   `CompanionHub-WSL-Docker.vbs` logon script that keeps the Docker Engine's WSL2 distro
-  running. It keeps `%APPDATA%\companion-hub` (the `.env` with the Hub's identity, `state\`,
+  running. It also stops the `wsl.exe` processes that keep the distro running now, unless other
+  containers run on that engine. It keeps `%APPDATA%\companion-hub` (the `.env` with the Hub's identity, `state\`,
   app data, backups, media, settings), the tunnel token beside it, the desktop app's own
   `computer.ci.app.hub` folders, and every Docker volume: `ci_hub_pgdata`,
   `hub_tailscale_state`, and each app's named and anonymous volumes. A reinstall comes back

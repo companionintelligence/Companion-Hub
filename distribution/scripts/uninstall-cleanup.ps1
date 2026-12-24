@@ -608,6 +608,47 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
 }
 # END docker cleanup
 
+# WSL stops a distro soon after its last program ends, so the desktop app (wsl.rs) and its logon script
+# (engine_alt.rs) keep the Docker engine's distro up with `wsl.exe -d Ubuntu -u root -- sleep infinity`.
+# Those outlive the app. One started by an app version from before working_dir.rs works in the install
+# folder, which Windows then doesn't delete. They stop here, after the Docker cleanup, which needs the
+# engine up, and only when the Hub ran on that engine and nothing else runs on it: without them the
+# distro stops, and every container in it.
+function Stop-WslKeepalive {
+    if (-not $hubDockerHost -or $hubDockerHost.TrimEnd('/') -ne 'tcp://127.0.0.1:2376') { return }
+    foreach ($needed in @('Get-CimInstance', 'docker')) {
+        if (-not (Get-Command $needed -ErrorAction SilentlyContinue)) { return }
+    }
+
+    $keepaliveCommand = '^"?([^"]*\\)?wsl(\.exe)?"?\s+-d\s+Ubuntu(-\S+)?\s+-u\s+root\s+--\s+sleep\s+infinity\s*$'
+    $session = (Get-Process -Id $PID).SessionId
+    $keepalives = @(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -eq $session -and $_.CommandLine -match $keepaliveCommand })
+    if ($keepalives.Count -eq 0) { return }
+
+    if ($DryRun) {
+        Write-CleanupLog 'DRYRUN' "Would stop what keeps the Docker engine's WSL distro running, unless other containers run there"
+        return
+    }
+    $running = @(docker ps -q 2>$null | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0) {
+        Write-CleanupLog 'WARN' "Docker in WSL is not answering; leaving what keeps its WSL distro running"
+        return
+    }
+    if ($running.Count -gt 0) {
+        Write-CleanupLog 'INFO' "Other containers run on Docker in WSL; leaving what keeps its WSL distro running"
+        return
+    }
+    foreach ($keepalive in $keepalives) {
+        # One wsl.exe starts the other, so the second can be gone by the time its turn comes.
+        Stop-Process -Id $keepalive.ProcessId -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $keepalive.ProcessId -Timeout 5 -ErrorAction SilentlyContinue
+    }
+    Write-CleanupLog 'INFO' "Stopped what kept the Docker engine's WSL distro running"
+}
+
+Stop-WslKeepalive
+
 # Current user. GetFolderPath honors relocated/roaming AppData.
 Remove-HubUserFiles $appData $localAppData ([Environment]::GetFolderPath('Startup'))
 
