@@ -796,9 +796,9 @@ pub(crate) fn ensure_container_released_if_not_running(
         ),
     );
 
-    let output = docker_command()
-        .args(["rm", "-f", container_name])
-        .output()
+    let docker = |args: &[&str]| docker_command().args(args).output();
+    let is_queue = HUB_QUEUE_NAMES.contains(&container_name);
+    let output = force_remove_container(&docker, container_name, is_queue, data_dir)
         .map_err(|error| format!("Failed to remove {} container: {}", container_name, error))?;
 
     if output.status.success() {

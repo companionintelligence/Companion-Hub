@@ -238,6 +238,27 @@ pub(crate) fn remove_queue_volumes(
     }
 }
 
+/// Runs `docker rm -f` on a container that holds a host port. When it is the Hub queue's, the volume
+/// without a name that it mounted goes too, since no later container mounts that again. Not `rm -v`:
+/// the port can belong to a container that isn't the Hub's, and its volumes are not ours to delete.
+pub(crate) fn force_remove_container(
+    docker: &dyn Fn(&[&str]) -> std::io::Result<Output>,
+    container: &str,
+    is_queue: bool,
+    data_dir: &Path,
+) -> std::io::Result<Output> {
+    let queue_volumes = if is_queue {
+        anonymous_queue_volumes(docker)
+    } else {
+        Vec::new()
+    };
+    let output = docker(&["rm", "-f", container])?;
+    if output.status.success() {
+        remove_queue_volumes(docker, &queue_volumes, data_dir);
+    }
+    Ok(output)
+}
+
 /// Remove stale project containers left behind by a previous installation.
 /// Runs `docker compose down --remove-orphans` to clean up before a fresh start.
 pub fn cleanup_stale_project_containers(
@@ -404,7 +425,11 @@ pub(crate) fn release_stale_port_publishers(
             ),
         );
 
-        let rm_output = docker_command().args(["rm", "-f", id]).output();
+        let is_queue = names
+            .split(',')
+            .any(|name| HUB_QUEUE_NAMES.contains(&name.trim()));
+        let docker = |args: &[&str]| docker_command().args(args).output();
+        let rm_output = force_remove_container(&docker, id, is_queue, data_dir);
         match rm_output {
             Ok(rm) if rm.status.success() => {}
             Ok(rm) => {
