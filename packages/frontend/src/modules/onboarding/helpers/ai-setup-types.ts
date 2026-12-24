@@ -26,7 +26,6 @@ export interface AiSetupConfig {
   agentFrameworks: AgentFramework[];
   selectedModels: string[];
   backend: InferenceBackendType;
-  cloudProviders: CloudProviderInput[];
   /**
    * Catalog id of the preferred default model that Companion agents (Hermes, OpenClaw) and the Hub
    * use by default. Always one of `selectedModels` when set. Undefined when AI setup was skipped or

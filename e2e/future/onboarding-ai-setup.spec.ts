@@ -188,45 +188,6 @@ test.describe('Onboarding AI Setup', () => {
     await expect(page.getByTestId('backend-option-ollama')).toBeVisible();
   });
 
-  test('cloud provider inputs accept API keys', async ({ page }) => {
-    await navigateToAiSetupStep(page);
-    await expect(page.getByTestId('ai-setup-step')).toBeVisible({ timeout: 30000 });
-
-    // Cloud provider card should be visible
-    await expect(page.getByTestId('cloud-card-title')).toBeVisible();
-
-    // If hardware is insufficient, cloud inputs should be expanded by default
-    const tierText = await page.getByTestId('tier-badge').textContent();
-    const isInsufficient = tierText?.trim() === 'Insufficient';
-
-    if (!isInsufficient) {
-      // Toggle open the cloud section
-      const toggle = page.getByTestId('cloud-toggle');
-      if (await toggle.isVisible()) {
-        await toggle.click();
-      }
-    }
-
-    // Cloud inputs should be visible
-    await expect(page.getByTestId('cloud-inputs')).toBeVisible({ timeout: 5000 });
-
-    // OpenAI input should be present
-    const openaiInput = page.getByTestId('cloud-key-openai');
-    await expect(openaiInput).toBeVisible();
-
-    // Type a valid-prefix key
-    await openaiInput.fill('sk-test1234567890abcdef');
-    await expect(openaiInput).toHaveValue('sk-test1234567890abcdef');
-
-    // Typing an invalid prefix should show a validation error
-    await openaiInput.fill('invalid-key');
-    // The validation error should appear for invalid prefix
-    const errorEl = page.getByTestId('cloud-error-openai');
-    if (await errorEl.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await expect(errorEl).toBeVisible();
-    }
-  });
-
   test('resource summary bar reflects model selection', async ({ page }) => {
     await navigateToAiSetupStep(page);
     await expect(page.getByTestId('ai-setup-step')).toBeVisible({ timeout: 30000 });
@@ -328,9 +289,8 @@ test.describe('Onboarding AI Setup', () => {
     await expect(page.getByTestId('model-card-title')).not.toBeVisible();
     await expect(page.getByTestId('backend-card-title')).not.toBeVisible();
 
-    // Cloud provider card should be prominently visible
-    await expect(page.getByTestId('cloud-card-title')).toBeVisible();
-    await expect(page.getByTestId('cloud-inputs')).toBeVisible();
+    // It says which computers run AI
+    await expect(page.getByTestId('ai-unsupported')).toBeVisible();
 
     // Continue button should say "Continue without AI"
     await expect(page.getByTestId('ai-continue-btn')).toContainText('Continue without AI');

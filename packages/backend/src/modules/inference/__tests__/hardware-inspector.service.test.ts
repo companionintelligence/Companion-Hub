@@ -965,6 +965,36 @@ describe('HardwareInspectorService', () => {
       expect(tier).toBe('cpu-only');
     });
 
+    // An ordinary Intel laptop sold with 16 GB reports about 16,077 MB, and was told it can't run AI.
+    it('S-HW-3.1: a computer that reports 15 GB or more counts as 16 GB: cpu-only without a GPU, insufficient below that', () => {
+      const tierAt = (totalMb: number) =>
+        service.computeTier(
+          { available: false, vendor: 'none', model: '', vramMb: 0, unifiedMemory: false, driverVersion: '', runtimeAvailable: false },
+          { totalMb, availableMb: 8192 },
+        );
+      expect(tierAt(16384)).toBe('cpu-only');
+      expect(tierAt(16077)).toBe('cpu-only');
+      expect(tierAt(15360)).toBe('cpu-only');
+      expect(tierAt(15359)).toBe('insufficient');
+      expect(tierAt(12288)).toBe('insufficient');
+    });
+
+    it('S-HW-3.1: a 16 GB laptop with AMD graphics stays on the low tier, which it was never refused', () => {
+      const tier = service.computeTier(
+        {
+          available: true,
+          vendor: 'amd',
+          model: 'Radeon Graphics',
+          vramMb: 16077,
+          unifiedMemory: true,
+          driverVersion: '',
+          runtimeAvailable: false,
+        },
+        { totalMb: 16077, availableMb: 8192 },
+      );
+      expect(tier).toBe('low');
+    });
+
     it('S-HW-3.1: high tier for a discrete AMD card when only the host has ROCm passthrough', () => {
       const tier = service.computeTier(
         {

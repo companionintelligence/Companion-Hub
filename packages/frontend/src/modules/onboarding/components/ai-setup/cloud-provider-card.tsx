@@ -9,6 +9,8 @@ import { Trans, useTranslation } from 'react-i18next';
 
 interface CloudProviderCardProps {
   providers: CloudProviderInput[];
+  /** False while the Hub ignores cloud keys, which is until `CI_HUB_ALLOW_CLOUD_FALLBACK` is on. */
+  keysUsed: boolean;
   insufficientHardware: boolean;
   onUpdate: (providers: CloudProviderInput[]) => void;
 }
@@ -28,17 +30,20 @@ const PROVIDER_BRAND: Record<CloudProviderType, string> = {
 };
 
 /**
- * Cloud provider API-key inputs, rendered inside the "Cloud API Keys" advanced step. All providers
- * (OpenAI, Anthropic, Google, GitHub Copilot) are listed together — none are hidden behind a toggle.
- * When the hardware can't run local models, shows guidance to configure a provider.
+ * Cloud provider API-key inputs in Settings > AI. All providers (OpenAI, Anthropic, Google, GitHub
+ * Copilot) are listed together — none are hidden behind a toggle. When the hardware can't run local
+ * models, shows guidance to configure a provider.
  *
- * In Settings a provider can already hold a key (`stored`). It then says whether the Hub uses the
- * key (On or Off) and offers Remove; a stored key cleared either way is deleted when Settings saves.
+ * While the Hub ignores cloud keys (`keysUsed` false) a new one would do nothing, so only the providers
+ * already set up are listed, marked as not used, and all a person can do is remove them.
+ *
+ * A provider can already hold a key (`stored`). It then says whether the Hub uses the key (On or Off)
+ * and offers Remove; a stored key cleared either way is deleted when Settings saves.
  *
  * A provider set to another server (`baseUrl`) shows that URL, because a key saved here goes there.
  * Without a stored key it says it needs one. Remove then deletes its settings, URL included.
  */
-export const CloudProviderCard = ({ providers, insufficientHardware, onUpdate }: CloudProviderCardProps) => {
+export const CloudProviderCard = ({ providers, keysUsed, insufficientHardware, onUpdate }: CloudProviderCardProps) => {
   const { t } = useTranslation();
   const [errors, setErrors] = useState<Record<string, string | null>>({});
 
@@ -77,27 +82,31 @@ export const CloudProviderCard = ({ providers, insufficientHardware, onUpdate }:
     replaceProvider({ ...current, apiKey: '', enabled: false, removed: true });
   };
 
+  const listed = keysUsed ? PROVIDER_ORDER : PROVIDER_ORDER.filter((type) => providers.some((p) => p.provider === type));
+
   return (
     <div className="space-y-3" data-testid="cloud-inputs">
-      {insufficientHardware && <p className="text-xs text-muted-foreground">{t('ONBOARDING_CLOUD_PROVIDER_REQUIRED_HINT')}</p>}
+      {!keysUsed && <p className="text-xs text-muted-foreground">{t('AI_SETTINGS_CLOUD_KEYS_NOT_USED_HINT')}</p>}
+      {keysUsed && insufficientHardware && <p className="text-xs text-muted-foreground">{t('ONBOARDING_CLOUD_PROVIDER_REQUIRED_HINT')}</p>}
 
-      {PROVIDER_ORDER.map((type) => {
+      {listed.map((type) => {
         const pattern = CLOUD_KEY_PATTERNS[type];
         const current = getProvider(type);
         const error = errors[type];
         const removing = (current.stored === true && current.apiKey.trim() === '') || current.removed === true;
         const keyTyped = current.apiKey.trim() !== '' && !isMaskedKey(current.apiKey);
         const needsKey = !current.stored && !!current.baseUrl && !removing && !keyTyped;
-        const status = current.stored
+        const usedStatus = current.stored
           ? t(current.enabled ? 'AI_SETTINGS_CLOUD_KEY_ON' : 'AI_SETTINGS_CLOUD_KEY_OFF')
           : t(needsKey ? 'AI_SETTINGS_CLOUD_KEY_NEEDED' : 'ONBOARDING_OPTIONAL');
+        const status = keysUsed ? usedStatus : t('AI_SETTINGS_CLOUD_KEY_NOT_USED');
         const urlCopy = keyTyped ? 'AI_SETTINGS_CLOUD_KEY_SENT_TO' : needsKey ? 'AI_SETTINGS_CLOUD_URL_NEEDS_KEY' : 'AI_SETTINGS_CLOUD_URL';
         const removedCopy = current.baseUrl
           ? current.stored
             ? 'AI_SETTINGS_CLOUD_KEY_AND_URL_REMOVED_ON_SAVE'
             : 'AI_SETTINGS_CLOUD_URL_REMOVED_ON_SAVE'
           : 'AI_SETTINGS_CLOUD_KEY_REMOVED_ON_SAVE';
-        const showUrl = !!current.baseUrl && !removing;
+        const showUrl = keysUsed && !!current.baseUrl && !removing;
 
         return (
           <div key={type} className="rounded-md border border-primary/40 bg-primary/[0.06] p-4" data-testid={`cloud-provider-${type}`}>
@@ -108,10 +117,10 @@ export const CloudProviderCard = ({ providers, insufficientHardware, onUpdate }:
               </label>
               <span
                 className={`rounded-full px-2 py-1 text-[10px] font-medium   ${
-                  needsKey
-                    ? 'bg-warning/10 text-warning'
-                    : current.stored && !current.enabled
-                      ? 'bg-muted text-muted-foreground'
+                  !keysUsed || (current.stored && !current.enabled)
+                    ? 'bg-muted text-muted-foreground'
+                    : needsKey
+                      ? 'bg-warning/10 text-warning'
                       : 'bg-primary/15 text-primary'
                 }`}
               >
@@ -125,6 +134,7 @@ export const CloudProviderCard = ({ providers, insufficientHardware, onUpdate }:
                 placeholder={pattern.prefix ? `${pattern.prefix}...` : t('ONBOARDING_API_KEY')}
                 value={current.apiKey}
                 onChange={(e) => handleKeyChange(type, e.target.value)}
+                disabled={!keysUsed}
                 className="min-w-0 flex-1"
                 // Read out with the field, so a screen reader names the URL a key typed here goes to.
                 aria-describedby={showUrl ? `cloud-base-url-${type}` : undefined}

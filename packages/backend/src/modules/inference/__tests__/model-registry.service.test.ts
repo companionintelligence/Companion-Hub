@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import { Test, type TestingModule } from '@nestjs/testing';
+import { visionReserveMbFor } from '../app-model-handout';
+import { ggufContextCost } from '../context-cost.util';
+import { estimateLoadedFootprintMb, FLOOR_CONTEXT } from '../context-length.util';
 import { ModelRegistryService } from '../model-registry.service';
 import { PINNED_MODELS_PATH, readPinnedModels, writePinnedModels } from '../pinned-models-record';
 import { LoggerService } from '@/core/logger/logger.service';
 import { mock, type MockProxy } from 'vitest-mock-extended';
 import { describe, it, expect, beforeEach } from 'vitest';
-import type { CuratedModel, HardwareProfile, HardwareTier, HostPlatform } from '@ci-hub/common/types';
+import { type CuratedModel, type HardwareProfile, type HardwareTier, type HostPlatform, smallestDownload } from '@ci-hub/common/types';
 
 describe('ModelRegistryService', () => {
   let service: ModelRegistryService;
@@ -557,6 +560,72 @@ describe('ModelRegistryService', () => {
             expect(ids.indexOf('gemma4-e2b')).toBeGreaterThan(0);
           },
         );
+      });
+
+      // Gemma 4 12B came first on a 16 GB laptop: its weights (7.7 GB for Lemonade, 8.4 GB for Ollama) passed the 70% rule.
+      // It takes 10 to 11 GB once it is running, on a computer that also runs the Hub and its apps.
+      describe('starts a 16 GB laptop on a small model', () => {
+        type Hardware = Omit<Parameters<typeof profile>[0], 'tier' | 'ramMb'>;
+        const CPU_ONLY: Hardware = { available: false, vendor: 'none', platform: 'win32' };
+        const AMD_GRAPHICS: Hardware = { vendor: 'amd', unifiedMemory: true, platform: 'linux' };
+        const suggestions = (hw: Hardware, ramMb: number, tier: HardwareTier, engine = 'ollama') =>
+          service
+            .getRecommendedModelsForHardware(tier, profile({ ...hw, ramMb, tier }))
+            .filter((model) => model.modality === 'llm' && model.backend === engine);
+        const firstPick = (...on: Parameters<typeof suggestions>) => suggestions(...on)[0];
+        /** What the load check charges the model at the smallest window it steps down to. */
+        const loadedMb = (model: CuratedModel) =>
+          estimateLoadedFootprintMb({
+            modelFootprintMb: model.runtime.memoryFootprintMb,
+            ...ggufContextCost(model),
+            visionReserveMb: visionReserveMbFor(model),
+            numCtx: FLOOR_CONTEXT,
+          });
+
+        const LAPTOPS: Array<[string, Hardware, HardwareTier]> = [
+          ['ordinary graphics', CPU_ONLY, 'cpu-only'],
+          ['AMD graphics', AMD_GRAPHICS, 'low'],
+        ];
+        const ENGINES = [
+          ['ollama', 'qwen3-5-4b'],
+          ['lemonade', 'qwen3-5-4b-lemonade'],
+        ];
+        const EACH_LAPTOP = LAPTOPS.flatMap(([name, hw, tier]) =>
+          ENGINES.flatMap(([engine, id]) => [15 * GB, 16_077, 16 * GB].map((ramMb) => [name, ramMb, engine, id, hw, tier] as const)),
+        );
+        it.each(EACH_LAPTOP)('with %s and %i MB, the first pick for %s is %s, and leaves 8 GB free', (_name, ramMb, engine, id, hw, tier) => {
+          const pick = firstPick(hw, ramMb, tier, engine);
+
+          expect(pick?.id).toBe(id);
+          expect(pick && loadedMb(pick)).toBeLessThanOrEqual(ramMb - 8 * GB);
+        });
+
+        // When no model was chosen, an agent app downloads the smallest suggestion that can call tools. A lower limit takes
+        // Qwen3.5 9B off the list, and puts a weaker model with a smaller download than Qwen3.5 4B in its place.
+        it.each(EACH_LAPTOP)('with %s and %i MB, an agent app on %s downloads %s by itself', (_name, ramMb, engine, id, hw, tier) => {
+          const forAgents = suggestions(hw, ramMb, tier, engine).filter((model) => model.metadata?.capabilities?.tools);
+
+          expect(smallestDownload(forAgents)?.id).toBe(id);
+        });
+
+        it('uses the same limit when the graphics card is too small for any model', () => {
+          expect(firstPick({ vendor: 'nvidia', vramMb: 1 * GB, platform: 'win32' }, 16_077, 'cpu-only')?.id).toBe('qwen3-5-4b');
+        });
+
+        it('keeps the larger model on the list for someone who wants it', () => {
+          const offered = service.getModelsForHardware('cpu-only', profile({ ...CPU_ONLY, ramMb: 16_077, tier: 'cpu-only' }));
+
+          expect(offered.map((m) => m.id)).toContain('gemma4-12b');
+        });
+
+        it.each([
+          ['24 GB without a GPU', CPU_ONLY, 24 * GB, 'cpu-only', 'gemma4-12b'],
+          ['24 GB with AMD graphics', AMD_GRAPHICS, 24 * GB, 'medium', 'gemma4-12b'],
+          ['32 GB with AMD graphics', AMD_GRAPHICS, 32 * GB, 'high', 'qwen3-6-35b-mtp'],
+          ['a 16 GB Mac', { vendor: 'apple', unifiedMemory: true, arch: 'arm64', platform: 'darwin' }, 16 * GB, 'high', 'gemma4-12b'],
+        ] as Array<[string, Hardware, number, HardwareTier, string]>)('leaves %s on the model it had', (_name, hw, ramMb, tier, id) => {
+          expect(firstPick(hw, ramMb, tier)?.id).toBe(id);
+        });
       });
 
       // ─── Frontier model coverage (installer recommend/include set) ──────

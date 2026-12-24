@@ -9,12 +9,23 @@ import { CloudProviderCard } from '../cloud-provider-card';
 const SAVED = '••••••••';
 
 /** The card as Settings > AI holds it: every change it reports comes back in as its providers. */
-function Harness({ initial, onUpdate }: { initial: CloudProviderInput[]; onUpdate?: (providers: CloudProviderInput[]) => void }) {
+function Harness({
+  initial,
+  onUpdate,
+  keysUsed = true,
+  insufficientHardware = false,
+}: {
+  initial: CloudProviderInput[];
+  onUpdate?: (providers: CloudProviderInput[]) => void;
+  keysUsed?: boolean;
+  insufficientHardware?: boolean;
+}) {
   const [providers, setProviders] = useState(initial);
   return (
     <CloudProviderCard
       providers={providers}
-      insufficientHardware={false}
+      keysUsed={keysUsed}
+      insufficientHardware={insufficientHardware}
       onUpdate={(next) => {
         onUpdate?.(next);
         setProviders(next);
@@ -39,6 +50,40 @@ describe('CloudProviderCard', () => {
     expect(within(screen.getByTestId('cloud-provider-openai')).getByText('Off')).toBeInTheDocument();
     expect(within(screen.getByTestId('cloud-provider-anthropic')).getByText('On')).toBeInTheDocument();
     expect(within(screen.getByTestId('cloud-provider-google')).getByText('Optional')).toBeInTheDocument();
+  });
+
+  it('checks the format of a typed key', async () => {
+    render(<Harness initial={[]} />);
+
+    await userEvent.type(screen.getByTestId('cloud-key-openai'), 'invalid-key');
+
+    expect(screen.getByTestId('cloud-error-openai')).toHaveTextContent('should start with "sk-"');
+  });
+
+  // The Hub ignores cloud keys until cloud fallback is on, and still showed a saved one as "On" with room for more.
+  describe('while the Hub uses no cloud keys', () => {
+    const saved: CloudProviderInput[] = [{ provider: 'openai', apiKey: SAVED, enabled: true, stored: true }];
+
+    it('lists only the saved ones, as not used, and takes no new key', () => {
+      render(<Harness initial={saved} keysUsed={false} insufficientHardware />);
+
+      expect(screen.getByText("This Hub doesn't use cloud keys. You can remove the ones saved here.")).toBeInTheDocument();
+      expect(within(screen.getByTestId('cloud-provider-openai')).getByText('Not used')).toBeInTheDocument();
+      expect(screen.getByTestId('cloud-key-openai')).toBeDisabled();
+      expect(screen.queryByTestId('cloud-provider-anthropic')).not.toBeInTheDocument();
+      // Entering a key would not bring AI to a computer that can't run it, so it must not say so.
+      expect(screen.queryByText(/Configure a cloud provider/)).not.toBeInTheDocument();
+    });
+
+    it('still removes a saved key', async () => {
+      const onUpdate = vi.fn();
+      render(<Harness initial={saved} onUpdate={onUpdate} keysUsed={false} />);
+
+      await userEvent.click(screen.getByRole('button', { name: 'Remove the saved OpenAI key' }));
+
+      expect(onUpdate).toHaveBeenLastCalledWith([{ provider: 'openai', apiKey: '', enabled: false, stored: true }]);
+      expect(screen.getByText('The saved key is deleted when you save.')).toBeInTheDocument();
+    });
   });
 
   it('removes a saved key with one click and says the Hub deletes it on save', async () => {

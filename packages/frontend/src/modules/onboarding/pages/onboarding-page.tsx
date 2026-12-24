@@ -130,7 +130,6 @@ const SKIPPED_AI_CONFIG: AiSetupConfig = {
   agentFrameworks: [],
   selectedModels: [],
   backend: 'ollama',
-  cloudProviders: [],
   remoteAccess: [],
   skipped: true,
   installedCatalogIds: [],

@@ -5,7 +5,7 @@ const STORAGE_KEY = 'ci-hub.onboarding-install';
 
 export interface OnboardingInstallSession {
   apps: OnboardingApp[];
-  /** Secrets removed. A reload must not overwrite a saved cloud key with a blank. */
+  /** Secrets removed. */
   aiSetupConfig?: AiSetupConfig;
   /** Urns this tab already asked the Hub to install. */
   claimedUrns: string[];
@@ -40,7 +40,6 @@ function withoutSecrets(config: AiSetupConfig): AiSetupConfig {
     ...config,
     vllmApiKey: undefined,
     omlxApiKey: undefined,
-    cloudProviders: config.cloudProviders.map((provider) => ({ ...provider, apiKey: '' })),
   };
 }
 

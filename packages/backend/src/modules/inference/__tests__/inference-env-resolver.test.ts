@@ -226,6 +226,30 @@ describe('InferenceEnvResolver', () => {
     });
   });
 
+  describe('the model for images', () => {
+    /** The app chats with `id`, and the tier's best for images is gemma4:27b. */
+    const resolveWith = async (options: { chatSeesImages: boolean; installed: string[] }) => {
+      modelRegistry.getRecommendedModelsForHardware.mockReturnValue([makeLlm('chat', 'chat:4b', options.chatSeesImages)]);
+      ollamaBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: options.installed });
+      const env = await service.resolve();
+      expect(env.CI_CHAT_MODEL).toBe('chat:4b');
+      return env.CI_VISION_MODEL;
+    };
+
+    // A 16 GB laptop chats with a 4B model and was told to use a 12B one for images, which it did not have.
+    it('is the chat model when that sees images and the recommended one is not on this computer', async () => {
+      expect(await resolveWith({ chatSeesImages: true, installed: ['chat:4b'] })).toBe('chat:4b');
+    });
+
+    it('is the recommended one once this computer has it', async () => {
+      expect(await resolveWith({ chatSeesImages: true, installed: ['chat:4b', 'gemma4:27b'] })).toBe('gemma4:27b');
+    });
+
+    it('is the recommended one when the chat model sees no images', async () => {
+      expect(await resolveWith({ chatSeesImages: false, installed: ['chat:4b'] })).toBe('gemma4:27b');
+    });
+  });
+
   it('emits a hardware-aware num_ctx scaled to the inference memory budget', async () => {
     hardwareInspector.getProfile.mockResolvedValue(cardOf(4096));
 

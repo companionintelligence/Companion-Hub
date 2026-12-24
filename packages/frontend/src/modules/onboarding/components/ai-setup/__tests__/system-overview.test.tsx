@@ -36,6 +36,27 @@ function makeHardware(gpuOverrides: Partial<HardwareProfile['gpu']> = {}): Hardw
   };
 }
 
+describe('SystemOverview — a computer that cannot run AI', () => {
+  const noGpu = makeHardware({ available: false, vendor: 'none', model: '', vramMb: 0 });
+
+  it('says what running AI takes, and not that it will run on the CPU', () => {
+    render(<SystemOverview hardware={noGpu} tier="insufficient" onRescan={async () => {}} />);
+
+    expect(screen.getByTestId('ai-unsupported')).toHaveTextContent(
+      "This computer can't run AI models. That takes 16 GB of memory, or an NVIDIA or AMD graphics card with at least 4 GB. " +
+        "You can still use the Hub and every app that doesn't need AI.",
+    );
+    expect(screen.queryByText(/AI services will run on CPU only/)).not.toBeInTheDocument();
+  });
+
+  it('says AI runs on the CPU when it does', () => {
+    render(<SystemOverview hardware={noGpu} tier="cpu-only" onRescan={async () => {}} />);
+
+    expect(screen.getByText(/AI services will run on CPU only/)).toBeInTheDocument();
+    expect(screen.queryByTestId('ai-unsupported')).not.toBeInTheDocument();
+  });
+});
+
 describe('SystemOverview — NVIDIA runtime-missing guidance', () => {
   afterEach(() => {
     setNavigatorPlatform(originalUserAgent, originalPlatform);

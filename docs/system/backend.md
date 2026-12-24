@@ -845,6 +845,10 @@ Settings → AI saves OpenAI / Anthropic / Google / GitHub Copilot keys to `sett
 (`inferenceCloudProviders`) via `POST /api/inference/cloud-providers`. They used to live only in
 RAM and did not restart AI apps.
 
+The Hub forwards nothing to these providers and gives apps none of their keys until
+`CI_HUB_ALLOW_CLOUD_FALLBACK` is `true` in its environment. Until then Settings → AI shows only the keys
+already saved, to be removed, and setup asks for none.
+
 On save the Hub:
 
 1. Persists every provider (a masked `••••` POST keeps the stored key).

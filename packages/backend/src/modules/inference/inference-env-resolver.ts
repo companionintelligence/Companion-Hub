@@ -290,7 +290,11 @@ export class InferenceEnvResolver {
     }
     if (!visionModel) {
       const recommended = this.modelRegistry.getRecommendedVisionModel(profile.tier, backendType, profile);
-      visionModel = recommended?.backendModelId;
+      const isHere = recommended && this.isInstalled(recommended, backendHealth.modelsLoaded ?? [], listedBy);
+      // The recommended one is the best for the tier, whether or not this computer has it or has room for it: a 16 GB laptop
+      // chats with a 4B model and was told to use a 12B one for images. The chat model is there, so it takes them if it can.
+      const chatSeesImages = chatServedLocally && chatCurated?.backend === backendType && chatCurated.metadata?.capabilities?.vision;
+      visionModel = !isHere && chatSeesImages ? chatModel : recommended?.backendModelId;
     }
 
     const env: StandardizedAiEnv = {

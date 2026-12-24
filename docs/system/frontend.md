@@ -186,7 +186,12 @@ is saved, even in the desktop window, because Settings installs no engine. The f
 runner install use the same desktop check, so the phone app waits for a ready engine like a
 browser tab does.
 
-`InstallStep` runs in this order: runners, cloud keys, the preference save, the app install
+On a computer the Hub rates `insufficient`, the step leaves out the engine and model panels, and
+`SystemOverview` says what running AI takes. Setup asks for no cloud key, because the Hub ignores one
+until `CI_HUB_ALLOW_CLOUD_FALLBACK` is `true`. Settings > AI shows the key fields (`CloudProviderCard`)
+only then, or to remove a key saved earlier.
+
+`InstallStep` runs in this order: runners, the preference save, the app install
 requests, then the wait for model downloads and the pins. The preferences go before the installs
 because an AI app gets its inference config when its install starts. The installs go before the
 downloads so that **Continue** cannot drop them: closing the step stops the waiting, the pins, and

@@ -47,6 +47,9 @@ const HOST_NVIDIA_PROBE_BOOT_TOLERANCE_MS = 5 * 60 * 1000;
 // 8188 MiB for an 8 GB RTX A1000 and 24564 for a 24 GB RTX 4090. A card this close under a rung is
 // on it. Card sizes sit gigabytes apart, so no smaller card is lifted by it.
 const VRAM_TIER_SLACK_MB = 256;
+// A computer sold with 16 GB usually reports a little under 16,384 MB, because the firmware and the graphics
+// chip keep some of it. An ordinary Intel laptop says about 16,077, so from 15 GB up it counts as 16 GB.
+const SIXTEEN_GB_COMPUTER_MIN_RAM_MB = 15 * 1024;
 // Windows WMI Win32_VideoController.AdapterRAM is a 32-bit field that NVIDIA saturates at exactly
 // 4095 MB, so any GPU with >=4 GB VRAM reports ~4095 MB there. Readings in this band on Windows are
 // treated as suspect and cross-checked against nvidia-smi. A reading of 4096+ MB instead comes from
@@ -691,13 +694,14 @@ export class HardwareInspectorService implements HostOsReader {
         return 'low';
       }
     }
-    // CPU-only with unified memory check
+    // CPU-only with unified memory check. These computers can run models from 8 GB up, so a 16 GB laptop with
+    // AMD graphics rates low, not insufficient; medium would only list models it has no room for.
     if (gpu.unifiedMemory) {
       if (ram.totalMb >= 32768) return 'high';
       if (ram.totalMb >= 16384) return 'medium';
       if (ram.totalMb >= 8192) return 'low';
     }
-    if (ram.totalMb >= 16384) return 'cpu-only';
+    if (ram.totalMb >= SIXTEEN_GB_COMPUTER_MIN_RAM_MB) return 'cpu-only';
     return 'insufficient';
   }
 
