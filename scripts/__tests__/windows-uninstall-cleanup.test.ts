@@ -225,13 +225,16 @@ const NOT_THE_HUBS = ['b55000000001', 'devdb', 'sha256:devpostgres', 'myproject_
  * Removals change the state file the way the engine would: a network with a container still attached, or a volume a
  * container still mounts, can't be removed, and `rm -v` takes only the anonymous volumes not mounted by name. With
  * FAKE_DOCKER_ENGINE_DOWN set it answers as docker does when its engine is stopped. `context show` prints
- * FAKE_DOCKER_CONTEXT.
+ * FAKE_DOCKER_CONTEXT. With FAKE_DOCKER_ONLY_HOST set, only a call whose DOCKER_HOST is that one gets an answer. The
+ * connection settings of each call go to FAKE_DOCKER_ENV_LOG.
  */
 const FAKE_DOCKER_JS = String.raw`'use strict';
 const fs = require('node:fs');
 
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_DOCKER_LOG, JSON.stringify(args) + '\n');
+const { DOCKER_HOST, DOCKER_CONTEXT, DOCKER_TLS_VERIFY, DOCKER_CERT_PATH } = process.env;
+fs.appendFileSync(process.env.FAKE_DOCKER_ENV_LOG, JSON.stringify({ DOCKER_HOST, DOCKER_CONTEXT, DOCKER_TLS_VERIFY, DOCKER_CERT_PATH }) + '\n');
 const state = JSON.parse(fs.readFileSync(process.env.FAKE_DOCKER_STATE, 'utf8'));
 
 function fail(message) {
@@ -309,7 +312,8 @@ const [command, ...rest] = args;
 const sub = rest[0];
 const clientOnly = command === 'context' && sub === 'show';
 // A stopped engine, such as the one in WSL with its distro stopped: every call that needs it fails.
-if (process.env.FAKE_DOCKER_ENGINE_DOWN && !clientOnly) {
+const onlyHost = process.env.FAKE_DOCKER_ONLY_HOST;
+if ((process.env.FAKE_DOCKER_ENGINE_DOWN || (onlyHost && onlyHost !== DOCKER_HOST)) && !clientOnly) {
   fail('error during connect: Get "https://127.0.0.1:2376/v1.51/version": dial tcp 127.0.0.1:2376: connectex: No connection could be made because the target machine actively refused it.');
 }
 if (clientOnly) {
@@ -357,6 +361,7 @@ interface Sandbox {
   root: string;
   env: NodeJS.ProcessEnv;
   log: string;
+  envLog: string;
   state: string;
   /** What ProgramW6432 and ProgramFiles point at: an empty folder unless a test puts the fake docker in it. */
   programFiles: string;
@@ -386,6 +391,8 @@ function makeSandbox(extraEnv: Record<string, string> = {}): Sandbox {
   fs.writeFileSync(state, JSON.stringify(FIXTURE));
   const log = path.join(root, 'docker.log');
   fs.writeFileSync(log, '');
+  const envLog = path.join(root, 'docker-env.log');
+  fs.writeFileSync(envLog, '');
 
   // With no docker on PATH the cleanup looks in Program Files, where the desktop app puts docker.exe. Pointed at an
   // empty folder here, so it can't reach a real docker.exe on this machine.
@@ -406,7 +413,8 @@ function makeSandbox(extraEnv: Record<string, string> = {}): Sandbox {
   env.FAKE_DOCKER_PATH = fakeDocker;
   env.FAKE_DOCKER_STATE = state;
   env.FAKE_DOCKER_LOG = log;
-  return { root, env: { ...env, ...extraEnv }, log, state, programFiles };
+  env.FAKE_DOCKER_ENV_LOG = envLog;
+  return { root, env: { ...env, ...extraEnv }, log, envLog, state, programFiles };
 }
 
 /** Where the desktop app installs docker.exe for the Docker engine in WSL, as Docker Desktop does. */
@@ -432,7 +440,7 @@ function moveFakeDocker(sandbox: Sandbox, dir: string | null) {
  */
 function harness(body: string, { importFunctions }: { importFunctions: boolean }): string {
   return [
-    'param([string]$CleanupScript, [switch]$DryRun, [switch]$DeleteAppData)',
+    'param([string]$CleanupScript, [switch]$DryRun, [switch]$DeleteAppData, [switch]$CheckEngine)',
     "$ErrorActionPreference = 'Continue'",
     // An empty SANDBOX_ROOT would let any folder pass the StartsWith check below.
     "if (-not $env:SANDBOX_ROOT) { throw 'SANDBOX_ROOT is not set; refusing to run the cleanup' }",
@@ -459,7 +467,7 @@ function harness(body: string, { importFunctions }: { importFunctions: boolean }
   ].join('\n');
 }
 
-function runPowerShell(shell: string, sandbox: Sandbox, script: string, args: string[] = []) {
+function runPowerShell(shell: string, sandbox: Sandbox, script: string, args: string[] = [], exitCode = 0) {
   const file = path.join(sandbox.root, `harness-${randomUUID()}.ps1`);
   fs.writeFileSync(file, script);
   const policy = process.platform === 'win32' ? ['-ExecutionPolicy', 'Bypass'] : [];
@@ -469,7 +477,7 @@ function runPowerShell(shell: string, sandbox: Sandbox, script: string, args: st
     timeout: PS_TIMEOUT,
   });
   expect(result.error, String(result.error)).toBeUndefined();
-  expect(result.status, result.stderr).toBe(0);
+  expect(result.status, result.stderr).toBe(exitCode);
   return result;
 }
 
@@ -725,6 +733,117 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup with the engine not answ
       expect(calls).toContainEqual(['ps', '-a', '--filter', 'label=ci-hub.managed=true', '--format', '{{.Label `com.docker.compose.project`}}']);
       expect(removals(sandbox)).toContain('network rm ci_hub_network');
       expect(engineAfter(sandbox)).toEqual(FIXTURE);
+    },
+    PS_TIMEOUT,
+  );
+});
+
+// Docker Desktop was docker's current context, and stopped, while the Hub ran on the engine in WSL. The cleanup asked
+// the current context, removed nothing and deleted the Hub's files. The next install found the old database.
+describeEachShell('uninstall-cleanup.ps1 Docker cleanup on the engine the Hub recorded under %s', (_name, shell) => {
+  const WSL_ENGINE = 'tcp://127.0.0.1:2376';
+  const DESKTOP = 'npipe:////./pipe/dockerDesktopLinuxEngine';
+  /** What docker's own settings say in these tests, which nothing answers on. */
+  const CURRENT = { DOCKER_CONTEXT: 'desktop-linux', DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: 'elsewhere' };
+
+  /** A sandbox where only `answers` is a running engine, with `record` as the Hub's docker-engine.json. */
+  const withRecord = (record: string | null, answers: string) => {
+    const sandbox = makeSandbox({ ...CURRENT, FAKE_DOCKER_ONLY_HOST: answers });
+    const state = path.join(sandbox.root, 'companion-hub', 'state');
+    fs.mkdirSync(state, { recursive: true });
+    if (record !== null) fs.writeFileSync(path.join(state, 'docker-engine.json'), record);
+    return sandbox;
+  };
+  const recorded = (dockerHost: unknown) =>
+    JSON.stringify({ dockerHost, kind: 'wsl-engine', contextName: 'wsl-engine', reason: '', selectedAt: 1 }, null, 2);
+  // The script sets $hubDataDir above the Docker block, from the profile's real AppData.
+  const body = () => `$hubDataDir = Join-Path $env:SANDBOX_ROOT 'companion-hub'\n${DOCKER_BLOCK()}`;
+  const clean = (sandbox: Sandbox, args: string[], exitCode = 0) =>
+    runPowerShell(shell, sandbox, harness(body(), { importFunctions: true }), args, exitCode).stdout;
+  const settings = (sandbox: Sandbox) =>
+    [...new Set(fs.readFileSync(sandbox.envLog, 'utf-8').split('\n').filter(Boolean))].map((line) => JSON.parse(line));
+
+  it(
+    "removes the Hub and its data from the WSL engine, with its client certificate, while docker's current context is another",
+    () => {
+      const sandbox = withRecord(recorded(WSL_ENGINE), WSL_ENGINE);
+      const output = clean(sandbox, ['-DeleteAppData']);
+      expect(output).toContain(`[cleanup][INFO] Using the Docker engine the Hub ran on: ${WSL_ENGINE}`);
+      expect(output).not.toContain('is not answering');
+      expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
+      expect(names(engineAfter(sandbox).volumes)).not.toContain('ci_hub_pgdata');
+      // Every call, not only the first. DOCKER_CONTEXT is gone: docker refuses to run with both set to different engines.
+      expect(settings(sandbox)).toEqual([
+        { DOCKER_HOST: WSL_ENGINE, DOCKER_TLS_VERIFY: '1', DOCKER_CERT_PATH: path.join(os.homedir(), '.docker', 'companionhub-wsl') },
+      ]);
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'uses another recorded engine without the TLS settings docker had',
+    () => {
+      const sandbox = withRecord(recorded(DESKTOP), DESKTOP);
+      clean(sandbox, []);
+      expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
+      expect(settings(sandbox)).toEqual([{ DOCKER_HOST: DESKTOP }]);
+    },
+    PS_TIMEOUT,
+  );
+
+  it.each([
+    ['is missing', null, false],
+    ['is not JSON', '{"dockerHost": "tcp://127', true],
+    ['names no engine', recorded(undefined), true],
+    ['names something that is not a docker address', recorded('--tlsverify=false tcp://127.0.0.1:2376'), true],
+  ])(
+    "uses docker's current settings, as before, when the record %s",
+    (_label, record, warns) => {
+      // The sandbox's own DOCKER_HOST, standing in for the current context.
+      const sandbox = withRecord(record, 'tcp://127.0.0.1:9');
+      const output = clean(sandbox, []);
+      expect(output.includes("names no Docker engine; using docker's current context")).toBe(warns);
+      expect(output).not.toContain('Using the Docker engine the Hub ran on');
+      expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
+      expect(settings(sandbox)).toEqual([{ DOCKER_HOST: 'tcp://127.0.0.1:9', ...CURRENT }]);
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'says which recorded engine does not answer',
+    () => {
+      const sandbox = withRecord(recorded(WSL_ENGINE), DESKTOP);
+      expect(clean(sandbox, ['-DeleteAppData'])).toContain(
+        `[cleanup][WARN] The Docker engine the Hub ran on (${WSL_ENGINE}) is not answering; the Hub's and the apps' containers may remain`,
+      );
+      expect(engineAfter(sandbox)).toEqual(FIXTURE);
+    },
+    PS_TIMEOUT,
+  );
+
+  // What the NSIS hook asks before anything is deleted. Exit code 3 is what makes it prompt.
+  it.each([
+    ['0 when the recorded engine answers', recorded(WSL_ENGINE), WSL_ENGINE, 0, [['version']]],
+    ['3 when it does not', recorded(WSL_ENGINE), DESKTOP, 3, [['version']]],
+    ['0 when the Hub recorded none', null, DESKTOP, 0, []],
+  ])(
+    'with -CheckEngine removes nothing and exits %s',
+    (_label, record, answers, exitCode, calls) => {
+      const sandbox = withRecord(record, answers);
+      clean(sandbox, ['-CheckEngine', '-DeleteAppData'], exitCode);
+      expect(dockerCalls(sandbox)).toEqual(calls);
+      expect(engineAfter(sandbox)).toEqual(FIXTURE);
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'with -CheckEngine exits 3 when an engine is recorded and there is no docker to reach it with',
+    () => {
+      const sandbox = withRecord(recorded(WSL_ENGINE), WSL_ENGINE);
+      moveFakeDocker(sandbox, null);
+      clean(sandbox, ['-CheckEngine'], 3);
     },
     PS_TIMEOUT,
   );
@@ -1167,6 +1286,26 @@ describe('Windows uninstall scripts', () => {
       expect(versions.length, workflow).toBeGreaterThan(0);
       expect(new Set(versions), workflow).toEqual(new Set([pinned]));
     }
+  });
+
+  // Tests can't press a button on the prompt. This pins where each one leads.
+  it('NSIS hook asks about the engine before the cleanup: Retry asks again, Ignore goes on, Abort stops', () => {
+    const macro = extractBlock(read('packages/desktop/src-tauri/windows/installer-hooks.nsh'), '!macro NSIS_HOOK_PREUNINSTALL', '!macroend');
+    const ask = extractBlock(macro, 'ci_hub_check_engine:', 'ci_hub_engine_checked:\n');
+    expect(ask).toContain('-File "$0" -CheckEngine');
+    expect(ask).toMatch(/StrCmp \$1 "3" 0 ci_hub_engine_checked\s+MessageBox MB_ABORTRETRYIGNORE/);
+    expect(ask).toMatch(/\/SD IDIGNORE IDRETRY ci_hub_check_engine IDIGNORE ci_hub_engine_checked\s+Abort\s+ci_hub_engine_checked:/);
+    expect(macro.indexOf('ci_hub_engine_checked:\n')).toBeLessThan(macro.indexOf('-File "$0"$1'));
+  });
+
+  it('reads the engine record where the desktop app writes it, and knows the WSL engine by the same address', () => {
+    const engine = read('packages/desktop/src-tauri/src/docker_engine.rs');
+    expect(engine).toContain('pub const DOCKER_ENGINE_STATE_FILENAME: &str = "docker-engine.json";');
+    expect(engine).toContain('pub const WSL_ENGINE_TLS_HOST: &str = "tcp://127.0.0.1:2376";');
+    expect(engine).toContain('home.join(".docker").join("companionhub-wsl")');
+    expect(ps).toContain("$hubDataDir = Join-Path $appData 'companion-hub'");
+    expect(ps).toContain("[IO.Path]::Combine($DataDir, 'state', 'docker-engine.json')");
+    expect(ps).toContain("$DockerHost.TrimEnd('/') -eq 'tcp://127.0.0.1:2376'");
   });
 
   it('NSIS hook passes -DeleteAppData only when "Delete the application data" is ticked', () => {

@@ -52,6 +52,7 @@ SilentUnInstall silent
 !include "${HOOK}"
 
 Var UpdateMode
+Var PassiveMode
 Var DeleteAppDataCheckboxState
 
 !ifmacrodef NSIS_HOOK_PREFINISHPAGE
@@ -151,6 +152,10 @@ Function un.onInit
   ${GetOptions} $CMDLINE "/UPDATE" $R0
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
+  ${EndIf}
+  ${GetOptions} $CMDLINE "/P" $R0
+  ${IfNot} ${Errors}
+    StrCpy $PassiveMode 1
   ${EndIf}
   ${GetOptions} $CMDLINE "/DELETEAPPDATA" $R0
   ${IfNot} ${Errors}

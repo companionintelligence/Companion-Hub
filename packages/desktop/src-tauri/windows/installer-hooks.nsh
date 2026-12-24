@@ -58,6 +58,13 @@
 ; the data was gone. So the hook runs the template's own check first. It asks to close the
 ; app (or closes it when silent), Cancel ends the uninstall before anything is removed, and
 ; the template's check that follows finds nothing running.
+;
+; With the box ticked, the hook also asks the script whether the Docker engine the Hub ran on
+; answers (-CheckEngine, exit code 3 when it doesn't) before anything is removed. The Hub's
+; database lives in that engine. Uninstalled with the engine stopped, the files went and the
+; database stayed, and the next install started with the old Hub's owner and pairing. The prompt
+; lets you start Docker and retry, go on without it, or stop with everything still in place. A
+; silent uninstall goes on, a passive one doesn't ask, and the cleanup logs a warning in both.
 
 ; Written by an installer that replaces a different version, holding that installer's version.
 !define CI_HUB_REPLACING_MARKER ".ci-hub-replacing"
@@ -100,6 +107,15 @@
   IfFileExists "$INSTDIR\resources\uninstall-cleanup.ps1" 0 +2
     StrCpy $0 "$INSTDIR\resources\uninstall-cleanup.ps1"
   StrCmp $0 "" ci_hub_skip_cleanup 0
+    StrCmp $DeleteAppDataCheckboxState "1" 0 ci_hub_engine_checked
+    StrCmp $PassiveMode "1" ci_hub_engine_checked 0
+  ci_hub_check_engine:
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$0" -CheckEngine'
+    Pop $1
+    StrCmp $1 "3" 0 ci_hub_engine_checked
+    MessageBox MB_ABORTRETRYIGNORE|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "The Docker engine that ${PRODUCTNAME} runs on isn't answering, so its containers and data in Docker can't be deleted.$\n$\nTo delete them, start Docker, or open the WSL distribution it runs in, and select Retry.$\n$\nIf you select Ignore, they stay in Docker, and a later install may pick up the old data.$\n$\nIf you select Abort, the uninstall stops. Nothing has been removed yet." /SD IDIGNORE IDRETRY ci_hub_check_engine IDIGNORE ci_hub_engine_checked
+    Abort
+  ci_hub_engine_checked:
     ; -DeleteAppData only when "Delete the application data" is ticked (see above).
     StrCpy $1 ""
     StrCmp $DeleteAppDataCheckboxState "1" 0 +2

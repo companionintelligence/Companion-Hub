@@ -5,7 +5,10 @@ param(
     # and the Hub's and the apps' Docker volumes. The NSIS uninstaller passes this when "Delete the
     # application data" is ticked. Without it the data stays, so a reinstall comes back paired,
     # with its apps and their data.
-    [switch]$DeleteAppData
+    [switch]$DeleteAppData,
+    # Only ask whether the Docker engine the Hub used answers, and remove nothing: exit 3 when it
+    # doesn't. The NSIS uninstaller asks before it deletes the data, while the user can still start Docker.
+    [switch]$CheckEngine
 )
 
 $ErrorActionPreference = 'Continue'
@@ -217,7 +220,15 @@ function Remove-HubUserFiles {
     Remove-HubTunnelFiles (Join-Path $RoamingAppData 'tunnel')
 }
 
-if ($DeleteAppData) {
+$appData = [Environment]::GetFolderPath('ApplicationData')
+$localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+# Where the desktop app keeps the Hub's data. The Docker cleanup reads the Hub's engine from it.
+$hubDataDir = Join-Path $appData 'companion-hub'
+
+if ($CheckEngine) {
+    Write-CleanupLog 'INFO' 'Checking the Docker engine only; nothing is removed'
+}
+elseif ($DeleteAppData) {
     Write-CleanupLog 'INFO' "Deleting the Hub's data and Docker volumes too (-DeleteAppData)"
 }
 else {
@@ -249,14 +260,71 @@ function Add-DesktopDockerToPath {
 
 Add-DesktopDockerToPath
 
+# The engine the Hub ran on, as the desktop app and `cihub` recorded it in state\docker-engine.json,
+# or $null when there is no usable record.
+function Get-HubDockerHost {
+    param([string]$DataDir)
+    if ([string]::IsNullOrWhiteSpace($DataDir)) { return $null }
+    $statePath = [IO.Path]::Combine($DataDir, 'state', 'docker-engine.json')
+    if (-not (Test-Path -LiteralPath $statePath -PathType Leaf -ErrorAction SilentlyContinue)) { return $null }
+    try {
+        $dockerHost = ([IO.File]::ReadAllText($statePath) | ConvertFrom-Json -ErrorAction Stop).dockerHost
+    }
+    catch {
+        $dockerHost = $null
+    }
+    if ($dockerHost -is [string] -and $dockerHost -match '^(npipe|tcp|unix|ssh)://\S+$') { return $dockerHost }
+    Write-CleanupLog 'WARN' "$statePath names no Docker engine; using docker's current context"
+    return $null
+}
+
+# Points every docker call below at $DockerHost. A PC can have two engines, and docker's current
+# context need not be the Hub's: with Docker Desktop current and stopped, and the Hub on the engine in
+# WSL, the cleanup removed nothing, and the next install started with the old Hub's database.
+# DOCKER_HOST bypasses the TLS settings a context keeps, so the WSL engine's client certificate is
+# named here. Kept in step with `apply_docker_host` in the desktop's docker_engine.rs.
+function Use-DockerHost {
+    param([string]$DockerHost)
+    $env:DOCKER_HOST = $DockerHost
+    $env:DOCKER_CONTEXT = $null
+    $env:DOCKER_TLS_VERIFY = $null
+    $env:DOCKER_CERT_PATH = $null
+    if ($DockerHost.TrimEnd('/') -eq 'tcp://127.0.0.1:2376') {
+        $env:DOCKER_TLS_VERIFY = '1'
+        $env:DOCKER_CERT_PATH = [IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), '.docker', 'companionhub-wsl')
+    }
+}
+
+$hubDockerHost = Get-HubDockerHost $hubDataDir
+if ($hubDockerHost) {
+    Write-CleanupLog 'INFO' "Using the Docker engine the Hub ran on: $hubDockerHost"
+    Use-DockerHost $hubDockerHost
+}
+
+if ($CheckEngine) {
+    # With no engine recorded there is nothing to say the Hub ever ran in Docker here.
+    if (-not $hubDockerHost) { exit 0 }
+    if (Get-Command docker -ErrorAction SilentlyContinue) {
+        docker version 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { exit 0 }
+    }
+    Write-CleanupLog 'WARN' "The Docker engine the Hub ran on ($hubDockerHost) is not answering"
+    exit 3
+}
+
 # The engine the desktop app sets up in WSL answers only while its WSL distro runs. Stopped, every
 # docker call below fails behind 2>$null and the log reads like a run that found nothing to remove.
 # The cleanup doesn't start the engine. It says so and goes on.
 function Test-DockerEngine {
     docker version 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) { return }
-    $context = @(docker context show 2>$null) | Select-Object -First 1
-    $engine = if ($context) { "The Docker engine (context $context)" } else { 'The Docker engine' }
+    if ($hubDockerHost) {
+        $engine = "The Docker engine the Hub ran on ($hubDockerHost)"
+    }
+    else {
+        $context = @(docker context show 2>$null) | Select-Object -First 1
+        $engine = if ($context) { "The Docker engine (context $context)" } else { 'The Docker engine' }
+    }
     Write-CleanupLog 'WARN' "$engine is not answering; the Hub's and the apps' containers may remain"
 }
 
@@ -460,9 +528,6 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
     Write-CleanupLog 'INFO' 'Docker is not available; skipping Docker cleanup'
 }
 # END docker cleanup
-
-$appData = [Environment]::GetFolderPath('ApplicationData')
-$localAppData = [Environment]::GetFolderPath('LocalApplicationData')
 
 # Current user. GetFolderPath honors relocated/roaming AppData.
 Remove-HubUserFiles $appData $localAppData ([Environment]::GetFolderPath('Startup'))
