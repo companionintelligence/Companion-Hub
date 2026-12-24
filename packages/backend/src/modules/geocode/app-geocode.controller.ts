@@ -24,7 +24,9 @@ function refusedWith(...codes: AppGeocodeErrorCode[]) {
  *
  * Only from inside the appliance ({@link InternalOriginGuard}: no tunnel marker, no public forwarded hop), and only with
  * the app's own managed key (`HUB_APP_KEY`), bound to the URN in the path ({@link ManagedAppKeyGuard}). The Hub asks
- * Companion Portal with its device key, which the app never sees. Refusals are `{ error: { code, message } }`.
+ * Companion Portal with its device key, which the app never sees. The route's own refusals are
+ * `{ error: { code, message } }`. The guards' come first, in Nest's shape: 403 from outside the appliance, 401 for a
+ * missing key or another app's.
  */
 @Controller('geocode')
 export class AppGeocodeController {
