@@ -1,14 +1,15 @@
 import { Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import { LoggerService } from '@/core/logger/logger.service';
-import type {
-  CuratedModel,
-  HardwareProfile,
-  HardwareTier,
-  HostPlatform,
-  InferenceBackendType,
-  ModelModality,
-  ModelState,
-  TrackedModel,
+import {
+  cardTooSmallForModels,
+  type CuratedModel,
+  type HardwareProfile,
+  type HardwareTier,
+  type HostPlatform,
+  type InferenceBackendType,
+  type ModelModality,
+  type ModelState,
+  type TrackedModel,
 } from '@ci-hub/common/types';
 import { sameModelId } from '@/common/helpers/hub-pool';
 import { omlxModelsMatch } from '@/common/helpers/omlx-model-id';
@@ -37,7 +38,18 @@ const HOST_SERVED_BACKENDS = new Set<InferenceBackendType>(['vllm', 'omlx']);
 // KV-cache/context growth, and (for shared pools) everything else running on the machine.
 const VRAM_BUDGET_FRACTION = 0.9; // dedicated discrete-GPU VRAM
 const UNIFIED_MEMORY_BUDGET_FRACTION = 0.7; // Apple Silicon: GPU shares system RAM with the OS/apps
-const SYSTEM_RAM_BUDGET_FRACTION = 0.7; // CPU-only inference, out of system RAM
+const SYSTEM_RAM_BUDGET_FRACTION = 0.7; // CPU-only inference or an x86 APU, out of ordinary system RAM
+
+// The most a model may take of ordinary system RAM on a computer with 16 GB or less, which also runs the Hub and its
+// apps. Footprints here are weights, and a loaded model takes 1 to 3 GB more: 70% of a 16 GB laptop let in Gemma 4 12B,
+// whose weights are 7.7 or 8.4 GB depending on the engine, and which takes 10 to 11 GB once it is running.
+const SMALL_COMPUTER_MAX_RAM_MB = 16 * 1024;
+const SMALL_COMPUTER_MODEL_BUDGET_MB = 7 * 1024;
+
+function ordinaryRamBudgetMb(totalRamMb: number): number {
+  const share = Math.floor(totalRamMb * SYSTEM_RAM_BUDGET_FRACTION);
+  return totalRamMb <= SMALL_COMPUTER_MAX_RAM_MB ? Math.min(share, SMALL_COMPUTER_MODEL_BUDGET_MB) : share;
+}
 
 // CPU inference of large models is impractically slow, so cap CPU-only picks to small/fast models.
 const CPU_ONLY_MAX_PARAMETER_SCALE = 14; // billions of parameters
@@ -421,14 +433,15 @@ export class ModelRegistryService implements OnModuleInit {
       // its "VRAM" is ordinary DDR/LPDDR system RAM. ARM unified-memory parts (Apple
       // Silicon, NVIDIA Grace) are purpose-built high-bandwidth and run dense models
       // well, so gate on the CPU arch rather than vendor (which also excludes them).
+      const ordinaryRam = profile.cpu.arch === 'x86_64';
       return {
-        budgetMb: Math.floor(totalRamMb * UNIFIED_MEMORY_BUDGET_FRACTION),
+        budgetMb: ordinaryRam ? ordinaryRamBudgetMb(totalRamMb) : Math.floor(totalRamMb * UNIFIED_MEMORY_BUDGET_FRACTION),
         cpuOnly: false,
         vendor: profile.gpu.vendor as GpuVendorKey,
-        bandwidthConstrained: profile.cpu.arch === 'x86_64',
+        bandwidthConstrained: ordinaryRam,
       };
     }
-    if (profile.gpu.available && profile.gpu.vramMb > 0 && GPU_INFERENCE_VENDORS.has(profile.gpu.vendor)) {
+    if (profile.gpu.available && profile.gpu.vramMb > 0 && GPU_INFERENCE_VENDORS.has(profile.gpu.vendor) && !cardTooSmallForModels(profile)) {
       // Discrete GPU (nvidia/amd): the model must fit in dedicated VRAM.
       return {
         budgetMb: Math.floor(profile.gpu.vramMb * VRAM_BUDGET_FRACTION),
@@ -437,8 +450,9 @@ export class ModelRegistryService implements OnModuleInit {
         bandwidthConstrained: false,
       };
     }
-    // No GPU Ollama can offload to (none, or unsupported like Intel): run on the CPU out of system RAM.
-    return { budgetMb: Math.floor(totalRamMb * SYSTEM_RAM_BUDGET_FRACTION), cpuOnly: true, vendor: 'cpu', bandwidthConstrained: false };
+    // No GPU Ollama can offload to (none, or unsupported like Intel), or one too small to be worth it: run on the CPU
+    // out of system RAM.
+    return { budgetMb: ordinaryRamBudgetMb(totalRamMb), cpuOnly: true, vendor: 'cpu', bandwidthConstrained: false };
   }
 
   /**
@@ -460,11 +474,11 @@ export class ModelRegistryService implements OnModuleInit {
       if (picks.length > 0 || budget.cpuOnly) {
         return picks;
       }
-      // A discrete GPU too small to hold any model (e.g. 2GB VRAM): fall back to CPU inference out of
+      // A discrete GPU too small to hold any of this engine's models: fall back to CPU inference out of
       // system RAM so a tiny-GPU box still gets a usable, size-capped pick.
       return this.pickBestFittingLlms(
         {
-          budgetMb: Math.floor(profile.ram.totalMb * SYSTEM_RAM_BUDGET_FRACTION),
+          budgetMb: ordinaryRamBudgetMb(profile.ram.totalMb),
           cpuOnly: true,
           vendor: 'cpu',
           bandwidthConstrained: false,

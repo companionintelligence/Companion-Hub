@@ -185,7 +185,19 @@ export const SystemOverview = ({ hardware, tier, onRescan, rescanning = false, a
       {/* The Hub's warning Alert: the icon and heading in the warning colour, the text in the page's own
           colours, and commands in the muted blocks the ROCm card uses. role="note" because it is
           guidance, not news; the install's own error keeps role="alert". */}
-      {noGpu && (
+      {tier === 'insufficient' && (
+        <Alert variant="warning" role="note" className="mt-4" data-testid="ai-unsupported">
+          <AlertIcon>
+            <AlertTriangle strokeWidth={2} />
+          </AlertIcon>
+          <AlertDescription className="text-xs">
+            <strong>{t('ONBOARDING_AI_UNSUPPORTED_STRONG')}</strong> {t('ONBOARDING_AI_UNSUPPORTED_DESC')}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {/* It says AI runs on the CPU, which it doesn't on a computer too small for it. */}
+      {noGpu && tier !== 'insufficient' && (
         <Alert variant="warning" role="note" className="mt-4">
           <AlertIcon>
             <AlertTriangle strokeWidth={2} />

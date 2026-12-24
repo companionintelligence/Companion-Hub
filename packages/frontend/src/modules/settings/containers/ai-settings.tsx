@@ -909,6 +909,9 @@ export const AiSettingsContainer = () => {
   }
 
   const isInsufficient = profile.tier === 'insufficient';
+  // The Hub ignores cloud keys until its operator turns cloud fallback on, so the key box stays away until then. A key
+  // saved earlier still shows, so that it can be removed.
+  const showCloudProviders = cloudPolicy?.allowCloudFallback === true || cloudProviders.length > 0;
   const backendCompatibleRecommendedModels = profile.recommendedModels.filter((model) => isCompatibleWithBackend(model, selectedBackend));
   const backendAvailableModels = profile.availableModels.filter((model) => isCompatibleWithBackend(model, selectedBackend));
   const selectedModels = backendAvailableModels.filter((model) => selectedModelIds.includes(model.id));
@@ -1218,12 +1221,19 @@ export const AiSettingsContainer = () => {
           <p className="mt-1">
             {cloudPolicy.allowCloudFallback
               ? 'Automatic failover to enabled cloud providers is permitted when local engines are unreachable.'
-              : 'Hub never forwards local inference prompts to external cloud APIs automatically when local engines are unavailable. Keys below are only injected into apps you explicitly authorize.'}
+              : 'Hub never forwards local inference prompts to external cloud APIs automatically when local engines are unavailable, and apps are not given any saved cloud key.'}
           </p>
         </div>
       )}
 
-      <CloudProviderCard providers={cloudProviders} insufficientHardware={isInsufficient} onUpdate={setCloudProviders} />
+      {showCloudProviders && (
+        <CloudProviderCard
+          providers={cloudProviders}
+          keysUsed={cloudPolicy?.allowCloudFallback !== false}
+          insufficientHardware={isInsufficient}
+          onUpdate={setCloudProviders}
+        />
+      )}
 
       <div className="flex justify-end">
         <Button intent="primary" onClick={() => setConfirmOpen(true)} loading={saving} data-testid="ai-settings-save-btn">

@@ -1,5 +1,11 @@
 import { Test, type TestingModule } from '@nestjs/testing';
+import { InferenceBackendRegistry } from '../backends/backend-registry';
+import type { GpuProcessSamplerService } from '../gpu-process-sampler.service';
 import { HardwareInspectorService } from '../hardware-inspector.service';
+import { MemoryManagerService } from '../memory-manager.service';
+import { ModelPullerService } from '../model-puller.service';
+import { ModelRegistryService } from '../model-registry.service';
+import { ModelResidencyService } from '../model-residency.service';
 import { HostMetricsService } from '@/modules/system/host-metrics.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { FilesystemService } from '@/core/filesystem/filesystem.service';
@@ -7,6 +13,7 @@ import { buildCheckInPayload } from '@/modules/registration/check-in-payload';
 import { mock, type MockProxy } from 'vitest-mock-extended';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import si from 'systeminformation';
+import { modelPoolFor } from '@ci-hub/common/types';
 
 const { execAsyncMock, archOverride, uptimeOverride } = vi.hoisted(() => ({
   execAsyncMock: vi.fn(),
@@ -119,6 +126,80 @@ describe('HardwareInspectorService', () => {
       expect(profile.gpu.unifiedMemory).toBe(true);
       expect(profile.gpu.vramMb).toBe(122880);
       expect(profile.tier).toBe('high');
+    });
+
+    // lspci in the Hub's container gives an Intel processor's graphics 256 MB, their window into the computer's memory. Read as
+    // a card with 256 MB, they left models no memory, and the Hub refused to download the model it had suggested itself.
+    describe('graphics in an Intel processor', () => {
+      const detectIntel = async (totalMb: number, vram: number | null = 256, model = 'TigerLake-LP GT2 [Iris Xe Graphics]') => {
+        (si.graphics as any) = vi.fn().mockResolvedValue({ controllers: [{ vendor: 'Intel Corporation', model, vram }] });
+        (si.cpu as any) = vi.fn().mockResolvedValue({ cores: 8, brand: 'Core™ i5-1135G7' });
+        filesystemService.readTextFile.mockImplementation(async (filePath: string) =>
+          filePath === '/host/proc/meminfo' ? `MemTotal: ${totalMb * 1024} kB\nMemAvailable: ${7_000 * 1024} kB` : null,
+        );
+        filesystemService.pathExists.mockResolvedValue(false);
+        execAsyncMock.mockRejectedValue(new Error('no nvidia-smi on this computer'));
+        return service.detect();
+      };
+
+      it.each([256, 128, 0, null])('share the memory of the computer when lspci says %s MB', async (vram) => {
+        const profile = await detectIntel(16_077, vram);
+
+        expect(profile.gpu).toMatchObject({
+          available: true,
+          vendor: 'intel',
+          model: 'TigerLake-LP GT2 [Iris Xe Graphics]',
+          unifiedMemory: true,
+          vramMb: 16_077,
+        });
+        expect(profile.effectiveInferenceMemoryMb).toBe(7_000);
+      });
+
+      // Ollama leaves them out by default, so they must not lift a computer above one without a graphics card.
+      it.each([
+        [12_288, 'insufficient'],
+        [16_077, 'cpu-only'],
+        [65_536, 'cpu-only'],
+      ])('rate a computer with %i MB like one without a graphics card: %s', async (totalMb, tier) => {
+        expect((await detectIntel(totalMb)).tier).toBe(tier);
+      });
+
+      it('are not taken for a card: an Arc keeps its own memory', async () => {
+        const { gpu } = await detectIntel(16_077, 16_384, 'DG2 [Arc A770]');
+
+        expect(gpu).toMatchObject({ vendor: 'intel', unifiedMemory: false, vramMb: 16_384 });
+      });
+
+      it('leave room to download, load, and pin the model the Hub suggests', async () => {
+        const profile = await detectIntel(16_077);
+        const registry = new ModelRegistryService(loggerService);
+        const engine = (type: string, running: boolean) =>
+          ({
+            type,
+            healthCheck: async () => ({ running, healthy: running, modelsLoaded: [] }),
+            listResident: async () => ({ backend: type, source: 'measured', models: [] }),
+          }) as never;
+        const backends = new InferenceBackendRegistry(
+          engine('ollama', true),
+          engine('vllm', false),
+          engine('lemonade', false),
+          engine('omlx', false),
+        );
+        const sampler = mock<GpuProcessSamplerService>();
+        sampler.sampleVramByProcess.mockResolvedValue([]);
+        const memory = new MemoryManagerService(loggerService, registry, backends, new ModelResidencyService(backends, loggerService), sampler);
+        const metrics = mock<HostMetricsService>();
+        metrics.getDisplayLoad.mockResolvedValue({ diskSize: 500, diskUsed: 100 } as never);
+        const puller = new ModelPullerService(loggerService, registry, service, memory, metrics, backends);
+
+        const suggested = registry.getRecommendedModelsForHardware(profile.tier, profile).find((m) => m.backend === 'ollama' && m.modality === 'llm');
+
+        expect(suggested?.id).toBe('qwen3-5-4b');
+        const footprintMb = suggested?.runtime.memoryFootprintMb ?? 0;
+        await expect(puller.evaluatePull('qwen3-5-4b')).resolves.toMatchObject({ canPull: true });
+        await expect(memory.canFitModel(profile, footprintMb)).resolves.toMatchObject({ fits: true });
+        await expect(memory.canPinModel(profile, footprintMb)).resolves.toEqual({ canPin: true });
+      });
     });
 
     it('S-HW-1.2: SHALL set gpu.vendor to none when no GPU detected', async () => {
@@ -965,6 +1046,36 @@ describe('HardwareInspectorService', () => {
       expect(tier).toBe('cpu-only');
     });
 
+    // An ordinary Intel laptop sold with 16 GB reports about 16,077 MB, and was told it can't run AI.
+    it('S-HW-3.1: a computer that reports 15 GB or more counts as 16 GB: cpu-only without a GPU, insufficient below that', () => {
+      const tierAt = (totalMb: number) =>
+        service.computeTier(
+          { available: false, vendor: 'none', model: '', vramMb: 0, unifiedMemory: false, driverVersion: '', runtimeAvailable: false },
+          { totalMb, availableMb: 8192 },
+        );
+      expect(tierAt(16384)).toBe('cpu-only');
+      expect(tierAt(16077)).toBe('cpu-only');
+      expect(tierAt(15360)).toBe('cpu-only');
+      expect(tierAt(15359)).toBe('insufficient');
+      expect(tierAt(12288)).toBe('insufficient');
+    });
+
+    it('S-HW-3.1: a 16 GB laptop with AMD graphics stays on the low tier, which it was never refused', () => {
+      const tier = service.computeTier(
+        {
+          available: true,
+          vendor: 'amd',
+          model: 'Radeon Graphics',
+          vramMb: 16077,
+          unifiedMemory: true,
+          driverVersion: '',
+          runtimeAvailable: false,
+        },
+        { totalMb: 16077, availableMb: 8192 },
+      );
+      expect(tier).toBe('low');
+    });
+
     it('S-HW-3.1: high tier for a discrete AMD card when only the host has ROCm passthrough', () => {
       const tier = service.computeTier(
         {
@@ -1069,6 +1180,24 @@ describe('HardwareInspectorService', () => {
       expect(service.computeTier(card(15360), ram)).toBe('medium');
       expect(service.computeTier(card(24564), ram)).toBe('high');
       expect(service.computeTier(card(3584), ram)).toBe('cpu-only');
+    });
+
+    it('S-HW-3.1: the smallest NVIDIA card with a GPU tier is the smallest that keeps its models', () => {
+      const ram = { totalMb: 63425, availableMb: 33734 };
+      const tierAndPool = (vramMb: number) => {
+        const gpu = {
+          available: true,
+          vendor: 'nvidia' as const,
+          model: 'card',
+          vramMb,
+          unifiedMemory: false,
+          driverVersion: '',
+          runtimeAvailable: true,
+        };
+        return [service.computeTier(gpu, ram), modelPoolFor({ gpu, ram })];
+      };
+      expect(tierAndPool(3839)).toEqual(['cpu-only', 'ram']);
+      expect(tierAndPool(3840)).toEqual(['low', 'vram']);
     });
 
     it('S-HW-3.1: high tier for a 24 GB NVIDIA card proven by the host probe without the container runtime', () => {
@@ -1855,6 +1984,16 @@ describe('HardwareInspectorService', () => {
         expect(profile.effectiveInferenceMemoryMb).toBe(12282);
       });
 
+      // Windows gives no live figure, so this one is what a model is sized against.
+      it('counts the computer memory beside a card too small for models', async () => {
+        windowsHost({ ...card, model: 'NVIDIA GeForce MX450', vramMb: 2048 });
+
+        const profile = await service.detect();
+
+        expect(profile.gpu).toMatchObject({ model: 'NVIDIA GeForce MX450', vramMb: 2048 });
+        expect(profile.effectiveInferenceMemoryMb).toBe(20000);
+      });
+
       it('takes a file stamped after the VM booted as proof and tiers by the card', async () => {
         uptimeOverride.value = 3 * 60 * 60;
         windowsHost({ ...card, updatedAt: new Date(Date.now() - HOUR_MS).toISOString() });
@@ -1959,6 +2098,22 @@ describe('HardwareInspectorService', () => {
       expect(profile.gpu.driverVersion).toBe('595.99.02');
       expect(profile.tier).toBe('medium');
       expect(profile.effectiveInferenceMemoryMb).toBe(8192);
+    });
+
+    it('SHALL report the memory free now beside a card too small for models, as for a computer without a card', async () => {
+      rtx3080LaptopContainerView();
+      filesystemService.readTextFile.mockImplementation(async (filePath: string) => {
+        if (filePath === '/data/state/hardware/nvidia.json') {
+          return JSON.stringify({ model: 'NVIDIA GeForce MX450', vramMb: 2048, driverVersion: '580.82', source: 'desktop-host-nvidia-smi' });
+        }
+        return filePath === '/host/proc/meminfo' ? meminfo : null;
+      });
+
+      const profile = await service.detect();
+
+      expect(profile.gpu).toMatchObject({ model: 'NVIDIA GeForce MX450', vramMb: 2048 });
+      expect(profile.effectiveInferenceMemoryMb).toBe(33_616);
+      expect((await service.getProfile()).effectiveInferenceMemoryMb).toBe(33_616);
     });
 
     it('SHALL trust the reading when systeminformation got it from nvidia-smi (a Hub on the host) and use the card name', async () => {

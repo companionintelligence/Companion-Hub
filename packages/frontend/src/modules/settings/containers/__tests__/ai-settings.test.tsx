@@ -167,8 +167,8 @@ vi.mock('@/modules/onboarding/components/ai-setup/backend-selection-card', () =>
 vi.mock('@/modules/onboarding/components/ai-setup/cloud-provider-card', () => ({
   // Clearing a field is the card's own job (cloud-provider-card.test.tsx); this double only hands
   // the container what a cleared field reports.
-  CloudProviderCard: ({ providers, onUpdate }: any) => (
-    <div data-testid="cloud-provider-card">
+  CloudProviderCard: ({ providers, keysUsed, onUpdate }: any) => (
+    <div data-testid="cloud-provider-card" data-keys-used={String(keysUsed)}>
       <span data-testid="cloud-providers-held">{providers.map((provider: any) => provider.provider).join(',')}</span>
       <button
         type="button"
@@ -1532,6 +1532,48 @@ describe('AiSettingsContainer', () => {
 
     const banner = await screen.findByTestId('cloud-fallback-policy-banner');
     expect(banner).toHaveTextContent('Cloud Inference Fallback Enabled (CI_HUB_ALLOW_CLOUD_FALLBACK=true)');
+  });
+
+  // A key entered while cloud fallback is off is saved and never used.
+  describe('the cloud key box', () => {
+    const POLICY_ON = { allowCloudFallback: true, hasCloudFallback: false, envFlag: 'CI_HUB_ALLOW_CLOUD_FALLBACK' };
+    const SAVED_KEY = [{ provider: 'openai', apiKey: '••••••••', enabled: true, stored: true }];
+
+    it('stays away while the Hub uses no cloud keys and none is saved', async () => {
+      renderAiSettings();
+
+      await screen.findByTestId('cloud-fallback-policy-banner');
+      expect(screen.queryByTestId('cloud-provider-card')).not.toBeInTheDocument();
+    });
+
+    it('shows a key saved earlier as one the Hub does not use, and goes once it is removed', async () => {
+      fetchConfiguredCloudProviders.mockResolvedValueOnce(SAVED_KEY);
+      const user = userEvent.setup();
+      renderAiSettings();
+
+      expect(await screen.findByTestId('cloud-provider-card')).toHaveAttribute('data-keys-used', 'false');
+      await user.click(screen.getByTestId('clear-cloud-keys'));
+      await user.click(screen.getByTestId('ai-settings-save-btn'));
+      await user.click(screen.getByTestId('ai-settings-confirm-btn'));
+
+      await waitFor(() => expect(removeCloudProviderConfig).toHaveBeenCalledWith('openai'));
+      await waitFor(() => expect(screen.queryByTestId('cloud-provider-card')).not.toBeInTheDocument());
+    });
+
+    it('is there once cloud fallback is on', async () => {
+      fetchCloudFallbackPolicy.mockResolvedValue(POLICY_ON);
+      renderAiSettings();
+
+      expect(await screen.findByTestId('cloud-provider-card')).toHaveAttribute('data-keys-used', 'true');
+    });
+
+    it('does not call a saved key unused when the Hub could not say', async () => {
+      fetchCloudFallbackPolicy.mockResolvedValue(null);
+      fetchConfiguredCloudProviders.mockResolvedValue(SAVED_KEY);
+      renderAiSettings();
+
+      expect(await screen.findByTestId('cloud-provider-card')).toHaveAttribute('data-keys-used', 'true');
+    });
   });
 
   // With Ollama the engine, Settings showed no card for it, so after onboarding nothing here offered

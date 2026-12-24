@@ -3,15 +3,16 @@ import axios from 'axios';
 import { LoggerService } from '@/core/logger/logger.service';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { hubContainerName } from '@/common/constants';
-import type {
-  BackendHealthStatus,
-  CuratedModel,
-  HardwareProfile,
-  InferenceBackendType,
-  InferenceModelInfo,
-  InferenceStatus,
-  TrackedModel,
-  ModelContextPlan,
+import {
+  type BackendHealthStatus,
+  type CuratedModel,
+  type HardwareProfile,
+  type InferenceBackendType,
+  type InferenceModelInfo,
+  type InferenceStatus,
+  type TrackedModel,
+  type ModelContextPlan,
+  modelPoolFor,
 } from '@ci-hub/common/types';
 import { clampContextCap } from '@/common/helpers/inference-context-cap';
 import { inventoryListsModel, sameModelId } from '@/common/helpers/hub-pool';
@@ -23,14 +24,7 @@ import { kvSequencesFor, probeContextCost, scaleCacheCost } from './context-cost
 import { estimateLoadedFootprintMb, FLOOR_CONTEXT, largestFittingWindow, type ModelMemoryInput } from './context-length.util';
 import { HardwareInspectorService } from './hardware-inspector.service';
 import { ModelRegistryService } from './model-registry.service';
-import {
-  type EvictionCandidate,
-  type EvictionOptions,
-  type EvictionPlan,
-  type EvictionScope,
-  MemoryManagerService,
-  modelPoolFor,
-} from './memory-manager.service';
+import { type EvictionCandidate, type EvictionOptions, type EvictionPlan, type EvictionScope, MemoryManagerService } from './memory-manager.service';
 import { CloudFallbackService, isCloudFallbackAllowed, speaksOpenAiCompletions } from './cloud-fallback.service';
 import { ModelPullerService } from './model-puller.service';
 import { InferenceBackendRegistry } from './backends/backend-registry';
@@ -87,7 +81,8 @@ export type LoadOutcome =
  * sent the request to Ollama anyway. Ollama loaded 51 GB of it and the out-of-memory killer took
  * Ollama, the desktop session and SSH with it. A discrete card is left out: Ollama puts what the card
  * cannot hold in system RAM, which costs speed. A request on an 8 GB card for a model the catalog
- * overstates is served that way today.
+ * overstates is served that way today. A card too small for models (`cardTooSmallForModels`) stays left out:
+ * no chat model passed the check against its memory, so Ollama has always served those requests.
  */
 export function loadsIntoSystemRam(profile: HardwareProfile): boolean {
   return profile.gpu.unifiedMemory || !profile.gpu.available;

@@ -807,7 +807,11 @@ const LLAMA_SERVER_ENGINES = ['ollama', 'lemonade'];
 export function gpuProcessOwner(processName: string, engines: ModelMemoryUsageEntrySummary[] | undefined): GpuProcessOwner {
   const name = processName.toLowerCase();
   const entryFor = (engine: string) => engines?.find((entry) => entry.backend === engine);
-  const owned = (engine: string) => ({ engine, inModelMemory: entryFor(engine)?.source === 'process' });
+  // An engine has a second entry beside a card too small for models, for what it put on that card.
+  const owned = (engine: string) => ({
+    engine,
+    inModelMemory: engines?.some((entry) => entry.backend === engine && entry.source === 'process') ?? false,
+  });
 
   for (const [engine, pattern] of Object.entries(ENGINE_PROCESS_PATTERNS)) {
     if (pattern.test(name)) return owned(engine);

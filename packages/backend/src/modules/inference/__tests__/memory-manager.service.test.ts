@@ -878,6 +878,60 @@ describe('MemoryManagerService', () => {
     });
   });
 
+  // Ollama puts what it can of a model on the card and the rest in ordinary memory, whether or not Docker can use the card.
+  describe('beside an NVIDIA card too small for models', () => {
+    const SPLIT = 'qwen3.5:4b';
+    const laptop = (availableMb = 8_000): HardwareProfile =>
+      makeProfile({
+        gpu: { available: true, vendor: 'nvidia', model: 'MX450', vramMb: 2048, unifiedMemory: false, driverVersion: '580', runtimeAvailable: false },
+        ram: { totalMb: 16_077, availableMb, sampledAt: '2026-12-24T12:00:00.000Z' },
+        effectiveInferenceMemoryMb: availableMb,
+        tier: 'cpu-only',
+      });
+    /** 5,000 MB of model, 900 MB of it on the card, where the vendor tool sees 1,150 MB with the runner's own. */
+    const splitResident = () => {
+      reportResidency([
+        {
+          backend: 'ollama',
+          source: 'measured',
+          models: [resident(SPLIT, { totalBytes: 5_000 * MiB, engineGpuBytes: 900 * MiB, contextLength: 32_768 })],
+        },
+        ...nothingResident().filter((entry) => entry.backend !== 'ollama'),
+      ]);
+      gpuSampler.sampleVramByProcess.mockResolvedValue([{ pid: 1, processName: '/usr/local/lib/ollama/llama-server', vramMb: 1_150 }]);
+    };
+
+    it('counts each part of a model where it is, and checks the next load against ordinary memory', async () => {
+      splitResident();
+
+      const budget = await service.calculateBudget(laptop());
+
+      expect(budget.usage.backends).toEqual([
+        { backend: 'ollama', models: [SPLIT], pool: 'ram', usedMb: 4_100, source: 'engine' },
+        { backend: 'ollama', models: [SPLIT], pool: 'vram', usedMb: 1_150, source: 'process' },
+      ]);
+      expect(budget).toMatchObject({ modelUsedRamMb: 4_100, modelUsedVramMb: 1_150 });
+      expect(await service.loadHeadroomMb(laptop())).toBe(8_000 - 2_048);
+    });
+
+    it("gives a model back only its part in ordinary memory, for its own window and for another model's load", async () => {
+      splitResident();
+      modelRegistry.getTrackedModels.mockReturnValue([]);
+      modelRegistry.getCatalog.mockReturnValue([]);
+
+      expect(await service.modelCeilingMb(laptop(), 'ollama', SPLIT)).toBe(8_000 + 4_100 - 2_048);
+      const plan = await service.planEviction(laptop(), 4_500, { backend: 'ollama', backendModelId: 'gemma4:e4b' }, { scope: 'operator' });
+      expect(plan).toMatchObject({ canFree: false, freedMb: 4_100 });
+    });
+
+    it('sizes the next load and a pin by the whole model', async () => {
+      splitResident();
+
+      expect(await service.footprintSighting(laptop(), 'ollama', SPLIT)).toEqual({ footprintMb: 5_000, contextLength: 32_768, source: 'engine' });
+      expect(await service.canPinModel(laptop(), 3_500, { backend: 'ollama', backendModelId: SPLIT })).toEqual({ canPin: true });
+    });
+  });
+
   // ─── canPinModel ──────────────────────────────────────────────────
 
   describe('canPinModel', () => {

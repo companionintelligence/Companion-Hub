@@ -136,7 +136,6 @@ vi.mock('../components/ai-setup-step', () => ({
             selectedModels: ['phi-4-mini'],
             installedCatalogIds: ['phi-4-mini'],
             backend: 'ollama',
-            cloudProviders: [],
             remoteAccess: [],
             skipped: false,
             installBlocked: false,
@@ -153,7 +152,6 @@ vi.mock('../components/ai-setup-step', () => ({
             selectedModels: [],
             installedCatalogIds: [],
             backend: 'ollama',
-            cloudProviders: [],
             remoteAccess: [],
             skipped: false,
             installBlocked: false,
@@ -167,27 +165,9 @@ vi.mock('../components/ai-setup-step', () => ({
         onClick={() =>
           onConfigChange?.({
             agentFrameworks: ['openclaw'],
-            selectedModels: [],
-            installedCatalogIds: [],
-            backend: 'ollama',
-            cloudProviders: [{ provider: 'openai', apiKey: 'sk-test', enabled: true }],
-            remoteAccess: [],
-            skipped: false,
-            installBlocked: false,
-          })
-        }
-      >
-        emit-ai-config-cloud
-      </button>
-      <button
-        type="button"
-        onClick={() =>
-          onConfigChange?.({
-            agentFrameworks: ['openclaw'],
             selectedModels: ['llama3-3-70b'],
             installedCatalogIds: [],
             backend: 'ollama',
-            cloudProviders: [],
             remoteAccess: [],
             skipped: false,
             installBlocked: false,
@@ -204,7 +184,6 @@ vi.mock('../components/ai-setup-step', () => ({
             selectedModels: ['phi-4-mini'],
             installedCatalogIds: ['phi-4-mini'],
             backend: 'ollama',
-            cloudProviders: [],
             remoteAccess: [],
             skipped: false,
             installBlocked: false,
@@ -221,7 +200,6 @@ vi.mock('../components/ai-setup-step', () => ({
             selectedModels: ['phi-4-mini'],
             installedCatalogIds: ['phi-4-mini'],
             backend: 'ollama',
-            cloudProviders: [],
             remoteAccess: [],
             skipped: false,
             installBlocked: false,
@@ -630,15 +608,6 @@ describe('OnboardingPage (single vertical form)', () => {
 
     // The openclaw agent is in the list (apps emitted empty, so only agent remains).
     expect(screen.getByTestId('install-step')).toHaveAttribute('data-apps', 'ci-openclaw');
-  });
-
-  it('includes cloud provider config in the AI setup config', async () => {
-    const user = userEvent.setup();
-    renderPage();
-
-    // emit-ai-config-cloud provides a cloud provider; verify the form accepts it.
-    await user.click(screen.getByRole('button', { name: 'emit-ai-config-cloud' }));
-    expect(screen.getByTestId('finish-setup-btn')).toBeEnabled();
   });
 
   it('includes companion apps in the install list when selected', async () => {

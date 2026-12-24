@@ -1,7 +1,7 @@
 import { getAppListing, getInstalledApps, installApp } from '@/api-client/sdk.gen';
 import { formatApiError } from '@/lib/format-api-error';
 import { asLegacyTranslate } from '@/lib/i18n/legacy-translate';
-import { fetchInferencePreferences, pinInferenceModel, saveCloudProviderConfig, saveInferencePreferences } from '@/lib/inference/inference-api';
+import { fetchInferencePreferences, pinInferenceModel, saveInferencePreferences } from '@/lib/inference/inference-api';
 import {
   automaticRunnersForBackend,
   installAndStartInferenceRunners,
@@ -140,11 +140,10 @@ const samePreferences = (a: PreferenceModels, b: PreferenceModels) =>
 
 type InstalledStatus = 'running' | 'installing' | 'install_failed' | 'resting';
 
-type AiPhaseStatus = 'pending' | 'installing-runners' | 'configuring-cloud' | 'pulling-models' | 'pinning-models' | 'done' | 'skipped';
+type AiPhaseStatus = 'pending' | 'installing-runners' | 'pulling-models' | 'pinning-models' | 'done' | 'skipped';
 
 interface AiPhaseState {
   status: AiPhaseStatus;
-  cloudConfigured: boolean;
   modelProgress: Record<string, number>; // modelId -> 0-100
   modelErrors: Record<string, string>;
   modelsDone: boolean;
@@ -178,7 +177,6 @@ export const InstallStep = ({
   const [done, setDone] = useState(false);
   const [aiPhase, setAiPhase] = useState<AiPhaseState>({
     status: aiSetupConfig && !aiSetupConfig.skipped ? 'pending' : 'skipped',
-    cloudConfigured: false,
     // A model the engine already had is done before the first poll.
     modelProgress: Object.fromEntries((aiSetupConfig?.installedCatalogIds ?? []).map((id) => [id, 100])),
     modelErrors: {},
@@ -385,22 +383,6 @@ export const InstallStep = ({
                 error: `${t('ONBOARDING_INFERENCE_RUNNERS_FAILED')} ${describePullStartError(error)}`,
               }));
             }
-          }
-
-          // Configure cloud providers
-          if (aiSetupConfig.cloudProviders.length > 0) {
-            setAiPhase((prev) => ({ ...prev, status: 'configuring-cloud' }));
-            for (const cp of aiSetupConfig.cloudProviders) {
-              try {
-                await saveCloudProviderConfig({ provider: cp.provider, apiKey: cp.apiKey, enabled: cp.enabled });
-              } catch {
-                setAiPhase((prev) => ({
-                  ...prev,
-                  error: t('ONBOARDING_INSTALL_FAILED_CONFIGURE_PROVIDER', { provider: cp.provider, status: 0 }),
-                }));
-              }
-            }
-            setAiPhase((prev) => ({ ...prev, cloudConfigured: true }));
           }
         }
 
@@ -1112,12 +1094,6 @@ export const InstallStep = ({
                   testId="inference-runner-warning"
                 />
               ))}
-          {aiSetupConfig?.cloudProviders && aiSetupConfig.cloudProviders.length > 0 && (
-            <div className="flex items-center gap-2 px-3 py-1.5 text-sm">
-              {aiMark(aiPhase.cloudConfigured ? 'done' : aiPhase.status === 'configuring-cloud' ? 'working' : 'waiting')}
-              <span>{t('ONBOARDING_CLOUD_PROVIDERS_CONFIGURED')}</span>
-            </div>
-          )}
           {aiSetupConfig?.selectedModels.map((modelId) => (
             <div key={modelId} className="flex items-center gap-2 px-3 py-1.5 text-sm" data-testid={`model-row-${modelId}`}>
               {aiMark(modelMark(modelId), modelLabel(modelMark(modelId)))}

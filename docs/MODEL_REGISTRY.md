@@ -54,7 +54,12 @@ there is no separate hand-maintained ID→hardware-bracket table to keep in sync
 1. `computeInferenceBudget()` turns a `HardwareProfile` into a usable memory budget (discrete VRAM,
    Apple/AMD unified memory, or CPU/system RAM), applying the appropriate headroom fraction
    (`VRAM_BUDGET_FRACTION` 0.9 / `UNIFIED_MEMORY_BUDGET_FRACTION` 0.7 / `SYSTEM_RAM_BUDGET_FRACTION` 0.7).
-   Only NVIDIA, AMD and Apple GPUs count as offload targets, so an Intel GPU is budgeted as CPU. These
+   Where the model runs in ordinary system RAM (a CPU-only computer, or an x86 APU) and there is 16 GB of
+   it or less, the budget is at most 7 GB (`SMALL_COMPUTER_MODEL_BUDGET_MB`). That computer also runs the
+   Hub and its apps, and a running model takes 1 to 3 GB more than its weights. A 16 GB laptop therefore
+   starts on Qwen3.5 4B and not on Gemma 4 12B, which takes 10 to 11 GB once it is running.
+   Only NVIDIA, AMD and Apple GPUs count as offload targets, so an Intel GPU is budgeted as CPU. So is an
+   NVIDIA card under 4 GB beside 16 GB of RAM or more (see **Small NVIDIA cards** after the list). These
    fractions are the recommender's. A pull, load or pin is checked against a different budget, described
    after the list.
 2. `pickBestFittingLlms()` filters the catalog to models whose `runtime.memoryFootprintMb` fits that
@@ -78,12 +83,22 @@ there is no separate hand-maintained ID→hardware-bracket table to keep in sync
    the actual best-fit ranking above is what selects the recommended set — not this field alone.
 4. A download (`ModelPullerService.evaluatePull`) ignores what is loaded right now. It refuses a model
    only when its weights cannot fit in the node's whole model budget with nothing else loaded: a
-   discrete card's VRAM less 512 MB, otherwise the RAM budget. The weights are measured by a lower
-   bound, 4 bits per parameter (`params`) capped at the download size, not by `memoryFootprintMb`.
-   For most rows that footprint is the download plus 10 %, and some downloads hold far more than the
-   engine puts on the card. A model that only its footprint says will not fit still downloads, and
-   the Hub logs a warning that a pin or load may refuse it. So a 10 GB card downloads gemma4-e4b and
-   refuses gemma4-31b (at least 14,781 MB).
+   discrete card's VRAM less 512 MB, otherwise (and beside a small NVIDIA card) the RAM budget. The
+   weights are measured by a lower bound, 4 bits per parameter (`params`) capped at the download size,
+   not by `memoryFootprintMb`. For most rows that footprint is the download plus 10 %, and some
+   downloads hold far more than the engine puts on the card. A model that only its footprint says will
+   not fit still downloads, and the Hub logs a warning that a pin or load may refuse it. So a 10 GB card
+   downloads gemma4-e4b and refuses gemma4-31b (at least 14,781 MB).
+
+**Small NVIDIA cards (2026-12-24).** An NVIDIA card under 4 GB in a computer with 16 GB of RAM or more counts as too small
+for models (`cardTooSmallForModels` in `packages/common/src/inference/model-pool.ts`). What fits the card is far weaker than
+what fits the RAM: a 16 GB laptop with a 2 GB card started on DeepSeek R1 1.5B, and the same laptop without the card on
+Qwen3.5 4B. So `modelPoolFor()` in the same file answers RAM for it, and the recommendation, the window an app is handed, and
+the memory checks in the table below size models as they do without a card. Setup recommends Ollama there, because vLLM serves
+only from the card. Ollama still puts what it can of each model on the card. It runs on the computer itself and reaches the
+card through the NVIDIA driver, so the rule does not ask whether Docker can use the card. A 4 GB card holds a 4B model itself,
+so nothing changes from there up (from 3,840 MB, with the slack described below). `small-nvidia-card.test.ts` lists the first
+model for cards of 2 to 8 GB beside 16 and 32 GB of RAM.
 
 **Preferred rows and MTP builds (2026-12-13).** The four Q4-class Qwen 4 rows (`qwen4-35b`, `qwen4-35b-lemonade`,
 `qwen4-35b-mlx`, `qwen4-35b-mtp-mlx`) carry `metadata.preferredDefault`: among the rows that fit, they lead their engine's
@@ -91,7 +106,9 @@ list, scored or not. The preference orders only what already passed the filters 
 model it cannot hold: the 37 GB build is the default only where the engine's footprint fits, which is a discrete card of about
 40 GB or more, a Mac or an AMD APU with 64 GB or more, never a CPU-only box (the 14B cap), and never an Ollama older than the
 row's `minEngineVersion` (0.40.21), which hides the row. `getRecommendedVisionModel()` still sorts with `compareLlmCandidates()`:
-it has no fit check, so a preference there would reach a 16 GB card. The vLLM Qwen 4 row (BF16) carries no preference.
+it has no fit check, so a preference there would reach a 16 GB card. That is also why an app whose chat model sees images gets
+that one for images too while this computer doesn't have the vision model (`inference-env-resolver.ts`). The vLLM Qwen 4 row
+(BF16) carries no preference.
 `runtime.speculativeDecoding: 'mtp'` says a row's files hold the trained MTP head. It does not say the engine uses it: Ollama's
 `qwen4:35b-a3b` tag sets `draft_num_predict` 4 in its parameters and drafts unasked (Ollama drafts from an embedded head only
 when `draft_num_predict` is above 0), while oMLX has a per-model MTP switch, and Trust Remote Code for `qwen4-35b-mtp-mlx`,
@@ -119,8 +136,8 @@ What the Hub checks at each step, since the fractions above apply only to the re
 |---|---|
 | Browse and pull | Free disk must cover the download, and an engine that says it does not offer the model refuses it. The row must be offered for the node's tier: a chat row hidden by tier cannot be pulled. The embedding and speech rows carry hand-set tier columns in `EXTRAS_TOON`. A vLLM row cannot be pulled through the Hub, which has no download API for it. An oMLX row downloads through oMLX's admin API. |
 | Pull, memory | Item 4 above: the weights' lower bound against the whole model budget, with nothing else loaded. Free memory is reported and never gates a download. |
-| Load and pin | The model budget less what the engines hold now. A discrete card's budget is the pooled VRAM less 512 MB per card. On unified memory and CPU hosts it is system RAM less 2,048 MB (on unified memory also capped by what the GPU can address), and the load check reads live available memory where the host reports it. `DOCKER_OVERHEAD_PER_CONTAINER_MB` (500) is in the code, but `setRunningAppCount` has no caller outside tests, so no per-container allowance is applied. |
-| Load for an app's request | A model the Hub tracks gets the load check first. From v0.3.16 so does a catalog model that an engine lists and the Hub has not tracked since it started. Where the model would load into system memory (unified memory, or no GPU), does not fit, no room can be made and nothing else can take the request, the Hub answers 503 (`insufficient_memory`). On a discrete GPU the request still goes to the engine. A custom tag the catalog does not know goes straight to the engine. |
+| Load and pin | The model budget less what the engines hold now. A discrete card's budget is the pooled VRAM less 512 MB per card. On unified memory, on CPU hosts, and beside a small NVIDIA card it is system RAM less 2,048 MB (on unified memory also capped by what the GPU can address), and the load check reads live available memory where the host reports it. `DOCKER_OVERHEAD_PER_CONTAINER_MB` (500) is in the code, but `setRunningAppCount` has no caller outside tests, so no per-container allowance is applied. |
+| Load for an app's request | A model the Hub tracks gets the load check first. From v0.3.16 so does a catalog model that an engine lists and the Hub has not tracked since it started. Where the model would load into system memory (unified memory, or no GPU), does not fit, no room can be made and nothing else can take the request, the Hub answers 503 (`insufficient_memory`). On a discrete GPU, a small NVIDIA card included, the request still goes to the engine. A custom tag the catalog does not know goes straight to the engine. |
 | Context window | A load and an app handout start at 65,536 tokens (an app's own minimum can raise that), step down by halves to 4,096 until the model fits, and are capped by the model's own window. A request an app sends to Ollama with its own `num_ctx` is loaded at that `num_ctx` instead. |
 | Pin after a restart | Pins are saved and restored. After a Hub restart the Hub marks a pinned model as pinned at once if an engine still holds it. Otherwise the Hub keeps the pin, and the model shows as pinned when the Hub next loads or checks it. |
 | Unload | Ollama and Lemonade unload for real. For vLLM, oMLX and LocalAI the Hub logs the request and returns without unloading. |
@@ -129,7 +146,14 @@ What the Hub checks at each step, since the fractions above apply only to the re
 The tier itself comes from GPU memory against 16, 8 and 4 GB rungs, each with 256 MB of slack, once the GPU
 runtime is ready. On Apple Silicon the figure is total RAM, and on an AMD APU it is the memory the driver
 says the GPU can address. Without a ready GPU, a unified-memory node is rated by total RAM against 32, 16 and
-8 GB, and any other node is `cpu-only` from 16 GB of RAM and `insufficient` below that.
+8 GB, and any other node is `cpu-only` from 16 GB of RAM and `insufficient` below that. A 16 GB computer
+reports a little less than 16,384 MB, so that last rung starts at 15 GB (`SIXTEEN_GB_COMPUTER_MIN_RAM_MB`).
+
+The graphics in an Intel processor count as unified memory, so the checks above measure a model against the
+computer's RAM. On Linux `lspci` gives them their window into that memory, usually 256 MB, and a card of that size
+would leave models nothing. Ollama leaves them out unless `OLLAMA_IGPU_ENABLE` is set and runs the model on the
+processor, so the computer keeps the tier of one without a graphics card. An Intel card with 512 MB or more is a
+discrete card. The tests are under "graphics in an Intel processor" in `hardware-inspector.service.test.ts`.
 
 The frontend (onboarding `RecommendedModels`/`OtherModels` in
 `packages/frontend/src/modules/onboarding/components/ai-setup/model-selection-card.tsx`, and the

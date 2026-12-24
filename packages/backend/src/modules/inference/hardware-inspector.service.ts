@@ -9,7 +9,15 @@ import {
   hostGpuProcessesFileSchema,
   samplesFromHostGpuProcessesFile,
 } from '@/modules/inference/gpu-process-sampler.service';
-import { gpuRuntimeReady, type HardwareProfile, type HardwareTier } from '@ci-hub/common/types';
+import {
+  gpuRuntimeReady,
+  type HardwareProfile,
+  type HardwareTier,
+  MIN_PLAUSIBLE_DISCRETE_VRAM_MB,
+  modelPoolFor,
+  SIXTEEN_GB_COMPUTER_MIN_RAM_MB,
+  VRAM_TIER_SLACK_MB,
+} from '@ci-hub/common/types';
 import type { HostOsReader } from '@/common/helpers/host-os';
 import si from 'systeminformation';
 import os from 'node:os';
@@ -29,10 +37,6 @@ const HOST_PROBE_REFRESH_CHECK_COOLDOWN_MS = 30 * 1000;
 // file, so it is re-read on demand — but no more often than this.
 const LIVE_RAM_SAMPLE_INTERVAL_MS = 5 * 1000;
 const HOST_MEMINFO_PATH = '/host/proc/meminfo';
-// systeminformation can return the PCIe BAR/framebuffer size (e.g. 32 MB) instead
-// of actual GDDR VRAM when GPU device passthrough is unavailable inside a container.
-// Any reading below this threshold is treated as unreliable for a discrete GPU.
-const MIN_PLAUSIBLE_DISCRETE_VRAM_MB = 512;
 // `nvidia.json` is written once per `cihub up` (scripts/init-gpu-runtime.ts), right before the
 // containers start; nothing rewrites it afterwards, and Docker's own restart after a host reboot
 // brings the Hub back without one. So what bounds the truth of "the host's driver answered
@@ -43,10 +47,6 @@ const MIN_PLAUSIBLE_DISCRETE_VRAM_MB = 512;
 // nothing about this one. /proc/uptime is the kernel's, not the container's, so this boot is
 // known here; the tolerance covers the wall clock settling (NTP) between boot and the probe.
 const HOST_NVIDIA_PROBE_BOOT_TOLERANCE_MS = 5 * 60 * 1000;
-// A tier rung is a card size. A driver keeps a few MB of the card for itself: nvidia-smi says
-// 8188 MiB for an 8 GB RTX A1000 and 24564 for a 24 GB RTX 4090. A card this close under a rung is
-// on it. Card sizes sit gigabytes apart, so no smaller card is lifted by it.
-const VRAM_TIER_SLACK_MB = 256;
 // Windows WMI Win32_VideoController.AdapterRAM is a 32-bit field that NVIDIA saturates at exactly
 // 4095 MB, so any GPU with >=4 GB VRAM reports ~4095 MB there. Readings in this band on Windows are
 // treated as suspect and cross-checked against nvidia-smi. A reading of 4096+ MB instead comes from
@@ -86,16 +86,6 @@ interface MacOsHostProbe {
   availableRamMb: number;
   isAppleSilicon: boolean;
   source: string;
-}
-
-/**
- * Whether a discrete card's memory is known. A card the Hub could not size (no nvidia-smi figure and
- * no host probe) is budgeted on system RAM for its loads (`modelPoolFor` and `discreteVramUnknown` in
- * memory-manager.service.ts), so its effective inference memory is the RAM free now, as for a node
- * without a GPU, rather than the 0 it carries for VRAM.
- */
-function discreteVramKnown(gpu: HardwareProfile['gpu']): boolean {
-  return gpu.vramMb > 0 || (gpu.poolVramMb ?? 0) > 0;
 }
 
 /**
@@ -260,7 +250,7 @@ export class HardwareInspectorService implements HostOsReader {
     };
     const effectiveInferenceMemoryMb = profile.gpu.unifiedMemory
       ? unifiedInferenceMemoryMb(profile.gpu, availableMb)
-      : profile.gpu.available && discreteVramKnown(profile.gpu)
+      : modelPoolFor(profile) === 'vram'
         ? profile.effectiveInferenceMemoryMb
         : availableMb;
     return { ...profile, ram, effectiveInferenceMemoryMb };
@@ -499,7 +489,7 @@ export class HardwareInspectorService implements HostOsReader {
 
     const effectiveInferenceMemoryMb = gpu.unifiedMemory
       ? unifiedInferenceMemoryMb(gpu, ramInfo.availableMb)
-      : gpu.available && discreteVramKnown(gpu)
+      : modelPoolFor({ gpu, ram: ramInfo }) === 'vram'
         ? (gpu.poolVramMb ?? gpu.vramMb)
         : ramInfo.availableMb;
 
@@ -609,6 +599,15 @@ export class HardwareInspectorService implements HostOsReader {
   }
 
   /**
+   * The graphics in an Intel processor, whose name doesn't mention them ("Core(TM) i5-1135G7"). They have no memory of
+   * their own, so lspci gives them their window into the computer's, usually 256 MB. No Intel card has so little. Taken for
+   * one, they left models 0 MB, and the Hub refused to download the model it had suggested itself.
+   */
+  private inferIntelGraphicsFromReading(gpu: HardwareProfile['gpu']): IntegratedGpuInference | null {
+    return gpu.vendor === 'intel' && gpu.vramMb < MIN_PLAUSIBLE_DISCRETE_VRAM_MB ? { vendor: 'intel', model: gpu.model } : null;
+  }
+
+  /**
    * An AMD APU's `vramMb` is {@link detectAmdApuMemoryFromSysfs}, what the amdgpu driver lets the GPU
    * address, when the driver states it; without it, the machine's RAM, as always. Sysfs is read only
    * once the APU inference applies.
@@ -619,7 +618,7 @@ export class HardwareInspectorService implements HostOsReader {
     totalRamMb: number,
     rocmRuntimeAvailable: boolean,
   ): Promise<HardwareProfile['gpu']> {
-    const integrated = this.inferIntegratedGpuFromCpu(cpuModel);
+    const integrated = this.inferIntegratedGpuFromCpu(cpuModel) ?? this.inferIntelGraphicsFromReading(gpu);
     const looksLikeDiscreteAmd = gpu.available && gpu.vendor === 'amd' && !gpu.unifiedMemory && gpu.vramMb >= MIN_PLAUSIBLE_DISCRETE_VRAM_MB;
 
     if (!integrated || looksLikeDiscreteAmd) {
@@ -642,7 +641,7 @@ export class HardwareInspectorService implements HostOsReader {
     const sharedMb = driverApuMemoryMb || totalRamMb;
 
     this.logger.info(
-      `[HardwareInspector] Inferred ${integrated.vendor.toUpperCase()} integrated GPU (${model}) from CPU "${cpuModel}" with ${sharedMb} MB shared memory${
+      `[HardwareInspector] Inferred ${integrated.vendor.toUpperCase()} integrated GPU (${model}) on CPU "${cpuModel}" with ${sharedMb} MB shared memory${
         sharedMb === totalRamMb ? '' : ` (the driver's VRAM plus GTT; ${totalRamMb} MB RAM)`
       }.`,
     );
@@ -691,13 +690,16 @@ export class HardwareInspectorService implements HostOsReader {
         return 'low';
       }
     }
-    // CPU-only with unified memory check
-    if (gpu.unifiedMemory) {
+    // CPU-only with unified memory check. These computers can run models from 8 GB up, so a 16 GB laptop with
+    // AMD graphics rates low, not insufficient; medium would only list models it has no room for. Ollama leaves the
+    // graphics in an Intel processor out unless OLLAMA_IGPU_ENABLE is set, so with those a computer rates like one
+    // without a graphics card.
+    if (gpu.unifiedMemory && gpu.vendor !== 'intel') {
       if (ram.totalMb >= 32768) return 'high';
       if (ram.totalMb >= 16384) return 'medium';
       if (ram.totalMb >= 8192) return 'low';
     }
-    if (ram.totalMb >= 16384) return 'cpu-only';
+    if (ram.totalMb >= SIXTEEN_GB_COMPUTER_MIN_RAM_MB) return 'cpu-only';
     return 'insufficient';
   }
 

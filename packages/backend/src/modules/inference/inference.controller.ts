@@ -28,7 +28,7 @@ import { TranslatableError } from '@/common/error/translatable-error';
 import { DemoModeGuard } from '@/common/guards/demo-mode.guard';
 import { InferenceRouterService } from './inference-router.service';
 import { HardwareInspectorService } from './hardware-inspector.service';
-import { MemoryManagerService, modelPoolFor } from './memory-manager.service';
+import { MemoryManagerService } from './memory-manager.service';
 import { ModelRegistryService } from './model-registry.service';
 import { ModelResidencyService } from './model-residency.service';
 import { reconcileTrackedWithResidency, trackedPullsNotListed } from './tracked-residency';
@@ -48,7 +48,7 @@ import { HubManagerGuard } from '@/modules/auth/hub-manager.guard';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { clampContextCap } from '@/common/helpers/inference-context-cap';
 import { addContextTierModels, knownContextWindow, parseContextTierModelId } from '@/modules/hub-pool/pool-model-listing';
-import type { CloudProviderStatus, CloudProviderType, ModelContextPlan } from '@ci-hub/common/types';
+import { type CloudProviderStatus, type CloudProviderType, type ModelContextPlan, modelPoolFor } from '@ci-hub/common/types';
 import {
   CancelModelPullBody,
   CancelModelPullResponseDto,
@@ -824,7 +824,7 @@ export class InferenceController {
     const status = await this.router.getStatus();
 
     const totalMemoryMb = recommendedModels.reduce((sum, m) => sum + m.runtime.memoryFootprintMb, 0);
-    // The pool loads are budgeted against: RAM on a card whose memory is unknown, as on a CPU node.
+    // The pool loads are budgeted against: RAM on a card whose memory is unknown or too small for models, as on a CPU node.
     const availableMemoryMb =
       modelPoolFor(profile) === 'vram' ? budget.modelBudgetVramMb - budget.modelUsedVramMb : budget.modelBudgetRamMb - budget.modelUsedRamMb;
 

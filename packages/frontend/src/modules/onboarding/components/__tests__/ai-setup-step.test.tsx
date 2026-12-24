@@ -1100,7 +1100,6 @@ describe('AiSetupStep', () => {
       ollamaSelectedModelIds: ['phi-4-mini'],
       downloadModelIds: ['phi-4-mini'],
       backend: 'ollama',
-      cloudProviders: [],
       preferredModelId: 'phi-4-mini',
       remoteAccess: ['cloudflare'],
       exposureMode: 'cloudflare',
@@ -1634,7 +1633,7 @@ describe('AiSetupStep', () => {
     api.ollama = ollamaMissing;
     const onConfigChange = vi.fn();
     renderStep({ embedded: true, onConfigChange });
-    await waitFor(() => expect(screen.getByTestId('cloud-keys-section')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('ai-unsupported')).toBeInTheDocument());
     await waitFor(() => expect(onConfigChange).toHaveBeenCalled());
     const latest = onConfigChange.mock.calls.at(-1)?.[0] as { engineBlocked?: boolean };
     expect(latest.engineBlocked).toBeUndefined();
@@ -1954,20 +1953,33 @@ describe('AiSetupStep', () => {
     expect(screen.queryByTestId('backend-card-title')).not.toBeInTheDocument();
   });
 
-  it('shows cloud provider inputs prominently when tier is insufficient', async () => {
+  it('says which computers run AI when the tier is insufficient, and keeps the steps that do not need it', async () => {
     api.profile = insufficientProfile;
     renderStep();
     await waitFor(() => expect(screen.getByTestId('ai-setup-step')).toBeInTheDocument());
+    expect(screen.getByTestId('ai-unsupported')).toHaveTextContent(
+      "This computer can't run AI models. That takes 16 GB of memory, or an NVIDIA or AMD graphics card with at least 4 GB.",
+    );
     expect(screen.getByTestId('access-methods-card')).toBeInTheDocument();
     expect(screen.getByTestId('agent-apps-card')).toBeInTheDocument();
     expect(screen.queryByTestId('inference-setup-section')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('step-section-toggle-7')).not.toBeInTheDocument();
-    expect(screen.getByTestId('cloud-keys-section')).toHaveTextContent('5');
-    expect(screen.getByTestId('cloud-inputs')).toBeInTheDocument();
-    expect(screen.getByText(/can't run local AI models/)).toBeInTheDocument();
   });
 
-  it('shows "Continue without AI" when insufficient and no cloud key entered', async () => {
+  // The Hub saved the key and never used it, so a person who entered one still had no AI.
+  it.each([
+    ['a computer that can run AI', highTierProfile],
+    ["a computer that can't", insufficientProfile],
+  ])('asks for no cloud key on %s', async (_name, hardware) => {
+    api.profile = hardware;
+    renderStep();
+    await waitFor(() => expect(screen.getByTestId('ai-setup-step')).toBeInTheDocument());
+
+    expect(screen.queryByTestId('cloud-inputs')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('step-section-toggle-7')).not.toBeInTheDocument();
+    expect(screen.queryByText(/api key/i)).not.toBeInTheDocument();
+  });
+
+  it('shows "Continue without AI" when insufficient', async () => {
     api.profile = insufficientProfile;
     renderStep();
     await waitFor(() => expect(screen.getByTestId('ai-setup-step')).toBeInTheDocument());
@@ -1985,7 +1997,6 @@ describe('AiSetupStep', () => {
       ollamaSelectedModelIds: ['phi-4-mini'],
       downloadModelIds: ['phi-4-mini'],
       backend: 'ollama',
-      cloudProviders: [],
       preferredModelId: 'phi-4-mini',
       remoteAccess: ['cloudflare'],
       exposureMode: 'cloudflare',
@@ -2350,17 +2361,6 @@ describe('AiSetupStep', () => {
     const user = userEvent.setup();
     await user.click(screen.getByTestId('model-checkbox-phi-4-mini'));
     expect(screen.getByTestId('resource-warning')).toBeInTheDocument();
-  });
-
-  it('validates cloud API key format in the Advanced step', async () => {
-    const user = userEvent.setup();
-    renderStep();
-    await waitFor(() => expect(screen.getByTestId('ai-setup-step')).toBeInTheDocument());
-
-    expect(screen.getByTestId('step-section-toggle-7')).toHaveAttribute('aria-expanded', 'false');
-    await user.click(screen.getByTestId('step-section-toggle-7'));
-    await user.type(screen.getByTestId('cloud-key-openai'), 'invalid-key');
-    expect(screen.getByTestId('cloud-error-openai')).toHaveTextContent('should start with "sk-"');
   });
 
   it('triggers rescan when Rescan button is clicked', async () => {

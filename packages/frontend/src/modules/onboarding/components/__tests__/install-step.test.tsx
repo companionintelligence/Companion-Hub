@@ -18,7 +18,6 @@ const {
   getInstalledApps,
   saveInferencePreferences,
   pinInferenceModel,
-  saveCloudProviderConfig,
   fetchTrackedModels,
   startInferenceModelPull,
   fetchInferencePreferences,
@@ -29,7 +28,6 @@ const {
   getInstalledApps: vi.fn(),
   saveInferencePreferences: vi.fn(),
   pinInferenceModel: vi.fn(),
-  saveCloudProviderConfig: vi.fn(),
   fetchTrackedModels: vi.fn(),
   startInferenceModelPull: vi.fn(),
   fetchInferencePreferences: vi.fn(),
@@ -56,7 +54,6 @@ vi.mock('@/modules/app/components/dialogs/install-dialog/install-dialog', () => 
 vi.mock('@/lib/inference/inference-api', () => ({
   saveInferencePreferences,
   pinInferenceModel,
-  saveCloudProviderConfig,
   startInferenceModelPull,
   fetchInferencePreferences,
 }));
@@ -99,7 +96,6 @@ describe('InstallStep', () => {
     selectedModels: [],
     installedCatalogIds: [],
     backend: 'vllm' as const,
-    cloudProviders: [],
     skipped: false,
   };
 
@@ -113,7 +109,6 @@ describe('InstallStep', () => {
     getInstalledApps.mockResolvedValue(sdkOk({ installed: [] }));
     saveInferencePreferences.mockResolvedValue(undefined);
     pinInferenceModel.mockResolvedValue(undefined);
-    saveCloudProviderConfig.mockResolvedValue(undefined);
     fetchTrackedModels.mockResolvedValue([]);
     startInferenceModelPull.mockResolvedValue({ status: 'in_progress' });
     fetchInferencePreferences.mockResolvedValue({ preferredBackend: 'ollama' });
@@ -223,7 +218,6 @@ describe('InstallStep', () => {
           selectedModels: [],
           installedCatalogIds: [],
           backend: 'ollama',
-          cloudProviders: [],
           remoteAccess: [],
           skipped: true,
         }}
@@ -246,7 +240,6 @@ describe('InstallStep', () => {
           selectedModels: [],
           installedCatalogIds: ['gemma3-270m'],
           backend: 'ollama',
-          cloudProviders: [],
           keepSavedModels: true,
           skipped: false,
         }}
@@ -275,7 +268,6 @@ describe('InstallStep', () => {
           selectedModels: ['nomic-embed-text'],
           installedCatalogIds: ['nomic-embed-text'],
           backend: 'omlx',
-          cloudProviders: [],
           preferredEmbeddingModelId: 'nomic-embed-text',
           keepSavedChatModel: true,
           keepSavedVisionModel: true,
@@ -302,7 +294,6 @@ describe('InstallStep', () => {
           selectedModels: ['qwen3-8b'],
           installedCatalogIds: ['qwen3-8b'],
           backend: 'ollama',
-          cloudProviders: [],
           preferredModelId: 'qwen3-8b',
           keepSavedEmbeddingModel: true,
           keepSavedVisionModel: true,
@@ -330,7 +321,6 @@ describe('InstallStep', () => {
           selectedModels: [],
           installedCatalogIds: [],
           backend: 'ollama',
-          cloudProviders: [],
           keepSavedModels: true,
           skipped: false,
         }}
@@ -352,7 +342,6 @@ describe('InstallStep', () => {
           selectedModels: ['qwen3-5-4b'],
           installedCatalogIds: ['qwen3-5-4b'],
           backend: 'ollama',
-          cloudProviders: [],
           preferredModelId: 'qwen3-5-4b',
           keepSavedEmbeddingModel: true,
           skipped: false,
@@ -377,7 +366,6 @@ describe('InstallStep', () => {
           selectedModels: [],
           installedCatalogIds: [],
           backend: 'vllm',
-          cloudProviders: [],
           skipped: false,
         }}
       />,
@@ -428,7 +416,6 @@ describe('InstallStep', () => {
           selectedModels: [],
           installedCatalogIds: [],
           backend: 'vllm',
-          cloudProviders: [],
           skipped: false,
           ...configured,
         }}
@@ -454,7 +441,6 @@ describe('InstallStep', () => {
           selectedModels: [],
           installedCatalogIds: [],
           backend: 'omlx',
-          cloudProviders: [],
           skipped: false,
         }}
       />,
@@ -490,7 +476,6 @@ describe('InstallStep', () => {
           selectedModels: [],
           installedCatalogIds: [],
           backend: 'vllm',
-          cloudProviders: [],
           skipped: false,
         }}
       />,
@@ -606,7 +591,6 @@ describe('InstallStep', () => {
           selectedModels: ['llama3-3-70b', 'bad-model'],
           installedCatalogIds: [],
           backend: 'ollama',
-          cloudProviders: [],
           preferredModelId: 'llama3-3-70b',
           skipped: false,
         }}
@@ -655,7 +639,6 @@ describe('InstallStep', () => {
           selectedModels: ['chat-model', 'embedding-model', 'vision-model'],
           installedCatalogIds: [],
           backend: 'ollama',
-          cloudProviders: [],
           preferredModelId: 'chat-model',
           preferredEmbeddingModelId: 'embedding-model',
           preferredVisionModelId: 'vision-model',
@@ -695,7 +678,6 @@ describe('InstallStep', () => {
           selectedModels: ['llama3-3-70b'],
           installedCatalogIds: [],
           backend: 'ollama',
-          cloudProviders: [],
           skipped: false,
         }}
       />,
@@ -719,7 +701,6 @@ describe('InstallStep', () => {
       downloadModelIds: ['qwen3-8b-mlx', 'nomic-embed-text'],
       installedCatalogIds: [],
       backend: 'omlx' as const,
-      cloudProviders: [],
       skipped: false,
     };
 
@@ -804,7 +785,6 @@ describe('InstallStep', () => {
           selectedModels: ['llama3-3-70b', 'still-pulling'],
           installedCatalogIds: [],
           backend: 'ollama',
-          cloudProviders: [],
           skipped: false,
         }}
       />,
@@ -837,7 +817,6 @@ describe('InstallStep', () => {
       selectedModels: ['gemma3-270m', 'nomic-embed-text'],
       installedCatalogIds: ['gemma3-270m', 'nomic-embed-text'],
       backend: 'ollama' as const,
-      cloudProviders: [],
       skipped: false,
     };
 
@@ -983,7 +962,6 @@ describe('InstallStep', () => {
           selectedModels: ['llama3-3-70b'],
           installedCatalogIds: [],
           backend: 'ollama',
-          cloudProviders: [],
           preferredModelId: 'llama3-3-70b',
           skipped: false,
         }}
@@ -1026,7 +1004,6 @@ describe('InstallStep', () => {
           selectedModels: ['nomic-embed-text', 'llama3-3-70b'],
           installedCatalogIds: [],
           backend: 'ollama',
-          cloudProviders: [],
           preferredModelId: 'llama3-3-70b',
           preferredEmbeddingModelId: 'nomic-embed-text',
           skipped: false,
@@ -1067,7 +1044,6 @@ describe('InstallStep', () => {
           selectedModels: ['nomic-embed-text', 'llama3-3-70b'],
           installedCatalogIds: [],
           backend: 'ollama',
-          cloudProviders: [],
           preferredModelId: 'llama3-3-70b',
           preferredEmbeddingModelId: 'nomic-embed-text',
           skipped: false,
@@ -1121,7 +1097,6 @@ describe('InstallStep', () => {
       selectedModels: ['gemma3-270m'],
       installedCatalogIds: [],
       backend: 'ollama' as const,
-      cloudProviders: [],
       preferredModelId: 'gemma3-270m',
       skipped: false,
     };
@@ -1189,7 +1164,6 @@ describe('InstallStep', () => {
           selectedModels: [],
           installedCatalogIds: [],
           backend: 'ollama',
-          cloudProviders: [],
           skipped: false,
         }}
       />,
@@ -1223,7 +1197,6 @@ describe('InstallStep', () => {
       selectedModels: [],
       installedCatalogIds: [],
       backend: 'ollama' as const,
-      cloudProviders: [],
       skipped: false,
     };
 
@@ -1416,7 +1389,6 @@ describe('InstallStep', () => {
       selectedModels,
       installedCatalogIds,
       backend: 'ollama' as const,
-      cloudProviders: [],
       skipped: false,
     });
     const hermesIs = (status: string) => sdkOk({ installed: [{ info: { urn: 'ci-hermes:store1' }, app: { status } }] });

@@ -12,18 +12,16 @@ import { isTauriDesktopApp } from '@/lib/hub-runtime-mode';
 import { installAndStartInferenceRunners, type AutomaticInferenceRunner } from '@/lib/inference/auto-inference-runners';
 import { Button } from '@/components/ui/Button';
 import { useEffect, useRef, useState } from 'react';
-import {
-  validateCloudKey,
-  type AgentFramework,
-  type AiSetupConfig,
-  type CloudProviderInput,
-  type ExposureMode,
-  type HardwareProfileResponse,
-  type OmlxStatus,
-  type LemonadeStatus,
-  type OllamaStatus,
-  type VllmStatus,
-  type RemoteAccessMode,
+import type {
+  AgentFramework,
+  AiSetupConfig,
+  ExposureMode,
+  HardwareProfileResponse,
+  OmlxStatus,
+  LemonadeStatus,
+  OllamaStatus,
+  VllmStatus,
+  RemoteAccessMode,
 } from '../helpers/ai-setup-types';
 import { type CuratedModel, defaultChatModelId, type InferenceBackendType } from '@ci-hub/common/types';
 import { AgentFrameworkCard } from './ai-setup/agent-apps-card';
@@ -33,8 +31,6 @@ import { CompanionAppsCard } from './ai-setup/companion-apps-card';
 import { StepSection } from './ai-setup/primitives';
 import { BackendSelectionCard } from './ai-setup/backend-selection-card';
 import { OtherModelsSection, RecommendedModels } from './ai-setup/model-selection-card';
-import { AdvancedDrawers } from './ai-setup/advanced-drawers';
-import { CloudProviderCard } from './ai-setup/cloud-provider-card';
 import { SystemOverview } from './ai-setup/system-overview';
 import { ResourceSummaryBar } from './ai-setup/resource-summary-bar';
 import { useLiveSession } from '@/lib/inference/live-session';
@@ -142,7 +138,6 @@ export const AiSetupStep = ({
   const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
   const [preferredModelId, setPreferredModelId] = useState<string | undefined>(undefined);
   const [remoteAccess, setRemoteAccess] = useState<RemoteAccessMode[]>(defaultRemoteAccess(cloudflareAvailable, tailscaleAvailable));
-  const [cloudProviders, setCloudProviders] = useState<CloudProviderInput[]>([]);
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
   const [vllmStatus, setVllmStatus] = useState<VllmStatus | null>(null);
   const [omlxStatus, setOmlxStatus] = useState<OmlxStatus | null>(null);
@@ -650,10 +645,6 @@ export const AiSetupStep = ({
           (model.backend === selectedBackend || (model.backend === EMBEDDING_INFERENCE_BACKEND && model.modality === 'embedding')),
       )
       .map((model) => model.id);
-    const validProviders = cloudProviders.filter((p) => {
-      if (!p.apiKey.trim()) return false;
-      return !validateCloudKey(p.provider, p.apiKey);
-    });
 
     const selectedModels = [...backendCompatibleSelectedModels];
     const installedCatalogIds = profile.installedCatalogIds ?? [];
@@ -714,7 +705,6 @@ export const AiSetupStep = ({
       ollamaSelectedModelIds: hubLoadableSelection(selectedModels, backendOf, effectivePreferredModelId),
       downloadModelIds: hubDownloadSelection(selectedModels, backendOf),
       backend: selectedBackend,
-      cloudProviders: validProviders,
       preferredModelId: effectivePreferredModelId,
       // Nothing picked, and an engine that did not answer to pick from: the models saved before stay.
       ...(selectedModels.length === 0 && !chatEngineAnswered ? { keepSavedModels: true } : {}),
@@ -781,7 +771,6 @@ export const AiSetupStep = ({
     preferredModelId,
     selectedBackend,
     remoteAccess,
-    cloudProviders,
     vllmApiKey,
     vllmUrl,
     omlxUrl,
@@ -867,7 +856,6 @@ export const AiSetupStep = ({
   const engineBlocked = renderedConfig?.engineBlocked === true;
   const memoryStep = isInsufficient ? 3 : 5;
   const appsStep = isInsufficient ? 4 : 6;
-  const cloudStep = isInsufficient ? 5 : 7;
   // Host-run backends leave embeddings on Ollama, so the co-install warning covers all of them. In a
   // live session it would say "not reachable yet" beside the Ollama card saying it can't run at all.
   const ollamaEmbeddingsWarning =
@@ -1036,14 +1024,6 @@ export const AiSetupStep = ({
 
       <OnboardingAppsStepContext.Provider value={appsStep}>{embedded && children}</OnboardingAppsStepContext.Provider>
 
-      {isInsufficient ? (
-        <StepSection number={cloudStep} badge="recommended" title={t('ONBOARDING_CLOUD_API_KEYS')} testId="cloud-keys-section">
-          <CloudProviderCard providers={cloudProviders} insufficientHardware onUpdate={setCloudProviders} />
-        </StepSection>
-      ) : (
-        <AdvancedDrawers providers={cloudProviders} onUpdateProviders={setCloudProviders} insufficientHardware={false} />
-      )}
-
       {!embedded && (
         <div className="flex items-center justify-between pt-1">
           <Button variant="ghost" onClick={onBack} data-testid="ai-back-btn">
@@ -1054,9 +1034,7 @@ export const AiSetupStep = ({
               {t('ONBOARDING_SKIP_TO_PRIVATE_VPN')}
             </Button>
             <Button intent="primary" onClick={handleContinue} data-testid="ai-continue-btn" disabled={engineBlocked}>
-              {isInsufficient && cloudProviders.filter((p) => p.apiKey.trim()).length === 0
-                ? t('ONBOARDING_CONTINUE_PRIVATE_VPN_WITHOUT_AI')
-                : t('ONBOARDING_CONTINUE_PRIVATE_VPN')}
+              {isInsufficient ? t('ONBOARDING_CONTINUE_PRIVATE_VPN_WITHOUT_AI') : t('ONBOARDING_CONTINUE_PRIVATE_VPN')}
             </Button>
           </div>
         </div>
