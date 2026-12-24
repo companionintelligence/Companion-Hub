@@ -23,6 +23,7 @@ const playUpload = readWorkflow('mobile-play-upload.yml');
 const dockerfile = fs.readFileSync(path.join(repoRoot, 'Dockerfile'), 'utf-8');
 const updaterScript = fs.readFileSync(path.join(repoRoot, 'scripts/updater/update.sh'), 'utf-8');
 const desktopHubLifecycle = fs.readFileSync(path.join(repoRoot, 'packages/desktop/src-tauri/src/hub_manager/lifecycle.rs'), 'utf-8');
+const desktopHubContainers = fs.readFileSync(path.join(repoRoot, 'packages/desktop/src-tauri/src/hub_manager/containers.rs'), 'utf-8');
 
 const GATE_JOB = 'verify-anonymous-pull:';
 
@@ -490,8 +491,11 @@ describe('Hub service rename upgrade compatibility', () => {
 
     expect(start).toMatch(/"up"\.to_string\(\),\s*"-d"\.to_string\(\),\s*"--remove-orphans"\.to_string\(\)/);
     expect(start).toMatch(/"up",\s*"-d",\s*"--remove-orphans",\s*HUB_QUEUE/);
-    expect(stopForUpdate).toMatch(/"down",\s*"--remove-orphans"/);
-    expect(stop).toMatch(/"down",\s*"--remove-orphans"/);
+    // Both stops take the stack down through one helper, which containers.rs holds.
+    expect(stopForUpdate).toContain('compose_down_hub_stack(');
+    expect(stop).toContain('compose_down_hub_stack(');
+    const helper = desktopHubContainers.split('fn compose_down_hub_stack(')[1]?.split('\n}')[0];
+    expect(helper).toMatch(/"down",\s*"--remove-orphans"/);
   });
 });
 
