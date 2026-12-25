@@ -135,6 +135,18 @@ describe('InstallStep', () => {
     expect(screen.getAllByTestId('status-queued')).toHaveLength(2);
   });
 
+  it('shows what the page adds between the apps and Continue', () => {
+    render(
+      <InstallStep apps={[makeApp('nextcloud', 'Nextcloud', 'nextcloud:store1')]} onComplete={onComplete}>
+        <p>Added by the page</p>
+      </InstallStep>,
+    );
+
+    const added = screen.getByText('Added by the page');
+    expect(screen.getByText('Nextcloud').compareDocumentPosition(added)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(added.compareDocumentPosition(screen.getByTestId('install-continue-btn'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
   it('shows the correct progress text while installing', () => {
     const apps = [makeApp('nextcloud', 'Nextcloud', 'nextcloud:store1')];
 

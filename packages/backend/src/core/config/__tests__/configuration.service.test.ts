@@ -20,11 +20,11 @@ vi.mock('@/common/helpers/env-helpers', async (importOriginal) => ({
 }));
 
 import fs from 'node:fs';
-import { settingsSchema } from '@/app.dto';
+import { AppContextDto, settingsSchema } from '@/app.dto';
 import { environmentWithoutSettingsFile, writeSettingsJsonFile } from '@/common/helpers/env-helpers';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { ConfigurationService } from '../configuration.service';
-import { currentUserConsent, resetUserConsentCache, setUserConsent } from '@/core/error-reporting/telemetry-consent';
+import { currentUserConsent, isReportingAllowed, resetUserConsentCache, setUserConsent } from '@/core/error-reporting/telemetry-consent';
 import { TelemetryConfigController } from '@/core/error-reporting/telemetry-config.controller';
 
 const mockedFs = vi.mocked(fs);
@@ -70,6 +70,15 @@ describe('ConfigurationService.setUserSettings', () => {
     expect(svc.mergeSettingsToDisk.mock.calls[0][0]).toEqual({ ciHubOrganizationId: 'org-1' });
     expect(svc.config).toMatchObject({ ciHubOrganizationId: 'org-1' });
     expect(svc.config.userSettings).toMatchObject({ ciHubOrganizationId: 'org-1', themeColor: 'red' });
+  });
+
+  it.each([true, false])('opens or closes the error-report gate as soon as the choice is saved: %s', async (allowErrorMonitoring) => {
+    setUserConsent(!allowErrorMonitoring);
+
+    await svc.setUserSettings({ allowErrorMonitoring });
+
+    expect(isReportingAllowed({})).toBe(allowErrorMonitoring);
+    resetUserConsentCache();
   });
 });
 
@@ -1021,6 +1030,14 @@ describe('ConfigurationService.forgetPersistedUserSettings', () => {
 
     expect(svc.get('userSettings').allowErrorMonitoring).toBeUndefined();
     expect(currentUserConsent()).toBe('unset');
+  });
+
+  it('has settings without a choice on a new Hub, and the app context allows for that', () => {
+    const settings = JSON.parse(JSON.stringify(bootWith({}).get('userSettings')));
+
+    expect(settings).not.toHaveProperty('allowErrorMonitoring');
+    expect(settings).toHaveProperty('demoMode', false);
+    expect(AppContextDto.schema.shape.userSettings.safeParse(settings).error?.issues ?? []).toEqual([]);
   });
 
   it('answers the reporting endpoint as off once the choice is forgotten', () => {

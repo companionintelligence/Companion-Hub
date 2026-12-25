@@ -181,6 +181,10 @@ describe('backend instrument', () => {
 
     const event = { exception: { values: [{ type: 'Error', value: 'a real bug' }] } };
 
+    // Nobody has chosen yet.
+    setUserConsent('unset');
+    expect(beforeSend?.(event, {})).toBeNull();
+
     setUserConsent(true);
     expect(beforeSend?.(event, {})).not.toBeNull();
 
@@ -195,7 +199,10 @@ describe('backend instrument', () => {
     expect(beforeSend?.(event, {})).toBeNull();
   });
 
-  it('sends no trace or session envelope while the user switch is off', async () => {
+  it.each([
+    ['nobody has chosen yet', 'unset'],
+    ['the user switch is off', false],
+  ] as const)('sends no trace or session envelope while %s', async (_case, choice) => {
     process.env.SENTRY_DSN = 'https://examplePublicKey@o0.ingest.sentry.io/0';
 
     await import('../instrument');
@@ -209,7 +216,7 @@ describe('backend instrument', () => {
     const envelope = [{ event_id: 'abc' }, [[{ type: 'span' }, { items: [] }]]];
 
     // Span and session envelopes never reach beforeSend, so the transport is the gate for them.
-    setUserConsent(false);
+    setUserConsent(choice);
     await expect(transport?.send(envelope)).resolves.toEqual({});
     expect(transportSend).not.toHaveBeenCalled();
 
