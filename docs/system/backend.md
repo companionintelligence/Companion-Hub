@@ -209,6 +209,29 @@ Most of the time the list is the one the Hub got last time. The sync therefore s
 
 The store sync (`ReposHelpers`) writes `repos/<store>/apps/<app>/` from Portal's listing and never prunes it, so an app withdrawn from the catalog keeps its copy. After each listing that is not empty, the sync asks Portal's install endpoint about every installed app the listing lacks. Only `404 {"error":"App not found"}` marks an app, in `repos/<store>/catalog-withdrawn.json`; a failed or refused request leaves its mark as it was. The mark is lifted when the listing names the app again, when Portal hands over its files or asks for payment, or once the app is uninstalled. A marked app is offered no update (`MarketplaceService.getAppUpdateInfo`, `metadata.withdrawnFromCatalog`) unless the Portal catalog the Hub holds in memory lists it. Installing or updating it answers `APP_ERROR_WITHDRAWN_FROM_MARKETPLACE`. Neither the installed app nor the synced copy is changed. Tests: `repos.helpers.test.ts`, `marketplace.service.test.ts`.
 
+## App settings in app.env
+
+Docker Compose reads an app's `app.env` twice: for each `${NAME}` in the app's compose file, and as the
+`env_file` of its services. It doesn't hand a line over as it stands. It expands `$NAME`, drops
+everything from ` #` on, takes quotes off, and trims both ends. So the Hub saves a setting in
+`app.config` as the text that goes after `KEY=`, and `envTextFor` (`env/compose-env-text.ts`) quotes that
+text only where Compose would change the value (`compose-env-text.test.ts`). An `app_base_url` is still
+saved as entered, because the Hub compares it with the app's addresses and moves it with them.
+
+`apps/app-settings-text.ts` turns values into texts where settings come in (`installApp`,
+`updateAppConfig`) and texts into values where they go out (the app's page, `hub_get_app`). A start, an
+app update, and a Hub update write the saved text again, byte for byte, because a changed line recreates
+the app's containers (`settings-reach-the-app.test.ts`).
+
+Older Hubs saved what was typed. An app can therefore hold `pa$word1x` and run on `pa`, its database
+included. The Hub shows such a setting as `pa`, and a save that leaves it alone keeps its text. It shows
+the text itself where the value would give away more than the page does, such as another password, or
+where it names a line further down: only `env_file` answers that one. A text that is broken by itself,
+such as `"half`, kept the app from starting, so the next save quotes it.
+
+To read settings out of `app.env`, pass all its lines through `valuesOfAppEnv`: an open quote takes in
+the lines below it.
+
 ## App lifecycle command structure
 
 `AppLifecycleCommandFactory` builds one command object per operation (`commands/install-app-command.ts`,

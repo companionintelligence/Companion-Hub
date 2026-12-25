@@ -21,6 +21,7 @@ import { tailscaleServicesStore } from '../tailscale/tailscale-services.store';
 import type { DataInTwoPlaces } from './app-data-moves';
 import { guestPublicUrl } from './app-public-routing.helpers';
 import { AppFilesManager } from './app-files-manager';
+import { settingValues } from './app-settings-text';
 import { AppsRepository } from './apps.repository';
 
 type AppList = Awaited<ReturnType<AppsRepository['getApps']>>;
@@ -93,7 +94,7 @@ export class AppsReadService {
 
           const localSubdomain = app.localSubdomain || appUrn.split(':')[0];
           return {
-            app,
+            app: { ...app, config: await settingValues(this.appFilesManager, appUrn, appInfo.form_fields, app.config) },
             info: appInfo,
             metadata: { ...updateInfo, localSubdomain, composeSchemaVersion: composeSchemaVersion ?? CURRENT_SCHEMA_VERSION },
           };
@@ -316,7 +317,7 @@ export class AppsReadService {
   }
 
   public async getApp(appUrn: AppUrn) {
-    const app = await this.appsRepository.getAppByUrn(appUrn);
+    let app = await this.appsRepository.getAppByUrn(appUrn);
     const updateInfo = await this.marketplaceService.getAppUpdateInfo(appUrn).catch((_) => {
       return { latestVersion: 0, latestDockerVersion: '0.0.0' };
     });
@@ -335,6 +336,10 @@ export class AppsReadService {
 
     if (!info) {
       throw new TranslatableError('APP_ERROR_APP_NOT_FOUND', {}, 404);
+    }
+
+    if (app) {
+      app = { ...app, config: await settingValues(this.appFilesManager, appUrn, info.form_fields, app.config) };
     }
 
     const iconUrl = await this.marketplaceService.getPortalIconUrl(appUrn);

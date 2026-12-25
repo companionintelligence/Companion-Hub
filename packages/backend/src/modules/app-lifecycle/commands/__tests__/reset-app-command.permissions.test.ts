@@ -47,6 +47,7 @@ describe.skipIf(!canEnforcePermissions)('ResetAppCommand on data the Hub cannot 
   let scratch: string;
   let appDataDir: string;
   let docker: ReturnType<typeof mock<DockerService>>;
+  let marketplace: ReturnType<typeof mock<MarketplaceService>>;
   let appHelpers: ReturnType<typeof mock<AppHelpers>>;
   let command: InstanceType<typeof ResetAppCommand>;
 
@@ -68,18 +69,17 @@ describe.skipIf(!canEnforcePermissions)('ResetAppCommand on data the Hub cannot 
     } as never);
     const filesystem = new FilesystemService(logger);
     const appFilesManager = new AppFilesManager(configuration, filesystem, logger);
-    const envUtils = mock<EnvUtils>();
-    envUtils.envStringToMap.mockReturnValue(new Map() as never);
     docker = mock<DockerService>();
+    marketplace = mock<MarketplaceService>();
     appHelpers = mock<AppHelpers>();
 
     const services = new Map<unknown, unknown>([
       [LoggerService, logger],
       [AppFilesManager, appFilesManager],
       [DockerService, docker],
-      [MarketplaceService, mock<MarketplaceService>()],
+      [MarketplaceService, marketplace],
       [AppHelpers, appHelpers],
-      [EnvUtils, envUtils],
+      [EnvUtils, new EnvUtils()],
       [FilesystemService, filesystem],
     ]);
     const moduleRef = mock<ModuleRef>();
@@ -198,10 +198,13 @@ describe.skipIf(!canEnforcePermissions)('ResetAppCommand on data the Hub cannot 
 
   it('does not call the helper when the Hub can delete the data itself', async () => {
     await loosen(appDataDir);
+    appHelpers.generateEnvFile.mockImplementation(() => fs.promises.writeFile(path.join(appDataDir, 'app.env'), "API_KEY='s3$cret #1'\n"));
 
     const result = await command.execute(appUrn, {});
 
     expect(result.success).toBe(true);
+    // The store's files are filled in with the secret the app gets, not its quoted text in app.env.
+    expect(marketplace.copyDataDir).toHaveBeenCalledWith(appUrn, new Map([['API_KEY', 's3$cret #1']]));
     expect(docker.removeAppDataDirAsRoot).not.toHaveBeenCalled();
     await expect(fs.promises.access(kumaDb())).rejects.toThrow();
   });

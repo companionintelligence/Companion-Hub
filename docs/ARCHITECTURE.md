@@ -631,7 +631,8 @@ The app lifecycle follows these steps:
 6. Worker:
    a. Copies app definition files from repo to $DATA_DIR/apps/{store}/{app}/
    b. Generates docker-compose.yml from app spec + user config
-   c. Writes app.env with user-provided values. The file is seeded from the Hub's own
+   c. Writes app.env with user-provided values, quoted where Docker Compose would change them
+      (see "App settings in app.env" in docs/system/backend.md). The file is seeded from the Hub's own
       `/data/.env`, but only an explicit allowlist of that file's keys is inherited
       (`HUB_ENV_KEYS_INHERITED_BY_APPS` in `app.helpers.ts`: Hub identity such as `DOMAIN`,
       `ROOT_FOLDER_HOST`, `TZ`, plus the documented operator pins). Everything else the Hub

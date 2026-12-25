@@ -218,6 +218,11 @@ describe('EnvUtils', () => {
       expect(map.size).toBe(0);
     });
 
+    it('keeps a line without a value when asked to', () => {
+      const map = service.envStringToMap('KEY1=\nexport KEY2= \nKEY3\n#KEY4=\n=VALUE\nKEY5=VALUE', { keepEmpty: true });
+      expect(Object.fromEntries(map)).toEqual({ KEY1: '', KEY2: '', KEY5: 'VALUE' });
+    });
+
     it('reads every off switch the same with and without the keyword', () => {
       const lines = [
         'HUB_POOL_USER_DISABLED=true  # leave the pool entirely',

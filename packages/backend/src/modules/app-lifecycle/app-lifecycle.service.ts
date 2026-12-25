@@ -19,6 +19,7 @@ import validator from 'validator';
 import type { DataSide } from '../apps/app-data-two-places';
 import { AppFilesManager } from '../apps/app-files-manager';
 import { assertAppIdFree, assertAppNameNotHubHost } from '../apps/app-id.helpers';
+import { enteredSettings, settingTexts } from '../apps/app-settings-text';
 import { AppRuntimeMonitorService } from '../apps/app-runtime-monitor.service';
 import { AppsRepository } from '../apps/apps.repository';
 import { AppsService } from '../apps/apps.service';
@@ -1624,8 +1625,13 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
       parsedForm.port = info.port;
     }
 
+    // A field's rules are for what was entered. A retry sends back what the Hub shows, which can be the
+    // shortened value an older Hub gave the app.
+    const app = await this.appRepository.getAppByUrn(appUrn);
+    const settings = await settingTexts(this.appFilesManager, appUrn, info.form_fields, parsedForm, { saved: app?.config, installs: true });
+
     const { isProduction } = this.config.getConfig();
-    const errors = validateAppFormFields(parsedForm as Record<string, unknown>, info.form_fields ?? [], {
+    const errors = validateAppFormFields(enteredSettings(settings), info.form_fields ?? [], {
       requirePortWhenExposedLocal: isProduction,
     });
 
@@ -2064,6 +2070,13 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     if (!appInfo) {
       throw new TranslatableError('APP_ERROR_APP_NOT_FOUND', { id: appUrn }, HttpStatus.NOT_FOUND);
     }
+
+    // From here on the form holds the settings as they are saved. An installed app keeps its own listing
+    // until it is updated, so a field the store has dropped since counts too.
+    const installed = existingApp ? await this.appFilesManager.getInstalledAppInfo(appUrn) : null;
+    const fields = [...(installed?.form_fields ?? []), ...(appInfo.form_fields ?? [])];
+    const install = { saved: existingApp?.config, installs: true };
+    Object.assign(parsedForm, await settingTexts(this.appFilesManager, appUrn, fields, parsedForm, install));
 
     if (appInfo.supported_architectures?.length && !appInfo.supported_architectures.includes(architecture)) {
       throw new TranslatableError('APP_ERROR_ARCHITECTURE_NOT_SUPPORTED', { id: appUrn, arch: architecture });
@@ -3182,7 +3195,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     return { requestId };
   }
 
-  public async updateAppConfig(params: { appUrn: AppUrn; form: unknown; actor: LifecycleActor }) {
+  /** `isSavedForm`: the form is the app's own saved one, whose settings are texts already (see `settingTexts`). */
+  public async updateAppConfig(params: { appUrn: AppUrn; form: unknown; actor: LifecycleActor; isSavedForm?: boolean }) {
     const { appUrn, form } = params;
 
     await this.assertActorMayApplyForm(params.actor, appUrn, form, 'configure');
@@ -3225,6 +3239,12 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
 
     if (!appInfo) {
       throw new TranslatableError('APP_ERROR_APP_NOT_FOUND', { id: appUrn });
+    }
+
+    // Before the comparison below, so a setting left as it was reads as unchanged.
+    if (!params.isSavedForm) {
+      const change = { saved: app.config, installs: false };
+      Object.assign(parsedForm, await settingTexts(this.appFilesManager, appUrn, appInfo.form_fields, parsedForm, change));
     }
 
     // An app that is not exposable offers no choice of mode, so there is none to keep.
@@ -3693,7 +3713,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
             let settingsReapplied = true;
             try {
               // Part of the update the caller was already authorized for; not a new decision.
-              await this.updateAppConfig({ appUrn, form: app.config, actor: { kind: 'system', reason: 'update-reapply' } });
+              await this.updateAppConfig({ appUrn, form: app.config, isSavedForm: true, actor: { kind: 'system', reason: 'update-reapply' } });
             } catch (err) {
               settingsReapplied = false;
               // A refusal's message is only its translation key. The port and the app holding it are in its response.

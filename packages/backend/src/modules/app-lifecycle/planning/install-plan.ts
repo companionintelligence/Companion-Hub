@@ -4,6 +4,7 @@ import type { AppUrn } from '@ci-hub/common/types';
 import type { AppFilesManager } from '../../apps/app-files-manager';
 import type { DockerService } from '../../docker/docker.service';
 import type { PortManagerService } from '../../network/port-manager.service';
+import { valuesOfAppEnv } from '../../env/compose-env-text';
 import type { EnvUtils } from '../../env/env.utils';
 import type { CheckResult, FormFieldPlanItem, ImagePlanItem, PortPlanItem } from './install-plan.types';
 import type { PortRequestInput } from './port-requests';
@@ -71,7 +72,7 @@ export async function planFormFields(
 
   const merged = mergeFormFieldDefaults(form, formFields);
   const currentEnv = await appFilesManager.getAppEnv(appUrn);
-  const currentMap = envUtils.envStringToMap(currentEnv.content);
+  const currentMap = valuesOfAppEnv(envUtils.envStringToMap(currentEnv.content));
 
   return formFields.map((field) => {
     const currentValue = currentMap.get(field.env_variable);

@@ -5,11 +5,13 @@ import { ApiKeyService } from '@/modules/api-keys/api-key.service';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { getEffectiveExposureMode } from '@/modules/apps/app-exposure.helpers';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
+import { enteredSettings } from '@/modules/apps/app-settings-text';
 import { AppHelpers } from '@/modules/apps/app.helpers';
 import { DockerReadFacade } from '@/modules/docker/docker-read.facade';
 import { DockerService } from '@/modules/docker/docker.service';
 import { TraefikConfigService } from '@/modules/docker/traefik-config.service';
 import { AppVolumeArchiveService } from '@/modules/docker/app-volume-archive.service';
+import { valuesOfAppEnv } from '@/modules/env/compose-env-text';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { FilesystemService } from '@/core/filesystem/filesystem.service';
 import { ImageSizeService } from '@/modules/marketplace/image-size.service';
@@ -258,7 +260,7 @@ export class InstallAppCommand extends AppLifecycleCommand {
       }
 
       logger.info(`Copying data dir for app ${appUrn}`);
-      await marketplaceService.copyDataDir(appUrn, envMap);
+      await marketplaceService.copyDataDir(appUrn, valuesOfAppEnv(envMap));
 
       // OpenClaw requires two bootstrap scripts at /data/:
       //   ci-wrapper.sh    — the docker-compose entrypoint; validates ci-entrypoint.sh then execs it
@@ -549,7 +551,7 @@ export class InstallAppCommand extends AppLifecycleCommand {
 
     let plan: Awaited<ReturnType<typeof appLifecycleService.buildInstallPlan>> | undefined;
     try {
-      plan = await appLifecycleService?.buildInstallPlan(appUrn, form);
+      plan = await appLifecycleService?.buildInstallPlan(appUrn, enteredSettings(form));
     } catch (error) {
       const logger = this.moduleRef.get(LoggerService, { strict: false });
       logger?.warn(

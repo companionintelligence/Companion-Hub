@@ -6,6 +6,7 @@ import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { AppHelpers } from '@/modules/apps/app.helpers';
 import { removeAppDataDirWithRootFallback } from '@/modules/docker/app-data-removal';
 import { DockerService } from '@/modules/docker/docker.service';
+import { valuesOfAppEnv } from '@/modules/env/compose-env-text';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { MarketplaceService } from '@/modules/marketplace/marketplace.service';
 import type { AppEventFormInput } from '@/modules/queue/entities/app-events';
@@ -71,9 +72,7 @@ export class ResetAppCommand extends AppLifecycleCommand {
       // Copy data dir
       logger.info(`Copying data dir for app ${appUrn}`);
       const env = await appFilesManager.getAppEnv(appUrn);
-      const envMap = envUtils.envStringToMap(env.content);
-
-      await marketplaceService.copyDataDir(appUrn, envMap);
+      await marketplaceService.copyDataDir(appUrn, valuesOfAppEnv(envUtils.envStringToMap(env.content)));
       // As install does: otherwise Docker creates each bind-mount folder as root when the app starts, and
       // the next reset, restore or backup of what the app writes there needs the root helper again.
       await appFilesManager.createVolumeHostDirs(appUrn);

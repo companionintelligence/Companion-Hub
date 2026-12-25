@@ -4405,3 +4405,63 @@ describe('InstallForm - an imported config that turns the Hub login off', () => 
     expect(authSwitch()).not.toBeChecked();
   });
 });
+
+// A Hub that shortened what was entered can have left a password below the field's minimum, or nothing of it.
+describe('InstallForm in an app’s settings, with a saved password the field would refuse', () => {
+  const password = { type: 'password', label: 'Admin Password', env_variable: 'ADMIN_PASSWORD', required: true, min: 8 } as unknown as FormField;
+  const siteName = { type: 'text', label: 'Site Name', env_variable: 'SITE_NAME', required: true } as unknown as FormField;
+
+  const saveAfterTyping = (setting: string, value: string, saved: object = { ADMIN_PASSWORD: 'pa' }, more: object = {}) => {
+    vi.mocked(useAppContext).mockReturnValue({
+      userSettings: { localDomain: 'ci.lan', domain: 'example.com' },
+      user: { advancedMode: false },
+      isProduction: true,
+    } as unknown as ReturnType<typeof useAppContext>);
+    const onSubmit = vi.fn();
+    render(
+      <MemoryRouter>
+        <InstallForm
+          info={{ urn: 'app:store', form_fields: [], exposable: false } as unknown as AppInfo}
+          onSubmit={onSubmit}
+          formId="settings-form"
+          formFields={[{ ...password, ...more } as FormField, siteName]}
+          initialValues={{ SITE_NAME: 'Tom', ...saved }}
+          isEdit
+        />
+      </MemoryRouter>,
+    );
+    const form = document.getElementById('settings-form') as HTMLFormElement;
+    fireEvent.change(form.querySelector(`[name="${setting}"]`) as HTMLInputElement, { target: { value } });
+    fireEvent.submit(form);
+    return onSubmit;
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    ['a short one', 'pa', {}],
+    ['none', '', {}],
+    ['none, while the field has a default', '', { default: 'ChangeMe#2026' }],
+  ])('saves another setting, because the app already runs on that password: %s', async (_, saved, more) => {
+    const onSubmit = saveAfterTyping('SITE_NAME', 'Tom & Jo', { ADMIN_PASSWORD: saved }, more);
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({ ADMIN_PASSWORD: saved, SITE_NAME: 'Tom & Jo' });
+  });
+
+  it('checks a new password', async () => {
+    const onSubmit = saveAfterTyping('ADMIN_PASSWORD', 'pa$');
+
+    expect(await screen.findByText('APP_INSTALL_FORM_ERROR_BETWEEN_LENGTH')).toBeInTheDocument();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('asks for a password the app has no setting for yet', async () => {
+    const onSubmit = saveAfterTyping('SITE_NAME', 'Tom & Jo', {});
+
+    expect(await screen.findByText('APP_INSTALL_FORM_ERROR_REQUIRED')).toBeInTheDocument();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+});

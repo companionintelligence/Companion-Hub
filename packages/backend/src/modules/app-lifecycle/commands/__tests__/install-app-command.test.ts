@@ -1945,6 +1945,12 @@ describe('InstallAppCommand — plan-based pre-flight', () => {
     expect(dockerService.composeApp).toHaveBeenCalled();
   });
 
+  it("checks a field's rules on the value that was entered, not on its quoted text", async () => {
+    await command.execute(appUrn, { ADMIN_PASSWORD: "'pa$word #1'", openPort: true } as never);
+
+    expect(appLifecycleService.buildInstallPlan).toHaveBeenCalledWith(appUrn, { ADMIN_PASSWORD: 'pa$word #1', openPort: true });
+  });
+
   it('aborts before touching the filesystem when the plan reports invalid config', async () => {
     appLifecycleService.buildInstallPlan.mockResolvedValue({
       ...okPlan,
