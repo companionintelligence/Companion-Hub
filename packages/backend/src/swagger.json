@@ -5682,6 +5682,46 @@
         ]
       }
     },
+    "/api/app-lifecycle/{urn}/data-in-use": {
+      "put": {
+        "operationId": "setDataInUse",
+        "parameters": [
+          {
+            "name": "urn",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DataInUseBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataInUseResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AppLifecycle"
+        ]
+      }
+    },
     "/api/app-lifecycle/{urn}/uninstall": {
       "delete": {
         "operationId": "uninstallApp",
@@ -14435,6 +14475,35 @@
             "nullable": true,
             "type": "string"
           },
+          "dataInTwoPlaces": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "inUse": {
+                "type": "string",
+                "enum": [
+                  "older",
+                  "newer"
+                ]
+              },
+              "otherPath": {
+                "type": "string"
+              },
+              "changesAtNextStart": {
+                "type": "boolean"
+              },
+              "canChange": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "inUse",
+              "otherPath",
+              "changesAtNextStart",
+              "canChange"
+            ],
+            "additionalProperties": false
+          },
           "mcpInstallSchema": {
             "nullable": true,
             "type": "object",
@@ -15869,6 +15938,34 @@
         "required": [
           "valid",
           "errors"
+        ],
+        "additionalProperties": false
+      },
+      "DataInUseBody": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "string",
+            "enum": [
+              "older",
+              "newer"
+            ]
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "DataInUseResponseDto": {
+        "type": "object",
+        "properties": {
+          "restarting": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "restarting"
         ],
         "additionalProperties": false
       },

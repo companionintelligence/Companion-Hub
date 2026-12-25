@@ -5,6 +5,7 @@ import { optionalMemoryLimitSchema } from '@/common/validation/memory-limit';
 import isFQDN from 'validator/lib/isFQDN';
 import { MCP_ACCESS_CHOICES } from '@ci-hub/common/types';
 import { gatewayHostNameSchema, MAX_GATEWAY_HOST_NAMES, MAX_PUBLIC_PATHS, publicPathSchema } from '@ci-hub/common/schemas';
+import { DATA_SIDES } from '@/modules/apps/app-data-two-places';
 import { gatewayHostNameRefusal } from '@/modules/apps/gateway-allowed-hosts';
 
 export const appFormSchema = z
@@ -196,6 +197,16 @@ export class AppFormBody extends createZodDto(appFormSchema) {}
 export const mcpAccessBodySchema = z.object({ access: z.enum(MCP_ACCESS_CHOICES) });
 
 export class McpAccessBody extends createZodDto(mcpAccessBodySchema) {}
+
+/** Which of its two sets of data an app is to use (`PUT :urn/data-in-use`). */
+const dataInUseBodySchema = z.object({ data: z.enum(DATA_SIDES) });
+
+export class DataInUseBody extends createZodDto(dataInUseBodySchema) {}
+
+/** `restarting`: the app was running and changes over now. Otherwise it does at its next start. */
+const dataInUseResponseSchema = z.object({ restarting: z.boolean() });
+
+export class DataInUseResponseDto extends createZodDto(dataInUseResponseSchema) {}
 
 export class UninstallAppBody extends createZodDto(uninstallAppBodySchema) {}
 

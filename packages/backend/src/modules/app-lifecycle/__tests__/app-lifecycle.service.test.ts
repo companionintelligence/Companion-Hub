@@ -10305,6 +10305,39 @@ describe('AppLifecycleService', () => {
         expect(operationRegistry.liveOperation(appUrn)).toBeUndefined();
       });
 
+      describe('an app that goes on with the other of its two sets of data', () => {
+        it('restarts a running app for it, after the choice is noted', async () => {
+          appFilesManager.askForData.mockResolvedValue(true);
+
+          await expect(service.useData(appUrn, 'older')).resolves.toEqual({ restarting: true });
+
+          expect(appFilesManager.askForData).toHaveBeenCalledWith(appUrn, 'older');
+          expect(appEventsQueue.publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: 'restart', appUrn }));
+          expect(appFilesManager.askForData.mock.invocationCallOrder[0]).toBeLessThan(appEventsQueue.publish.mock.invocationCallOrder[0] as number);
+        });
+
+        it('leaves a stopped app stopped, and a running one alone when it already uses that data', async () => {
+          appFilesManager.askForData.mockResolvedValue(true);
+          appsRepository.getAppByUrn.mockResolvedValue({ ...fakeApp, status: 'stopped' } as any);
+          await expect(service.useData(appUrn, 'older')).resolves.toEqual({ restarting: false });
+
+          appFilesManager.askForData.mockResolvedValue(false);
+          appsRepository.getAppByUrn.mockResolvedValue(fakeApp as any);
+          await expect(service.useData(appUrn, 'newer')).resolves.toEqual({ restarting: false });
+
+          expect(appEventsQueue.publish).not.toHaveBeenCalled();
+          expect(operationRegistry.liveOperation(appUrn)).toBeUndefined();
+        });
+
+        it('says so when the other data is gone, and leaves the app running', async () => {
+          appFilesManager.askForData.mockResolvedValue(null);
+
+          await expect(service.useData(appUrn, 'older')).rejects.toThrow('APP_ERROR_OTHER_DATA_GONE');
+
+          expect(appEventsQueue.publish).not.toHaveBeenCalled();
+        });
+      });
+
       it('refuses a second restart under one hold, which would register over the first', async () => {
         await expect(
           service.withAppHeld(appUrn, async (app) => {

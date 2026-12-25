@@ -1,5 +1,6 @@
 import { APP_STATUS } from '@/core/database/drizzle/types';
 import { MetadataDto } from '@/modules/marketplace/dto/marketplace.dto';
+import { DATA_SIDES } from '../app-data-two-places';
 import { z } from 'zod';
 import { createZodDto } from '@/common/zod-dto';
 import { appInfoSchema, appServiceFailureSchema, lifecycleOperationSchema } from '@ci-hub/common/schemas';
@@ -163,6 +164,19 @@ const getAppSchema = z.object({
   info: appInfoSchemaRef,
   metadata: metadataSchema,
   appDataHostPath: z.string().nullable().optional(),
+  /**
+   * The app's data was found in two places: which one it uses and where the other is, as a path below
+   * its data folder. `null` for any other app. `PUT /app-lifecycle/:urn/data-in-use` changes over.
+   */
+  dataInTwoPlaces: z
+    .object({
+      inUse: z.enum(DATA_SIDES),
+      otherPath: z.string(),
+      changesAtNextStart: z.boolean(),
+      canChange: z.boolean(),
+    })
+    .nullable()
+    .optional(),
   mcpInstallSchema: z
     .object({
       transport: z.enum(['stdio', 'http']).optional(),

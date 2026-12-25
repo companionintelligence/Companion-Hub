@@ -18,6 +18,8 @@ import {
   AppFormBody,
   CancelOperationBody,
   CancelOperationResponseDto,
+  DataInUseBody,
+  DataInUseResponseDto,
   LifecycleRequestDto,
   McpAccessBody,
   RehydrateStatusDto,
@@ -233,6 +235,18 @@ export class AppLifecycleController {
     await this.whois.assertSessionAction(req, appUrn, 'restart');
     const res = await this.appLifecycleService.restartApp({ appUrn, actor: this.whois.lifecycleActor(req, 'restart') });
     return LifecycleRequestDto.parse(res, { reportOnly: true });
+  }
+
+  /**
+   * Has an app whose data was found in two places go on with the other data. Nothing is deleted, but the
+   * app's data is another from then on, as after a restore, so it takes that grant.
+   */
+  @Put(':urn/data-in-use')
+  @ApiResponse({ type: DataInUseResponseDto })
+  async setDataInUse(@Param('urn') urn: string, @Body() body: DataInUseBody, @Req() req: Request) {
+    const appUrn = castAppUrn(urn);
+    await this.whois.assertSessionAction(req, appUrn, 'restore');
+    return DataInUseResponseDto.parse(await this.appLifecycleService.useData(appUrn, body.data), { reportOnly: true });
   }
 
   @Delete(':urn/uninstall')

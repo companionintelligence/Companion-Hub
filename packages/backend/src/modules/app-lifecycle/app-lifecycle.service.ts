@@ -16,6 +16,7 @@ import { isHubReservedSubdomain, normalizeStoredHostname, sanitizeAppSubdomain, 
 import { type CustomDomainForm, type CustomDomainState, requestsCustomDomainChange } from './custom-domain-authority';
 import { customDomainAuditLine } from './custom-domain-audit';
 import validator from 'validator';
+import type { DataSide } from '../apps/app-data-two-places';
 import { AppFilesManager } from '../apps/app-files-manager';
 import { assertAppIdFree, assertAppNameNotHubHost } from '../apps/app-id.helpers';
 import { AppRuntimeMonitorService } from '../apps/app-runtime-monitor.service';
@@ -4052,6 +4053,29 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
    */
   async withAppHeld<T>(appUrn: AppUrn, run: (app: HeldApp) => Promise<T>): Promise<T> {
     return this.withOperationClaim(appUrn, 'restart', () => run(this.heldApp(appUrn)));
+  }
+
+  /**
+   * Has an app whose data was found in two places go on with `data` (`AppFilesManager.askForData`). A
+   * running app is restarted for it, since its data can only change while it is down. Any other app
+   * changes over when it next starts.
+   */
+  async useData(appUrn: AppUrn, data: DataSide): Promise<{ restarting: boolean }> {
+    return this.withAppHeld(appUrn, async (held) => {
+      const app = await this.appRepository.getAppByUrn(appUrn);
+      if (!app) {
+        throw new TranslatableError('APP_ERROR_APP_NOT_FOUND', { id: appUrn }, HttpStatus.NOT_FOUND);
+      }
+      const changes = await this.appFilesManager.askForData(appUrn, data);
+      if (changes === null) {
+        throw new TranslatableError('APP_ERROR_OTHER_DATA_GONE', {}, HttpStatus.NOT_FOUND);
+      }
+      if (!changes || app.status !== 'running') {
+        return { restarting: false };
+      }
+      await held.restart({ reason: 'use-other-data' });
+      return { restarting: true };
+    });
   }
 
   /**

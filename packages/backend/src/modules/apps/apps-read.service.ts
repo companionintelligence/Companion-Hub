@@ -18,6 +18,7 @@ import { APP_DATA_MOVE_CODE } from '../app-lifecycle/commands/app-lifecycle-erro
 import { LifecycleJobService } from '../app-lifecycle/lifecycle-job.service';
 import { RegistrationService } from '../registration/registration.service';
 import { tailscaleServicesStore } from '../tailscale/tailscale-services.store';
+import type { DataInTwoPlaces } from './app-data-moves';
 import { guestPublicUrl } from './app-public-routing.helpers';
 import { AppFilesManager } from './app-files-manager';
 import { AppsRepository } from './apps.repository';
@@ -385,7 +386,14 @@ export class AppsReadService {
       this.logger.warn(`Could not resolve app data host path for ${appUrn}: ${err}`);
     }
 
-    return { app: app ?? null, info, metadata, allocatedPort, appDataHostPath, failure: await this.lastFailure(appUrn, app) };
+    let dataInTwoPlaces: DataInTwoPlaces | null = null;
+    try {
+      dataInTwoPlaces = app ? await this.appFilesManager.getDataInTwoPlaces(appUrn) : null;
+    } catch (err) {
+      this.logger.debug(`Could not look for the data of ${appUrn} in two places: ${err}`);
+    }
+
+    return { app: app ?? null, info, metadata, allocatedPort, appDataHostPath, dataInTwoPlaces, failure: await this.lastFailure(appUrn, app) };
   }
 
   /**
