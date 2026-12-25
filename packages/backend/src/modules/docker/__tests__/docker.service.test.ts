@@ -2108,6 +2108,86 @@ describe('DockerService', () => {
       expect(script).toContain('chmod 600 /out/backup.tar.gz');
     });
 
+    describe("moving entries of the app's data", () => {
+      const renames = [
+        ['data/db', 'data/app/db'],
+        ['data/it is $(mine)', 'older-data-2026-12-24/data/app/it is $(mine)'],
+      ] as const;
+      const helperArgs = () => (child_process.spawn as any).mock.calls[0][1] as string[];
+
+      it("runs as root, without a network, over this app's data folder alone", async () => {
+        await expect(service.renameInAppDataDirAsRoot(urn, renames)).resolves.toBe(true);
+
+        const args = helperArgs();
+        expect(args.slice(0, 11)).toEqual([
+          'run',
+          '--rm',
+          '--name',
+          helperName,
+          '--network',
+          'none',
+          '--user',
+          '0:0',
+          '-v',
+          `${hostAppData}:/data:rw`,
+          'alpine:3.20',
+        ]);
+        // The paths are arguments of a script that names none of them.
+        expect(args.slice(14)).toEqual(['sh', ...renames.flat().map((relative) => `/data/${relative}`)]);
+        expect(args[13]).not.toContain('data');
+      });
+
+      it('answers false when the helper fails, or the folder on the host cannot be worked out', async () => {
+        (child_process.spawn as any).mockReturnValue(createComposeProbeProcess(1));
+        await expect(service.renameInAppDataDirAsRoot(urn, renames)).resolves.toBe(false);
+
+        (child_process.spawn as any).mockClear();
+        configService.getConfig.mockReturnValue({ userSettings: {}, rootFolderHost: '' } as any);
+        await expect(service.renameInAppDataDirAsRoot(urn, renames)).resolves.toBe(false);
+        expect(child_process.spawn).not.toHaveBeenCalled();
+      });
+
+      it.skipIf(process.platform === 'win32')(
+        'its script renames in order, replaces an empty folder, and stops at anything else in the way',
+        async () => {
+          const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+          const { spawnSync } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+          await service.renameInAppDataDirAsRoot(urn, renames);
+          const root = realFs.mkdtempSync(path.join((await vi.importActual<typeof import('node:os')>('node:os')).tmpdir(), 'ci-hub-rename-'));
+          try {
+            const run = () =>
+              spawnSync(
+                'sh',
+                helperArgs()
+                  .slice(12)
+                  .map((arg) => arg.replace(/^\/data\//, `${root}/`)),
+              ).status;
+            const read = (relative: string) => realFs.readFileSync(path.join(root, relative), 'utf8');
+            const write = (relative: string, content: string) => {
+              realFs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
+              realFs.writeFileSync(path.join(root, relative), content);
+            };
+            write('data/db/file', 'db');
+            write('data/it is $(mine)', 'mine');
+            realFs.mkdirSync(path.join(root, 'data/app/db'), { recursive: true });
+
+            expect(run()).toBe(0);
+            expect(read('data/app/db/file')).toBe('db');
+            expect(read('older-data-2026-12-24/data/app/it is $(mine)')).toBe('mine');
+            expect(realFs.readdirSync(path.join(root, 'data'))).toEqual(['app']);
+
+            write('data/db/file', 'another');
+            write('data/it is $(mine)', 'another');
+            expect(run()).not.toBe(0);
+            expect([read('data/db/file'), read('data/app/db/file')]).toEqual(['another', 'db']);
+            expect([read('data/it is $(mine)'), read('older-data-2026-12-24/data/app/it is $(mine)')]).toEqual(['another', 'mine']);
+          } finally {
+            realFs.rmSync(root, { recursive: true, force: true });
+          }
+        },
+      );
+    });
+
     it('says the helper cannot run for an app whose host folders cannot be worked out, without asking Docker', async () => {
       configService.getConfig.mockReturnValue({ userSettings: {}, rootFolderHost: '' } as any);
 

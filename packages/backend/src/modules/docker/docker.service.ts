@@ -255,6 +255,23 @@ const STRIP_RESTORED_SPECIAL_FILES = [
   'find /x/app-data -type f \\( -perm -4000 -o -perm -2000 \\) -exec chmod ug-s {} + || status=1',
 ].join('; ');
 
+/**
+ * Run as root over an app's data folder with pairs of paths: renames each first to its second. An empty
+ * folder in the way goes, as for a rename the Hub does itself. Anything else there ends the script, and
+ * so does a path on another disk, where `mv` would copy and then delete.
+ */
+const RENAME_PAIRS_SCRIPT = [
+  'set -e',
+  'while [ $# -gt 1 ]; do',
+  'mkdir -p "$(dirname "$2")"',
+  'if [ -d "$2" ] && [ ! -L "$2" ]; then rmdir "$2"; fi',
+  'if [ -e "$2" ] || [ -L "$2" ]; then exit 1; fi',
+  '[ "$(stat -c %d "$1")" = "$(stat -c %d "$(dirname "$2")")" ]',
+  'mv "$1" "$2"',
+  'shift 2',
+  'done',
+].join('\n');
+
 /** The image every privileged helper runs. */
 const privilegedHelperImage = () => process.env.CI_HUB_CLEANUP_IMAGE || 'alpine:3.20';
 
@@ -1039,6 +1056,28 @@ export class DockerService {
       `copying ${paths.hostAppDataDir} into ${paths.hostSnapshotDir}`,
       SNAPSHOT_AREA.tag,
       deadline,
+    );
+  }
+
+  /**
+   * Renames entries of an app's data folder as root, for the data moves of a listing: the Hub's own user
+   * can't move a folder of another user into another one. The paths are relative to the data folder, and
+   * the caller has checked that no link is on the way.
+   *
+   * Only renames: nothing is copied, and what already has files in it is never replaced.
+   */
+  public async renameInAppDataDirAsRoot(appUrn: AppUrn, renames: readonly (readonly [from: string, to: string])[]): Promise<boolean> {
+    // Checked as for a backup of this app, whose staging folder is then not made.
+    const paths = this.resolveSnapshotHostPaths(appUrn, this.newBackupStagingId(appUrn), 'data move', BACKUP_STAGING_AREA);
+    if (!paths) return false;
+
+    // The script is fixed and the paths are its arguments, so none of them is read as shell code.
+    return this.runPrivilegedSnapshotHelper(
+      [`${paths.hostAppDataDir}:/data:rw`],
+      ['sh', '-c', RENAME_PAIRS_SCRIPT, 'sh', ...renames.flat().map((relative) => `/data/${relative}`)],
+      PRIVILEGED_IMAGE_CHECK_TIMEOUT_MS,
+      `moving ${renames.length} entries in ${paths.hostAppDataDir}`,
+      '[app-data-moves]',
     );
   }
 

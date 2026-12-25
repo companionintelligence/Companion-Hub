@@ -11,6 +11,7 @@ import { AppsRepository } from '@/modules/apps/apps.repository';
 import { cloudflareOriginHostnameFor, publishesCloudflarePublicRoute } from '@/modules/apps/app-public-routing.helpers';
 import { NestedBindMountsError } from '@/modules/docker/bind-mount-guard';
 import { DockerComposeBuilder } from '@/modules/docker/builders/compose.builder';
+import { DockerService } from '@/modules/docker/docker.service';
 import { appUrnLabelSets, listContainersMatchingAnyLabelSets } from '@/modules/docker/hub-container-query';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { MarketplaceService } from '@/modules/marketplace/marketplace.service';
@@ -331,7 +332,7 @@ export async function prepareAppComposeDir(
   // none of them runs (a restart prepares once before its `down`, a dashboard start may leave some
   // up): the moves then wait for the next prepare. An update runs them itself, after it has stopped
   // the app and counts the new version as started, so a rollback brings the old data back.
-  // A move that would overwrite files throws, and the start stops with it.
+  // A move that can't be done throws, and the start stops with it: the app would come up without its data.
   if (
     options?.applyDataMoves !== false &&
     !(await appFilesManager.storeDataCopyPending(appUrn)) &&
@@ -339,7 +340,9 @@ export async function prepareAppComposeDir(
   ) {
     const running = await listContainersMatchingAnyLabelSets(docker, appUrnLabelSets(appUrn), true, { status: ['running', 'restarting', 'paused'] });
     if (running.length === 0) {
-      await appFilesManager.applyDataMoves(appUrn);
+      await appFilesManager.applyDataMoves(appUrn, (renames) =>
+        moduleRef.get(DockerService, { strict: false }).renameInAppDataDirAsRoot(appUrn, renames),
+      );
     } else {
       logger.debug(`Left the data moves of ${appUrn} for its next start: ${running.length} of its containers still run`);
     }
