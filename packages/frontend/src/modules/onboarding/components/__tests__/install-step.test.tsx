@@ -14,6 +14,7 @@ const mockSetQueryData = vi.fn();
 const {
   installDialog,
   installApp,
+  getApp,
   getAppListing,
   getInstalledApps,
   saveInferencePreferences,
@@ -24,6 +25,7 @@ const {
 } = vi.hoisted(() => ({
   installDialog: { props: null as unknown },
   installApp: vi.fn(),
+  getApp: vi.fn(),
   getAppListing: vi.fn(),
   getInstalledApps: vi.fn(),
   saveInferencePreferences: vi.fn(),
@@ -39,6 +41,7 @@ type TauriWindow = Window & {
 
 vi.mock('@/api-client/sdk.gen', () => ({
   installApp,
+  getApp,
   getAppListing,
   getInstalledApps,
 }));
@@ -105,6 +108,7 @@ describe('InstallStep', () => {
     delete (window as TauriWindow).__TAURI_INTERNALS__;
     installDialog.props = null;
     installApp.mockResolvedValue(sdkOk({}));
+    getApp.mockResolvedValue(sdkOk({ failure: null }));
     getAppListing.mockImplementation(async ({ path }: { path: { urn: string } }) => sdkOk({ info: { urn: path.urn, form_fields: [] } }));
     getInstalledApps.mockResolvedValue(sdkOk({ installed: [] }));
     saveInferencePreferences.mockResolvedValue(undefined);
@@ -1268,6 +1272,57 @@ describe('InstallStep', () => {
     expect(await screen.findByTestId('status-failed', {}, { timeout: 12000 })).toBeInTheDocument();
     await waitFor(() => {
       expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['installed-apps'] });
+    });
+  });
+
+  describe('an app whose install failed', () => {
+    const RETRY = 'Install failed - retry from My Apps';
+    const LIMIT =
+      'Docker Hub is limiting downloads from this network right now. Nothing is wrong with the app or your Hub. Wait a while, then try again from My Apps.';
+    const failedBecause = (errorCode?: string) => sdkOk({ failure: { message: 'why, in English', errorCode } });
+    const row = () => screen.getByTestId('install-row-plane');
+
+    beforeEach(() => {
+      getInstalledApps.mockResolvedValue(sdkOk({ installed: [{ info: { urn: 'plane:store1' }, app: { status: 'install_failed' } }] }));
+    });
+
+    it("says that Docker Hub's download limit stopped it, that nothing is broken and what to do", async () => {
+      // Not on the Hub when the step asks for it, failed by the first look after that.
+      getInstalledApps.mockResolvedValueOnce(sdkOk({ installed: [] }));
+      getApp.mockResolvedValue(failedBecause('docker_hub_rate_limited'));
+
+      render(<InstallStep apps={[makeApp('plane', 'Plane', 'plane:store1')]} onComplete={onComplete} />);
+
+      expect(await within(row()).findByText(LIMIT)).toBeInTheDocument();
+      expect(within(row()).queryByText(RETRY)).not.toBeInTheDocument();
+      expect(within(row()).getByTestId('status-failed')).toBeInTheDocument();
+      expect(getApp).toHaveBeenCalledWith({ path: { urn: 'plane:store1' } });
+      expect(installApp).toHaveBeenCalledTimes(1);
+    });
+
+    it('says so for one that had failed before the page was reloaded', async () => {
+      claimOnboardingInstallUrn('plane:store1');
+      getApp.mockResolvedValue(failedBecause('docker_hub_rate_limited'));
+
+      render(<InstallStep apps={[makeApp('plane', 'Plane', 'plane:store1')]} onComplete={onComplete} resume />);
+
+      expect(await within(row()).findByText(LIMIT)).toBeInTheDocument();
+      expect(installApp).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['another reason', () => Promise.resolve(failedBecause('network_overlap'))],
+      ['no reason', () => Promise.resolve(sdkOk({ failure: null }))],
+      ['no answer', () => Promise.reject(new Error('Failed to fetch'))],
+    ])('keeps the short text when the Hub gives %s', async (_what, answer) => {
+      getApp.mockImplementation(answer);
+
+      render(<InstallStep apps={[makeApp('plane', 'Plane', 'plane:store1')]} onComplete={onComplete} />);
+
+      expect(await within(row()).findByText(RETRY)).toBeInTheDocument();
+      await waitFor(() => expect(getApp).toHaveBeenCalled());
+      await act(async () => {});
+      expect(within(row()).getByText(RETRY)).toBeInTheDocument();
     });
   });
 

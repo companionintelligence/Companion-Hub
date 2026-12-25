@@ -1,4 +1,4 @@
-import { act, render, screen, userEvent, waitFor } from '@/tests/test-utils';
+import { act, render, screen, userEvent, waitFor, within } from '@/tests/test-utils';
 import { stashPendingInstallIntent } from '@/lib/deep-link-install';
 import type { AppDetails, AppInfo, AppMetadata } from '@/types/app.types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -903,6 +903,34 @@ describe('AppActions', () => {
     expect(alert).toHaveTextContent('APP_ERROR_NESTED_BIND_MOUNTS');
     expect(alert).toHaveAttribute('title', 'App "ci-openclaw" mounts a folder inside another folder it can write to: ...');
   });
+
+  it.each(['hero', undefined] as const)(
+    "says Docker Hub is limiting downloads and keeps Docker's message on the page (layout %s)",
+    async (layout) => {
+      const dockerMessage = 'Failed to pull image org/app:1: (HTTP code 429) unexpected - toomanyrequests: You have reached your pull rate limit.';
+      hoisted.queryClient.getQueryData.mockReturnValue(null);
+
+      render(
+        <AppActions
+          app={makeApp({ status: 'install_failed' })}
+          metadata={metadata}
+          info={info}
+          failure={{ message: 'the plain message in English', errorCode: 'docker_hub_rate_limited', errorDetail: dockerMessage }}
+          urlAvailability={idleAvailability}
+          layout={layout}
+        />,
+      );
+
+      const alert = screen.getByRole('alert');
+      expect(within(alert).getByText('APP_ERROR_DOCKER_HUB_RATE_LIMITED')).toBeVisible();
+      expect(within(alert).getByText(dockerMessage)).not.toBeVisible();
+
+      await userEvent.click(within(alert).getByText('APP_ERROR_DOCKER_MESSAGE'));
+
+      expect(within(alert).getByText(dockerMessage)).toBeVisible();
+      expect(screen.getByTestId('action-app_action_retry_install')).toBeInTheDocument();
+    },
+  );
 
   it('shows the Cancel button only while installing (not for other transient states)', () => {
     hoisted.queryClient.getQueryData.mockReturnValue(null);

@@ -1,4 +1,4 @@
-import { getAppListing, getInstalledApps, installApp } from '@/api-client/sdk.gen';
+import { getApp, getAppListing, getInstalledApps, installApp } from '@/api-client/sdk.gen';
 import { formatApiError } from '@/lib/format-api-error';
 import { asLegacyTranslate } from '@/lib/i18n/legacy-translate';
 import { fetchInferencePreferences, pinInferenceModel, saveInferencePreferences } from '@/lib/inference/inference-api';
@@ -305,6 +305,20 @@ export const InstallStep = ({
         }
       };
 
+      // The list of apps says only that an install failed. The app itself has the reason, and Docker Hub's limit is one
+      // that clears without anything being fixed.
+      const explainFailure = async (index: number, urn: string) => {
+        try {
+          const { data } = await withTimeout(sdkResult(getApp({ path: { urn } })), REQUEST_TIMEOUT_MS);
+          const state = finalStates[index];
+          if (cancelled() || state?.status !== 'failed' || data?.failure?.errorCode !== 'docker_hub_rate_limited') return;
+          finalStates[index] = { ...state, error: t('ONBOARDING_INSTALL_FAILED_DOCKER_HUB_RATE_LIMITED') };
+          setStates([...finalStates]);
+        } catch {
+          // The row already says that the install failed and where to retry it.
+        }
+      };
+
       // ─── App Questions ────────────────────────────────────────────────
       // The wizard asks none of an app's own questions, and the Hub refuses an install that leaves a required one
       // without an answer, such as a password to choose. The install dialog asks those.
@@ -483,6 +497,7 @@ export const InstallStep = ({
             error: status === 'failed' ? t('ONBOARDING_INSTALL_FAILED_RETRY_MY_APPS') : undefined,
           };
           setStates([...finalStates]);
+          if (status === 'failed') void explainFailure(index, app.urn);
           return;
         }
         if (waitsForAnswers) return;
@@ -789,6 +804,7 @@ export const InstallStep = ({
               settledNow = true;
             } else if (confirmed === 'install_failed') {
               finalStates[index] = { ...state, status: 'failed', error: t('ONBOARDING_INSTALL_FAILED_RETRY_MY_APPS') };
+              void explainFailure(index, state.app.urn);
               settledNow = true;
             } else if (state.info && lostAnswers.has(index) && statusMap && !confirmed && waited(index) >= LOST_ANSWER_WINDOW_MS) {
               waitForAnswers(index, state.app, state.info, formatApiError(lostAnswers.get(index), asLegacyTranslate(t)));

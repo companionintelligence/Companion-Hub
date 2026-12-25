@@ -715,6 +715,16 @@ describe('classifyAppFailure', () => {
     });
   });
 
+  it("files Docker Hub's download limit under its own class, not as an image reference that does not resolve", () => {
+    const composeWords =
+      'Error response from daemon: unknown: failed to resolve reference "docker.io/org/app:1": unexpected status from HEAD request to https://registry-1.docker.io/v2/org/app/manifests/1: 429 Too Many Requests';
+
+    expect(classifyAppFailure(composeWords, 'docker_hub_rate_limited')).toEqual({
+      category: 'user_environment',
+      errorClass: 'registry-rate-limit',
+    });
+  });
+
   it('falls back to message-text classification when the errorCode is unrecognized', () => {
     expect(classifyAppFailure('write /data/x: no space left on device', 'some_future_code')).toEqual({
       category: 'user_environment',

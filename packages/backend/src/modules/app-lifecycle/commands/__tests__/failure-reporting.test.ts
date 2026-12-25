@@ -5,6 +5,8 @@ import type { ModuleRef } from '@nestjs/core';
 import { describe, expect, it } from 'vitest';
 import {
   AppLifecycleError,
+  DOCKER_HUB_RATE_LIMITED_CODE,
+  DOCKER_HUB_RATE_LIMITED_USER_MESSAGE,
   KVM_MISSING_CODE,
   KVM_MISSING_DETAIL,
   KVM_MISSING_USER_MESSAGE,
@@ -85,6 +87,9 @@ function createHarness(options: { serviceAvailable?: boolean; reporterThrows?: E
 
 const DOCKER_OVERLAP_MESSAGE = 'Error response from daemon: invalid pool request: Pool overlaps with other one on this address space 10.128.10.0/24';
 
+const DOCKER_HUB_LIMIT_MESSAGE =
+  'Failed to pull image nginx:1.29: (HTTP code 500) server error - unknown: failed to resolve reference "docker.io/library/nginx:1.29": unexpected status from HEAD request to https://registry-1.docker.io/v2/library/nginx/manifests/1.29: 429 Too Many Requests ';
+
 const ROCM_DEVICE_MESSAGE =
   'Error response from daemon: error gathering device information while adding custom device "/dev/dri": no such file or directory';
 
@@ -148,6 +153,33 @@ describe('reportAndTranslateAppError — result translation', () => {
     expect(reported).toEqual([
       { appUrn: 'ci-openclaw:ci-marketplace', phase: 'start', message: refusal.message, errorCode: NESTED_BIND_MOUNTS_CODE },
     ]);
+  });
+
+  it.each(['install', 'start', 'restart', 'update_error'])(
+    "says in plain words that Docker Hub's limit stopped the %s, and keeps Docker's as the detail",
+    async (event) => {
+      const { moduleRef } = createHarness();
+
+      const result = await reportAndTranslateAppError(moduleRef, new Error(DOCKER_HUB_LIMIT_MESSAGE), 'nginx:ci-marketplace', event);
+
+      expect(result).toEqual({
+        success: false,
+        message: DOCKER_HUB_RATE_LIMITED_USER_MESSAGE,
+        errorCode: DOCKER_HUB_RATE_LIMITED_CODE,
+        errorDetail: DOCKER_HUB_LIMIT_MESSAGE.trim(),
+        settingsPath: undefined,
+        serviceFailure: undefined,
+      });
+    },
+  );
+
+  it("leaves another registry's limit in Docker's words", async () => {
+    const { moduleRef } = createHarness();
+    const message = 'Failed to pull image public.ecr.aws/org/app:1: (HTTP code 429) unexpected - toomanyrequests: Rate exceeded ';
+
+    const result = await reportAndTranslateAppError(moduleRef, new Error(message), 'app:ci-marketplace', 'install');
+
+    expect(result).toEqual({ success: false, message });
   });
 
   it('translates a Docker subnet overlap error into the retry guidance instead of the daemon text', async () => {
@@ -267,6 +299,25 @@ describe('reportAndTranslateAppError — error reporting side effect', () => {
       },
     ]);
     expect(reported[0]?.message).toContain('10.128.10.0/24');
+  });
+
+  it("reports and logs Docker's words when Docker Hub refuses a download, since the message no longer has them", async () => {
+    const { moduleRef, reported, warnings } = createHarness();
+
+    await reportAndTranslateAppError(moduleRef, new Error(DOCKER_HUB_LIMIT_MESSAGE), 'nginx:ci-marketplace', 'install');
+
+    expect(reported).toEqual([
+      { appUrn: 'nginx:ci-marketplace', phase: 'install', message: DOCKER_HUB_LIMIT_MESSAGE.trim(), errorCode: DOCKER_HUB_RATE_LIMITED_CODE },
+    ]);
+    expect(warnings).toEqual([expect.stringContaining(DOCKER_HUB_LIMIT_MESSAGE.trim())]);
+  });
+
+  it('still explains the limit when there is no logger to write to', async () => {
+    const { moduleRef } = createHarness({ loggerUnavailable: true });
+
+    const result = await reportAndTranslateAppError(moduleRef, new Error(DOCKER_HUB_LIMIT_MESSAGE), 'nginx:ci-marketplace', 'install');
+
+    expect(result.errorCode).toBe(DOCKER_HUB_RATE_LIMITED_CODE);
   });
 
   it('reports the cause behind a generic translated error, and keeps the key the user sees', async () => {
