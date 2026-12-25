@@ -80,6 +80,16 @@ fn postgres_probe_networks(docker: DockerCli) -> Vec<String> {
     }
 }
 
+/// The image `ci-hub-db` runs, by its ID: it is on this computer already, whatever version it is.
+fn postgres_container_image(docker: DockerCli) -> String {
+    docker(&["inspect", "-f", "{{.Image}}", POSTGRES_DB_CONTAINER])
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|image| !image.is_empty())
+        .unwrap_or_else(|| format!("postgres:{DEFAULT_POSTGRES_VERSION}"))
+}
+
 /// Secondary probe via a network-attached client (kept for engines where exec TCP differs). The WSL
 /// engine drops what `docker run` prints but keeps its exit status, so the status is the answer.
 fn postgres_tcp_auth_probe_via_network(
@@ -87,6 +97,7 @@ fn postgres_tcp_auth_probe_via_network(
     password: &str,
 ) -> PostgresTcpProbeResult {
     let script = postgres_probe_script(password);
+    let image = postgres_container_image(docker);
     let mut first_failure: Option<PostgresTcpProbeResult> = None;
     for network in postgres_probe_networks(docker) {
         let result = match docker(&[
@@ -94,7 +105,7 @@ fn postgres_tcp_auth_probe_via_network(
             "--rm",
             "--network",
             &network,
-            "postgres:14",
+            &image,
             "bash",
             "-lc",
             &script,

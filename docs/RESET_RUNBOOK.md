@@ -13,6 +13,8 @@ Companion Hub has several reset surfaces. They are **not** equivalent — pick t
 
 After any **full** reset, start the stack again (`cihub up dev`, `cihub up prod`, or launch Companion Hub desktop) and open `http://localhost:5002/login` — you should see the first-operator setup flow (`isConfigured: false`).
 
+`cihub reset` removes the database, so the next start makes a new one, with the PostgreSQL version for new Hubs. **Factory reset Hub** empties the database and keeps its version.
+
 `cihub up prod` run outside a CI-Hub checkout (appliance mode) will recreate `~/.local/share/companion-hub` if it is missing. It prompts interactively for a database password (`POSTGRES_PASSWORD`); set that variable in the environment to skip the prompt.
 
 ## CLI: `cihub reset`

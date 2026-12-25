@@ -53,7 +53,7 @@ fn required_startup_images() -> Vec<String> {
 
     let mut out = vec![
         hub_image,
-        "postgres:14".to_string(),
+        format!("postgres:{}", postgres_version_in(&env)),
         "rabbitmq:4-alpine".to_string(),
         "traefik:v3.6.12".to_string(),
     ];

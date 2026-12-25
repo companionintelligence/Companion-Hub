@@ -10,7 +10,10 @@ services:
   ci-hub-db:
     container_name: ci-hub-db
     logging: *default-logging
-    image: postgres:14
+    # PostgreSQL starts only on files its own major version made. The desktop app and `cihub` look at
+    # what is in ci_hub_pgdata and write its version to the env file before they start this. Without
+    # that line it is 14, which made every database from before the variable.
+    image: postgres:${CI_HUB_POSTGRES_VERSION:-14}
     pull_policy: if_not_present
     restart: unless-stopped
     stop_grace_period: 120s

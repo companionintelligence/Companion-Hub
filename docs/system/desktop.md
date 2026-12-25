@@ -5,7 +5,7 @@
 > **Key paths:** `packages/desktop/src-tauri/src/hub_manager.rs`, `packages/desktop/src-tauri/resources/`
 > **Commands:** `pnpm run local:desktop` (Vite :5005), `pnpm run dev:desktop` (appliance :5002), `cd packages/desktop/src-tauri && cargo test`
 > **Owner persona:** maintainability + security
-> **Last updated:** 2026-11-18 (oMLX setup finds Homebrew when the app is opened from Finder, and gives a new oMLX a key the Hub uses to download models; earlier: WSL engine setup: pinned docker CLI, update listener firewall rule)
+> **Last updated:** 2026-12-25 (a start looks at which PostgreSQL made the database; earlier: oMLX setup finds Homebrew when the app is opened from Finder, and gives a new oMLX a key the Hub uses to download models)
 > **Related:** docs/system/frontend.md, docs/DESKTOP-UI-ARCHITECTURE.md, docs/AUTO_HEALING.md
 
 ---
@@ -237,6 +237,8 @@ So on Linux the app starts itself at login, the counterpart of the WSL engine's 
 The autostart entry needs a graphical login, so the headless mode (`companion-hub --detached`) installs a systemd user service instead, `login_start_unit.rs`. It's the same service `cihub up` installs, from the same files in `scripts/login-start/`; see [After a reboot on Linux](../CLI.md#after-a-reboot-on-linux) in the CLI docs.
 
 Container identity: `CI_HUB_CONTAINER_UID/GID`, `DOCKER_GID` env vars from `resolve_hub_container_identity()`.
+
+Database version: PostgreSQL starts only on files its own major version made. So before each start the app looks at `PG_VERSION` in the `ci_hub_pgdata` volume and writes that version to the env file as `CI_HUB_POSTGRES_VERSION`, where compose reads it (`hub_manager/database_version.rs`). A Hub without a database gets `NEW_HUB_POSTGRES_VERSION`. For 14 the env file has no line: compose falls back to it, and every database from before the variable was made with it. The env file can't decide by itself. It can be lost, be written anew over kept data, or be left over from a Hub that was reset. A throwaway container does the looking and answers with its exit status, because the engine in WSL loses what `docker run` prints. If Docker doesn't answer, the version the env file names stays. `cihub` decides the same way (`scripts/lib/postgres-version.ts`), and `postgres-version.test.ts` keeps the two equal.
 
 Device ID: Portal knows a Hub by its `DEVICE_ID`, and the Hub's device key works only with that ID, so a launch keeps the one the Hub has. `render_runtime_env_content` (`hub_manager/runtime_env.rs`) takes it from `state/registered-device-id`, which the backend writes when the Hub pairs and removes when it is set up fresh, then from the `DEVICE_ID` already in the env file. Only a Hub with neither reads one from the host: on Windows the SMBIOS UUID through CIM (`Win32_ComputerSystemProduct`, what `wmic csproduct get uuid` printed), else the registry `MachineGuid`; on macOS `IOPlatformUUID`; on Linux `/etc/machine-id`. When the registered ID replaces a different one in the env file, `desktop.log` says so, with the last characters of each. A data folder copied to another computer keeps its device ID, as an env file copied between fleet nodes does (see [One device ID per machine](../fleet-setup.md#one-device-id-per-machine)), and a launch keeps `HUB_ALLOW_FOREIGN_DEVICE_ID=true` when the operator sets it.
 

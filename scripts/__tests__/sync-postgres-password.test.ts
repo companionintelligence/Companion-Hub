@@ -36,6 +36,9 @@ const AUTH_FAILED =
 const NO_ADDRESS =
   "docker: Error response from daemon: failed to set up container networking: no available IPv4 addresses on this network's address pools: ci-hub_internal (4a70)";
 
+/** The image `ci-hub-db` runs. A new Hub's is not the one an older Hub's is, and only its own is on the computer. */
+const DB_IMAGE = 'sha256:3f1b0d9c';
+
 /**
  * A Docker engine running a healthy `ci-hub-db` on `networks`, whose role password is `password`.
  * `docker run` on `ci-hub_internal` fails as on a fresh install; `onRun` answers it elsewhere.
@@ -72,6 +75,7 @@ function engine(options: {
       const format = String(args[2]);
       if (format.includes('Running')) return { status: 0, stdout: 'true\n', stderr: '' };
       if (format.includes('Health')) return { status: 0, stdout: 'healthy\n', stderr: '' };
+      if (format.includes('.Image')) return { status: 0, stdout: `${DB_IMAGE}\n`, stderr: '' };
       return { status: 0, stdout: `${(options.networks ?? ['ci-hub_internal']).join('\n')}\n`, stderr: '' };
     }
     if (verb === 'run') {
@@ -238,6 +242,8 @@ describe('syncPostgresPasswordFromEnv', () => {
     await syncPostgresPasswordFromEnv('.env');
 
     expect(runs).toEqual(['ci-hub_network']);
+    // With the database's own image: one of a fixed version is not on every Hub, and would be downloaded first.
+    expect(containersStarted()[0]).toContain(DB_IMAGE);
     expect(logged()).toContain('Postgres password already matches env');
   });
 

@@ -38,6 +38,8 @@ vi.mock('../sync-rabbitmq-password.js', () => ({
   }),
 }));
 
+vi.mock('../lib/postgres-version.js', () => ({ settlePostgresVersion: vi.fn(() => ({ CI_HUB_POSTGRES_VERSION: '17' })) }));
+
 vi.mock('../lib/hub-context.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/hub-context.js')>()),
   resolveHubContext: vi.fn(() => ({
@@ -65,6 +67,8 @@ vi.mock('../lib/cli-ui.js', async (importOriginal) => ({
 }));
 
 const { runPoolCommand } = await import('../lib/cli-pool.js');
+const { run } = await import('../lib/cli-proc.js');
+const { settlePostgresVersion } = await import('../lib/postgres-version.js');
 
 beforeEach(() => {
   events.length = 0;
@@ -116,5 +120,21 @@ describe('cihub pool update', () => {
     expect(passwordInEnvFile()).toBe('already-strong');
     expect(events.some((event) => event.kind === 'docker' && event.args.includes('up'))).toBe(true);
     expect(events.some((event) => event.kind === 'sync')).toBe(false);
+  });
+
+  // `up` covers the whole stack, the database too, and PostgreSQL starts only on files its own major
+  // version made. An env file that lost the version would have the database recreated on another one.
+  it('pulls and starts the database on the version its files were made with', async () => {
+    writeFileSync(state.envFile, 'JWT_SECRET=jwt\nRABBITMQ_PASSWORD=already-strong\n', { mode: 0o600 });
+
+    await runPoolCommand(['update']);
+
+    expect(settlePostgresVersion).toHaveBeenLastCalledWith({ envFiles: [state.envFile], composeFiles: ['docker-compose.prod.yml'], cwd: state.dir });
+    const compose = vi
+      .mocked(run)
+      .mock.calls.filter(([, args]) => args[0] === 'compose')
+      .slice(-2);
+    expect(compose.map(([, args]) => args.includes('up'))).toEqual([false, true]);
+    for (const [, , env] of compose) expect(env).toMatchObject({ CI_HUB_POSTGRES_VERSION: '17' });
   });
 });
