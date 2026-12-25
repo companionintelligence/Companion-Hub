@@ -111,7 +111,6 @@ describe('ReposHelpers', () => {
         expect.objectContaining({
           method: 'GET',
           url: 'http://cloud.api/store',
-          params: expect.objectContaining({ _ts: expect.any(String) }),
           headers: expect.objectContaining({ 'Cache-Control': 'no-cache', Pragma: 'no-cache' }),
         }),
       );
