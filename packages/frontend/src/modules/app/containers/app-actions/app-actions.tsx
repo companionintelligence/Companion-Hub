@@ -45,6 +45,7 @@ import { useInstallationProgress } from '../../helpers/use-installation-progress
 import { useUpdatePhase } from '../../helpers/use-update-phase';
 import { dataProgressPercent, dataProgressText } from '../../helpers/data-progress-display';
 import { useDataProgress } from '../../helpers/use-data-progress';
+import { onlyAddsToMemory } from '../../helpers/memory-provider';
 import { useMemoryConnection } from '../../helpers/use-memory-connection';
 import { useLocation, useNavigate, Link, useSearchParams } from 'react-router';
 import { invalidateAppQueries, invalidateUpdatesAvailable, type AppInstallErrorCache } from '../../helpers/app-sse-cache';
@@ -194,6 +195,9 @@ const ACTION_VERBS: Record<string, string> = {
   'memory-connect-pending': 'restart',
   'memory-disconnect': 'restart',
 };
+
+/** The line that says whose Memory an app uses and what connecting shares. It describes the Connect button. */
+const MEMORY_CONNECT_NOTE_ID = 'memory-connect-note';
 
 interface BtnProps extends ButtonProps {
   IconComponent?: LucideIcon;
@@ -903,8 +907,11 @@ export const AppActions = ({
           variant="outline"
           size="lg"
           className="launch-action-button memory-action-button"
+          aria-describedby={MEMORY_CONNECT_NOTE_ID}
           data-tooltip-id="app-actions-tooltip"
-          data-tooltip-content={t(memory.connectedByOther ? 'MEMORY_CONNECT_REPLACE_OTHER_DESC' : 'MEMORY_CONNECT_DESC')}
+          data-tooltip-content={
+            memory.connectedByOther ? t('MEMORY_CONNECT_REPLACE_OTHER_DESC', { name: memory.connectedByName }) : t('MEMORY_CONNECT_DESC')
+          }
         />
       );
     }
@@ -1222,8 +1229,9 @@ export const AppActions = ({
         {cloneElement(action, {
           'aria-disabled': true,
           'aria-description': message,
-          // Its own tooltip would name the action instead of saying why it is withheld.
+          // Its own tooltip and description would speak of the action instead of saying why it is withheld.
           'data-tooltip-id': undefined,
+          'aria-describedby': undefined,
         })}
       </span>
     );
@@ -1231,6 +1239,16 @@ export const AppActions = ({
   const shownButtons = buttons.map((action) => (permitted(action) ? action : withheld(action)));
   const shownSecondaryActions = secondaryActions.map((action) => (permitted(action) ? action : withheld(action)));
   const shownUpdateActions = updateActions.map((action) => (permitted(action) ? action : withheld(action)));
+
+  // An app has one Memory connection for everyone on the Hub (#2108). The page says whose it is, and what
+  // connecting shares while this person can press Connect. Text, not a tooltip: a phone shows none.
+  const memoryNotes: string[] = [];
+  if (memory.connectedByOther && memory.memoryInstalled) {
+    memoryNotes.push(t('MEMORY_CONNECT_CONNECTED_BY_OTHER_DESC', { name: memory.connectedByName }));
+  }
+  if (buttons.some((action) => action.key === 'memory-connect' && permitted(action))) {
+    memoryNotes.push(t(onlyAddsToMemory(info.urn) ? 'MEMORY_CONNECT_SHARED_ADD_ONLY_DESC' : 'MEMORY_CONNECT_SHARED_DESC'));
+  }
 
   return (
     <>
@@ -1344,6 +1362,13 @@ export const AppActions = ({
             </div>
           ) : null}
           {shownSecondaryActions.length > 0 ? <div className="hero-action-bar">{shownSecondaryActions}</div> : null}
+          {memoryNotes.length > 0 ? (
+            <div id={MEMORY_CONNECT_NOTE_ID} data-testid="memory-connect-note" className="memory-connect-note">
+              {memoryNotes.map((note) => (
+                <p key={note}>{note}</p>
+              ))}
+            </div>
+          ) : null}
           {shownButtons.map((button) => {
             return createElement(button.type, {
               ...button.props,
@@ -1353,7 +1378,8 @@ export const AppActions = ({
         </div>
         {layout === 'hero' ? null : InstallErrorMessage}
       </div>
-      <Tooltip id="app-actions-tooltip" className="tooltip" positionStrategy="fixed" />
+      {/* Above the row, a tooltip would cover the lines about Memory that stand there. */}
+      <Tooltip id="app-actions-tooltip" className="tooltip" positionStrategy="fixed" place={memoryNotes.length > 0 ? 'bottom' : 'top'} />
     </>
   );
 };

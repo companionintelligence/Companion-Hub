@@ -119,6 +119,7 @@ Skipping or forging this cache cannot download a paid bundle or mint an app regi
 
 - Require a Hub session for browser memory-connect (`AuthGuard`).
 - Bind managed app keys to an app URN. Don't treat internal-network IP allowlists as the security boundary.
+- An app has one Memory key for everyone on the Hub, and forward auth checks no per-app grant. Whoever connects an app shares what is in their Memory with everyone who can use that app. The app page and Memory's approval page say so before the person agrees (Companion-Hub#2108).
 - Keep agent wake and notify operations on the appliance (Hub → app wake hooks). These operations don't grant Portal marketplace rights.
 
 ## Forward-auth is appliance-local

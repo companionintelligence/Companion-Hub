@@ -2,10 +2,11 @@ import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppUrn } from '@ci-hub/common/types';
 import { EncryptionService } from '@/core/encryption/encryption.service';
-import { memoryConnection } from '@/core/database/drizzle/schema';
+import { memoryConnection, user } from '@/core/database/drizzle/schema';
 import { MemoryConnectService } from '@/modules/memory-connect/memory-connect.service';
 import { MemoryConnectionRepository } from '@/modules/memory-connect/memory-connection.repository';
 import { MemoryConnectionService } from '@/modules/memory-connect/memory-connection.service';
+import { UserRepository } from '@/modules/user/user.repository';
 import { type TestDatabase, createTestDatabase } from '../utils/create-test-database';
 
 /*
@@ -41,6 +42,10 @@ describe('Memory connect with two Hub people', () => {
 
   beforeAll(async () => {
     db = await createTestDatabase('memoryconnecttwopeople');
+    await db.insert(user).values([
+      { id: 1, username: 'owner@example.com', password: 'not-a-real-hash' },
+      { id: 2, username: 'sam@example.com', password: 'not-a-real-hash' },
+    ]);
     connections = new MemoryConnectionService(
       new MemoryConnectionRepository(db as never),
       new EncryptionService({ get: () => 'two-people-test-secret' } as never),
@@ -64,6 +69,7 @@ describe('Memory connect with two Hub people', () => {
       { getAppByUrn: vi.fn().mockResolvedValue({ status: 'running' }) } as never,
       { getHealth: () => 'up', getHealthNow: async () => 'up', invalidate: vi.fn() } as never,
       { get: () => lifecycle } as never,
+      new UserRepository(db as never, {} as never),
     );
   });
 
@@ -99,7 +105,7 @@ describe('Memory connect with two Hub people', () => {
     const ui = await service.getUiStatus(APP, undefined, '1');
     const gate = await service.getStatus(APP, undefined, '1');
 
-    expect(ui).toMatchObject({ state: 'unconfigured', connectedByOther: true });
+    expect(ui).toMatchObject({ state: 'unconfigured', connectedByOther: true, connectedByUsername: 'sam@example.com' });
     expect(gate.state).toBe('unconfigured');
     expect(exchange.revoke).not.toHaveBeenCalled();
     expect(held.restart).not.toHaveBeenCalled();
@@ -116,7 +122,7 @@ describe('Memory connect with two Hub people', () => {
     expect((await rowOf(2)).state).toBe('connected');
 
     // Person 2 still sees their own connection.
-    expect(await service.getUiStatus(APP, undefined, '2')).toMatchObject({ state: 'connected', connectedByOther: false });
+    expect(await service.getUiStatus(APP, undefined, '2')).toMatchObject({ state: 'connected', connectedByOther: false, connectedByUsername: null });
   });
 
   it("hands the app to person 1 only when person 1 finishes Connect, revoking person 2's key first", async () => {
@@ -131,7 +137,11 @@ describe('Memory connect with two Hub people', () => {
     expect(await rowOf(2)).toMatchObject({ state: 'unconfigured', encryptedKey: null });
     expect((await rowOf(1)).state).toBe('connected');
     expect((await connections.getInjectableCreds(APP))?.token).toBe('key-of-1');
-    expect(await service.getUiStatus(APP, undefined, '2')).toMatchObject({ state: 'unconfigured', connectedByOther: true });
+    expect(await service.getUiStatus(APP, undefined, '2')).toMatchObject({
+      state: 'unconfigured',
+      connectedByOther: true,
+      connectedByUsername: 'owner@example.com',
+    });
   });
 
   it("tells person 1 the truth when the connect fails after person 2's key was already revoked", async () => {

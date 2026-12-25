@@ -23,6 +23,18 @@ export function isMemoryProviderUrn(urn: string): boolean {
   }
 }
 
+/** Apps CI Memory gives a key that only adds: Companion Scan and Companion Capture. */
+const ADD_ONLY_MEMORY_APPS: ReadonlySet<string> = new Set(['ci-web-xr-scan', 'ci-capture']);
+
+/**
+ * Whether a connected app can only add to CI Memory and read nothing back, so what connecting it shares
+ * is worded the other way around. CI Memory decides this by app name (`scopesForApp` in Companion-Memory's
+ * `ConnectService.ts`), and its approval page says the same from there.
+ */
+export function onlyAddsToMemory(urn: string): boolean {
+  return ADD_ONLY_MEMORY_APPS.has(urn.split(':')[0] ?? '');
+}
+
 /** What the dashboard says for each memory-connect result the Hub's callback can land there with. */
 const MEMORY_CONNECT_RESULT_TOASTS: Readonly<Record<string, string>> = {
   error: 'MEMORY_CONNECT_ERROR_TOAST',

@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { MemoryStatusBadge } from './memory-status-badge';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  // A string that names a person reads "KEY name", so a test sees who.
+  useTranslation: () => ({ t: (key: string, values?: { name: string }) => (values ? `${key} ${values.name}` : key) }),
 }));
 
 const { useMemoryConnection } = vi.hoisted(() => ({ useMemoryConnection: vi.fn() }));
@@ -18,6 +19,7 @@ function mockConnection(partial: Record<string, unknown>) {
     applicable: true,
     connected: false,
     connectedByOther: false,
+    connectedByName: 'alice@example.com',
     memoryInstalled: false,
     memoryReady: false,
     providerStatus: 'absent',
@@ -82,7 +84,10 @@ describe('MemoryStatusBadge', () => {
   it('says another person connected the app instead of "not connected" (#2080)', () => {
     mockConnection({ connectedByOther: true, memoryInstalled: true, memoryReady: true, providerStatus: 'ready' });
     render(<MemoryStatusBadge appUrn="ci-openclaw:local" />);
-    expect(screen.getByText('MEMORY_CONNECT_BADGE_CONNECTED_BY_OTHER')).toBeInTheDocument();
+    expect(screen.getByText('MEMORY_CONNECT_BADGE_CONNECTED_BY_OTHER')).toHaveAttribute(
+      'title',
+      'MEMORY_CONNECT_CONNECTED_BY_OTHER_DESC alice@example.com',
+    );
     expect(screen.queryByText('MEMORY_CONNECT_BADGE_NOT_CONNECTED')).not.toBeInTheDocument();
   });
 

@@ -82,6 +82,7 @@ function makeService(
     { getAppByUrn: vi.fn().mockResolvedValue({ status: 'running' }) } as never,
     tunnelHealth as never,
     moduleRef as never,
+    { getUserDtoById: vi.fn() } as never,
   );
 
   return { service, resolver, logger, tunnelHealth, connections };

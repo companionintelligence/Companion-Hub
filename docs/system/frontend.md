@@ -228,7 +228,11 @@ checkbox with a category-colored fallback icon on mobile and desktop. The FTUE s
 Hub small mark (`/logo.svg`, the header's) in a squircle above its title, with the title block set down from the
 top edge so the page header remains legible at phone widths.
 Step 5 keeps Companion Memory as one keyboard-accessible checkbox on its option card; the step panel
-itself is informational and does not add a second selection layer.
+itself is informational and does not add a second selection layer. Above the card it says that everyone
+who can use an agent on this Hub can use what is in the memory you connect it to. Setup connects nothing.
+That happens on the app's page, where `AppActions` says the same above **Connect Memory** and names the
+person whose Memory the app already uses. It is text on the page because a phone shows no tooltip. See
+`companion-apps-card.test.tsx` and `app-actions.test.tsx`.
 
 ## Hub Pool setup guide
 
