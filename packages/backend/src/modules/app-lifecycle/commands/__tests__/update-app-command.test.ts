@@ -1,5 +1,5 @@
 import type { DataProgressListener } from '@/common/helpers/data-progress';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { mock, mockDeep } from 'vitest-mock-extended';
 import { UpdateAppCommand } from '../update-app-command';
 import type { ModuleRef } from '@nestjs/core';
@@ -87,6 +87,7 @@ describe('UpdateAppCommand', () => {
       message: 'All containers healthy',
     });
     dockerService.composeApp.mockResolvedValue(undefined as any);
+    dockerService.privilegedHelperAvailable.mockResolvedValue(true);
     appFilesManager.getAppPaths.mockReturnValue({
       appDataDir: '/data/app-data/test-app',
       appInstalledDir: '/data/installed/test-app',
@@ -272,7 +273,7 @@ describe('UpdateAppCommand', () => {
     expect(dockerService.composeApp).toHaveBeenCalledWith(appUrn, 'up --detach --force-recreate --remove-orphans');
   });
 
-  // The previous version's image can be gone by then, such as after a `docker image prune`. Unrecorded, the one fetched for
+  // The previous version's image can be gone by then, such as after a `docker image prune -a`. Unrecorded, the one fetched for
   // the way back would stay after an uninstall.
   it('records an image the start of the previous version had to fetch', async () => {
     dockerService.verifyContainerHealthProbe.mockResolvedValue({ ok: false, healthy: false, containers: [], message: 'exited with code 1' });
@@ -723,6 +724,59 @@ describe('UpdateAppCommand', () => {
         );
         expect(filesystem.removeDirectory).toHaveBeenCalledWith('/data/backups/.pre-update-snapshots/store/test-app/pre-update-test-app-1');
       });
+    });
+  });
+
+  // Undoing an update deletes the data first. What the app's container wrote as another user only the root helper can delete.
+  // Its image may not be here yet, and with no registry in reach the app could not go back.
+  describe('an app whose data may need the root helper to be put back', () => {
+    const updateCommand = (performBackup: boolean, wasRunning = true) => {
+      const update = new UpdateAppCommand(moduleRef, docker, performBackup, wasRunning);
+      (update as any).assertMarketplaceEntitlement = vi.fn().mockResolvedValue(undefined);
+      (update as any).ensureAppDir = vi.fn().mockResolvedValue(undefined);
+      return update;
+    };
+
+    beforeEach(() => {
+      // Root needs no helper, and the tests may run as root.
+      vi.spyOn(process, 'getuid').mockReturnValue(1000);
+    });
+
+    afterEach(() => {
+      vi.mocked(process.getuid as () => number).mockRestore();
+    });
+
+    it.each([
+      ['with a backup', true],
+      ['without a backup', false],
+    ])('fetches the helper after the new images and before it touches the app, %s', async (_title, performBackup) => {
+      await expect(updateCommand(performBackup).execute(appUrn, {})).resolves.toMatchObject({ success: true });
+
+      const asked = dockerService.privilegedHelperAvailable.mock.invocationCallOrder[0] as number;
+      expect(asked).toBeGreaterThan(dockerService.pullImages.mock.invocationCallOrder[0] as number);
+      expect(asked).toBeLessThan(dockerService.composeApp.mock.invocationCallOrder[0] as number);
+    });
+
+    it('leaves the running app alone when its data could not be put back', async () => {
+      dockerService.privilegedHelperAvailable.mockResolvedValue(false);
+      filesystem.findUndeletable.mockResolvedValue(['/data/app-data/test-app/data']);
+
+      const result = await updateCommand(true).execute(appUrn, {});
+
+      expect(result).toMatchObject({ success: false, rolledBack: true });
+      expect(result.message).toContain('Nothing was changed');
+      expect(dockerService.composeApp).not.toHaveBeenCalled();
+      expect(backupManager.backupApp).not.toHaveBeenCalled();
+      expect(dockerService.createPreUpdateVolumeSnapshot).not.toHaveBeenCalled();
+    });
+
+    it('does not ask for a stopped app, whose new version is not started', async () => {
+      dockerService.privilegedHelperAvailable.mockResolvedValue(false);
+      filesystem.findUndeletable.mockResolvedValue(['/data/app-data/test-app/data']);
+
+      await expect(updateCommand(true, false).execute(appUrn, {})).resolves.toMatchObject({ success: true });
+
+      expect(dockerService.privilegedHelperAvailable).not.toHaveBeenCalled();
     });
   });
 

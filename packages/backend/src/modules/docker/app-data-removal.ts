@@ -68,3 +68,29 @@ export async function removeAppDataDirWithRootFallback(
 
   return true;
 }
+
+/**
+ * Refuses an update whose data could not be put back, before anything is changed for it. Undoing an update deletes the
+ * app's data with {@link removeAppDataDirWithRootFallback}, and by then the registry may be out of reach, so the root
+ * helper's image is fetched here. That happens without data only root can delete too, because the new version may write some.
+ */
+export async function assertAppDataCanBePutBack(
+  deps: { filesystem: Pick<FilesystemService, 'findUndeletable'>; docker: Pick<DockerService, 'privilegedHelperAvailable'> },
+  appUrn: AppUrn,
+  appDataDir: string,
+): Promise<void> {
+  // A Hub that runs as root deletes everything itself.
+  if (process.getuid?.() === 0 || (await deps.docker.privilegedHelperAvailable())) {
+    return;
+  }
+
+  const undeletable = await deps.filesystem.findUndeletable(appDataDir);
+
+  if (undeletable.length > 0) {
+    throw new Error(
+      `Cannot update ${appUrn}: if the new version failed, the app's data could not be put back. The Hub cannot delete what the app's own ` +
+        `container wrote in ${undeletable.slice(0, 3).join(', ')}, and the helper that deletes it as root could not be downloaded. ` +
+        'Nothing was changed. Try again later.',
+    );
+  }
+}

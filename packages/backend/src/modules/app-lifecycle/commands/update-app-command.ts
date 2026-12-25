@@ -11,7 +11,7 @@ import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { AppHelpers } from '@/modules/apps/app.helpers';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { BackupManager } from '@/modules/backups/backup.manager';
-import { removeAppDataDirWithRootFallback } from '@/modules/docker/app-data-removal';
+import { assertAppDataCanBePutBack, removeAppDataDirWithRootFallback } from '@/modules/docker/app-data-removal';
 import { nestedManifestMountsRefusal } from '@/modules/docker/bind-mount-guard';
 import { DockerService } from '@/modules/docker/docker.service';
 import { MarketplaceService } from '@/modules/marketplace/marketplace.service';
@@ -214,6 +214,12 @@ export class UpdateAppCommand extends AppLifecycleCommand {
           }),
         { forced: true },
       );
+      // Still part of the download: undoing the update may need the root helper, and its image may be out of reach by
+      // then. A stopped app's new version is not started, so its data stays as it is.
+      if (this.wasRunning) {
+        const filesystem = this.moduleRef.get(FilesystemService, { strict: false });
+        await assertAppDataCanBePutBack({ filesystem, docker: dockerService }, appUrn, appFilesManager.getAppPaths(appUrn).appDataDir);
+      }
       checkpoint('after downloading the new images');
 
       if (this.performBackup) {

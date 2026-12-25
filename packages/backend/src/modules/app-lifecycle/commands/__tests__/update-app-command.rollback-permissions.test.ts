@@ -97,6 +97,7 @@ describe.skipIf(!canEnforcePermissions)('UpdateAppCommand rollback over data the
 
     docker = mock<DockerService>();
     docker.composeApp.mockResolvedValue(undefined as never);
+    docker.privilegedHelperAvailable.mockResolvedValue(true);
     docker.createPreUpdateVolumeSnapshot.mockResolvedValue({
       appUrn,
       snapshotId: 'pre-update-uptime-kuma-1',
@@ -156,6 +157,19 @@ describe.skipIf(!canEnforcePermissions)('UpdateAppCommand rollback over data the
     // A rollback that worked no longer needs the snapshot; it goes once the reply is out.
     await command.afterReply();
     await expect(fs.promises.access(snapshotBaseDir)).rejects.toThrow();
+  });
+
+  // Without the helper's image there is no way back, and the registry may not have it to give by the time it is needed.
+  it('does not start the update when the root helper cannot be had', async () => {
+    docker.privilegedHelperAvailable.mockResolvedValue(false);
+
+    const result = await command.execute(appUrn, {});
+
+    expect(result).toMatchObject({ success: false, rolledBack: true });
+    expect(result.message).toContain(
+      `wrote in ${path.join(appDataDir, 'data')}, and the helper that deletes it as root could not be downloaded. Nothing was changed.`,
+    );
+    expect(docker.composeApp).not.toHaveBeenCalled();
   });
 
   it('keeps the snapshot and says the rollback did not work when the helper cannot remove the data either', async () => {

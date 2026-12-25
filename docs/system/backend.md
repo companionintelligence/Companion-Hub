@@ -505,7 +505,12 @@ the same plain words. Docker's own message stays in `errorDetail` and in the Hub
   too. `pullImages` never sends the sign-in. Compose does, and a sign-in has a limit of its own.
 - An app that goes back to its previous version after a failed update starts with the images that are
   still here. The registry is asked only for one that has gone, so neither the limit nor a missing
-  internet connection keeps the app down.
+  internet connection keeps the app down. The exception is an app whose own Compose override sets
+  `pull_policy: always`: it asks at every start, so at this one too.
+- Going back can also need the root helper, which deletes what an app's container wrote as another
+  user. An update of a running app gets the helper's image (`alpine:3.20`) along with the new version's,
+  before it stops anything. If the image can't be had, an app that already has such data isn't updated.
+  A Hub that runs as root doesn't need the helper.
 
 Tests:
 
@@ -514,8 +519,10 @@ Tests:
 - `docker-credential-helpers.test.ts`, the "composeMaySignInToDockerHub" block
 - `failure-reporting.test.ts`, "says in plain words that Docker Hub's limit stopped the install, and
   keeps Docker's as the detail" (start, restart and update too)
-- `update-app-command.test.ts`, "leaves a running app exactly as it was when the pull fails" and "brings the
-  previous version back up while the registry gives nothing any more"
+- `update-app-command.test.ts`, "leaves a running app exactly as it was when the pull fails", "brings the
+  previous version back up while the registry gives nothing any more" and the "an app whose data may need
+  the root helper to be put back" block
+- `app-data-removal.test.ts`, the "assertAppDataCanBePutBack" block
 
 A start, restart or install can move an app off a host port another program holds. With no page
 connected, `SSEService` keeps the move and sends it to each new `app` subscriber as
