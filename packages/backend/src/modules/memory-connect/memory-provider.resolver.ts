@@ -3,11 +3,15 @@ import { ModuleRef } from '@nestjs/core';
 import { type AppInfo, hostPortStaysOnLoopback } from '@ci-hub/common/schemas';
 import { type AppUrn, normalizeStoredHostname, storedMainPortOnNetwork } from '@ci-hub/common/types';
 import { createAppUrn } from '@/common/helpers/app-helpers';
+import { buildHubOwnComputerOrigins } from '@/common/helpers/hub-origin';
+import { ConfigurationService } from '@/core/config/configuration.service';
 import type { AppStatus } from '@/core/database/drizzle/types';
 import { LoggerService } from '@/core/logger/logger.service';
+import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { AppsReadService } from '@/modules/apps/apps-read.service';
 import { AppsService } from '@/modules/apps/apps.service';
 import { DockerReadFacade } from '@/modules/docker/docker-read.facade';
+import { EnvUtils } from '@/modules/env/env.utils';
 import type { PublicDnsFailureReason } from '@/modules/cloudflare/cloudflare-client.service';
 import { memoryConsumerUrl } from './memory-consumer-url';
 import { isMemoryProviderApp } from './memory-provider.predicate';
@@ -50,6 +54,8 @@ export interface ResolvedMemoryProvider {
    * that reached the Hub machine directly reaches ci-memory on that host.
    */
   hostPortOnLoopback?: boolean;
+  /** As in {@link MemoryProviderRuntimeInfo}, whatever ci-memory's own address is. Read with `withPublicUrl` only. */
+  ownComputerOrigins?: readonly string[];
 }
 
 /** The env-var names a consumer app reads its memory URL + token from. */
@@ -87,6 +93,13 @@ export interface MemoryProviderRuntimeInfo {
    * Hub's own computer opens it then, whatever address the Hub has.
    */
   hostPortOnLoopback?: boolean;
+  /**
+   * The Hub's addresses on its own computer (`buildHubOwnComputerOrigins`) that this ci-memory returns a
+   * browser to: the ones in the `CI_HUB_ORIGINS` it was started with. Empty for one started by an older Hub,
+   * or before the Hub's port changed, until its next restart writes that list again. Undefined when it has
+   * no list, or none could be read, and on Public web, where it signs a browser in at its public address only.
+   */
+  ownComputerOrigins?: readonly string[];
   publicAddressRefusal?: PublicDnsFailureReason;
 }
 
@@ -260,16 +273,31 @@ export class MemoryProviderResolver {
     const loopback = onHostPort && !storedMainPortOnNetwork(row, false) ? { hostPortOnLoopback: true } : {};
 
     if (row.status === 'running') {
+      const appUrn = createAppUrn(row.appName, row.appStoreSlug);
       const publicAddressRefusal =
-        !localOnly && !normalizeStoredHostname(row.customDomain)
-          ? await this.appsService.publicAddressRefusalFor(createAppUrn(row.appName, row.appStoreSlug))
-          : null;
+        !localOnly && !normalizeStoredHostname(row.customDomain) ? await this.appsService.publicAddressRefusalFor(appUrn) : null;
+      const ownComputerOrigins = localOnly ? await this.ownComputerOriginsOf(appUrn) : undefined;
       return publicAddressRefusal
         ? { status: 'ready', localOnly, onHostPort, ...loopback, publicAddressRefusal }
-        : { status: 'ready', localOnly, onHostPort, ...loopback };
+        : { status: 'ready', localOnly, onHostPort, ...loopback, ownComputerOrigins };
     }
 
     return { status: PROVIDER_STARTING_STATUSES.has(row.status) ? 'starting' : 'offline', localOnly, onHostPort, ...loopback };
+  }
+
+  /** {@link MemoryProviderRuntimeInfo.ownComputerOrigins}. Read from app.env, which is only rewritten together with a restart. */
+  private async ownComputerOriginsOf(appUrn: AppUrn): Promise<string[] | undefined> {
+    try {
+      const { content } = await this.moduleRef.get(AppFilesManager, { strict: false }).getAppEnv(appUrn);
+      const listed = new EnvUtils().envStringToMap(content).get('CI_HUB_ORIGINS')?.split(',');
+      const { publishedPort } = this.moduleRef.get(ConfigurationService, { strict: false }).getConfig();
+
+      return listed && buildHubOwnComputerOrigins(publishedPort).filter((origin) => listed.includes(origin));
+    } catch (err) {
+      this.logger.debug(`[MemoryConnect] could not read ci-memory's return origins: ${err instanceof Error ? err.message : String(err)}`);
+
+      return undefined;
+    }
   }
 
   /**
@@ -335,6 +363,7 @@ export class MemoryProviderResolver {
       consumerUrl: memoryConsumerUrl(port),
       publicUrl,
       hostPortOnLoopback: !storedMainPortOnNetwork(provider.app, hostPortStaysOnLoopback(provider.info)),
+      ownComputerOrigins: opts.withPublicUrl ? await this.ownComputerOriginsOf(appUrn) : undefined,
     };
   }
 }
