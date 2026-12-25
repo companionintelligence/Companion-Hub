@@ -152,6 +152,8 @@ describe.skipIf(!hasJq)('update-package-manifests.sh', () => {
     });
     // The installer script runs the file Scoop saved, whose name is the last segment of the URL.
     expect(scoop.installer.script).toContain('Companion.Hub_${version}_x64-setup.exe');
+    // The setup makes the app's Start menu entry itself. The app is not in Scoop's folder, so a shortcut there fails.
+    expect(scoop.shortcuts).toBeUndefined();
 
     expect(read('publish/homebrew-tap/Casks/companion-hub.rb')).toBe(cask);
     expect(JSON.parse(read('publish/scoop-bucket/companion-hub.json'))).toEqual(scoop);

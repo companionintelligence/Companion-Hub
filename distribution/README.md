@@ -130,6 +130,8 @@ scoop bucket add companionintelligence https://github.com/companionintelligence/
 scoop install companion-hub
 ```
 
+The manifest runs the NSIS `-setup.exe` silently, so the desktop app goes where that installer puts it, not into Scoop's folder: `%LOCALAPPDATA%\Companion Hub`, unless another folder was chosen in an earlier setup. [Uninstall Cleanup Hooks](#uninstall-cleanup-hooks) says what `scoop uninstall` does with it.
+
 ### AUR (Arch Linux)
 
 - Push `PKGBUILD` and `.SRCINFO` to the AUR package `companion-hub-bin` via SSH (requires an AUR account at <https://aur.archlinux.org/>).
@@ -199,9 +201,16 @@ and every app follow, all at once. Each container gets the stop time it was crea
 for the Hub's database, 10 seconds where nothing is set. An app can ask for more, so an uninstall can
 take several minutes. With `-DeleteAppData` the script kills the containers instead.
 
-The Scoop uninstaller is a script of its own. It always keeps the data, so it shuts everything down in
-the same way. On `scoop update` it leaves the containers running. Both scripts go through the same
-tests in `scripts/__tests__/windows-uninstall-cleanup.test.ts`.
+The Scoop uninstaller is a script of its own. On `scoop uninstall` it first runs the desktop app's
+`uninstall.exe` silently and in place (`/S _?=<install folder>`), so that it can wait for it. That
+closes the app, which would otherwise start the Hub again, runs `uninstall-cleanup.ps1` and removes
+the program. Run in place the uninstaller can't delete itself, so Scoop's script then removes it, and
+the folder if that is empty. Last, the script stops, in the same order, and removes what is left of
+the Hub's and the apps' containers and networks. That second pass is for a PC where `uninstall.exe` is
+missing or fails, or where the cleanup it ran left containers behind. It always keeps the data, and
+the images too. On `scoop update` the script does none of this: the app and the containers keep
+running. Both scripts go through the same tests in
+`scripts/__tests__/windows-uninstall-cleanup.test.ts`.
 
 A silent (`/S`) or passive (`/P`) uninstall skips the confirm page, so it keeps the data unless
 its command line has `/DELETEAPPDATA`; that covers Chocolatey and WinGet. The `.msi` has no such
@@ -326,15 +335,19 @@ Without this, app containers such as
 **Docker images are removed too**, for both the Hub stack and every managed app. Image IDs
 are snapshotted from each project's containers (plus compose-labeled built images) *before*
 the containers are removed, then force-removed best-effort — an image still referenced by a
-surviving non-Hub container is skipped. The Scoop uninstaller is the exception: it leaves
-images (and volumes) in place since `scoop update` re-runs it and re-pulling images on every
-update would be needlessly slow.
+surviving non-Hub container is skipped. `scoop uninstall` removes them through the desktop app's
+uninstaller. Scoop's own pass leaves them.
 
 Upgrades never trigger this purge: the deb `postrm` skips the `upgrade` lifecycle, the rpm
 `postun` skips when an instance remains, and AUR/snap run cleanup only on true removal.
-Scoop is the exception — because `scoop update` also runs the uninstaller, the Scoop
-uninstaller removes only containers/networks and preserves data; a full Scoop purge requires
-running `uninstall-cleanup.ps1` manually after `scoop uninstall`.
+Scoop runs its uninstaller on `scoop update` too, and that one returns at once then.
+
+`scoop uninstall` keeps the data, with `--purge` too, which only clears what Scoop itself persists.
+To delete the data as well, first uninstall Companion Hub in Windows Settings with "Delete the
+application data" ticked, then run `scoop uninstall companion-hub`. After a `scoop uninstall`, run
+`uninstall-cleanup.ps1 -DeleteAppData` from this repository: it deletes the Hub's data folder, tunnel
+token and volumes, but not the apps' Docker volumes, as it finds those through the apps' containers,
+which are gone by then.
 
 ### Nix
 
