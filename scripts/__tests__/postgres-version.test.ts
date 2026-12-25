@@ -47,7 +47,24 @@ describe('readDatabaseFiles', () => {
   it('does not mount a volume that is not there: docker run would create it', () => {
     const { docker, calls } = engine(undefined);
     expect(readDatabaseFiles(docker)).toBe('none');
-    expect(calls).toEqual([['volume', 'ls', '-q', '--filter', 'name=^ci_hub_pgdata$']]);
+    expect(calls).toEqual([['volume', 'ls', '-q', '--filter', 'name=ci_hub_pgdata']]);
+  });
+
+  // Docker takes the name filter as a pattern. socktainer, the Docker API in front of Apple container, looks
+  // for it as plain text, so an anchored one finds nothing there and a database would pass for a new Hub.
+  it.each([
+    ['a pattern', (filter: string, name: string) => new RegExp(filter).test(name)],
+    ['plain text', (filter: string, name: string) => name.includes(filter)],
+  ])('finds the database on an engine that takes the name filter as %s', (_how, matches) => {
+    const look = (...volumes: string[]) =>
+      readDatabaseFiles((args) => {
+        if (args[0] !== 'volume') return { status: 14, stdout: '' };
+        const filter = String(args.at(-1)).replace('name=', '');
+        return { status: 0, stdout: volumes.filter((name) => matches(filter, name)).join('\n') };
+      });
+    expect(look('ci-hub_ci_hub_pgdata', 'ci_hub_pgdata')).toBe(14);
+    // The database of `cihub up local`, which has this name in its own.
+    expect(look('ci-hub_ci_hub_pgdata')).toBe('none');
   });
 
   it('looks at the files without a network and without being able to change them', () => {

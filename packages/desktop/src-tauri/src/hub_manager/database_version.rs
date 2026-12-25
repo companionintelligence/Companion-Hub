@@ -65,12 +65,14 @@ pub(crate) fn run_docker_cli_until_quiet(args: &[&str]) -> std::io::Result<Outpu
 }
 
 /// Looks at the database's volume, without making one: `docker run -v` creates a volume it doesn't
-/// find, so the volume is looked up first.
+/// find, so the volume is looked up first. The filter only keeps that list short: engines differ in
+/// whether it is a pattern or plain text, so the whole name is compared here.
 pub(crate) fn read_database_files(docker: DockerCli) -> DatabaseFiles {
-    let filter = format!("name=^{HUB_IDENTITY_VOLUME}$");
+    let filter = format!("name={HUB_IDENTITY_VOLUME}");
     match docker(&["volume", "ls", "-q", "--filter", &filter]) {
         Ok(listed) if listed.status.success() => {
-            if String::from_utf8_lossy(&listed.stdout).trim().is_empty() {
+            let names = String::from_utf8_lossy(&listed.stdout);
+            if !names.lines().any(|name| name.trim() == HUB_IDENTITY_VOLUME) {
                 return DatabaseFiles::None;
             }
         }

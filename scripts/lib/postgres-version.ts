@@ -45,12 +45,13 @@ const isMajorVersion = (version: number): boolean => Number.isInteger(version) &
 /**
  * What made the files the Hub's database runs on: a major version, `none` when there is no database
  * yet, or `unknown` when Docker didn't answer or the files don't say. `docker run -v` creates a volume
- * it doesn't find, so the volume is looked up first.
+ * it doesn't find, so the volume is looked up first. The filter only keeps that list short: engines
+ * differ in whether it is a pattern or plain text, so the whole name is compared here.
  */
 export function readDatabaseFiles(docker: DockerRunner): number | 'none' | 'unknown' {
-  const listed = docker(['volume', 'ls', '-q', '--filter', `name=^${DATABASE_VOLUME}$`]);
+  const listed = docker(['volume', 'ls', '-q', '--filter', `name=${DATABASE_VOLUME}`]);
   if (listed.status !== 0) return 'unknown';
-  if (!listed.stdout.trim()) return 'none';
+  if (!listed.stdout.split('\n').some((name) => name.trim() === DATABASE_VOLUME)) return 'none';
   const mount = `${DATABASE_VOLUME}:/pgdata:ro`;
   const { status } = docker(['run', '--rm', '--network', 'none', '-v', mount, READER_IMAGE, 'sh', '-c', READ_VERSION_SCRIPT, 'sh', '/pgdata']);
   if (status === NOTHING_IN_FOLDER) return 'none';

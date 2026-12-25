@@ -31,7 +31,34 @@ fn look(volume: Option<i32>) -> (DatabaseFiles, Vec<String>) {
 fn a_volume_that_is_not_there_is_not_mounted() {
     let (files, calls) = look(None);
     assert_eq!(files, DatabaseFiles::None);
-    assert_eq!(calls, ["volume ls -q --filter name=^ci_hub_pgdata$"]);
+    assert_eq!(calls, ["volume ls -q --filter name=ci_hub_pgdata"]);
+}
+
+/// Docker takes the name filter as a pattern. socktainer, the Docker API in front of Apple container,
+/// looks for it as plain text, so an anchored one finds nothing there and a database would pass for a
+/// new Hub.
+#[test]
+fn the_database_is_found_however_the_engine_takes_the_name_filter() {
+    let as_pattern = |filter: &str, name: &str| regex::Regex::new(filter).unwrap().is_match(name);
+    let as_text = |filter: &str, name: &str| name.contains(filter);
+    let engines: [&dyn Fn(&str, &str) -> bool; 2] = [&as_pattern, &as_text];
+    for matches in engines {
+        let look = |volumes: &[&str]| {
+            read_database_files(&|args| {
+                if args[0] != "volume" {
+                    return Ok(output(14, "", ""));
+                }
+                let filter = args[args.len() - 1].trim_start_matches("name=");
+                let listed = volumes.iter().filter(|name| matches(filter, name));
+                let listed: Vec<String> = listed.map(|name| format!("{name}\n")).collect();
+                Ok(output(0, &listed.concat(), ""))
+            })
+        };
+        let both = look(&["ci-hub_ci_hub_pgdata", "ci_hub_pgdata"]);
+        assert_eq!(both, DatabaseFiles::MadeBy(14));
+        // The database of `cihub up local`, which has this name in its own.
+        assert_eq!(look(&["ci-hub_ci_hub_pgdata"]), DatabaseFiles::None);
+    }
 }
 
 /// The WSL engine loses what `docker run` prints, so the exit status alone has to be the answer.
