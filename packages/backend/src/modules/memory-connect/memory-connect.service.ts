@@ -9,6 +9,7 @@ import { resolveBrowserHost } from '@/common/helpers/browser-host';
 import { parseDbTimestampMs } from '@/common/helpers/db-timestamp';
 import {
   buildHubLocalOrigin,
+  buildHubOwnComputerOrigins,
   buildHubPublicOrigin,
   buildHubTailnetOrigin,
   isPrivateHostname,
@@ -835,6 +836,7 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
       providerPortOnLoopback: providerInfo.hostPortOnLoopback,
       providerAddressRefusal: providerInfo.publicAddressRefusal,
       ownComputerOrigins: providerInfo.ownComputerOrigins,
+      onHubPage: true,
       origin,
     });
 
@@ -1065,6 +1067,7 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
     providerPortOnLoopback?: boolean;
     providerAddressRefusal?: PublicDnsFailureReason;
     ownComputerOrigins?: readonly string[];
+    onHubPage?: boolean;
   }): Promise<ConnectLaunchers> {
     const blocked = (reason: ConnectBlockedReason): ConnectLaunchers => ({
       connectUrl: null,
@@ -1202,10 +1205,17 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
     appUrn: AppUrn;
     origin?: RequestOriginContext;
     ownComputerOrigins?: readonly string[];
+    onHubPage?: boolean;
   }): ConnectLaunchers | null {
     const callerHostname = this.hostnameOf(input.origin?.host);
 
     if (!input.ownComputerOrigins || !isLoopbackHostname(callerHostname)) {
+      return null;
+    }
+
+    // A web page of the Hub starts the flow at its own address, not at the launcher's. Open at another port, a
+    // forwarded one say, it can't end there (`resolveFlowOrigin`). An app's server names the app's own port instead.
+    if (input.onHubPage && !buildHubOwnComputerOrigins(this.config.getConfig().publishedPort).includes(`http://${input.origin?.host}`)) {
       return null;
     }
 

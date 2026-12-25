@@ -223,6 +223,19 @@ describe('Connect Memory on the computer the Hub runs on (Companion-Hub#2715)', 
     expect((await hub.start(from('http://127.0.0.1:5012'))).returnTo).toBe(callbackOn('http://127.0.0.1:5012'));
   });
 
+  // The Hub's page starts the flow at its own address, and CI Memory returns a browser to a listed one only.
+  it("goes on needing the public address for a page at another port, where the flow can't end", async () => {
+    const forwarded = 'http://127.0.0.1:7777';
+
+    for (const memoryOn of ['This machine only', 'Private VPN'] as const) {
+      const up = makeHub({ memoryOn });
+
+      expect(await up.status(from(forwarded))).toMatchObject({ connectable: true, connectUrl: launcherOn(PUBLIC) });
+      expect((await up.start(from(forwarded))).returnTo).toBe(callbackOn(PUBLIC));
+      expect(await makeHub({ memoryOn, tunnel: 'down' }).status(from(forwarded))).toMatchObject({ connectable: false, reason: 'hub_unreachable' });
+    }
+  });
+
   it("offers it on the app's own first screen too, to a browser that has the app open on this computer", async () => {
     for (const name of ['127.0.0.1', 'localhost']) {
       for (const tunnel of ['up', 'down'] as const) {
