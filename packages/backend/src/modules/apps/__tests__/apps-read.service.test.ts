@@ -186,16 +186,17 @@ describe('AppsReadService.countUpdatesAvailable', () => {
   });
 });
 
-describe('AppsReadService.getApp failure', () => {
+describe('AppsReadService.getApp', () => {
   const appUrn = 'ci-memory:ci-marketplace' as AppUrn;
   const serviceFailure = { kind: 'restarting', service: 'summary-service', exitCode: 126 };
 
   const failedAt = '2026-11-02T10:00:00.000Z';
   let jobService: ReturnType<typeof mock<LifecycleJobService>>;
+  let appFilesManager: ReturnType<typeof mock<AppFilesManager>>;
 
   function build(status: string, jobs: unknown[], updatedAt = '2026-11-02T10:00:01.000Z') {
     const appsRepository = mock<AppsRepository>();
-    const appFilesManager = mock<AppFilesManager>();
+    appFilesManager = mock<AppFilesManager>();
     const marketplaceService = mock<MarketplaceService>();
     jobService = mock<LifecycleJobService>();
     const moduleRef = mock<ModuleRef>();
@@ -264,6 +265,16 @@ describe('AppsReadService.getApp failure', () => {
     const service = build('stopped', [failedJob({ errorCode: 'app_data_move' }, 'the disk is full')], '2026-11-05T08:00:00.000Z');
 
     await expect(service.getApp(appUrn)).resolves.toMatchObject({ failure: { message: 'the disk is full', errorCode: 'app_data_move' } });
+  });
+
+  it('says when the data was found in two places, and shows the app when that cannot be read', async () => {
+    const service = build('running', []);
+    const dataInTwoPlaces = { inUse: 'newer', otherPath: 'older-data-2026-12-24', changesAtNextStart: false, canChange: true } as const;
+    appFilesManager.getDataInTwoPlaces.mockResolvedValueOnce(dataInTwoPlaces);
+    await expect(service.getApp(appUrn)).resolves.toMatchObject({ dataInTwoPlaces });
+
+    appFilesManager.getDataInTwoPlaces.mockRejectedValueOnce(new Error('EIO'));
+    await expect(service.getApp(appUrn)).resolves.toMatchObject({ app: { status: 'running' }, dataInTwoPlaces: null });
   });
 
   it('gives a stopped app no reason when its row moved on long after the job, as when the sync brought it back and it stopped again', async () => {

@@ -59,6 +59,11 @@ vi.mock('../components/app-backups-card/app-backups-card', () => ({
   AppBackupsCard: ({ appUrn, status }: { appUrn: string; status: string }) => <div data-testid="app-backups-card">{`${appUrn}:${status}`}</div>,
 }));
 
+vi.mock('../components/app-data-two-places-notice/app-data-two-places-notice', () => ({
+  AppDataTwoPlacesNotice: ({ dataInTwoPlaces, maySwitch }: { dataInTwoPlaces?: { otherPath: string }; maySwitch: boolean }) =>
+    dataInTwoPlaces ? <div data-testid="app-data-two-places-notice">{`${dataInTwoPlaces.otherPath}:${maySwitch}`}</div> : null,
+}));
+
 vi.mock('../components/memory-status-badge/memory-status-badge', () => ({
   MemoryStatusBadge: () => null,
 }));
@@ -176,6 +181,22 @@ describe('AppDetailsPage', () => {
     const actions = screen.getByTestId('app-actions');
     expect(actions).toHaveAttribute('data-allowed', 'view');
     expect(actions).toHaveAttribute('data-role', 'member');
+  });
+
+  it('says when the app’s data was found in two places, with the button for whom the Hub lets restore', () => {
+    const answer = useQuery.getMockImplementation() as (options: { queryKey?: readonly unknown[] }) => { data: object };
+    useQuery.mockImplementation((options: { queryKey?: readonly unknown[] }) => {
+      const { data, ...rest } = answer(options);
+      return { ...rest, data: { ...data, dataInTwoPlaces: { otherPath: 'older-data-2026-12-24' } } };
+    });
+    const { unmount } = render(<AppDetailsPage />);
+    expect(screen.getByTestId('app-data-two-places-notice')).toHaveTextContent('older-data-2026-12-24:false');
+    unmount();
+
+    // For an app of the official store the Portal decides when the button is pressed.
+    routeParams.current = { appId: 'test-app', storeId: 'ci-marketplace' };
+    render(<AppDetailsPage />);
+    expect(screen.getByTestId('app-data-two-places-notice')).toHaveTextContent('older-data-2026-12-24:true');
   });
 
   it('leaves the official store’s app to the Hub to decide per action, asking nothing up front', () => {

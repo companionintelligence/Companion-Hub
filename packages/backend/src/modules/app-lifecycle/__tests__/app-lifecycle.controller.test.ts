@@ -51,6 +51,18 @@ describe('AppLifecycleController — names the actor for every lifecycle call', 
     expect(whois.assertSessionAction).not.toHaveBeenCalled();
   });
 
+  // The app's data is another one afterwards, as after a restore.
+  it('asks restore on the app before it goes on with its other data', async () => {
+    lifecycle.useData.mockResolvedValue({ restarting: true });
+    await expect(controller.setDataInUse(appUrn, { data: 'older' }, req)).resolves.toEqual({ restarting: true });
+    expect(whois.assertSessionAction).toHaveBeenCalledWith(req, appUrn, 'restore');
+    expect(lifecycle.useData).toHaveBeenCalledExactlyOnceWith(appUrn, 'older');
+
+    whois.assertSessionAction.mockRejectedValue(new Error('APP_ACTION_GRANT_DENIED'));
+    await expect(controller.setDataInUse(appUrn, { data: 'newer' }, req)).rejects.toThrow('APP_ACTION_GRANT_DENIED');
+    expect(lifecycle.useData).toHaveBeenCalledTimes(1);
+  });
+
   it('update-config', async () => {
     await controller.updateAppConfig(appUrn, { port: 8080 } as never, req);
 

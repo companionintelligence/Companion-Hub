@@ -1461,6 +1461,12 @@ export type GetAppDto = {
         withdrawnFromCatalog?: boolean;
     };
     appDataHostPath?: string;
+    dataInTwoPlaces?: {
+        inUse: 'older' | 'newer';
+        otherPath: string;
+        changesAtNextStart: boolean;
+        canChange: boolean;
+    };
     mcpInstallSchema?: {
         transport?: 'stdio' | 'http';
         requires?: {
@@ -1811,6 +1817,14 @@ export type ValidateConfigResultDto = {
         label: string;
         messageKey: string;
     }>;
+};
+
+export type DataInUseBody = {
+    data: 'older' | 'newer';
+};
+
+export type DataInUseResponseDto = {
+    restarting: boolean;
 };
 
 export type UninstallAppBody = {
@@ -6058,6 +6072,21 @@ export type RestartAppResponses = {
 };
 
 export type RestartAppResponse = RestartAppResponses[keyof RestartAppResponses];
+
+export type SetDataInUseData = {
+    body: DataInUseBody;
+    path: {
+        urn: string;
+    };
+    query?: never;
+    url: '/api/app-lifecycle/{urn}/data-in-use';
+};
+
+export type SetDataInUseResponses = {
+    default: DataInUseResponseDto;
+};
+
+export type SetDataInUseResponse = SetDataInUseResponses[keyof SetDataInUseResponses];
 
 export type UninstallAppData = {
     body: UninstallAppBody;

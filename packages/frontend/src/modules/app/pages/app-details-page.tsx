@@ -23,6 +23,7 @@ import { AppMediaGallery } from '../components/app-media-gallery/app-media-galle
 import { useAppMedia } from '../hooks/use-app-media';
 import { AppAccessPoints } from '../components/app-access-points/app-access-points';
 import { AppBackupsCard } from '../components/app-backups-card/app-backups-card';
+import { AppDataTwoPlacesNotice } from '../components/app-data-two-places-notice/app-data-two-places-notice';
 import { AppLinksCard } from '../components/app-links-card/app-links-card';
 import { AppReadinessBadge, AppReadinessChecksCard } from '../components/app-readiness/app-readiness';
 import { AppRuntimeDegradedBanner } from '../components/app-runtime-degraded-banner';
@@ -300,6 +301,13 @@ export default () => {
       <CustomDomainRestartBanner
         apps={(publicWebDiagnostics?.apps ?? []).filter((entry) => entry.appUrn === info.urn)}
         namesByUrn={{ [info.urn]: info.name }}
+      />
+      <AppDataTwoPlacesNotice
+        info={info}
+        app={app}
+        dataInTwoPlaces={privateRecord?.dataInTwoPlaces}
+        appDataHostPath={appDataHostPath}
+        maySwitch={!fromAddedStore || access.may('restore')}
       />
       <Card className="overflow-hidden border-border/60 bg-card/80 shadow-sm">
         <CardContent className="space-y-4 p-3 sm:space-y-6 sm:p-6">
