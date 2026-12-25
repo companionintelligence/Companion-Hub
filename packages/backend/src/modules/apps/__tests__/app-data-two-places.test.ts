@@ -406,6 +406,18 @@ describe('app data in two places', () => {
       expect(await page(openclaw)).toEqual({ inUse: 'newer', otherPath: 'data', changesAtNextStart: false, canChange: false });
     });
 
+    it('goes on with the newer data also when a start was cut off and only the rest of the older stays put', async () => {
+      plant({ [`older-data-${TODAY}/data/app/.cache/a`]: 'old', 'data/notes/plan.md': 'only in the older' }, UPDATED - 30 * DAY);
+      plant(openclaw.fresh, UPDATED, UPDATED + 20 * DAY);
+      const before = read();
+      forbidRenames(/^data\/notes/);
+      const warn = vi.fn();
+      await start(openclaw, { renameAsRoot: async () => false, warn });
+      expect(read()).toEqual(before);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('goes on with the newer data'));
+      expect(await page(openclaw)).toMatchObject({ inUse: 'newer', otherPath: `older-data-${TODAY}` });
+    });
+
     it('refuses to start the app without its data when only the old place has any', async () => {
       plant(openclaw.old, UPDATED - 30 * DAY);
       forbidRenames(/^data\/\.openclaw/);
