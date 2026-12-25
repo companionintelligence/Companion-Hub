@@ -210,7 +210,64 @@ describe('useMemoryConnection disconnect()', () => {
     h.get.mockReset();
     h.post.mockReset();
     toasts.error.mockReset();
+    toasts.success.mockReset();
   });
+
+  // The Hub restarts the app inside the Disconnect request. In a browser on the Hub's own computer that restart can
+  // change the network so the browser drops the request (net::ERR_NETWORK_CHANGED) while the Hub disconnects. fetch
+  // rejects with a TypeError then. The page said "Could not disconnect" beside a badge that read "Memory not connected".
+  it('says it disconnected when the request got no answer but the Hub did disconnect', async () => {
+    h.get.mockResolvedValueOnce({ data: CONNECTED }).mockResolvedValue({ data: { ...CONNECTED, state: 'unconfigured' } });
+    h.post.mockRejectedValue(new TypeError('Failed to fetch'));
+    const { result } = renderHook(() => useMemoryConnection(NORMAL), { wrapper: wrapper() });
+    await waitFor(() => expect(result.current.connected).toBe(true));
+
+    result.current.disconnect();
+
+    await waitFor(() => expect(toasts.success).toHaveBeenCalledWith('Disconnected from CI Memory.'));
+    expect(toasts.error).not.toHaveBeenCalled();
+    expect(result.current.connected).toBe(false);
+  });
+
+  it('still says it could not disconnect when the request got no answer and the app is still connected', async () => {
+    h.get.mockResolvedValue({ data: CONNECTED });
+    h.post.mockRejectedValue(new TypeError('Failed to fetch'));
+    const { result } = renderHook(() => useMemoryConnection(NORMAL), { wrapper: wrapper() });
+    await waitFor(() => expect(result.current.connected).toBe(true));
+
+    result.current.disconnect();
+
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith('Could not disconnect. Please try again.'));
+    expect(toasts.success).not.toHaveBeenCalled();
+  });
+
+  it('reads the status again when that read is dropped too, before it decides', async () => {
+    h.get
+      .mockResolvedValueOnce({ data: CONNECTED })
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValue({ data: { ...CONNECTED, state: 'unconfigured' } });
+    h.post.mockRejectedValue(new TypeError('Failed to fetch'));
+    const { result } = renderHook(() => useMemoryConnection(NORMAL), { wrapper: wrapper() });
+    await waitFor(() => expect(result.current.connected).toBe(true));
+
+    result.current.disconnect();
+
+    await waitFor(() => expect(toasts.success).toHaveBeenCalledWith('Disconnected from CI Memory.'), { timeout: 4000 });
+    expect(toasts.error).not.toHaveBeenCalled();
+    expect(h.get).toHaveBeenCalledTimes(3);
+  });
+
+  it('says it could not disconnect when the Hub cannot be asked either', async () => {
+    h.get.mockResolvedValueOnce({ data: CONNECTED }).mockRejectedValue(new TypeError('Failed to fetch'));
+    h.post.mockRejectedValue(new TypeError('Failed to fetch'));
+    const { result } = renderHook(() => useMemoryConnection(NORMAL), { wrapper: wrapper() });
+    await waitFor(() => expect(result.current.connected).toBe(true));
+
+    result.current.disconnect();
+
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith('Could not disconnect. Please try again.'), { timeout: 6000 });
+    expect(toasts.success).not.toHaveBeenCalled();
+  }, 10_000);
 
   // Another person connected the app since this page loaded, so the Hub refuses this person's
   // Disconnect (#2080). The page must reload the status instead of keeping a stale Disconnect.
