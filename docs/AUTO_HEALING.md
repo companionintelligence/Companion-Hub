@@ -272,7 +272,9 @@ container without a health check has to run for 20 s, and one seen crashing has 
 (`APP_CAME_UP_TIMING_AFTER_UPDATE`). While another container's health check says `starting`, those
 120 s don't begin, since a worker can crash until the server it needs is up. A container with a health
 check has to turn `healthy` and gets at least its own start period for that, up to 15 minutes. Here a
-one-shot that exited with an error is a failure as well.
+one-shot that exited with an error is a failure as well. A new version that still lacks a setting it
+requires isn't checked: the setting can only be filled in once the update is done, and the start that
+follows asks for it.
 
 When the check fails, the Hub puts the previous version back, and the toast says whether that worked.
 It says nothing about the data: an update without a backup doesn't copy named volumes (see

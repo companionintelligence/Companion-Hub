@@ -116,6 +116,7 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
           generateEnvFile: vi.fn(async () => {
             await fs.promises.mkdir(appDataDir, { recursive: true });
             await fs.promises.writeFile(path.join(appDataDir, 'app.env'), `APP_DATA_DIR=${appDataDir}\nBLOCKY_API_KEY=s3cret\n`);
+            return [];
           }),
         },
       ],
