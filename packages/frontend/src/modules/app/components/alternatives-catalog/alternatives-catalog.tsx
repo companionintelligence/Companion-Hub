@@ -87,9 +87,12 @@ export function AlternativesCatalog({ alternatives, marketplaceSlug, installedAp
                                 >
                                   {alt.icon && <img src={alt.icon} alt={alt.name} className="h-5 w-5 rounded-full object-cover" loading="lazy" />}
                                   <span>
-                                    {alt.name}{' '}
+                                    {alt.name}
                                     {isUnavailable && (
-                                      <span className="block text-xs font-normal text-muted-foreground">{t('APP_CARD_NOT_AVAILABLE')}</span>
+                                      <>
+                                        {' '}
+                                        <span className="block text-xs font-normal text-muted-foreground">{t('APP_CARD_NOT_AVAILABLE')}</span>
+                                      </>
                                     )}
                                   </span>
                                   <ArrowRight className="h-3 w-3 shrink-0" />

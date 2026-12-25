@@ -159,6 +159,7 @@ describe('AppCard', () => {
       renderCard(app);
 
       expect(screen.queryByText(LABEL)).not.toBeInTheDocument();
+      expect(screen.getByRole('heading').textContent).toBe('Test App');
     });
 
     it('shows an installed app as installed, without the label', () => {
