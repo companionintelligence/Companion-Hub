@@ -56,10 +56,6 @@ import { TraefikConfigService } from '../docker/traefik-config.service';
 /** Options shared by every entry point into an exposure sync. */
 export interface ExposureSyncOptions {
   /**
-   * Apps to omit from this pass so Companion Portal releases their previous DNS.
-   */
-  excludeAppUrns?: AppUrn[];
-  /**
    * Apps whose restart the caller has already taken responsibility for.
    *
    * `reconcileCustomDomains` recreates an app that lost its bound hostname,
@@ -300,9 +296,10 @@ export class ExposureSyncService implements OnModuleDestroy {
    * Repeating that toast on every pass tells the user nothing new, so it is shown
    * once. An entry goes when a sync stops refusing the app that way, because the
    * app published, left the sync, or failed for another reason. The next such
-   * refusal is then news again.
+   * refusal is then news again. So is one of another address: whoever gave the app
+   * a new name must hear that this one is refused too.
    */
-  private readonly toastedStandingRefusals = new Map<AppUrn, PublicDnsFailureReason>();
+  private readonly toastedStandingRefusals = new Map<AppUrn, { reason: PublicDnsFailureReason; hostname: string }>();
   /**
    * The standing refusal the last answered sync gave each app, toasted or not. The app page reads it
    * through {@link publicDnsRefusalFor} so it can say why an app has no public address instead of
@@ -475,11 +472,12 @@ export class ExposureSyncService implements OnModuleDestroy {
   }
 
   /**
-   * Synchronizes exposure after an app's public routing identity changes.
+   * Synchronizes exposure after a save of an app's settings, which may have given it another address.
    *
-   * Companion Portal deletes stale DNS only after the app's previous slug
-   * disappears from the sync payload. A first sync without the reconfigured app
-   * releases the old record, and a full sync applies the new identity.
+   * ONE SYNC, WHICH NAMES THE APP, so Companion Portal can recognize it under its new name and keep the
+   * old address until the new one is there. There used to be a sync without the app before this one. That
+   * reads there as an app taken offline: its address went at once, and when the new name was then
+   * refused, the app had none (CI-Portal#1012).
    */
   async syncExposureAfterRoutingChange(appUrn: AppUrn, routingChanged: boolean) {
     /*
@@ -492,17 +490,13 @@ export class ExposureSyncService implements OnModuleDestroy {
     const callerOwnsRestart: ExposureSyncOptions = { skipAutoRestartAppUrns: [appUrn] };
 
     if (routingChanged) {
-      this.logger.info(`[Cloudflare] Public routing changed for ${appUrn} — releasing previous DNS before applying new hostname`);
-      await this.syncExposure({ ...callerOwnsRestart, excludeAppUrns: [appUrn] });
+      this.logger.info(`[Cloudflare] Public routing changed for ${appUrn}: telling Companion Portal`);
     }
     await this.syncExposure(callerOwnsRestart);
   }
 
   /**
    * Exposes full synchronization to `AppsService.resolveAppAvailability`.
-   *
-   * Keep this wrapper aligned with `syncExposure` so availability remediation can
-   * release stale routes through the same exclusion option.
    */
   public async syncExposurePublic(options?: ExposureSyncOptions) {
     return this.syncExposure(options);
@@ -785,9 +779,10 @@ export class ExposureSyncService implements OnModuleDestroy {
     }
 
     for (const target of toastTargets) {
-      const { appUrn, reason } = target;
+      const { appUrn, reason, hostname } = target;
       if (isStandingRefusal(reason)) {
-        if (this.toastedStandingRefusals.get(appUrn) === reason) {
+        const told = this.toastedStandingRefusals.get(appUrn);
+        if (told?.reason === reason && told.hostname === hostname) {
           continue;
         }
       } else if (now - (this.lastPublicDnsToastAt.get(appUrn) ?? 0) < ExposureSyncService.PUBLIC_DNS_FAILURE_COOLDOWN_MS) {
@@ -798,12 +793,12 @@ export class ExposureSyncService implements OnModuleDestroy {
       // of attributing every failure to the domain (CI-Portal#403). No `appUrn`
       // third argument: that publishes to the `app:<urn>` topic, which nothing
       // subscribes to, so the toast never reached the browser.
-      this.sseService.emit('app', { event: 'public_dns_error', appUrn, error: target.hostname, errorCode: reason });
+      this.sseService.emit('app', { event: 'public_dns_error', appUrn, error: hostname, errorCode: reason });
       // Count the refusal as told only if a UI was listening. The first sync
       // after the Hub starts, or one an agent triggers with no UI open, would
       // otherwise spend the only toast on nobody.
       if (isStandingRefusal(reason) && this.sseService.hasSubscribers('app')) {
-        this.toastedStandingRefusals.set(appUrn, reason);
+        this.toastedStandingRefusals.set(appUrn, { reason, hostname });
       }
     }
   }
@@ -813,8 +808,8 @@ export class ExposureSyncService implements OnModuleDestroy {
    * refusal is shown again.
    */
   private forgetSettledRefusals(stillRefused: ReadonlyMap<AppUrn, PublicDnsFailureReason>): void {
-    for (const [appUrn, reason] of this.toastedStandingRefusals) {
-      if (stillRefused.get(appUrn) !== reason) {
+    for (const [appUrn, told] of this.toastedStandingRefusals) {
+      if (stillRefused.get(appUrn) !== told.reason) {
         this.toastedStandingRefusals.delete(appUrn);
       }
     }
@@ -1358,17 +1353,11 @@ export class ExposureSyncService implements OnModuleDestroy {
       const localDomain = resolveHubLocalDomainRoot(cfg);
 
       type AppFromDb = Awaited<ReturnType<AppsRepository['getApps']>>[number];
-      const exclude = new Set(options?.excludeAppUrns ?? []);
 
-      const syncedDbApps = apps.filter((app: AppFromDb) => {
-        const appUrn = createAppUrn(app.appName, app.appStoreSlug);
-        if (exclude.has(appUrn)) {
-          return false;
-        }
-        return (
-          publishesCloudflarePublicRoute(publicRoutingSnapshotOf(app as AppPublicRoutingSnapshot)) && CLOUDFLARE_PUBLISHED_STATUSES.has(app.status)
-        );
-      });
+      const syncedDbApps = apps.filter(
+        (app: AppFromDb) =>
+          publishesCloudflarePublicRoute(publicRoutingSnapshotOf(app as AppPublicRoutingSnapshot)) && CLOUDFLARE_PUBLISHED_STATUSES.has(app.status),
+      );
 
       /*
        * Track the apps this payload asks Companion Portal about, keyed by URN.
@@ -2619,10 +2608,9 @@ export class ExposureSyncService implements OnModuleDestroy {
      * CI-Cloud says, and still does so on the first pass.
      *
      * ⚠ AND ONLY THE APPS THIS ANSWER IS ABOUT COUNT. An app this payload leaves
-     * out (a failed install or one excluded for a release pass) gets nothing
-     * delivered, rightly. Counting it would start the minute on every poll while
-     * it is left out. The first bad answer after it is back would then read as
-     * already confirmed.
+     * out (a failed install, say) gets nothing delivered, rightly. Counting it
+     * would start the minute on every poll while it is left out. The first bad
+     * answer after it is back would then read as already confirmed.
      */
     const holdsDomains = params.apps.some(
       (candidate) =>
@@ -2706,11 +2694,11 @@ export class ExposureSyncService implements OnModuleDestroy {
       /*
        * Attribute the delivered target before deciding whether to apply it. The
        * unmatched warning below means Companion Portal wired a hostname that no
-       * app on this Hub answers. An app this payload leaves out (excluded from
-       * this pass or a failed install) or an app using an open host port still
-       * has a matching identity even though it declines the binding. Recording
-       * matches only in the binding branch would warn on every release pass and
-       * for every left-out app despite valid settings.
+       * app on this Hub answers. An app this payload leaves out (a failed
+       * install, say) or an app using an open host port still has a matching
+       * identity even though it declines the binding. Recording matches only in
+       * the binding branch would warn for every left-out app despite valid
+       * settings.
        *
        * Lowercase both sides because DNS is case-insensitive. The Hub composes
        * hostnames from organization slugs stored verbatim, and a rename can leave
@@ -2785,15 +2773,14 @@ export class ExposureSyncService implements OnModuleDestroy {
       } else {
         /*
          * The app is published but absent from this payload: it is still being
-         * installed, its install failed or it is deliberately excluded during a
-         * release pass. Companion Portal reports a domain as delivered only after
-         * producing an ingress rule. It cannot produce one for an omitted app.
-         * Absence therefore means "not queried," not "unbound."
+         * installed or its install failed. Companion Portal reports a domain as
+         * delivered only after producing an ingress rule. It cannot produce one
+         * for an omitted app. Absence therefore means "not queried," not
+         * "unbound."
          *
-         * Clearing here would cause a flap. The release pass would remove the
-         * binding and the restart after it would generate an environment without
-         * the custom hostname. The following sync would then restore the binding
-         * and require another restart.
+         * Clearing here would cause a flap. The next restart would generate an
+         * environment without the custom hostname. A sync that names the app
+         * again would then restore the binding and require another restart.
          */
         continue;
       }

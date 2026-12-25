@@ -3492,8 +3492,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
         await this.appRepository.updateAppById(app.id, { pendingRestart: settingsChanged });
       }
 
-      // Sync tunnel/DNS state with Companion Portal. When subdomain or public domain changed,
-      // run a release pass first so the old hostname is removed from Cloudflare DNS.
+      // Sync tunnel/DNS state with Companion Portal.
       this.logger.info(`[Cloudflare] Config updated for ${appUrn}. Triggering state sync.`);
       await this.syncExposureAfterRoutingChange(appUrn, routingChanged);
 
@@ -3600,9 +3599,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
   }
 
   /**
-   * When public routing identity changes, Companion Portal only deletes stale DNS when the
-   * app's previous slug disappears from the sync payload. Sync once without the
-   * reconfigured app so the old record is released, then sync the full state.
+   * Syncs once after a save, with the app under the address it has now
+   * (`ExposureSyncService.syncExposureAfterRoutingChange`).
    */
   private async syncExposureAfterRoutingChange(appUrn: AppUrn, routingChanged: boolean) {
     await this.exposureSyncService.syncExposureAfterRoutingChange(appUrn, routingChanged);
