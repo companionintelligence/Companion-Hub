@@ -495,10 +495,12 @@ the same plain words. Docker's own message stays in `errorDetail` and in the Hub
   Docker's message. So does one that Compose passes on without a sign of whose it is.
 - The Hub doesn't try again by itself. The limit lasts for hours, so a quick second try is refused
   too.
-- `pullImages` fails as soon as one image is refused, and Docker finishes the others. A second try
-  asks only for the images still missing.
-- A refusal that comes after Docker opened the stream fails the pull too. An update then stops before
-  it takes the app down.
+- `pullImages` fails as soon as one image is refused, and Docker finishes the others. A second install
+  asks only for the images still missing. An update, or an app with `force_pull`, asks for all of them
+  again, and Docker downloads only what it doesn't have yet.
+- Docker Hub's limit also fails the pull when it comes after Docker opened the stream, so an update
+  stops before it takes the app down. Any other error in the stream still counts as a finished
+  download and is left to Compose.
 
 Tests:
 
