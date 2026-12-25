@@ -119,13 +119,14 @@ and the next start continues one that was cut off. Folders of another user go to
 (`DockerService.renameInAppDataDirAsRoot`). An app whose data can't be moved isn't started without
 it: the start fails with `app_data_move`, and the app's page shows why until a start goes through.
 
-A Hub without `data_moves` (0.3.14 and older) installed such an update without moving anything. The app
+A Hub without `data_moves` (before 0.3.16) installed such an update without moving anything. The app
 then made itself a new folder, and its older data stayed in the old place (#2597). The next start
 settles that (`app-data-moves.ts`, `app-data-two-places.ts`):
 
 - The app goes on with one of the two. `defaultDataSide` picks the older data only when everything in
   the new folder was written within an hour of that folder being made, and the older data is more than
-  an hour older. Otherwise it picks the newer data, which the app used last.
+  an hour older. Otherwise it picks the newer data, which the app used last. When the Hub can't set
+  either aside, such as on a full disk, the app goes on with the newer data and the Hub's log says why.
 - The other is set aside in the app's data folder as `older-data-<date>` or `newer-data-<date>`, laid
   out as the new version expects it. It belongs to the app's data: backups hold it, and a reset, a
   restore or an uninstall with Delete all data removes it.
