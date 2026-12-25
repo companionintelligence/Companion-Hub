@@ -1,4 +1,5 @@
 import { APP_CATEGORIES, appInfoObjectSchema, appInfoSchema } from '@ci-hub/common/schemas';
+import { appStoreNameSchema } from '@ci-hub/common/validation';
 import { z } from 'zod';
 import { createZodDto } from '@/common/zod-dto';
 
@@ -66,12 +67,12 @@ const allAppStoresSchema = z.object({
 });
 
 const updateAppStoreBodySchema = z.object({
-  name: z.string(),
+  name: appStoreNameSchema,
   enabled: z.boolean(),
 });
 
 const createAppStoreBodySchema = z.object({
-  name: z.string().min(1).max(16),
+  name: appStoreNameSchema,
   url: z.string().url(),
 });
 

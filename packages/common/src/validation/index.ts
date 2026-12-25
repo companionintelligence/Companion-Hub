@@ -23,3 +23,4 @@ export { resolveMcpCommandParts, resolveMcpTemplateString } from './mcp-command-
 export { inferMcpLaunchMode, MCP_LAUNCH_MODES, type McpLaunchMode } from './mcp-launch.js';
 export { meetsPasswordComplexity, PASSWORD_COMPLEXITY_REGEX } from './password-policy.js';
 export { compareAppVersions, hasUpdateAvailable, parseAppVersion } from './app-version.js';
+export { APP_STORE_NAME_MAX_LENGTH, appStoreNameSchema } from './app-store-name.js';

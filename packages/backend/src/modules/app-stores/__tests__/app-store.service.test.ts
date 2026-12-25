@@ -169,7 +169,7 @@ describe('AppStoreService', () => {
     it.each([
       ['My Store', 'my-store'],
       ['store_two', 'store_two'],
-      ['Store (beta) v1.2', 'store-beta-v12'],
+      ['Store (beta) 1.2', 'store-beta-12'],
     ])('derives the slug for %j as %j', async (name, slug) => {
       repoHelpers.getRepoHash.mockReturnValue('hash');
       appStoreRepository.getAppStoreByHash.mockResolvedValue(undefined as any);

@@ -15176,7 +15176,9 @@
         "type": "object",
         "properties": {
           "name": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
           },
           "enabled": {
             "type": "boolean"
