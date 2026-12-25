@@ -102,7 +102,13 @@ export const AppCard: React.FC<AppCardProps> = ({ app, isLoading, isInstalled, i
           className="mb-1 line-clamp-2 text-base font-medium text-foreground transition-colors group-hover:text-primary sm:text-lg"
         >
           {/* The footer shows the label. Here it is heard with the name, also by someone moving from heading to heading. */}
-          {app.name} {isUnavailable && <span className="sr-only">{t('APP_CARD_NOT_AVAILABLE')}</span>}
+          {app.name}
+          {isUnavailable && (
+            <>
+              {' '}
+              <span className="sr-only">{t('APP_CARD_NOT_AVAILABLE')}</span>
+            </>
+          )}
         </h3>
         {/*
           Clamp the description itself. A nested span from a character cutoff

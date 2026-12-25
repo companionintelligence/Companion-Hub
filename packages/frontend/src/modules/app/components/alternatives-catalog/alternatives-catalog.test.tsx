@@ -50,6 +50,6 @@ describe('AlternativesCatalog', () => {
   ])('shows only the name of an app that %s', (_case, alternative, installedAppUrns) => {
     renderCatalog(alternative, installedAppUrns);
 
-    expect(screen.getByRole('link', { name: 'Nextcloud' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Nextcloud' }).textContent).toBe('Nextcloud');
   });
 });
