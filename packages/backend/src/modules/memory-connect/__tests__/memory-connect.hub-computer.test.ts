@@ -124,6 +124,8 @@ function makeHub(options: HubOptions = {}) {
   return {
     /** What the app's page in the Hub reads before the button is pressed. */
     status: (request: Request) => controller.status(APP, request),
+    /** What the app's own server reads for the screen it shows first. `clientHost` is where its browser has the app open. */
+    state: (clientHost: string) => controller.state(APP, clientHost, { headers: { host: 'ci-hub:5002' } } as unknown as Request),
     /** The Hub page's request that starts the flow: where the browser is sent, and where it comes back to. */
     async start(request: Request, next?: string) {
       const { url } = await controller.start({ app: APP, next }, request);
@@ -221,6 +223,18 @@ describe('Connect Memory on the computer the Hub runs on (Companion-Hub#2715)', 
     expect((await hub.start(from('http://127.0.0.1:5012'))).returnTo).toBe(callbackOn('http://127.0.0.1:5012'));
   });
 
+  it("offers it on the app's own first screen too, to a browser that has the app open on this computer", async () => {
+    for (const name of ['127.0.0.1', 'localhost']) {
+      for (const tunnel of ['up', 'down'] as const) {
+        expect(await makeHub({ tunnel }).state(`${name}:18789`)).toMatchObject({
+          connectable: true,
+          connectUrl: null,
+          connectUrlLocal: launcherOn(`http://${name}:5002`),
+        });
+      }
+    }
+  });
+
   describe('where the browser ends', () => {
     const here = 'http://127.0.0.1:5002';
 
@@ -312,6 +326,36 @@ describe('a browser that is not on this computer, or does not say so', () => {
     }
   });
 
+  it.each(elsewhere)("is not offered this computer's address on the app's own first screen at %s", async (_label, page) => {
+    for (const tunnel of ['up', 'down'] as const) {
+      const state = await makeHub({ tunnel }).state(new URL(page).host);
+
+      expect(`${state.connectUrl} ${state.connectUrlLocal}`).not.toMatch(LOOPBACK);
+    }
+  });
+
+  // Here `Host` alone would pass it for a browser on this computer.
+  it.each(elsewhere)('is never sent to its own computer from %s behind a proxy that puts loopback in Host', async (_label, page) => {
+    for (const memoryOn of ['This machine only', 'Private VPN', 'Public web'] as const) {
+      for (const tunnel of ['up', 'down'] as const) {
+        for (const portOnNetwork of [false, true]) {
+          const hub = makeHub({ memoryOn, tunnel, portOnNetwork });
+          const { url } = await hub.start(from(page, '127.0.0.1:5002'), 'http://127.0.0.1:18789/chat');
+
+          expect(`${url} ${hub.landing()}`).not.toMatch(LOOPBACK);
+        }
+      }
+    }
+  });
+
+  it('is told where to connect instead, behind such a proxy or on a page that hides its address', async () => {
+    const hidden = { ...from(PUBLIC), headers: { host: '127.0.0.1:5002', origin: 'null' } } as unknown as Request;
+
+    for (const request of [from(PUBLIC, '127.0.0.1:5002'), hidden]) {
+      expect((await makeHub().start(request)).url).toBe('/?memoryConnect=hub_computer_only');
+    }
+  });
+
   // The name in `Host` can be one a proxy in front of the Hub dials. The browser's own word for where it is counts.
   it.each([
     ['a proxy put the loopback address in Host', from(PUBLIC, '127.0.0.1:5002')],
@@ -325,8 +369,6 @@ describe('a browser that is not on this computer, or does not say so', () => {
     ['another program on this computer', 'http://127.0.0.1:9999'],
     ['a second Hub on this computer', 'http://127.0.0.1:5003'],
     ['the same port over https', 'https://127.0.0.1:5002'],
-    ['another loopback address', 'http://127.0.0.2:5002'],
-    ['a name that only starts like this computer', 'http://127.0.0.1.evil.example:5002'],
   ])('never comes back to %s', async (_label, page) => {
     for (const memoryOn of ['This machine only', 'Public web'] as const) {
       const { url, returnTo } = await makeHub({ memoryOn }).start(from(page, '127.0.0.1:5002'));
@@ -334,5 +376,15 @@ describe('a browser that is not on this computer, or does not say so', () => {
       expect(returnTo).toBe(callbackOn(PUBLIC));
       expect(url).not.toContain(encodeURIComponent(page));
     }
+  });
+
+  it.each([
+    ['another loopback address', 'http://127.0.0.2:5002'],
+    ['a name that only starts like this computer', 'http://127.0.0.1.evil.example:5002'],
+  ])('neither comes back to %s nor takes it for this computer', async (_label, page) => {
+    const request = from(page, '127.0.0.1:5002');
+
+    expect((await makeHub({ memoryOn: 'Public web' }).start(request)).returnTo).toBe(callbackOn(PUBLIC));
+    expect((await makeHub().start(request)).url).toBe('/?memoryConnect=hub_computer_only');
   });
 });

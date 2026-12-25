@@ -1262,8 +1262,11 @@ What **Connect Memory** opens depends on CI Memory's setting and on where the pa
 
 The desktop window opens that address in the system browser. A web page starts the flow on its own address instead,
 and `resolveFlowOrigin` returns the browser there when that address is on CI Memory's list. The page's address comes
-from the browser's `Origin`. `Host` alone never sends a browser to loopback, since a proxy can put the address it
-dials there.
+from the browser's `Origin`, which counts more than a loopback `Host` (`withBrowserHost`). A proxy in front of the
+Hub can put the address it dials in `Host`, and a browser on another computer would then be sent to its own.
+
+An app's own first screen offers the same addresses. The app's server names the `Host` its browser used
+(`clientHost`), and there is no `Origin` to check it with, so a proxy in front of the app has to keep that `Host`.
 
 CI Memory returns a browser only to an address in `CI_HUB_ORIGINS`, in its `app.env`. The loopback addresses come
 last in that list (`buildHubOwnComputerOrigins`), because CI Memory shows the first one as a link to people on other
