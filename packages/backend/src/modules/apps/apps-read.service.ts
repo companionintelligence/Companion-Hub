@@ -14,6 +14,7 @@ import { type AppUrn, portAnswersNetwork } from '@ci-hub/common/types';
 import { hasUpdateAvailable } from '@ci-hub/common/validation';
 import { MarketplaceService } from '../marketplace/marketplace.service';
 import { PortAllocationRepository } from '../network/port-allocation.repository';
+import { APP_DATA_MOVE_CODE } from '../app-lifecycle/commands/app-lifecycle-errors';
 import { LifecycleJobService } from '../app-lifecycle/lifecycle-job.service';
 import { RegistrationService } from '../registration/registration.service';
 import { tailscaleServicesStore } from '../tailscale/tailscale-services.store';
@@ -408,6 +409,10 @@ export class AppsReadService {
       const failure = (job?.metadata as { failure?: Omit<AppFailureFromJob, 'message'> } | null)?.failure;
       if (job?.status !== 'failed' || !job.error || !failure) {
         return null;
+      }
+      // Refused with nothing started, so no container can have moved the row on. The person has to act on it.
+      if (failure.errorCode === APP_DATA_MOVE_CODE) {
+        return { message: job.error, ...failure };
       }
       const rowMovedOn =
         job.finishedAt !== null && parseDbTimestampMs(app.updatedAt) - parseDbTimestampMs(job.finishedAt) > FAILURE_OUTLIVED_AFTER_MS;

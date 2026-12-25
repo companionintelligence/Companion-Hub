@@ -1,4 +1,5 @@
 import type { HostPortMove } from '@ci-hub/common/schemas';
+import { AppDataMoveError } from '@/modules/apps/app-data-moves';
 import { NestedBindMountsError } from '@/modules/docker/bind-mount-guard';
 import { isDockerHubRateLimitError } from '@/modules/docker/docker-hub-rate-limit';
 import { extractOverlapCidrsFromError, isDockerNetworkOverlapError } from '@/modules/network/docker-network-errors';
@@ -20,6 +21,9 @@ export const NESTED_BIND_MOUNTS_CODE = 'nested_bind_mounts';
 
 /** An update refused a new version whose bind mounts nest before it touched the installed one (`nestedBindMountsUpdateError`). */
 export const NESTED_BIND_MOUNTS_UPDATE_CODE = 'nested_bind_mounts_update';
+
+/** The app's data could not be moved to where its installed version keeps it (`AppDataMoveError`), so it was not started without it. */
+export const APP_DATA_MOVE_CODE = 'app_data_move';
 
 /** A service did not come up after `compose up`, which the Hub read from Docker (`AppLifecycleCommand.appCameUpError`). */
 export const APP_SERVICE_FAILED_CODE = 'app_service_failed';
@@ -193,6 +197,16 @@ export function translateNestedBindMountsError(error: unknown): AppLifecycleErro
     return null;
   }
   return new AppLifecycleError(NESTED_BIND_MOUNTS_USER_MESSAGE, { code: NESTED_BIND_MOUNTS_CODE, detail: error.message });
+}
+
+/** A code for a data move that can't be done, so the app's page keeps the reason. The message says it, with the folder. */
+export function translateAppDataMoveError(error: unknown): AppLifecycleError | null {
+  if (!(error instanceof AppDataMoveError)) {
+    return null;
+  }
+  // In the system's own words, by which an error report tells a full disk from a fault of the app.
+  const detail = (error.cause as Error | undefined)?.message;
+  return new AppLifecycleError(error.message, { code: APP_DATA_MOVE_CODE, detail });
 }
 
 /** An update refused because the version it would install nests its folders; the installed one keeps running. */

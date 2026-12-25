@@ -260,6 +260,12 @@ describe('AppsReadService.getApp failure', () => {
     await expect(service.getApp(appUrn)).resolves.toMatchObject({ failure: null });
   });
 
+  it("keeps why a stopped app's data couldn't be moved, however long ago: only the person can change that", async () => {
+    const service = build('stopped', [failedJob({ errorCode: 'app_data_move' }, 'the disk is full')], '2026-11-05T08:00:00.000Z');
+
+    await expect(service.getApp(appUrn)).resolves.toMatchObject({ failure: { message: 'the disk is full', errorCode: 'app_data_move' } });
+  });
+
   it('gives a stopped app no reason when its row moved on long after the job, as when the sync brought it back and it stopped again', async () => {
     const service = build('stopped', [failedJob({ serviceFailure })], '2026-11-05T08:00:00.000Z');
 

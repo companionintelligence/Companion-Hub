@@ -5,6 +5,7 @@ import { describeAppServiceFailure } from '@/modules/docker/managed-app-containe
 import {
   type AppCommandFailureResult,
   AppLifecycleError,
+  translateAppDataMoveError,
   translateDockerHubRateLimitError,
   translateDockerNetworkOverlapError,
   translateKvmInstallMessage,
@@ -15,13 +16,13 @@ import {
 /**
  * Turns a thrown lifecycle error into the structured failure result the queue replies with,
  * translating the known host-capability failures (ROCm /dev/kfd, KVM, Docker subnet overlap), Docker
- * Hub's download limit and a refusal for nested mounts into actionable messages and reporting the
- * rest to Sentry.
+ * Hub's download limit and a refusal for nested mounts or data that can't be moved into actionable
+ * messages and reporting the rest to Sentry.
  */
 export async function reportAndTranslateAppError(moduleRef: ModuleRef, err: unknown, appId: string, event: string): Promise<AppCommandFailureResult> {
-  const nestedMounts = translateNestedBindMountsError(err);
-  if (nestedMounts) {
-    return reportAndTranslateAppError(moduleRef, nestedMounts, appId, event);
+  const refusal = translateNestedBindMountsError(err) ?? translateAppDataMoveError(err);
+  if (refusal) {
+    return reportAndTranslateAppError(moduleRef, refusal, appId, event);
   }
   if (err instanceof AppLifecycleError) {
     const telemetryMessage = err.serviceFailure
