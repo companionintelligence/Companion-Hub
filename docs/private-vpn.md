@@ -130,15 +130,17 @@ For example, an app assigned port `8138` is available at
 `https://hub-demo.example.ts.net:8138/`. Open the generated URL shown by CI-Hub
 and test it from another device signed in to the same tailnet.
 
-While an app is on Private VPN, its own port is never opened on your network,
-even with **Open this app's port on your network** switched on. It answers on the
-Hub's computer at `http://127.0.0.1:<app-port>` at most. Serve needs that port at
-the tailnet address, which a publish on every interface would take too. If Docker
-gets there first, the Hub's own computer reaches the app's plain HTTP and the link
-fails with "wrong version number". If Serve does, Docker refuses the publish and
-the Hub moves the app to another port. The switch still opens the other ports an
-app's listing publishes. Move the app back to **This machine only** to open its
-own port on the network again.
+While an app is on Private VPN, its own port is never opened on your network.
+The port switch there reads **Open this app's other ports on your network**,
+because all it opens are the other ports an app's listing publishes
+(`install-form.test.tsx`). The app's own port answers on the Hub's computer at
+`http://127.0.0.1:<app-port>` at most. Serve needs that port at the tailnet
+address, which a publish on every interface would take too. If Docker gets there
+first, the Hub's own computer reaches the app's plain HTTP and the link fails with
+"wrong version number". If Serve does, Docker refuses the publish and the Hub
+moves the app to another port. Move the app back to **This machine only** to open
+its own port on the network again. There the switch reads **Open this app's port
+(`<app-port>`) on your network**.
 
 The Hub checks whether an app is up by connecting to its address from where the
 Hub runs. When the Hub runs in a container, that is a Docker network, and a
