@@ -1,0 +1,5 @@
+- Uninstalling an app keeps its data unless you switch on Delete all data. The switch used to start on.
+- Before you connect an AI agent to your Memory, its page says that everyone who can open the agent will use your Memory.
+- Apps that need a password or other answer during setup now ask for it. AppFlowy, Nextcloud, Joplin and four others used to fail.
+- If Docker Hub's download limit stops an install, the Hub says so.
+- Laptops sold with 16 GB of memory can now run AI, on a model that fits.
