@@ -89,6 +89,7 @@ describe('StartAppCommand — pull policy', () => {
       force_pull: false,
     } as any);
     appFilesManager.getDockerComposeJson.mockResolvedValue({ content: '{}', path: '/tmp' });
+    appFilesManager.getDockerComposeYaml.mockResolvedValue({ content: null, path: '/tmp/docker-compose.yml' });
     appFilesManager.getUserComposeFile.mockResolvedValue({ content: null, path: '/tmp/user-compose.yml' } as any);
     appFilesManager.getAppEnv.mockResolvedValue({ content: '', path: '/tmp/.env' });
     appFilesManager.setAppDataDirPermissions.mockResolvedValue();

@@ -2,6 +2,7 @@ import { AppCommandDeadline, appEventsQueueTimeoutMs } from '@/common/helpers/ap
 import { TranslatableError } from '@/common/error/translatable-error';
 import { createAppUrn, extractAppUrn } from '@/common/helpers/app-helpers';
 import { resolveHubPublicDomainRoot } from '@/common/helpers/hub-origin';
+import { INFERENCE_ENV_REFRESHER, type InferenceEnvRefresher } from '@/common/helpers/inference-env-refresh';
 import messages from '@ci-hub/common/i18n/translations/en.json';
 import type { AppServiceFailure, HostPortMove, SSE } from '@ci-hub/common/schemas';
 import { isPortExposeApp, requiresHubLogin, servedOpenPort } from '@ci-hub/common/schemas';
@@ -762,8 +763,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
       }
     }, 10000); // Wait 10s for all services to be ready
 
-    // After a Hub upgrade, inference-opted apps may still hold stale app.env from the
-    // previous image. Once per version bump, refresh their env + recreate containers.
+    // Once per version bump, check which AI apps still hold an inference env this Hub would not hand out.
     setTimeout(() => {
       void this.syncInferenceAppsAfterHubUpgrade();
     }, 20_000);
@@ -772,6 +772,12 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     this.startPeriodicExposureSync();
   }
 
+  /**
+   * The start after an update (`restartRunningApps`) has already written every running app's env anew and
+   * recreated what changed. Left over are an AI app that was started before its engine or a pool peer had
+   * answered, and one that fetches `bootstrap.env` when it starts. The inference refresh restarts those
+   * whose env is stale and leaves the others running: a restart makes an app's containers anew.
+   */
   private async syncInferenceAppsAfterHubUpgrade(): Promise<void> {
     const prefs = this.config.getInferencePreferences();
     if (!prefs.preferredBackend) {
@@ -791,14 +797,18 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
       return;
     }
 
-    this.logger.info(`[InferenceSync] Hub version ${hubVersion} (was ${lastSynced || 'none'}) — restarting inference-opted apps to refresh env`);
-    await this.restartAiApps();
-  }
+    this.logger.info(`[InferenceSync] Hub version ${hubVersion} (was ${lastSynced || 'none'}) — checking the inference env of running AI apps`);
+    // Through the token: the refresh service injects this one.
+    this.moduleRef
+      .get<InferenceEnvRefresher>(INFERENCE_ENV_REFRESHER, { strict: false })
+      .requestRefresh(`Hub version ${hubVersion}`, { automatic: true });
 
-  private async markInferenceAppsEnvSynced(): Promise<void> {
-    const syncPath = path.join(DATA_DIR, 'state', 'inference-apps-synced-version');
-    await fs.mkdir(path.dirname(syncPath), { recursive: true });
-    await fs.writeFile(syncPath, this.config.get('version'), 'utf8');
+    try {
+      await fs.mkdir(path.dirname(syncPath), { recursive: true });
+      await fs.writeFile(syncPath, hubVersion, 'utf8');
+    } catch (err) {
+      this.logger.warn(`[InferenceSync] Failed to persist inference env sync marker: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   onModuleDestroy() {
@@ -3879,15 +3889,14 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
   }
 
   /**
-   * Restart every running app whose marketplace listing is categorized as "ai" (or that declares an
-   * inference mapping), so it picks up a regenerated inference env. Fire-and-forget: restarts run in
-   * the background so the caller isn't blocked.
+   * Restart the running apps whose marketplace listing is categorized as "ai" (or that declare an
+   * inference mapping) and for which `shouldRestart` answers true, so they pick up a regenerated
+   * inference env. Fire-and-forget: restarts run in the background so the caller isn't blocked.
    *
-   * With `shouldRestart`, each AI app is restarted only when it answers true — the inference refresh
-   * passes a staleness check there. Without it every AI app restarts, which is what the Hub-upgrade
-   * sync needs: a new Hub build can change the env in ways no comparison against the old one sees.
+   * There is no way to restart them all: a restart makes an app's containers anew, so only an app whose
+   * env is out of date gets one. The inference refresh passes its staleness check here.
    */
-  async restartAiApps(options?: { trigger?: string; shouldRestart?: (appUrn: AppUrn) => Promise<boolean> }) {
+  async restartAiApps(options: { trigger: string; shouldRestart: (appUrn: AppUrn) => Promise<boolean> }) {
     const apps = await this.appRepository.getApps();
     type AppFromDb = Awaited<ReturnType<typeof this.appRepository.getApps>>[number];
     const runningApps = apps.filter((app: AppFromDb) => app.status === 'running');
@@ -3902,10 +3911,10 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
           if (!info?.categories?.includes('ai') && !hasInferenceIntegration) {
             return;
           }
-          if (options?.shouldRestart && !(await options.shouldRestart(appUrn))) {
+          if (!(await options.shouldRestart(appUrn))) {
             return;
           }
-          this.logger.info(`Restarting AI app ${appUrn} after ${options?.trigger ?? 'an inference preferences change'}`);
+          this.logger.info(`Restarting AI app ${appUrn} after ${options.trigger}`);
           // Awaited so a refused restart (the queue is down) is logged here for this app instead of rejecting restartAiApps as a whole.
           return await this.restartApp({ appUrn, actor: { kind: 'system', reason: 'inference-env-refresh' } });
         } catch (e) {
@@ -3913,16 +3922,6 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
         }
       }),
     );
-
-    const prefs = this.config.getInferencePreferences();
-    // A filtered sweep restarted only some apps, so it cannot vouch that every app matches this build.
-    if (prefs.preferredBackend && !options?.shouldRestart) {
-      try {
-        await this.markInferenceAppsEnvSynced();
-      } catch (err) {
-        this.logger.warn(`[InferenceSync] Failed to persist inference env sync marker: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
   }
 
   private reportAppFailure(appUrn: AppUrn, phase: AppFailurePhase, message: string, errorCode?: string, serviceFailure?: AppServiceFailure): void {

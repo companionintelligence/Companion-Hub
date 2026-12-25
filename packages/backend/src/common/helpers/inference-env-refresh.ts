@@ -12,6 +12,10 @@
 export const INFERENCE_ENV_REFRESHER = 'INFERENCE_ENV_REFRESHER';
 
 export interface InferenceEnvRefresher {
-  /** Ask for a debounced sweep that restarts the AI apps whose inference env is stale. Returns immediately. */
-  requestRefresh(reason: string): void;
+  /**
+   * Ask for a debounced sweep that restarts the AI apps whose inference env is stale. Returns immediately.
+   * `automatic`: nobody asked for a change, so an app is left running when its env can't be compared or
+   * would lose its endpoint or chat model.
+   */
+  requestRefresh(reason: string, options?: { automatic?: boolean }): void;
 }

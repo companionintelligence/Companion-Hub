@@ -41,6 +41,7 @@ interface BuilderConstruction {
     knownAppIds?: Iterable<string>;
     hostVariables?: Iterable<string>;
     refuseNestedBindMounts?: boolean;
+    keepCertificateResolver?: boolean;
   };
 }
 
@@ -165,6 +166,7 @@ type Stub = ReturnType<typeof vi.fn>;
 interface Stubs {
   appFilesManager: {
     getDockerComposeJson: Stub;
+    getDockerComposeYaml: Stub;
     getAppEnv: Stub;
     writeDockerComposeYml: Stub;
     createVolumeHostDirs: Stub;
@@ -190,6 +192,7 @@ const createHarness = () => {
   const stubs: Stubs = {
     appFilesManager: {
       getDockerComposeJson: vi.fn().mockResolvedValue({ path: '/data/apps/nextcloud/docker-compose.json', content: composeJsonFixture() }),
+      getDockerComposeYaml: vi.fn().mockResolvedValue({ path: '/data/apps/nextcloud/docker-compose.yml', content: null }),
       getAppEnv: vi.fn().mockResolvedValue({ path: APP_ENV_PATH, content: APP_ENV_CONTENT }),
       writeDockerComposeYml: vi.fn().mockResolvedValue(undefined),
       createVolumeHostDirs: vi.fn().mockResolvedValue(undefined),
@@ -709,6 +712,28 @@ describe('prepareAppComposeDir', () => {
     });
   });
 
+  // Without the label Hubs up to 0.3.25 wrote, compose recreates every Public web app on the start after a Hub update.
+  describe('the certificate resolver of a running app', () => {
+    const composeFileNaming = (router: string) =>
+      `services:\n  nextcloud:\n    labels:\n      traefik.http.routers.${router}.tls.certresolver: myresolver\n`;
+
+    it.each([
+      ['is kept on the start after a Hub update', { onlyRecreateChanged: true }, 'nextcloud-migrated', true],
+      ['is not added there when the app runs without it', { onlyRecreateChanged: true }, 'another-app', false],
+      ['is dropped by any other start, which makes the containers again', {}, 'nextcloud-migrated', false],
+    ])('%s', async (_case, overrides, router, kept) => {
+      const { stubs, moduleRef, docker } = createHarness();
+      stubs.appFilesManager.getDockerComposeYaml.mockResolvedValue({
+        path: '/data/apps/nextcloud/docker-compose.yml',
+        content: composeFileNaming(router),
+      });
+
+      await prepareAppComposeDir(moduleRef, docker, APP_URN, { ...cloudflareForm(), ...overrides });
+
+      expect(lastConstruction().options?.keepCertificateResolver).toBe(kept);
+    });
+  });
+
   describe('cloudflare hostnames', () => {
     it('computes the platform origin and public hostnames from the device registration', async () => {
       const { moduleRef, docker } = createHarness();
@@ -944,6 +969,7 @@ describe('prepareAppComposeDir', () => {
         knownAppIds: [],
         hostVariables: [],
         refuseNestedBindMounts: true,
+        keepCertificateResolver: false,
       });
     });
 
@@ -964,6 +990,7 @@ describe('prepareAppComposeDir', () => {
         knownAppIds: [],
         hostVariables: [],
         refuseNestedBindMounts: true,
+        keepCertificateResolver: false,
       });
     });
 
@@ -979,6 +1006,7 @@ describe('prepareAppComposeDir', () => {
         knownAppIds: [],
         hostVariables: [],
         refuseNestedBindMounts: true,
+        keepCertificateResolver: false,
       });
     });
 
@@ -993,6 +1021,7 @@ describe('prepareAppComposeDir', () => {
         knownAppIds: [],
         hostVariables: [],
         refuseNestedBindMounts: true,
+        keepCertificateResolver: false,
       });
       expect(stubs.logger.warn).toHaveBeenCalledWith(expect.stringContaining(`No manifest for ${APP_URN}`));
     });

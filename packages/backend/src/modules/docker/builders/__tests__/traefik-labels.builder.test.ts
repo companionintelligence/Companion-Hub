@@ -455,4 +455,14 @@ describe('TraefikLabelsBuilder — certificates', () => {
       expect(labels[`${router}.tls.certresolver`]).toBeUndefined();
     }
   });
+
+  // Hubs up to 0.3.25 named the resolver on every Public web router. Without it the containers are recreated.
+  it('keeps naming the resolver for an app that runs with it', () => {
+    const labels = build({ enableAuth: true, cloudflareOriginHostname: 'ci-planning-hub.ci.lan', keepCertificateResolver: true });
+
+    for (const router of tlsRouters) {
+      expect(labels[`${router}.tls.certresolver`]).toBe('myresolver');
+      expect(labels[`${router}.tls`]).toBeUndefined();
+    }
+  });
 });

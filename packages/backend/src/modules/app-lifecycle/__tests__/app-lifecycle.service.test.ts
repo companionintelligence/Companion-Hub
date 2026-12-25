@@ -40,6 +40,7 @@ import { AgentNotifyService } from '@/modules/agent-notify/agent-notify.service'
 import { ErrorReportingService } from '@/core/error-reporting/error-reporting.service';
 import type { AppUrn } from '@ci-hub/common/types';
 import { createAppUrn } from '@/common/helpers/app-helpers';
+import { INFERENCE_ENV_REFRESHER } from '@/common/helpers/inference-env-refresh';
 import * as registrationRecoveryState from '../registration-recovery-state';
 import { parseComposeJson } from '@ci-hub/common/schemas';
 import { MarketplaceEntitlementService } from '@/core/portal/marketplace-entitlement.service';
@@ -10388,7 +10389,7 @@ describe('AppLifecycleService', () => {
       } as any);
       const restartSpy = vi.spyOn(service, 'restartApp').mockResolvedValue({ requestId: crypto.randomUUID() });
 
-      await service.restartAiApps();
+      await service.restartAiApps({ trigger: 'a test', shouldRestart: async () => true });
 
       expect(restartSpy).toHaveBeenCalledWith({ appUrn: financeAppUrn, actor: { kind: 'system', reason: 'inference-env-refresh' } });
     });
@@ -10401,10 +10402,39 @@ describe('AppLifecycleService', () => {
       } as any);
       const restartSpy = vi.spyOn(service, 'restartApp').mockResolvedValue({ requestId: crypto.randomUUID() });
 
-      await service.restartAiApps();
+      await service.restartAiApps({ trigger: 'a test', shouldRestart: async () => true });
 
       expect(restartSpy).not.toHaveBeenCalled();
     });
+
+    it('leaves an AI app running when the caller finds nothing out of date', async () => {
+      appsRepository.getApps.mockResolvedValue([{ id: 1, appName: 'langflow', appStoreSlug: 'ci-marketplace', status: 'running' }] as any);
+      marketplaceService.getAppInfoFromAppStore.mockResolvedValue({ categories: ['ai'] } as any);
+      const restartSpy = vi.spyOn(service, 'restartApp').mockResolvedValue({ requestId: crypto.randomUUID() });
+
+      await service.restartAiApps({ trigger: 'a test', shouldRestart: async () => false });
+
+      expect(restartSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  // A restart makes an app's containers anew, so a Hub update must not restart every AI app.
+  it('leaves AI apps to the check for an outdated inference env after a Hub update, once per version', async () => {
+    const requestRefresh = vi.fn();
+    const moduleRef = (service as unknown as { moduleRef: { get: ReturnType<typeof vi.fn> } }).moduleRef;
+    moduleRef.get.mockImplementation((token: unknown) => (token === INFERENCE_ENV_REFRESHER ? { requestRefresh } : undefined));
+    configService.getInferencePreferences.mockReturnValue({ preferredBackend: 'ollama' } as any);
+    configService.get.mockImplementation(((key: string) => (key === 'version' ? '0.3.26' : undefined)) as any);
+    appsRepository.getApps.mockResolvedValue([{ id: 1, appName: 'langflow', appStoreSlug: 'ci-marketplace', status: 'running' }] as any);
+    marketplaceService.getAppInfoFromAppStore.mockResolvedValue({ categories: ['ai'] } as any);
+    const restartSpy = vi.spyOn(service, 'restartApp').mockResolvedValue({ requestId: crypto.randomUUID() });
+    const startedAgain = () => (service as unknown as { syncInferenceAppsAfterHubUpgrade: () => Promise<void> }).syncInferenceAppsAfterHubUpgrade();
+
+    await startedAgain();
+    await startedAgain();
+
+    expect(requestRefresh.mock.calls).toEqual([['Hub version 0.3.26', { automatic: true }]]);
+    expect(restartSpy).not.toHaveBeenCalled();
   });
 
   describe('start, stop and restart while the queue cannot take the command', () => {
@@ -10618,7 +10648,7 @@ describe('AppLifecycleService', () => {
       givenApp('running');
       appEventsQueue.unavailableReason.mockReturnValue(unavailable);
 
-      await expect(service.restartAiApps()).resolves.toBeUndefined();
+      await expect(service.restartAiApps({ trigger: 'a test', shouldRestart: async () => true })).resolves.toBeUndefined();
 
       expect(logger.error).toHaveBeenCalledWith('Failed to restart AI app 7', expect.any(TranslatableError));
     });

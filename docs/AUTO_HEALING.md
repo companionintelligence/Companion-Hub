@@ -141,7 +141,18 @@ app's compose file and `app.env`, then runs `docker compose up --detach --remove
 **without** `--force-recreate`. Compose recreates a service only when its resolved
 definition differs from the container's `com.docker.compose.config-hash` label. That
 definition covers the image, labels, mounts, networks, and environment, including
-`env_file` contents. Services whose definition did not change keep running. Stopped
+`env_file` contents. Services whose definition did not change keep running. Two things a
+new Hub version would write differently stay as the running app has them, because the app
+can do without the change: `CI_HUB_VERSION` in `app.env`, and the certificate resolver
+that Hubs up to 0.3.25 named on the HTTPS routers of an app on Public web. The next start or
+restart from the dashboard, or the app's next update, writes both anew. Anything else that a
+Hub version changes for all apps, such as a label or a variable, recreates every running app
+on every Hub. That restarts the app and drops what it wrote outside its volumes. An AI app
+also keeps the address, key and models it has while no engine answers. When Ollama or another
+Hub in the pool answers in place of the chosen engine, the app gets that one's model. Twenty
+seconds after the start, once per Hub version and only when an engine is chosen, the inference
+refresh compares every running AI app with what this Hub would hand out and restarts only
+those that are out of date (`[InferenceRefresh]` in the log names each app and the reason). Stopped
 containers are pruned and created again, so one-shot init services (ci-memory's
 `setup-secrets`, `migrate-database`, and others) still run on each such boot. Containers
 stuck in `restarting` are removed first and created again, which keeps the fresh
