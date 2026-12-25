@@ -15,8 +15,9 @@ import {
   portalErrorCodeFor,
   portalOrganizationRefusal,
 } from '@/core/portal/portal.constants';
-import { Injectable, Inject, forwardRef } from '@nestjs/common';
-import axios, { type AxiosHeaderValue, type AxiosRequestConfig } from 'axios';
+import { readSavedStoreList, type StoreListRow, writeSavedStoreList } from '@/core/portal/saved-store-list';
+import { HttpStatus, Injectable, Inject, forwardRef } from '@nestjs/common';
+import axios, { type AxiosHeaderValue, type AxiosRequestConfig, type AxiosResponse } from 'axios';
 import git from 'isomorphic-git';
 import http from 'isomorphic-git/http/node';
 import { RegistrationService } from '../registration/registration.service';
@@ -157,7 +158,7 @@ export class ReposHelpers {
     }
   }
 
-  private async requestCiCloud<T>(config: AxiosRequestConfig, retries = 2): Promise<T> {
+  private async requestCiCloud<T>(config: AxiosRequestConfig, retries = 2): Promise<AxiosResponse<T>> {
     let attempt = 0;
     let lastError: unknown;
 
@@ -170,8 +171,8 @@ export class ReposHelpers {
           ...config,
         });
 
-        if (response.status >= 200 && response.status < 300) {
-          return response.data;
+        if ((response.status >= 200 && response.status < 300) || response.status === HttpStatus.NOT_MODIFIED) {
+          return response;
         }
 
         const shouldRetryStatus = response.status === 408 || response.status === 429 || response.status >= 500;
@@ -421,18 +422,27 @@ export class ReposHelpers {
       const appsPath = path.join(repoPath, 'apps');
       await this.ensureDirectoryWithPermissions(appsPath);
 
-      // Fetch metadata list
+      // Fetch metadata list, or hear that the one an earlier sync saved is still current. The rest of the sync
+      // is the same either way, so an app that failed last time is tried again.
       const storeUrl = `${url}/store`;
+      const saved = await readSavedStoreList(repoPath, url);
       this.logger.debug(`Fetching store metadata from ${storeUrl}`);
-      const apps = await this.requestCiCloud<Array<{ id: string; slug?: string; [key: string]: unknown }>>({
+      const response = await this.requestCiCloud<StoreListRow[]>({
         method: 'GET',
         url: storeUrl,
-        params: { _ts: String(Date.now()) },
-        headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+        headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache', ...(saved ? { 'If-None-Match': saved.etag } : {}) },
         timeout: PORTAL_STORE_LISTING_TIMEOUT_MS,
       });
+      const unchanged = response.status === HttpStatus.NOT_MODIFIED;
+      const apps = unchanged ? saved?.apps : response.data;
       if (!Array.isArray(apps)) {
         throw new Error(`CI Cloud store listing is not an array: GET ${storeUrl}`);
+      }
+      const etag = this.getHeaderValue(response.headers?.etag);
+      if (!unchanged && etag) {
+        await writeSavedStoreList(repoPath, { source: url, etag, apps }).catch((error: unknown) => {
+          this.logger.warn(`Failed to save the CI Marketplace listing: ${error instanceof Error ? error.message : String(error)}`);
+        });
       }
 
       const limit = pLimit(12);

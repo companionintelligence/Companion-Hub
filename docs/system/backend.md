@@ -177,7 +177,9 @@ to a path.
 
 ## When the Hub downloads the app list
 
-The Hub syncs its app stores at startup, every 15 minutes (`update_all`), and when someone checks for updates. The status report runs every 15 minutes too: it checks in with Portal, and reading the installed apps refreshes the catalog in memory. Each start therefore draws a random time in the quarter hour for each of the two jobs (`everyQuarterHour` in `app.service.ts`). On the quarter hour itself, every Hub would ask Portal in the same second. Tests: `app.service.test.ts`.
+The Hub syncs its app stores at startup, every 15 minutes (`update_all`), and when someone checks for updates. The status report runs every 15 minutes too: it checks in with Portal, and reading the installed apps refreshes the catalog in memory. Each start therefore draws a random time in the quarter hour for each of the two jobs (`everyQuarterHour` in `app.service.ts`). On the quarter hour itself, every Hub would ask Portal in the same second.
+
+Most of the time the list is the one the Hub got last time. The sync therefore saves it as Portal sent it in `repos/<store>/store-list.json`, with its `ETag` and the store URL it came from (`saved-store-list.ts`). The next sync names that `ETag` in `If-None-Match`, and so does the request that fills the catalog in memory (`PortalClientService.fetchStoreCatalog`). When Portal answers `304`, the saved list is used as if it had just arrived, so a sync still checks every app folder and retries an app that failed. When the saved list is missing, cut off, in another format, or from another store URL, the request names no `ETag` and Portal sends the whole list. A Portal that sends no `ETag` does so every time. A lab device's catalog in memory is a list of its own, which Portal always sends whole. Tests: `saved-store-list.test.ts`, `app.service.test.ts`.
 
 ## Apps the CI Marketplace no longer offers
 

@@ -3,10 +3,13 @@ import { buildPortalAxiosConfig, readPortalInternalUrlOverride, resolveOutboundP
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import axios, { type AxiosInstance, type AxiosResponse } from 'axios';
+import { join } from 'node:path';
 import type { PublicDnsFailure } from '@/modules/cloudflare/cloudflare-client.service';
 import type { TunnelCustomDomain } from '@ci-hub/common/types';
 import type { PORT_EXPOSE_KIND } from '@ci-hub/common/schemas';
 import { isPortalNoAnswer, PortalUnreachableError } from './portal-unreachable.error';
+import { CI_MARKETPLACE_STORE_SLUG } from './portal.constants';
+import { readSavedStoreList } from './saved-store-list';
 
 export type PortalStoreListingsParams = {
   category?: string;
@@ -91,7 +94,14 @@ export class PortalClientService {
 
   async fetchJson<T = unknown>(
     path: string,
-    init?: { authenticated?: boolean; params?: Record<string, string>; bypassCache?: boolean; timeoutMs?: number },
+    init?: {
+      authenticated?: boolean;
+      params?: Record<string, string>;
+      bypassCache?: boolean;
+      timeoutMs?: number;
+      /** An earlier answer with its `ETag`, returned again when Portal says nothing has changed since (304). */
+      saved?: { etag: string; body: T };
+    },
   ): Promise<T> {
     this.requirePortalUrl();
     const headers: Record<string, string> = init?.authenticated ? this.getDeviceAuthHeaders() : {};
@@ -99,12 +109,14 @@ export class PortalClientService {
       headers['Cache-Control'] = 'no-cache';
       headers.Pragma = 'no-cache';
     }
-    const params = init?.bypassCache ? { ...init.params, _ts: String(Date.now()) } : init?.params;
+    if (init?.saved) {
+      headers['If-None-Match'] = init.saved.etag;
+    }
     let response: AxiosResponse<T>;
     try {
       response = await this.apiClient.get<T>(path.replace(/^\//, ''), {
         headers,
-        params,
+        params: init?.params,
         validateStatus: () => true,
         ...(init?.timeoutMs ? { timeout: init.timeoutMs } : {}),
       });
@@ -115,6 +127,9 @@ export class PortalClientService {
         throw new PortalUnreachableError(error);
       }
       throw error;
+    }
+    if (init?.saved && response.status === HttpStatus.NOT_MODIFIED) {
+      return init.saved.body;
     }
     if (response.status < 200 || response.status >= 300) {
       throw new TranslatableError('PORTAL_REQUEST_FAILED', { status: String(response.status), path }, HttpStatus.BAD_GATEWAY);
@@ -154,8 +169,19 @@ export class PortalClientService {
     return this.fetchJson('/store/alternatives');
   }
 
+  /**
+   * Portal's whole listing. The store sync saves the last one with its `ETag`, so one that has not changed is
+   * read from there instead of downloaded again. Portal sends a device with a listing of its own that one in full.
+   */
   async fetchStoreCatalog(init?: { bypassCache?: boolean; timeoutMs?: number }): Promise<unknown> {
-    return this.fetchJson('/store', { bypassCache: init?.bypassCache, authenticated: true, timeoutMs: init?.timeoutMs });
+    const { ciCloudUrl, directories } = this.configuration.getConfig();
+    const saved = await readSavedStoreList(join(directories.dataDir, 'repos', CI_MARKETPLACE_STORE_SLUG), `${ciCloudUrl}/api`);
+    return this.fetchJson<unknown>('/store', {
+      bypassCache: init?.bypassCache,
+      authenticated: true,
+      timeoutMs: init?.timeoutMs,
+      saved: saved ? { etag: saved.etag, body: saved.apps } : undefined,
+    });
   }
 
   async fetchStoreAppDetails(slug: string): Promise<{ screenshots?: string[]; demo_video?: string } | null> {

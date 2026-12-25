@@ -7,6 +7,7 @@ import axios, { AxiosError, type AxiosResponse } from 'axios';
 import type { Request, Response } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock, type MockProxy } from 'vitest-mock-extended';
+import { DATA_DIR } from '@/common/constants';
 import { MainExceptionFilter } from '@/common/error/exception.filter';
 import { describeNetworkError } from '@/common/helpers/network-error';
 import type { ConfigurationService } from '@/core/config/configuration.service';
@@ -87,7 +88,10 @@ describe('PortalClientService when Portal does not answer', () => {
 
   function portalAt(port: number, scheme = 'http') {
     const configuration = mock<ConfigurationService>();
-    configuration.getConfig.mockReturnValue({ ciCloudUrl: `${scheme}://127.0.0.1:${port}` } as ReturnType<ConfigurationService['getConfig']>);
+    configuration.getConfig.mockReturnValue({
+      ciCloudUrl: `${scheme}://127.0.0.1:${port}`,
+      directories: { dataDir: DATA_DIR },
+    } as ReturnType<ConfigurationService['getConfig']>);
     configuration.get.mockImplementation(((key: string) => (key === 'ciHubApiKey' ? DEVICE_KEY : undefined)) as never);
     // The client picks its address once, here. Inside a container (`/.dockerenv`) it would dial
     // host.docker.internal instead. CI_PORTAL_INTERNAL_URL would replace the address outright.
