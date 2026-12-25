@@ -209,17 +209,33 @@ export function useMemoryConnection(appUrn: string) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
 
+  const fetchStatus = async () => {
+    // throwOnError: the generated client resolves (not rejects) on non-2xx by
+    // default, which would mask a failed status fetch as `data: undefined`.
+    const { data } = await client.get({ url: `/api/memory-connect/apps/${encodeURIComponent(appUrn)}/status`, throwOnError: true });
+    return (data ?? null) as MemoryConnectionStatus | null;
+  };
+
   const query = useQuery({
     queryKey: memoryStatusQueryKey(appUrn),
-    queryFn: async () => {
-      // throwOnError: the generated client resolves (not rejects) on non-2xx by
-      // default, which would mask a failed status fetch as `data: undefined`.
-      const { data } = await client.get({ url: `/api/memory-connect/apps/${encodeURIComponent(appUrn)}/status`, throwOnError: true });
-      return (data ?? null) as MemoryConnectionStatus | null;
-    },
+    queryFn: fetchStatus,
     staleTime: 15_000,
     refetchInterval: (q) => memoryStatusPollMs(q.state.data as MemoryConnectionStatus | null | undefined),
   });
+
+  /**
+   * After a Disconnect that got no answer at all, whether the Hub disconnected anyway. The Hub restarts the app
+   * inside the request. In a browser on the Hub's own computer that restart can change the host's network, so the
+   * browser drops the request (`net::ERR_NETWORK_CHANGED`) while the Hub goes on and disconnects. The status read
+   * gets two more tries, since it can be dropped the same way. False when the Hub can't say or is still connected.
+   */
+  const disconnectedAfterAll = async (): Promise<boolean> => {
+    const status = await queryClient
+      .fetchQuery({ queryKey: memoryStatusQueryKey(appUrn), queryFn: fetchStatus, staleTime: 0, retry: 2, retryDelay: 1500 })
+      .catch(() => null);
+
+    return !!status && status.state !== 'connected';
+  };
 
   const disconnect = useMutation({
     // throwOnError so a non-2xx disconnect rejects into onError instead of
@@ -230,6 +246,12 @@ export function useMemoryConnection(appUrn: string) {
       await queryClient.invalidateQueries({ queryKey: memoryStatusQueryKey(appUrn) });
     },
     onError: async (error) => {
+      // A TypeError is fetch's own: no answer came back. The Hub's refusals arrive as a TranslatableError.
+      if (error instanceof TypeError && (await disconnectedAfterAll())) {
+        toast.success(t('MEMORY_CONNECT_DISCONNECTED_TOAST'));
+        return;
+      }
+
       toast.error(t(disconnectErrorKey(error), (error instanceof TranslatableError ? error.intlParams : undefined) ?? {}));
       await queryClient.invalidateQueries({ queryKey: memoryStatusQueryKey(appUrn) });
     },
