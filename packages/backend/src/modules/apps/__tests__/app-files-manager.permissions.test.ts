@@ -160,6 +160,20 @@ describe('AppFilesManager.setAppDataDirPermissions', () => {
     expect(chmod).toHaveBeenCalledWith(secrets, 0o700);
   });
 
+  // It holds the other version's private files too, which no container is to read, and is as large as the app's own data.
+  it('leaves data the Hub set aside out of the sweep', async () => {
+    filesystem.readJsonFile.mockResolvedValue(composeWith([{ hostPath: '${APP_DATA_DIR}/data/app', containerPath: '/data' }]));
+    vi.spyOn(fs.promises, 'readdir').mockResolvedValue(
+      ['data', 'older-data-2026-12-24', 'older-data-of-mine'].map((name) => ({ name, isDirectory: () => true })) as never,
+    );
+
+    await manager.setAppDataDirPermissions(appUrn);
+
+    const cmd = execAsyncMock.mock.calls[0]?.[0] as string;
+    expect(cmd).toContain(`-path '${path.join(appDataDir, 'older-data-2026-12-24')}'`);
+    expect(cmd).not.toContain('older-data-of-mine');
+  });
+
   it('SECURITY: a private hostPath outside the app data dir is ignored, never chmodded', async () => {
     filesystem.readJsonFile.mockResolvedValue(
       composeWith([

@@ -901,8 +901,9 @@ const dataMovePathSchema = z
  *   the new version's other mounts, which stays where it is. With `from: "."` the Hub's own
  *   `app.env` and `backups` stay too.
  *
- * Each step only moves what is still in its old place, so a step that already ran does nothing. A
- * destination that already holds files stops the start instead of merging into it.
+ * Each step only moves what is still in its old place, so a step that already ran does nothing. Files
+ * already in the new place, from a Hub that updated the app without these steps, are never merged with
+ * or overwritten: the app uses one of the two and the other is set aside, which its page says.
  */
 export const dataMoveSchema = z
   .object({ from: dataMovePathSchema, to: dataMovePathSchema.refine((value) => value !== '.', 'DATA_MOVE_PATH_INVALID') })
