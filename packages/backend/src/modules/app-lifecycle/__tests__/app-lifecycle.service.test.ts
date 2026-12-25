@@ -7847,12 +7847,13 @@ describe('AppLifecycleService', () => {
         (apps as { privilegedKind?: string; subdomain: string }[]).filter((app) => app.privilegedKind !== 'hub').map((app) => app.subdomain),
       );
       expect(syncedSubdomains).toEqual([['new-sub']]);
+      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Public routing changed'));
       // It claims the restart: `updateAppConfig` fires its own, and a rename reads
       // inside the reconcile as a lost custom hostname.
       expect(syncSpy).toHaveBeenCalledWith({ skipAutoRestartAppUrns: ['myapp:ci-marketplace'] });
     });
 
-    it("releases nothing when a save names the Hub's own domain for a row that stores none", async () => {
+    it("sees no new address when a save names the Hub's own domain for a row that stores none", async () => {
       appsRepository.getAppByUrn.mockResolvedValue({
         id: 1,
         status: 'running',
@@ -7879,13 +7880,14 @@ describe('AppLifecycleService', () => {
         form: { exposureMode: 'cloudflare', exposedLocal: true, localSubdomain: 'sub', publicDomain: 'example.com', port: 8080 },
       });
 
+      expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Public routing changed'));
       expect(syncSpy).toHaveBeenCalledTimes(1);
       expect(syncSpy).toHaveBeenCalledWith({ skipAutoRestartAppUrns: ['myapp:ci-marketplace'] });
     });
 
     it('judges the saved row by its stored form, as the sync published it', async () => {
       // A legacy Public web install: the row says `local` + `exposed_local`, the form says
-      // `exposedLocal`. Saving the same public settings moves no hostname, so nothing is released.
+      // `exposedLocal`. Saving the same public settings moves no hostname, so the app has no new address.
       appsRepository.getAppByUrn.mockResolvedValue({
         id: 1,
         status: 'running',
@@ -7911,6 +7913,7 @@ describe('AppLifecycleService', () => {
         form: { exposureMode: 'cloudflare', exposedLocal: true, localSubdomain: 'sub', port: 8080 },
       });
 
+      expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Public routing changed'));
       expect(syncSpy).toHaveBeenCalledTimes(1);
       expect(syncSpy).toHaveBeenCalledWith({ skipAutoRestartAppUrns: ['myapp:ci-marketplace'] });
     });
