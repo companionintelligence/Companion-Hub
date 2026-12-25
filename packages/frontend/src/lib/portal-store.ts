@@ -20,6 +20,7 @@ export type PortalStoreApp = {
   icon?: string | null;
   tags?: string[];
   categories?: string[];
+  supported_architectures?: string[];
 };
 
 export type PortalStoreListingsParams = {
@@ -34,6 +35,7 @@ export const CI_MARKETPLACE_STORE_ID = 'ci-marketplace';
 /** Portal-sourced listing shape used by AppCard and featured store sections. */
 export type HubStoreApp = Pick<AppInfoSimple, 'urn' | 'name' | 'short_desc' | 'categories'> & {
   iconUrl?: string | null;
+  supported_architectures?: string[];
 };
 
 function hubAppSlug(app: HubStoreApp): string {
@@ -53,6 +55,7 @@ export function mapPortalStoreAppToHub(app: PortalStoreApp, storeId = CI_MARKETP
     short_desc,
     categories,
     iconUrl: app.icon ?? null,
+    supported_architectures: app.supported_architectures,
   };
 }
 
@@ -133,12 +136,7 @@ export function portalStoreListingsQueryOptions(params: PortalStoreListingsParam
     queryFn: async () => {
       const apps = await fetchPortalStoreListings(params);
       if (storeId === CI_MARKETPLACE_STORE_ID) return apps;
-      return apps.map((app) =>
-        mapPortalStoreAppToHub(
-          { id: hubAppSlug(app), name: app.name, short_desc: app.short_desc, categories: app.categories, icon: app.iconUrl },
-          storeId,
-        ),
-      );
+      return apps.map((app) => ({ ...app, urn: `${hubAppSlug(app)}:${storeId}` }));
     },
     staleTime: 5 * 60 * 1000,
   } as const;

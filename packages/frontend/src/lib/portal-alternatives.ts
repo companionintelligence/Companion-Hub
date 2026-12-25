@@ -27,6 +27,7 @@ function normalizeAlternative(a: Partial<AltAlternative> & { name: string }): Al
     icon: typeof a.icon === 'string' ? a.icon : '',
     url: typeof a.url === 'string' ? a.url : '',
     ...(a.appSlug ? { appSlug: a.appSlug } : {}),
+    ...(Array.isArray(a.supported_architectures) ? { supported_architectures: a.supported_architectures } : {}),
   };
 }
 
