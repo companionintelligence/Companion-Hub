@@ -690,6 +690,12 @@ only CI-Cloud knows whether a hostname really routes here.
   actually sees: Traefik's `X-Forwarded-Host` middleware (`commands/compose-preparation.ts` →
   `traefik-labels.builder.ts`), which frameworks that trust proxy headers use instead of the env,
   and the forward-auth host map (`modules/auth`), which the edge-SSO return URL is built from.
+- That host map takes an app's platform hostname from the last sync CI-Cloud answered, not from the
+  name the app asks for. CI-Cloud can refuse a new name, and the app then keeps its old address
+  (CI-Portal#1216). The answer names only the refused apps, so each answered sync stores the address
+  of every app in `device_registration.served_hostnames` (`settleServedHostnames`). Before the first
+  answer the Hub uses the name it composes. A visitor from outside to an app with no known address is
+  sent to the Hub's own login (`served-hostnames.test.ts`, `app-sign-in-address.test.ts`).
 - Restarts are asymmetric. A **first** bind reaches a running app via `pendingRestart` + an SSE
   nudge: the app still works on its platform hostname, so a background sync has no reason to take a
   running container down for a hostname nothing depends on yet. **Losing** a bound hostname is not

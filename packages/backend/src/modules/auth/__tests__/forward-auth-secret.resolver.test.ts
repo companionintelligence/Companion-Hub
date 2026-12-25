@@ -324,6 +324,66 @@ describe('ForwardAuthSecretResolver', () => {
       await expect(resolver.resolveAppUrnForHost('evil.attacker.example')).resolves.toBeNull();
     });
 
+    describe('once Companion Portal has said which address each app has', () => {
+      const ORIGIN = 'importer-ci-marketplace-dev-org.ci.lan';
+      const ASKED = 'importer-ci-marketplace-dev-org.example.com';
+      const CONFIRMED = 'files-dev-org.example.com';
+
+      const pairingWith = (servedHostnames: Record<string, string>) =>
+        fromPartial<NonNullable<Awaited<ReturnType<DeviceRegistrationRepository['getFirstDeviceRegistration']>>>>({
+          hubSubdomain: 'dev-org',
+          slug: 'org',
+          servedHostnames,
+        });
+
+      it('uses that address instead of the one the app asks for', async () => {
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(pairingWith({ 'importer:ci-marketplace': CONFIRMED }));
+
+        await expect(resolver.resolvePublicHostForHost(ORIGIN)).resolves.toBe(CONFIRMED);
+        await expect(resolver.resolveAppUrnForHost(CONFIRMED)).resolves.toBe('importer:ci-marketplace');
+        await expect(resolver.resolveAppUrnForHost(ASKED)).resolves.toBeNull();
+      });
+
+      it('knows no public address for an app that has none, and still knows the app', async () => {
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(pairingWith({}));
+
+        await expect(resolver.resolvePublicHostForHost(ORIGIN)).resolves.toBeNull();
+        await expect(resolver.resolveAppUrnForHost(ORIGIN)).resolves.toBe('importer:ci-marketplace');
+        await expect(resolver.resolveAppUrnForHost(ASKED)).resolves.toBeNull();
+      });
+
+      it("returns visitors to the app's own domain when it has one", async () => {
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(pairingWith({ 'importer:ci-marketplace': CONFIRMED }));
+        appsRepository.getApps.mockResolvedValue([appRow({ customDomain: 'files.example.net' })]);
+
+        await expect(resolver.resolvePublicHostForHost(ORIGIN)).resolves.toBe('files.example.net');
+        await expect(resolver.resolveAppUrnForHost(CONFIRMED)).resolves.toBe('importer:ci-marketplace');
+        await expect(resolver.resolveAppUrnForHost(ASKED)).resolves.toBeNull();
+      });
+
+      it('reads the addresses again after refreshHosts, also when a read of the old ones was under way', async () => {
+        let finishRead: () => void = () => undefined;
+        deviceRegistration.getFirstDeviceRegistration.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finishRead = () => resolve(pairingWith({ 'importer:ci-marketplace': ASKED }));
+          }),
+        );
+        const underWay = resolver.resolvePublicHostForHost(ORIGIN);
+        await vi.advanceTimersByTimeAsync(0);
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(pairingWith({ 'importer:ci-marketplace': CONFIRMED }));
+        resolver.refreshHosts();
+        finishRead();
+
+        await expect(underWay).resolves.toBe(ASKED);
+        await expect(resolver.resolvePublicHostForHost(ORIGIN)).resolves.toBe(CONFIRMED);
+
+        // From then on it is read once per TTL again.
+        appsRepository.getApps.mockClear();
+        await resolver.resolvePublicHostForHost(ORIGIN);
+        expect(appsRepository.getApps).not.toHaveBeenCalled();
+      });
+    });
+
     // A Private VPN app on its Tailscale Service: the login's allowlist and the app session's
     // binding both need its hostname, and it has no router label to come from.
     it('knows the Tailscale Service hostname the Hub published for an app', async () => {

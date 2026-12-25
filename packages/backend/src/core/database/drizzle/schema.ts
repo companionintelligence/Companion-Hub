@@ -5,6 +5,7 @@ import {
   customType,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -354,6 +355,11 @@ export const deviceRegistration = pgTable('device_registration', {
   provisioningPhase: varchar('provisioning_phase').default('locally_ready').notNull(),
   /** JSON array of DegradedReason strings. Non-empty only when provisioningPhase = 'degraded'. */
   degradedReasons: text('degraded_reasons').default('[]').notNull(),
+  /**
+   * The public address Companion Portal last confirmed for each app, by URN (`settleServedHostnames`).
+   * Null until it has answered a sync.
+   */
+  servedHostnames: jsonb('served_hostnames').$type<Record<string, string>>(),
   createdAt: timestamp({ mode: 'string' }).defaultNow().notNull(),
   updatedAt: timestamp({ mode: 'string' }).defaultNow().notNull(),
 });

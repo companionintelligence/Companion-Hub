@@ -42,7 +42,8 @@ export function readServedHostname(failure: PublicDnsFailure): string | null {
 
   const hostname = normalizeHostname(raw);
 
-  return validator.isFQDN(hostname, { require_tld: true }) ? hostname : null;
+  // A custom app without a public name of its own has an underscore in its address (`<app>-_user`).
+  return validator.isFQDN(hostname, { require_tld: true, allow_underscores: true }) ? hostname : null;
 }
 
 /**

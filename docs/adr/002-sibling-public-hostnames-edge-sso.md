@@ -42,6 +42,7 @@ Many upstream apps assume URL root `/`, break under `/apps/<slug>/`, or need bas
 - Remote visitors may see one Hub → app redirect hop when first signing into an exposed app (ticket mint/consume).
 - Ticket properties that must hold: authenticated mint, host-bound target allowlist, ~60s TTL, single-use burn, no open redirects, no ticket left in app logs/URLs after consume.
 - Tunnel visitors are detected via `cf-ray` so return URLs use **public** Hub/app hostnames (tunnel rewrites Host to `*.localDomain` origins that only resolve on LAN).
+- The public app hostname comes from the last sync Portal answered, not from the name the app asks for. Portal can refuse a new name, and the app then stays at its old one (`app-sign-in-address.test.ts`).
 - Identity builders stay flat `{app}-{device}-{org}.{root}`; no Portal/Hub hostname migration for nesting.
 
 ## Alternatives considered
