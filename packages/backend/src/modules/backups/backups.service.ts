@@ -8,6 +8,7 @@ import { Injectable, Optional } from '@nestjs/common';
 import type { AppUrn } from '@ci-hub/common/types';
 import { AppLifecycleService } from '../app-lifecycle/app-lifecycle.service';
 import { AppOperationRegistry } from '../app-lifecycle/app-operation-registry';
+import { AppStatusSyncService } from '../app-lifecycle/app-status-sync.service';
 import { AppFilesManager } from '../apps/app-files-manager';
 import { AppsRepository } from '../apps/apps.repository';
 import { AppEventsQueue } from '../queue/entities/app-events';
@@ -42,6 +43,7 @@ export class BackupsService {
     private backupManager: BackupManager,
     private readonly sseService: SSEService,
     private readonly operationRegistry: AppOperationRegistry,
+    private readonly appStatusSync: AppStatusSyncService,
     @Optional() private readonly agentNotifyService?: AgentNotifyService,
   ) {}
 
@@ -94,10 +96,10 @@ export class BackupsService {
         }
       } else {
         this.logger.error(`Failed to backup app ${appUrn}: ${message}`);
+        // A backup refused before the stop, or one the queue never sent, left the app as it was. Any other failure
+        // stopped it, unless Docker says otherwise. Read while the backup still holds the app.
+        const status = await this.appStatusSync.statusAfterFailure(appUrn, rolledBack || neverSent(result) ? appStatusBeforeUpdate : 'stopped');
         if (this.operationRegistry.claimCompletion(appUrn, requestId)) {
-          // A backup refused before the stop, or one the queue never sent, left the app as it was. Any other failure
-          // stopped it.
-          const status = rolledBack || neverSent(result) ? appStatusBeforeUpdate : 'stopped';
           await this.appsRepository.updateAppById(app.id, { status });
           // Without this the page keeps showing "backing up" and the person is never told it failed
           // (the client already has a toast for this event, but nothing sent it).
@@ -170,9 +172,10 @@ export class BackupsService {
         }
       } else {
         this.logger.error(`Failed to restore app ${appUrn}: ${message}`);
+        // A restore the queue never sent left the app and its data as they were. Any other failure stopped it,
+        // unless Docker says otherwise. Read while the restore still holds the app.
+        const status = await this.appStatusSync.statusAfterFailure(appUrn, neverSent(result) ? appStatusBeforeUpdate : 'stopped');
         if (this.operationRegistry.claimCompletion(appUrn, requestId)) {
-          // A restore the queue never sent left the app and its data as they were. Any other failure stopped it.
-          const status = neverSent(result) ? appStatusBeforeUpdate : 'stopped';
           await this.appsRepository.updateAppById(app.id, { status });
           this.sseService.emit('app', { event: 'restore_error', appUrn, appStatus: status });
           this.agentNotifyService?.notify('restore_error', { appUrn }, 'high');

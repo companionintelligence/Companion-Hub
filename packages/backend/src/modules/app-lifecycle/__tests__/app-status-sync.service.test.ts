@@ -13,6 +13,7 @@ import type { AppFilesManager } from '@/modules/apps/app-files-manager';
 import type { TraefikConfigService } from '@/modules/docker/traefik-config.service';
 import type { ExposureSyncService } from '../exposure-sync.service';
 import { AppOperationRegistry } from '../app-operation-registry';
+import type { AppUrn } from '@ci-hub/common/types';
 import type Dockerode from 'dockerode';
 
 describe('AppStatusSyncService', () => {
@@ -159,6 +160,91 @@ describe('AppStatusSyncService', () => {
 
       expect(appRepository.updateAppByIdIfStatus).toHaveBeenCalledWith(7, 'running', { status: 'stopped' });
       expect(agentNotifyService.notify).toHaveBeenCalledWith('app.crashed', expect.objectContaining({ appUrn: 'ci-memory:ci-marketplace' }), 'high');
+    });
+  });
+
+  // What a failed command settles on (CI-Hub#2376).
+  describe('statusAfterFailure', () => {
+    const appUrn = 'ci-memory:ci-marketplace' as AppUrn;
+    const container = (id: string, State: string, Status: string) =>
+      ({ Id: id, State, Status, Labels: { 'ci-hub.appurn': appUrn, 'com.docker.compose.service': id } }) as never;
+    const givenApp = (config: unknown = {}) => appRepository.getAppByUrn.mockResolvedValue({ id: 5, status: 'restarting', config } as never);
+
+    it.each([
+      ['every container has been up for a while', [container('api', 'running', 'Up 3 hours'), container('db', 'running', 'Up 3 hours (healthy)')]],
+      ['a one-shot ended beside it', [container('api', 'running', 'Up 3 hours'), container('init', 'exited', 'Exited (0) 3 hours ago')]],
+    ])('is running when %s', async (_case, containers) => {
+      givenApp();
+      docker.listContainers.mockResolvedValue(containers);
+
+      await expect(service.statusAfterFailure(appUrn, 'stopped')).resolves.toBe('running');
+      // Only this app's containers are asked for.
+      expect(docker.listContainers).toHaveBeenCalledWith({ all: true, filters: { label: ['ci-hub.managed=true', `ci-hub.appurn=${appUrn}`] } });
+    });
+
+    it.each([
+      ['there is no container', []],
+      [
+        'every container has exited',
+        [container('api', 'exited', 'Exited (137) 2 seconds ago'), container('db', 'exited', 'Exited (0) 2 seconds ago')],
+      ],
+      ['the container was never started', [container('api', 'created', 'Created')]],
+    ])('is stopped when %s', async (_case, containers) => {
+      givenApp();
+      docker.listContainers.mockResolvedValue(containers);
+
+      await expect(service.statusAfterFailure(appUrn, 'running')).resolves.toBe('stopped');
+    });
+
+    // A crash loop reads `running` between two crashes, and a failed stop keeps its Stop button while a container is left.
+    it.each([
+      ['a container started just now', [container('api', 'running', 'Up 4 seconds')]],
+      [
+        'a container is between two crashes',
+        [container('api', 'running', 'Up 3 hours'), container('db', 'restarting', 'Restarting (1) 2 seconds ago')],
+      ],
+      ['only some containers are left', [container('api', 'running', 'Up 3 hours'), container('db', 'exited', 'Exited (137) 2 seconds ago')]],
+    ])('stays what the failure implies when %s', async (_case, containers) => {
+      givenApp();
+      docker.listContainers.mockResolvedValue(containers);
+
+      await expect(service.statusAfterFailure(appUrn, 'stopped')).resolves.toBe('stopped');
+      await expect(service.statusAfterFailure(appUrn, 'running')).resolves.toBe('running');
+    });
+
+    it('stays what the failure implies when Docker refuses the listing', async () => {
+      givenApp();
+      docker.listContainers.mockRejectedValue(new Error('connect ENOENT /var/run/docker.sock'));
+
+      await expect(service.statusAfterFailure(appUrn, 'stopped')).resolves.toBe('stopped');
+    });
+
+    it('does not wait for a Docker that never answers', async () => {
+      vi.useFakeTimers();
+      try {
+        givenApp();
+        docker.listContainers.mockReturnValue(new Promise(() => {}));
+
+        const settled = service.statusAfterFailure(appUrn, 'stopped');
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        await expect(settled).resolves.toBe('stopped');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('leaves a port-expose app alone: it never has containers', async () => {
+      givenApp({ kind: 'port-expose', port: 3000 });
+
+      await expect(service.statusAfterFailure(appUrn, 'running')).resolves.toBe('running');
+    });
+
+    it('leaves a failed install one, with its message and Retry install', async () => {
+      givenApp();
+      docker.listContainers.mockResolvedValue([container('api', 'running', 'Up 3 hours')]);
+
+      await expect(service.statusAfterFailure(appUrn, 'install_failed')).resolves.toBe('install_failed');
     });
   });
 

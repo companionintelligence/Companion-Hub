@@ -40,6 +40,7 @@ import {
   type OperationCommand,
   type PreparingInstall,
 } from './app-operation-registry';
+import { AppStatusSyncService } from './app-status-sync.service';
 import type { AppStatus, LifecycleJob } from '@/core/database/drizzle/types';
 import { LifecycleJobService } from './lifecycle-job.service';
 import { toAppCommandFailureResult } from './commands/app-lifecycle-errors';
@@ -672,6 +673,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     @Inject(APP_ASYNC_MUTEX) private mutex: AsyncMutex,
     private readonly installPipelineTracker: InstallPipelineTracker,
     private readonly operationRegistry: AppOperationRegistry,
+    private readonly appStatusSync: AppStatusSyncService,
     @Optional() private readonly appIntentSyncService?: AppIntentSyncService,
     @Optional() private readonly agentNotifyService?: AgentNotifyService,
     @Optional() private readonly errorReportingService?: ErrorReportingService,
@@ -1223,7 +1225,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     // stopped when the previous version could not be put back after running.
     const wasRunning = message?.wasRunning ?? true;
     const before = (message?.statusBeforeUpdate as AppStatus | undefined) ?? (wasRunning ? 'running' : 'stopped');
-    const status: AppStatus = result.rolledBack === false && wasRunning ? 'stopped' : before;
+    const status: AppStatus =
+      result.rolledBack === false ? await this.appStatusSync.statusAfterFailure(appUrn, wasRunning ? 'stopped' : before) : before;
     if (!(await this.appRepository.updateAppByIdIfStatus(app.id, 'updating', { status }))) {
       return;
     }
@@ -3979,7 +3982,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
   }
 
   /**
-   * The status a failed start, stop, or restart settles on. A command the queue
+   * The status a failed start, stop, or restart implies, which it settles on when Docker cannot
+   * say what the app is (`AppStatusSyncService.statusAfterFailure`). A command the queue
    * never took ran no docker action, so the app is still in the status it had
    * before, as is one the command refused before it touched a container (`rolledBack`:
    * a host-device check, CI-Hub#2376). Any other failure keeps the status that failure
@@ -4291,15 +4295,18 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     }
 
     if (!params.success && params.failureOutcome) {
+      let status = params.failureOutcome.status;
       try {
-        await this.appRepository.updateAppById(params.appId, { status: params.failureOutcome.status });
+        // How far the command got is only a guess. Docker knows what it left running.
+        status = await this.appStatusSync.statusAfterFailure(params.appUrn, status);
+        await this.appRepository.updateAppById(params.appId, { status });
       } finally {
         this.operationRegistry.releaseClaim(params.appUrn, settling);
       }
       this.sseService.emit('app', {
         event: params.failureOutcome.event,
         appUrn: params.appUrn,
-        appStatus: params.failureOutcome.status,
+        appStatus: status,
         ...failureForEveryone(params),
         errorCode: params.errorCode,
         settingsPath: params.settingsPath,

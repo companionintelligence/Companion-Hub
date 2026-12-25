@@ -26,6 +26,7 @@ import { isPortExposeApp, requiresHubLogin } from '@ci-hub/common/schemas';
 import { AppOperationRegistry, operationLiveSince, operationStaleAfterMs } from './app-operation-registry';
 import { ExposureSyncService } from './exposure-sync.service';
 import { parseDbTimestampMs } from '@/common/helpers/db-timestamp';
+import { withTimeout } from '@/common/helpers/with-timeout';
 
 const LONG_RUNNING_TRANSITIONAL_STATES: AppStatus[] = ['installing', 'updating'];
 
@@ -56,6 +57,25 @@ interface DockerAppStatus {
  * seconds reads `running` between crashes and always reads like this.
  */
 const STARTED_UNDER_A_MINUTE_AGO = /^Up (less than a second|\d+ seconds?)/i;
+
+/** How long a failed command waits for Docker to say what it left behind. */
+const CONTAINER_LIST_TIMEOUT_MS = 5_000;
+
+/** An app's containers, counted by what Docker says of each. */
+function countContainers(containers: Dockerode.ContainerInfo[]): DockerAppStatus {
+  const status: DockerAppStatus = { running: 0, exitZero: 0, total: containers.length, startedJustNow: false, failedServices: [] };
+  for (const container of containers) {
+    if (container.State === 'running') {
+      status.running++;
+      status.startedJustNow ||= STARTED_UNDER_A_MINUTE_AGO.test(container.Status);
+    }
+    if (container.State === 'exited') {
+      if (/Exited \(0\)/.test(container.Status)) status.exitZero++;
+      else status.failedServices.push(container.Labels?.['com.docker.compose.service'] ?? '');
+    }
+  }
+  return status;
+}
 
 const TRANSITIONAL_STATES: AppStatus[] = [
   'installing',
@@ -165,6 +185,52 @@ export class AppStatusSyncService {
     return failedServices.filter((service) => oneShots?.has(service)).length;
   }
 
+  /**
+   * Whether an app is up: a container runs, and every other one is a one-shot that has ended. A clean exit
+   * counts only beside a running container: that is a one-shot init service that finished. Every container
+   * exited 0 is an app stopped with `docker stop`, such as by the desktop's Stop Hub. A one-shot that exited
+   * with an error counts here too: the app is running and the page shows Needs attention for that container.
+   */
+  private async isAppUp(appUrn: AppUrn, status: DockerAppStatus): Promise<boolean> {
+    return status.running > 0 && status.running + status.exitZero + (await this.failedOneShotCount(appUrn, status)) === status.total;
+  }
+
+  /**
+   * The status an app settles on when a command on it failed: `running` while Docker has all of it up,
+   * `stopped` when nothing of it is. The failure alone does not tell. It can come before the command touched
+   * a container, from a `down` that did not work, or from a wait that ended while the command ran on, and an
+   * app that kept running then read Stopped (CI-Hub#2376).
+   *
+   * `implied`, the status the failure points to, stands when Docker cannot settle it: no answer in time, only
+   * some containers up, or one that started under a minute ago, which a crash loop reads as between two
+   * crashes. It stands too for a port-expose app, which has no containers, and for a failed install, which
+   * keeps its message and Retry install.
+   */
+  async statusAfterFailure(appUrn: AppUrn, implied: AppStatus): Promise<AppStatus> {
+    if (implied === 'install_failed') {
+      return implied;
+    }
+    try {
+      const app = await this.appRepository.getAppByUrn(appUrn);
+      if (!app || isPortExposeApp(app.config)) {
+        return implied;
+      }
+      const containers = await withTimeout(
+        listContainersMatchingAnyLabelSets(this.docker, managedAppLabelSets(appUrn)),
+        CONTAINER_LIST_TIMEOUT_MS,
+        `Docker did not list its containers within ${CONTAINER_LIST_TIMEOUT_MS / 1000}s`,
+      );
+      if (!containers.some(isUp)) {
+        return 'stopped';
+      }
+      const status = countContainers(containers);
+      return !status.startedJustNow && (await this.isAppUp(appUrn, status)) ? 'running' : implied;
+    } catch (error) {
+      this.logger.warn(`Could not read what ${appUrn} is after a failure: ${error instanceof Error ? error.message : String(error)}`);
+      return implied;
+    }
+  }
+
   async syncAllAppStatuses() {
     try {
       this.logger.debug('Starting app status sync');
@@ -172,30 +238,12 @@ export class AppStatusSyncService {
       const apps = await this.appRepository.getApps();
       const containers = await listContainersMatchingAnyLabelSets(this.docker, managedAppLabelSets());
 
-      const dockerStatusMap = new Map<string, DockerAppStatus>();
       const containersByApp = new Map<string, Dockerode.ContainerInfo[]>();
 
       for (const container of containers) {
         const appUrn = appUrnFromLabels(container.Labels);
         if (!appUrn) continue;
         containersByApp.set(appUrn, [...(containersByApp.get(appUrn) ?? []), container]);
-
-        if (!dockerStatusMap.has(appUrn)) {
-          dockerStatusMap.set(appUrn, { running: 0, exitZero: 0, total: 0, startedJustNow: false, failedServices: [] });
-        }
-
-        const status = dockerStatusMap.get(appUrn);
-        if (status) {
-          status.total++;
-          if (container.State === 'running') {
-            status.running++;
-            status.startedJustNow ||= STARTED_UNDER_A_MINUTE_AGO.test(container.Status);
-          }
-          if (container.State === 'exited') {
-            if (/Exited \(0\)/.test(container.Status)) status.exitZero++;
-            else status.failedServices.push(container.Labels?.['com.docker.compose.service'] ?? '');
-          }
-        }
       }
 
       let syncedCount = 0;
@@ -263,11 +311,11 @@ export class AppStatusSyncService {
           continue;
         }
 
-        const dockerStatus = dockerStatusMap.get(appUrn);
+        const dockerStatus = countContainers(containersByApp.get(appUrn) ?? []);
         let newStatus: AppStatus;
         let everyContainerExitedCleanly = false;
 
-        if (!dockerStatus || dockerStatus.total === 0) {
+        if (dockerStatus.total === 0) {
           if (app.status === 'install_failed') {
             skippedCount++;
             continue;
@@ -309,20 +357,13 @@ export class AppStatusSyncService {
           // not uninstalled. Keep "missing" for install verification / SSE uninstall
           // events — never as the durable status of an installed app.
           newStatus = 'stopped';
-        } else if (
-          dockerStatus.running > 0 &&
-          dockerStatus.running + dockerStatus.exitZero + (await this.failedOneShotCount(appUrn, dockerStatus)) === dockerStatus.total
-        ) {
+        } else if (await this.isAppUp(appUrn, dockerStatus)) {
           // An app that failed to come up gets back to `running` by itself once its containers do, but
           // one look at a crash loop can land between two crashes. It waits for the next sync then.
           if ((app.status === 'install_failed' || app.status === 'stopped') && dockerStatus.startedJustNow) {
             skippedCount++;
             continue;
           }
-          // A clean exit counts only beside a running container: that is a one-shot init service
-          // that finished. Every container exited 0 is an app stopped with `docker stop`, such as
-          // by the desktop's Stop Hub. A one-shot that exited with an error counts here too: the app is
-          // running and the page shows Needs attention for that container.
           newStatus = 'running';
         } else if (app.status === 'install_failed') {
           // Containers left by a failed install, crash-looping or stuck in `Created`, do not make it a

@@ -163,7 +163,8 @@ with any container left, running or not, is left to the status sync. The row is 
 `starting` first, so a start that fails never leaves a `running` row with no containers for
 the sync to report as a crash. If the queue refuses the start because it isn't up yet, the
 Hub tries once more as soon as it is, waiting up to 10 minutes. A start that fails otherwise,
-or again, marks the app `stopped`, so the next boot doesn't try it again.
+or again, marks the app `stopped`, or `running` if Docker still has all of it up, so the next
+boot doesn't try it again.
 
 ### Tunnel sidecar (`cloudflared`)
 
@@ -250,7 +251,9 @@ A container whose health check says `starting` counts as up after 5 s of running
 many apps take minutes to answer and the app page shows that as Initializing. A service that
 first crashes later than 5 s after it starts passes this check. The status sync reports it.
 
-A failed install ends `install_failed` and a failed start or restart ends `stopped`. After an
+A failed install ends `install_failed` and a failed start or restart ends `stopped`, unless Docker
+still has all of the app up (see
+[What a failed command leaves an app as](#what-a-failed-command-leaves-an-app-as)). After an
 install or one of the Hub's own starts and restarts (a boot, Start all, a saved config, the start
 after an update) the containers stay up, since the others may be useful and Docker's retries can
 still bring the app back. A Start or Restart a person or a key asked for runs
@@ -265,6 +268,22 @@ and the exit code. The app page adds the log line that best says why, also after
 keeps the reason on the lifecycle job. That read takes what reading the app's logs takes, so a
 member who may only see a custom app doesn't get it. The toast's event goes to every signed-in
 session, so it carries no log text.
+
+### What a failed command leaves an app as
+
+A failure alone doesn't say what the app is. It can come before the command touched a container,
+such as a refused start or an `up` whose image pull failed, from a `down` that didn't work, or from
+a wait that ended while the command ran on. So the Hub asks Docker about that one app before it
+records a status (`AppStatusSyncService.statusAfterFailure`) and reads the answer as the status sync
+does:
+
+- `running` when all of the app is up;
+- `stopped` when no container of it is.
+
+The status the failure points to stands when Docker can't settle it: no answer within 5 s, only some
+containers up, or one that started under a minute ago. A failed install stays `install_failed`. The
+row and the event the page gets carry the same status. Start, stop, force stop, restart, update,
+reset, uninstall, backup and restore all settle this way.
 
 ### App status sync (every 5 minutes)
 

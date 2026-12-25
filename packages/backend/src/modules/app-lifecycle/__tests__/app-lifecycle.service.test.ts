@@ -31,6 +31,7 @@ import { ReposHelpers } from '@/modules/app-stores/repos.helpers';
 import { AppStoreService } from '@/modules/app-stores/app-store.service';
 import { InstallPipelineTracker } from '@/modules/apps/install-pipeline.tracker';
 import { AppOperationRegistry } from '../app-operation-registry';
+import { AppStatusSyncService } from '../app-status-sync.service';
 import { DockerReadFacade } from '@/modules/docker/docker-read.facade';
 import { DockerService } from '@/modules/docker/docker.service';
 import { APP_ASYNC_MUTEX } from '@/utils/mutex/mutex.module';
@@ -50,6 +51,8 @@ import { PortManagerService } from '@/modules/network/port-manager.service';
 import { EnvUtils } from '@/modules/env/env.utils';
 import type { Request } from 'express';
 import type { ApiKeyContext, ApiKeyService } from '@/modules/api-keys/api-key.service';
+import type { SystemEventsQueue } from '@/modules/queue/entities/system-events';
+import type Dockerode from 'dockerode';
 import { mcpCallContext } from '@/modules/mcp/mcp-call-context';
 import { McpToolRegistry } from '@/modules/mcp/mcp-tool-registry.service';
 import { AppLifecycleTools } from '@/modules/mcp/tools/app-lifecycle.tools';
@@ -98,6 +101,7 @@ describe('AppLifecycleService', () => {
   let mutex: any;
   let installPipelineTracker: InstallPipelineTracker;
   let operationRegistry: AppOperationRegistry;
+  let appStatusSync: MockProxy<AppStatusSyncService>;
   let agentNotifyService: MockProxy<AgentNotifyService>;
   let errorReportingService: MockProxy<ErrorReportingService>;
 
@@ -140,6 +144,9 @@ describe('AppLifecycleService', () => {
     };
     installPipelineTracker = new InstallPipelineTracker();
     operationRegistry = new AppOperationRegistry(logger);
+    appStatusSync = mock<AppStatusSyncService>();
+    // Docker has no answer unless a test gives one, so a failure settles on the status it implies.
+    appStatusSync.statusAfterFailure.mockImplementation(async (_appUrn, implied) => implied);
     agentNotifyService = mock<AgentNotifyService>();
     errorReportingService = mock<ErrorReportingService>();
     appsService.getInstallQueueState.mockResolvedValue({ active: null, queued: [] });
@@ -170,6 +177,7 @@ describe('AppLifecycleService', () => {
         { provide: APP_ASYNC_MUTEX, useValue: mutex },
         { provide: InstallPipelineTracker, useValue: installPipelineTracker },
         { provide: AppOperationRegistry, useValue: operationRegistry },
+        { provide: AppStatusSyncService, useValue: appStatusSync },
         { provide: AgentNotifyService, useValue: agentNotifyService },
         { provide: ErrorReportingService, useValue: errorReportingService },
         { provide: ModuleRef, useValue: { get: vi.fn() } },
@@ -9481,6 +9489,20 @@ describe('AppLifecycleService', () => {
       expect(errorReportingService.reportAppFailure).toHaveBeenCalledWith(expect.objectContaining({ appUrn, phase: 'update' }));
     });
 
+    // CI-Hub#2376: the rollback can fail with the previous version still up.
+    it('says the app runs when Docker still has it up after a failed rollback', async () => {
+      operationRegistry.register(appUrn, { requestId, command: 'update', tier: 'before_ponr' });
+      appStatusSync.statusAfterFailure.mockResolvedValue('running');
+      const execute = vi.fn().mockResolvedValue({ success: false, cancelled: true, rolledBack: false, message: 'could not be put back' });
+      commandFactory.createCommand.mockReturnValue({ execute } as any);
+
+      await service.invokeCommand(update, vi.fn());
+
+      expect(appStatusSync.statusAfterFailure).toHaveBeenCalledWith(appUrn, 'stopped');
+      expect(appsRepository.updateAppByIdIfStatus).toHaveBeenCalledWith(9, 'updating', { status: 'running' });
+      expect(sseService.emit).toHaveBeenCalledWith('app', expect.objectContaining({ event: 'update_error', appStatus: 'running' }));
+    });
+
     // A cancel whose row had already left `updating` sends no event for the app, so the step the
     // update last reported would be replayed to every new tab as if it were still running.
     it('drops the replayed step however the update ended', async () => {
@@ -10717,6 +10739,111 @@ describe('AppLifecycleService', () => {
       await flushMicrotasks();
 
       expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(7, { status: 'stopped' });
+    });
+  });
+
+  // CI-Hub#2376: how far a command got before it failed was a guess, and apps that ran on read Stopped.
+  describe('a command that failed, with Docker able to say what it left behind', () => {
+    const appUrn = createAppUrn('ci-hermes', 'ci-marketplace');
+    const flushMicrotasks = () => new Promise<void>((r) => setTimeout(r, 0));
+    const upForHours = [
+      ['running', 'Up 3 hours'],
+      ['running', 'Up 3 hours (healthy)'],
+    ];
+    const nothing: string[][] = [];
+
+    /** The app's row, and its containers as Docker lists them. */
+    const givenApp = (status: string, containers: string[][]) => {
+      const docker = mock<Dockerode>();
+      docker.listContainers.mockResolvedValue(
+        containers.map(([State, Status], i) => ({
+          Id: `c${i}`,
+          State,
+          Status,
+          Labels: { 'ci-hub.managed': 'true', 'ci-hub.appurn': appUrn, 'com.docker.compose.service': `service-${i}` },
+        })) as any,
+      );
+      const config = mock<ConfigurationService>();
+      config.get.mockReturnValue({ eventsTimeout: 5 } as any);
+      const statusSync = new AppStatusSyncService(
+        logger,
+        appsRepository,
+        sseService,
+        mock<SystemEventsQueue>(),
+        config,
+        docker,
+        installPipelineTracker,
+        operationRegistry,
+      );
+      appStatusSync.statusAfterFailure.mockImplementation((urn, implied) => statusSync.statusAfterFailure(urn, implied));
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 7, name: 'ci-hermes', status, config: {} } as any);
+    };
+
+    const commands = {
+      start: () => service.startApp({ actor: TEST_ACTOR, appUrn }),
+      stop: () => service.stopApp({ actor: TEST_ACTOR, appUrn }),
+      restart: () => service.restartApp({ actor: TEST_ACTOR, appUrn }),
+      update: () => service.updateApp({ actor: TEST_ACTOR, appUrn, performBackup: false }),
+      reset: () => service.resetApp({ actor: TEST_ACTOR, appUrn }),
+      uninstall: () => service.uninstallApp({ actor: TEST_ACTOR, appUrn, deleteAllData: false }),
+      startAndWait: () => service.startAppAndWait({ appUrn }),
+      restartAndWait: () => service.restartAppAndWait({ appUrn }),
+    };
+
+    const settledOn = (status: string, event: string) => {
+      expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(7, { status });
+      expect(sseService.emit).toHaveBeenLastCalledWith('app', expect.objectContaining({ event, appStatus: status }));
+    };
+
+    // No `rolledBack` and no error code on any of these: a pull that failed, a `down` Docker refused, a reply that never came.
+    it.each([
+      ['start', 'start_error'],
+      ['restart', 'restart_error'],
+      ['update', 'update_error'],
+      ['uninstall', 'uninstall_error'],
+      ['startAndWait', 'start_error'],
+      ['restartAndWait', 'restart_error'],
+    ] as const)('a failed %s leaves an app whose containers run on running', async (command, event) => {
+      givenApp('running', upForHours);
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'Head "https://ghcr.io/v2/": no such host' } as any);
+
+      await commands[command]();
+      await flushMicrotasks();
+
+      settledOn('running', event);
+    });
+
+    it.each([
+      ['stop', 'stop_error'],
+      ['reset', 'reset_error'],
+    ] as const)('a failed %s that took the containers down all the same leaves the app stopped', async (command, event) => {
+      givenApp('running', nothing);
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'timed out' } as any);
+
+      await commands[command]();
+      await flushMicrotasks();
+
+      settledOn('stopped', event);
+    });
+
+    it('a failed restart that took the containers down leaves the app stopped', async () => {
+      givenApp('running', nothing);
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'compose up failed' } as any);
+
+      await commands.restart();
+      await flushMicrotasks();
+
+      settledOn('stopped', 'restart_error');
+    });
+
+    it('a failed install stays one when a start sent to it fails, whatever Docker lists', async () => {
+      givenApp('install_failed', upForHours);
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'summary-service keeps restarting' } as any);
+
+      await commands.start();
+      await flushMicrotasks();
+
+      settledOn('install_failed', 'start_error');
     });
   });
 });
