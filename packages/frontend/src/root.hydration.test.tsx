@@ -1,3 +1,5 @@
+import es from '@ci-hub/common/i18n/translations/es-ES.json';
+import i18next from 'i18next';
 import { act } from 'react';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
@@ -80,9 +82,10 @@ function prerender(): string {
 }
 
 describe('root Layout hydration', () => {
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    await i18next.changeLanguage('en');
   });
 
   it('renders the first browser pass byte-identical to the prerendered document', () => {
@@ -140,5 +143,24 @@ describe('root Layout hydration', () => {
     expect(document.querySelector('[data-testid="route-child"]')).not.toBeNull();
     expect(document.querySelectorAll(`body > ${GATE}`)).toHaveLength(0);
     expect(prerenderedGate?.isConnected).toBe(false);
+  });
+
+  // The page is built in English. A visitor's language can be there before React is.
+  it('hydrates without a recoverable error when the texts are already in Spanish, and marks the page as Spanish', async () => {
+    const html = prerender();
+    document.open();
+    document.write(`<!DOCTYPE html>${html}`);
+    document.close();
+    i18next.addResourceBundle('es-ES', 'translation', es);
+    await i18next.changeLanguage('es-ES');
+
+    const recoverable: unknown[] = [];
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await act(async () => {
+      hydrateRoot(document, tree, { onRecoverableError: (error) => recoverable.push(error) });
+    });
+
+    expect(recoverable).toEqual([]);
+    expect(document.documentElement.lang).toBe('es-ES');
   });
 });
