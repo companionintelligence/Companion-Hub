@@ -4361,6 +4361,31 @@ describe('AppLifecycleService', () => {
       expect(toastsFor(N8N)).toEqual(['subdomain_quota_exceeded', 'subdomain_quota_exceeded']);
     });
 
+    it('shows it again when a save gives the app another name and that one is refused too', async () => {
+      cloudflareClientService.syncState.mockImplementation(async (_organizationId, apps) => {
+        const failed = apps.some((app) => app.name === 'n8n') ? ['n8n'] : [];
+        return {
+          ok: true,
+          failed,
+          failures: failed.map((app) => ({ app, reason: 'conflict' as const, message: 'detail from the Portal' })),
+          synced: 0,
+        };
+      });
+
+      await exposureSyncService.syncExposureAfterRoutingChange(N8N as AppUrn, true);
+      // The save sends one sync, so the app does not leave the payload between the two names.
+      appsRepository.getApps.mockResolvedValue([{ ...n8n, localSubdomain: 'flows' }, excalidraw] as any);
+      await exposureSyncService.syncExposureAfterRoutingChange(N8N as AppUrn, true);
+      // The next poll repeats the answer, which is not news.
+      now += 6 * 60_000;
+      await service.triggerCloudflareSync();
+
+      expect(allToasts().map(([, data]) => (data as { error?: string }).error)).toEqual([
+        'n8n-laptop-cid.companionintelligence.com',
+        'flows-laptop-cid.companionintelligence.com',
+      ]);
+    });
+
     it('keeps a refusal counted as shown while the Portal cannot be reached', async () => {
       await syncAfter(0, { n8n: 'subdomain_quota_exceeded' });
       await syncUnanswered(6);

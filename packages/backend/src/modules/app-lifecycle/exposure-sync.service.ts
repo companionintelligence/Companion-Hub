@@ -296,9 +296,10 @@ export class ExposureSyncService implements OnModuleDestroy {
    * Repeating that toast on every pass tells the user nothing new, so it is shown
    * once. An entry goes when a sync stops refusing the app that way, because the
    * app published, left the sync, or failed for another reason. The next such
-   * refusal is then news again.
+   * refusal is then news again. So is one of another address: whoever gave the app
+   * a new name must hear that this one is refused too.
    */
-  private readonly toastedStandingRefusals = new Map<AppUrn, PublicDnsFailureReason>();
+  private readonly toastedStandingRefusals = new Map<AppUrn, { reason: PublicDnsFailureReason; hostname: string }>();
   /**
    * The standing refusal the last answered sync gave each app, toasted or not. The app page reads it
    * through {@link publicDnsRefusalFor} so it can say why an app has no public address instead of
@@ -778,9 +779,10 @@ export class ExposureSyncService implements OnModuleDestroy {
     }
 
     for (const target of toastTargets) {
-      const { appUrn, reason } = target;
+      const { appUrn, reason, hostname } = target;
       if (isStandingRefusal(reason)) {
-        if (this.toastedStandingRefusals.get(appUrn) === reason) {
+        const told = this.toastedStandingRefusals.get(appUrn);
+        if (told?.reason === reason && told.hostname === hostname) {
           continue;
         }
       } else if (now - (this.lastPublicDnsToastAt.get(appUrn) ?? 0) < ExposureSyncService.PUBLIC_DNS_FAILURE_COOLDOWN_MS) {
@@ -791,12 +793,12 @@ export class ExposureSyncService implements OnModuleDestroy {
       // of attributing every failure to the domain (CI-Portal#403). No `appUrn`
       // third argument: that publishes to the `app:<urn>` topic, which nothing
       // subscribes to, so the toast never reached the browser.
-      this.sseService.emit('app', { event: 'public_dns_error', appUrn, error: target.hostname, errorCode: reason });
+      this.sseService.emit('app', { event: 'public_dns_error', appUrn, error: hostname, errorCode: reason });
       // Count the refusal as told only if a UI was listening. The first sync
       // after the Hub starts, or one an agent triggers with no UI open, would
       // otherwise spend the only toast on nobody.
       if (isStandingRefusal(reason) && this.sseService.hasSubscribers('app')) {
-        this.toastedStandingRefusals.set(appUrn, reason);
+        this.toastedStandingRefusals.set(appUrn, { reason, hostname });
       }
     }
   }
@@ -806,8 +808,8 @@ export class ExposureSyncService implements OnModuleDestroy {
    * refusal is shown again.
    */
   private forgetSettledRefusals(stillRefused: ReadonlyMap<AppUrn, PublicDnsFailureReason>): void {
-    for (const [appUrn, reason] of this.toastedStandingRefusals) {
-      if (stillRefused.get(appUrn) !== reason) {
+    for (const [appUrn, told] of this.toastedStandingRefusals) {
+      if (stillRefused.get(appUrn) !== told.reason) {
         this.toastedStandingRefusals.delete(appUrn);
       }
     }
