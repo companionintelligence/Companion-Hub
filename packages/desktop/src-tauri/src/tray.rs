@@ -11,6 +11,10 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_store::StoreExt;
 
+/// The page the tray's Help opens: where to get help, on the docs site. The Hub's own menu opens the
+/// same one (`lib/docs-links.ts` in the frontend, whose test fails when the two differ).
+const GETTING_HELP_URL: &str = "https://docs.ci.computer/docs/troubleshooting/getting-help";
+
 /// Shown before Clear Tunnel Token runs. It stops the Hub and installed apps
 /// and removes only the tunnel token — it is not a factory reset.
 pub(crate) const CLEAR_TUNNEL_TOKEN_CONFIRM: &str =
@@ -255,6 +259,7 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
     let open_portal =
         MenuItem::with_id(app, "open_portal", "Account Management", true, None::<&str>)?;
     let view_logs = MenuItem::with_id(app, "view_logs", "View Logs", true, None::<&str>)?;
+    let help = MenuItem::with_id(app, "help", "Help", true, None::<&str>)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
     let reset_hub = MenuItem::with_id(
         app,
@@ -277,6 +282,7 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
             &sep2,
             &open_portal,
             &view_logs,
+            &help,
             &sep3,
             &reset_hub,
             &sep4,
@@ -550,6 +556,9 @@ pub fn create_tray(app: &App, window_shown: bool) -> Result<(), Box<dyn std::err
                         .kind(MessageDialogKind::Error)
                         .show(|_| {});
                 }
+            }
+            "help" => {
+                let _ = app.opener().open_url(GETTING_HELP_URL, None::<&str>);
             }
             "quit" => {
                 save_window_geometry(app);
