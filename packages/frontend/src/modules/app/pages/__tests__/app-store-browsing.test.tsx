@@ -233,6 +233,30 @@ describe('Browsing the App Store', () => {
     expect(searchBox()).toHaveValue('');
   });
 
+  // Both only ever hold the official store's apps.
+  it.each([
+    ['Featured', '/store?category=featured&store=ci-marketplace'],
+    ['Alternatives', '/store?category=alternatives&store=ci-marketplace'],
+  ])('shows the apps of another store that is chosen on %s', async (_view, link) => {
+    const store = load(link);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Garden Shelf' }));
+
+    await waitFor(() => expect(cards()).toEqual(['Garden Notes', 'Garden Radio']));
+    expect(marked()).toBe('All');
+    store.reload();
+    await waitFor(() => expect(cards()).toEqual(['Garden Notes', 'Garden Radio']));
+  });
+
+  it('stays on Featured when the official store is chosen there', async () => {
+    load('/store');
+
+    await userEvent.click(await screen.findByRole('button', { name: 'CI Marketplace' }));
+
+    await waitFor(() => expect(cards()).toEqual(['Handpicked']));
+    expect(marked()).toBe('Featured');
+  });
+
   it('switches to the other store and back, and keeps the store after a reload', async () => {
     const store = load('/store?category=media&store=ci-marketplace');
     await waitFor(() => expect(cards()).toEqual(['Radio']));
@@ -263,7 +287,10 @@ describe('Browsing the App Store', () => {
     ['a category', '/store?category=media', 'Media', '', ['Radio']],
     ['a search', '/store?q=note', 'All', 'note', ['Notes']],
     ['a search on Featured, which runs none', '/store?q=note&category=featured', 'All', 'note', ['Notes']],
-    ['a store', '/store?category=all&store=garden-shelf', 'All', '', ['Garden Notes', 'Garden Radio']],
+    ['the official store', '/store?store=ci-marketplace', 'Featured', '', ['Handpicked']],
+    ['another store', '/store?store=garden-shelf', 'All', '', ['Garden Notes', 'Garden Radio']],
+    ['another store in its path', '/store/garden-shelf', 'All', '', ['Garden Notes', 'Garden Radio']],
+    ['another store and all its apps', '/store?category=all&store=garden-shelf', 'All', '', ['Garden Notes', 'Garden Radio']],
     ['a store, a category and a search', '/store?store=garden-shelf&category=media&q=radio', 'Media', 'radio', ['Garden Radio']],
     ['a store this Hub does not have', '/store?category=media&store=nobody', 'Media', '', ['Radio']],
   ])('opens a link that names %s', async (_what, link, category, text, apps) => {

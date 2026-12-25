@@ -1,3 +1,4 @@
+import { CI_MARKETPLACE_STORE_ID } from '@/lib/portal-store';
 import type { StoreCategoryFilter } from '@/stores/app-store';
 
 export type StoreBrowseParams = {
@@ -23,12 +24,16 @@ export function categoryToUrlParam(category: StoreCategoryFilter | undefined): s
   return category;
 }
 
-/** What an address shows. One that names neither a category nor a search opens Featured. */
+/**
+ * What an address shows. One that names neither a category nor a search opens Featured, or the full list if it names
+ * another store than the official one: Featured only ever holds the official store's apps.
+ */
 export function parseStoreBrowseParams(searchParams: URLSearchParams): StoreBrowseParams {
   const q = searchParams.get('q')?.trim();
   const categoryRaw = searchParams.get('category');
   const store = searchParams.get('store')?.trim();
-  const category = categoryRaw || q ? categoryFromUrlParam(categoryRaw) : 'featured';
+  const opensFeatured = !categoryRaw && !q && (!store || store === CI_MARKETPLACE_STORE_ID);
+  const category = opensFeatured ? 'featured' : categoryFromUrlParam(categoryRaw);
 
   return {
     ...(q ? { q } : {}),

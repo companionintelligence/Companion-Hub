@@ -48,6 +48,7 @@ The address decides what the App Store shows: `category`, `store` and `q`, the s
 
 - An address with neither a category nor a search opens Featured. The full list is `category=all`, so a reload or a link keeps it.
 - Featured runs no search. Searching there opens the full list, and choosing Featured empties the search box.
+- Featured and Alternatives only ever hold the official store's apps. Choosing another store there opens that store's full list, and so does an address that names only another store.
 - A store card's link carries the view to the app's page, where the sidebar starts from it.
 - `useAppStoreState` only remembers the last view the store page showed. The cards use it, and so do an app page whose address names no view and the store page while it animates out, when the next page's address is already in place.
 - `src/modules/app/pages/__tests__/app-store-browsing.test.tsx` walks through this with the real router.

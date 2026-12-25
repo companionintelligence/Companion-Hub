@@ -1,3 +1,4 @@
+import { CI_MARKETPLACE_STORE_ID } from '@/lib/portal-store';
 import {
   isStoreIndexPath,
   isStorePath,
@@ -51,6 +52,11 @@ export function useStoreBrowse() {
       // Featured runs no search, so choosing it empties the box.
       next.q = '';
     } else if (shouldLeaveFeaturedForSearch(next.category, next.q)) {
+      next.category = undefined;
+    }
+    // A store is chosen to see its apps, and Featured and Alternatives only ever hold the official store's.
+    const holdsOfficialAppsOnly = next.category === 'featured' || next.category === '__alternatives__';
+    if (change.store && change.store !== CI_MARKETPLACE_STORE_ID && holdsOfficialAppsOnly) {
       next.category = undefined;
     }
     setSearchText(next.q);
