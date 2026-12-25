@@ -171,6 +171,8 @@ const appScopedEventSchema = z.object({
   // (`from`) so it is on `to` now. The client says so, in place of a plain success, because its local address changed.
   // A start, restart or install can fail after the move. The app stays on `to` then too.
   movedHostPort: hostPortMoveSchema.optional(),
+  // On a failed update: whether the app is back on the version it had. Left out when that isn't known.
+  rolledBack: z.boolean().optional(),
 });
 
 /**

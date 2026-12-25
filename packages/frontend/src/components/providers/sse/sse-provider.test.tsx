@@ -982,6 +982,45 @@ describe('SSEProvider: a cancelled install of a custom app', () => {
     expect(screen.getByTestId('where')).toHaveTextContent('/store');
   });
 
+  // The app is running again as it was, or it isn't. Both used to read "Failed to update app ..., see logs".
+  it.each([
+    {
+      rolledBack: true,
+      text: "Uptime Kuma couldn't be updated. It's back on its previous version. See logs for more details.",
+    },
+    {
+      rolledBack: false,
+      text: "Uptime Kuma couldn't be updated, and its previous version couldn't be put back. Try starting the app. If it doesn't start, see logs for more details.",
+    },
+    // No answer from the update, so there is nothing to say about the app.
+    { rolledBack: undefined, text: 'Failed to update app Uptime Kuma, see logs for more details' },
+  ])('says where a failed update left the app (rolledBack: $rolledBack)', ({ rolledBack, text }) => {
+    const send = renderOnAppPage();
+
+    send({ event: 'update_error', appUrn: 'uptime-kuma:ci-marketplace', appStatus: rolledBack ? 'running' : 'stopped', rolledBack });
+
+    expect(mockToastError).toHaveBeenCalledTimes(1);
+    const { container } = render(<MemoryRouter>{mockToastError.mock.calls[0]?.[0] as ReactNode}</MemoryRouter>);
+    expect(container).toHaveTextContent(text);
+    expect(screen.getByRole('link', { name: /see logs/i })).toHaveAttribute('href', expect.stringContaining('/settings'));
+  });
+
+  it("doesn't say nothing is wrong with the app when Docker Hub's limit also kept its previous version from coming back", () => {
+    const send = renderOnAppPage();
+
+    send({
+      event: 'update_error',
+      appUrn: 'uptime-kuma:ci-marketplace',
+      appStatus: 'stopped',
+      errorCode: 'docker_hub_rate_limited',
+      rolledBack: false,
+    });
+
+    expect(mockToastError).toHaveBeenCalledTimes(1);
+    const { container } = render(<MemoryRouter>{mockToastError.mock.calls[0]?.[0] as ReactNode}</MemoryRouter>);
+    expect(container).toHaveTextContent("its previous version couldn't be put back");
+  });
+
   it('names the app as its page does when its update was cancelled, not by its id', () => {
     const send = renderOnAppPage();
 

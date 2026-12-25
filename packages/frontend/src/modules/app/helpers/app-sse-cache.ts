@@ -63,6 +63,8 @@ export type AppSsePayload = {
   warningDetail?: string;
   /** A start, restart or install outcome, or `host_port_moved`: the host port the app could not have and the one it is on now. */
   movedHostPort?: HostPortMove;
+  /** A failed update only: whether the app is back on the version it had. Left out when the Hub doesn't know. */
+  rolledBack?: boolean;
   progress?: number;
   /** Install ticks only, once Docker has reported layer sizes: the image download so far. */
   downloadedBytes?: number;

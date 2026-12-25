@@ -115,7 +115,7 @@ describe.skipIf(!canEnforcePermissions)('UpdateAppCommand rollback over data the
       [AppFilesManager, appFilesManager],
       [DockerService, docker],
       [MarketplaceService, marketplace],
-      [AppHelpers, mock<AppHelpers>()],
+      [AppHelpers, mock<AppHelpers>({ generateEnvFile: vi.fn().mockResolvedValue([]) })],
       [BackupManager, mock<BackupManager>()],
       [FilesystemService, filesystem],
       [ConfigurationService, configuration],

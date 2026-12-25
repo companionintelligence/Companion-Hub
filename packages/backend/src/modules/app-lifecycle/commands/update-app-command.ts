@@ -292,7 +292,7 @@ export class UpdateAppCommand extends AppLifecycleCommand {
       // A required field this version adds is left unset rather than failing the update: the settings
       // form shows the installed version's fields, so it cannot be filled in until the update is done,
       // and the next start still asks for it.
-      await appHelpers.generateEnvFile(appUrn, form, { allowMissingRequired: true });
+      const leftUnset = await appHelpers.generateEnvFile(appUrn, form, { allowMissingRequired: true });
 
       // An app that was stopped when the update began is updated and left stopped. Starting it here,
       // as every update did, switched on something its owner had switched off.
@@ -308,25 +308,31 @@ export class UpdateAppCommand extends AppLifecycleCommand {
         await dockerService.composeApp(appUrn, 'up --detach --force-recreate --remove-orphans');
         checkpoint('after starting the new version');
 
-        // An app whose health check still says `starting` is waited for, up to the start period it
-        // declares: rolling back an app that is still coming up undid good updates of slow starters.
-        // The wait ends with the update's own time. A cancel ends it at once.
-        report('verifying');
-        const probeResult = await dockerService.verifyContainerHealthProbe(appUrn, {
-          maxAttempts: 5,
-          delayMs: 2000,
-          waitWhileStarting: true,
-          waitUntil: workEndsAt,
-          signal: ctx?.signal,
-        });
-        if (probeResult.cancelled) {
-          throw new UpdateCancelledError(`The update of ${appUrn} was cancelled while it waited for the new version's health check`);
+        if (leftUnset.length > 0) {
+          // Without a setting it requires, the new version can't show whether it works, and undoing the update for
+          // that would keep the person from ever filling it in. The start that follows asks for it.
+          logger.warn(`Did not check that the new version of ${appUrn} keeps running, because it still needs ${leftUnset.join(', ')}`);
+        } else {
+          // An app whose health check still says `starting` is waited for, up to the start period it
+          // declares: rolling back an app that is still coming up undid good updates of slow starters.
+          // The wait ends with the update's own time. A cancel ends it at once.
+          report('verifying');
+          const probeResult = await dockerService.verifyContainerHealthProbe(appUrn, {
+            maxAttempts: 5,
+            delayMs: 2000,
+            waitWhileStarting: true,
+            waitUntil: workEndsAt,
+            signal: ctx?.signal,
+          });
+          if (probeResult.cancelled) {
+            throw new UpdateCancelledError(`The update of ${appUrn} was cancelled while it waited for the new version's health check`);
+          }
+          if (!probeResult.healthy) {
+            logger.error(`Post-update health check failed for app ${appUrn}: ${probeResult.message}. Initiating auto-rollback...`);
+            throw new Error(`Update failed health probe: ${probeResult.message}`);
+          }
+          logger.info(`Post-update health check passed for app ${appUrn}: ${probeResult.message}`);
         }
-        if (!probeResult.healthy) {
-          logger.error(`Post-update health check failed for app ${appUrn}: ${probeResult.message}. Initiating auto-rollback...`);
-          throw new Error(`Update failed health probe: ${probeResult.message}`);
-        }
-        logger.info(`Post-update health check passed for app ${appUrn}: ${probeResult.message}`);
       }
 
       // The registry accepts a cancel until `finalizing`, so one that arrived since the last safe point

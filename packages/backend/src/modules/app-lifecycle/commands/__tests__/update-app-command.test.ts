@@ -60,6 +60,7 @@ describe('UpdateAppCommand', () => {
     sseService = mock<SSEService>();
     docker = {} as Dockerode;
 
+    appHelpers.generateEnvFile.mockResolvedValue([]);
     appFilesManager.deleteAppFolder.mockResolvedValue(true);
     appFilesManager.getAppEnv.mockResolvedValue({ path: '/data/app-data/test-app/app.env', content: 'PREVIOUS=1\n' } as any);
     filesystem.removeDirectory.mockResolvedValue(true);

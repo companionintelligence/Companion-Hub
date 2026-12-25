@@ -1198,7 +1198,7 @@ describe('AppHelpers', () => {
       });
       try {
         envUtils.envStringToMap.mockReturnValue(new Map<string, string>());
-        await expect(appHelpers.generateEnvFile(testAppUrn, {})).resolves.toBeUndefined();
+        await expect(appHelpers.generateEnvFile(testAppUrn, {})).resolves.toEqual([]);
         expect(appFilesManager.writeAppEnv).toHaveBeenCalled();
       } finally {
         moduleRefGet.mockRestore();
@@ -1561,8 +1561,9 @@ describe('AppHelpers', () => {
         ],
       });
 
-      await appHelpers.generateEnvFile(testAppUrn, { ADMIN_EMAIL: 'admin@example.com' }, { allowMissingRequired: true });
+      const leftUnset = await appHelpers.generateEnvFile(testAppUrn, { ADMIN_EMAIL: 'admin@example.com' }, { allowMissingRequired: true });
 
+      expect(leftUnset).toEqual(['License key']);
       expect(envMap.has('LICENSE_KEY')).toBe(false);
       expect(envMap.get('SMTP_PORT')).toBe('587');
       expect(envMap.get('ADMIN_EMAIL')).toBe('admin@example.com');

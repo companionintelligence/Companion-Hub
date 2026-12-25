@@ -256,6 +256,16 @@ describe('UpdateAppCommand: the env the new version boots with', () => {
       expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('License key'));
     });
 
+    it('does not get the update undone when the new version ends without it', async () => {
+      dockerService.verifyContainerHealthProbe.mockResolvedValue({ ok: false, healthy: false, containers: [], message: 'main keeps restarting' });
+
+      const result = await updateCommand().execute(appUrn, form);
+
+      expect(result).toMatchObject({ success: true });
+      expect(JSON.parse(await fs.promises.readFile(path.join(installedDir, 'config.json'), 'utf8')).version).toBe('1.1.0');
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/Did not check .* still needs License key/));
+    });
+
     it('is still asked for by the start that follows the update', async () => {
       await updateCommand().execute(appUrn, form);
 

@@ -95,6 +95,13 @@ describe('buildWakeText', () => {
     expect(text).toContain('disk full');
   });
 
+  it('says whether a failed update left the app on its previous version', () => {
+    const text = (rolledBack?: boolean) => buildWakeText('update_error', { appUrn: 'immich:ci-store', rolledBack }, 'high');
+    expect(text(true)).toContain('It is back on its previous version.');
+    expect(text(false)).toContain('Its previous version could not be put back.');
+    expect(text()).not.toContain('previous version');
+  });
+
   it('caps a pathologically large data payload', () => {
     const text = buildWakeText('some_error', { appUrn: 'x:ci-store', error: 'x'.repeat(5000) }, 'high');
     expect(text.length).toBeLessThanOrEqual(800);

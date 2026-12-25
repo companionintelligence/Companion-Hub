@@ -707,6 +707,7 @@ export class AppHelpers {
    *   the env, with a warning, instead of throwing. For an update's first boot of a new version only:
    *   a field the version adds cannot be filled in before the update, because the settings form shows
    *   the installed version's fields, and the next start still throws for it.
+   * @returns the names of the required fields it left out that way.
    * @throws If the manifest is invalid or a required variable is missing.
    */
   public generateEnvFile = async (appUrn: AppUrn, form: AppEventFormInput, options: { allowMissingRequired?: boolean } = {}) => {
@@ -929,6 +930,8 @@ export class AppHelpers {
       }
     }
 
+    const leftUnset: string[] = [];
+
     for (const field of config.form_fields) {
       if (field.type === 'app_base_url') {
         continue;
@@ -978,6 +981,7 @@ export class AppHelpers {
           this.logger.warn(
             `[AppHelpers] ${appUrn} requires ${field.label || field.env_variable} (${envVar}), which has no value yet; it is left unset until it is filled in`,
           );
+          leftUnset.push(field.label || field.env_variable);
           continue;
         }
         throw new Error(`Variable ${field.label || field.env_variable} is required`);
@@ -1755,6 +1759,8 @@ export class AppHelpers {
     // tools. Wakes are sent with what was registered, so bring that in line now. The app holds the
     // same secret from its next container start (a stop writes this file too, with no start after).
     await this.refreshAgentWake(appUrn);
+
+    return leftUnset;
   };
 
   /** Looked up lazily: AgentNotifyService reads app files through this module. A failure costs wakes, never the env. */

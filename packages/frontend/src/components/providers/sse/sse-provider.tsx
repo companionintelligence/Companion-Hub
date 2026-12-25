@@ -92,7 +92,7 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
   };
 
   // Shows an error toast whose "see logs" text links to the Settings logs tab.
-  const showLogsErrorToast = (i18nKey: string, appName: string, failure: FailureToast) => {
+  const showLogsErrorToast = (i18nKey: string, appName: string, failure: FailureToast & { duration?: number }) => {
     toast.error(
       <Trans
         i18nKey={i18nKey}
@@ -198,7 +198,7 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
     topic: 'app',
     onEvent: (data) => {
       const payload = data as AppSsePayload;
-      const { event, appUrn, error, errorCode, settingsPath, serviceFailure, warningCode, warningDetail, movedHostPort } = payload;
+      const { event, appUrn, error, errorCode, settingsPath, serviceFailure, warningCode, warningDetail, movedHostPort, rolledBack } = payload;
 
       // The Hub's own greeting, first on every (re)connect. After a stack update this is
       // the new container announcing itself — the moment the Settings panel is waiting for.
@@ -356,10 +356,19 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
             break;
           }
           // An update downloads images too, and the limit reads the same whichever command ran into it.
-          if (errorCode === 'docker_hub_rate_limited' && showRefusalToast(errorCode, appUrn, appName, settingsPath)) {
+          // That text says nothing is wrong with the app, which isn't so when its previous version isn't back.
+          if (errorCode === 'docker_hub_rate_limited' && rolledBack !== false && showRefusalToast(errorCode, appUrn, appName, settingsPath)) {
             break;
           }
-          showLogsErrorToast('APP_ERROR_APP_FAILED_TO_UPDATE_TOAST', appName, commandFailure);
+          if (rolledBack === undefined) {
+            showLogsErrorToast('APP_ERROR_APP_FAILED_TO_UPDATE_TOAST', appName, commandFailure);
+            break;
+          }
+          showLogsErrorToast(
+            rolledBack ? 'APP_ERROR_APP_FAILED_TO_UPDATE_UNDONE_TOAST' : 'APP_ERROR_APP_FAILED_TO_UPDATE_NOT_UNDONE_TOAST',
+            appName,
+            { duration: 10000, ...commandFailure },
+          );
           break;
         case 'update_cancelled':
           toast.success(t('APP_UPDATE_CANCELLED', { id: appName }));
