@@ -430,7 +430,11 @@ describe('app data in two places', () => {
 
   describe('a full disk', () => {
     beforeEach(() => {
-      vi.spyOn(fs.promises, 'mkdir').mockRejectedValue(Object.assign(new Error('ENOSPC: no space left on device, mkdir'), { code: 'ENOSPC' }));
+      vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (folder) => {
+        // One that is there already takes no room.
+        if (fs.existsSync(folder)) return undefined;
+        throw Object.assign(new Error(`ENOSPC: no space left on device, mkdir '${folder}'`), { code: 'ENOSPC' });
+      });
     });
 
     it.each([UPDATED, UPDATED + 20 * DAY])('leaves everything where it was and lets the app go on with the newer data', async (changed) => {
@@ -440,6 +444,15 @@ describe('app data in two places', () => {
       await start(openclaw, { warn });
       expect(read()).toEqual(before);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('the disk is full'));
+    });
+
+    it.each([UPDATED, UPDATED + 20 * DAY])('leaves no older data among the newer after a start an earlier Hub refused half way', async (changed) => {
+      plantBoth(changed);
+      plant({ 'data/.aws/key': 'mine' }, UPDATED - 30 * DAY, UPDATED - DAY);
+      const before = read();
+      fs.renameSync(path.join(root, 'data/.aws'), path.join(root, 'data/app/.aws'));
+      await start(openclaw);
+      expect(read()).toEqual(before);
     });
 
     it('refuses to start the app without its data when only the old place has any', async () => {
