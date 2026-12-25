@@ -1,3 +1,5 @@
+import en from '@ci-hub/common/i18n/translations/en.json';
+import enUS from '@ci-hub/common/i18n/translations/en-US.json';
 import { describe, expect, it } from 'vitest';
 
 import { type MemoryConnectionStatus, memoryStatusPollMs, resolveBlockedReasonKey } from '../use-memory-connection';
@@ -18,10 +20,25 @@ describe('resolveBlockedReasonKey', () => {
     ['provider_local_only', 'MEMORY_CONNECT_BLOCKED_PROVIDER_LOCAL_ONLY'],
     ['memory_hub_computer_only', 'MEMORY_CONNECT_BLOCKED_HUB_COMPUTER_ONLY'],
     ['memory_hub_computer_only_tailnet', 'MEMORY_CONNECT_BLOCKED_HUB_COMPUTER_ONLY_TAILNET'],
+    ['memory_restart_needed', 'MEMORY_CONNECT_BLOCKED_RESTART_NEEDED'],
     ['memory_address_refused', 'MEMORY_CONNECT_BLOCKED_ADDRESS_REFUSED'],
   ] as const)('maps %s to a specific explanation', (reason, key) => {
     expect(resolveBlockedReasonKey(reason)).toBe(key);
   });
+
+  // The advice named "a device on the same network", which the Hub then refused (Companion-Hub#2715). With the
+  // public address down, or CI Memory off Public web, the Hub's own computer is where connecting works.
+  it.each(['hub_unreachable', 'provider_local_only', 'memory_hub_computer_only'] as const)(
+    'sends a person blocked by %s where it works',
+    (reason) => {
+      for (const texts of [en, enUS] as Array<Record<string, string>>) {
+        const text = texts[resolveBlockedReasonKey(reason) ?? ''];
+
+        expect(text).toMatch(/onnect on (the Hub's|that) computer/);
+        expect(text).not.toMatch(/same network/);
+      }
+    },
+  );
 
   it('returns null when nothing is blocking', () => {
     expect(resolveBlockedReasonKey(null)).toBeNull();

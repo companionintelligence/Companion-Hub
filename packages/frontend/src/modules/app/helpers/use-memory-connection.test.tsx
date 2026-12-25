@@ -122,6 +122,19 @@ describe('useMemoryConnection connect()', () => {
     expect(window.location.href).toBe(CURRENT_HREF); // webview stayed put
   });
 
+  // On the Hub's own computer the flow can run at the Hub's address there (Companion-Hub#2715).
+  it("desktop: opens the Hub's address on this computer when that is the launcher the Hub offers", async () => {
+    const HERE = 'http://127.0.0.1:5002/api/memory-connect/start?app=plane%3Aci-marketplace';
+    ext.getTauriInvoke.mockReturnValue(vi.fn());
+    h.get.mockResolvedValue({ data: { ...READY_STATUS, connectUrl: null, connectUrlLocal: HERE } });
+    const { result } = renderHook(() => useMemoryConnection(NORMAL), { wrapper: wrapper() });
+    await waitFor(() => expect(result.current.connectable).toBe(true));
+
+    result.current.connect();
+
+    expect(ext.openExternalWithHubSession).toHaveBeenCalledWith(HERE);
+  });
+
   it('phone: asks for the flow to end on the Hub page that brings the app back', async () => {
     ext.getTauriInvoke.mockReturnValue(vi.fn());
     mobile.isTauriMobileSync.mockReturnValue(true);
