@@ -1,4 +1,5 @@
 import { DockerService } from '@/modules/docker/docker.service';
+import { readFailedUpdate } from '@/modules/system-update/failed-update';
 import { Injectable, type MessageEvent, type OnApplicationShutdown } from '@nestjs/common';
 import type { HostPortMove, SSE, Topic } from '@ci-hub/common/schemas';
 import type { AppUrn } from '@ci-hub/common/types';
@@ -181,6 +182,8 @@ export class SSEService implements OnApplicationShutdown {
    */
   getAppEventsObservable(): Observable<MessageEvent> {
     return defer(() => {
+      const { version } = this.config.getConfig();
+      const failedUpdate = readFailedUpdate(version);
       // `buildVersion` is the image stamp `GET /api/hub/build` serves, which image builds set to the
       // page bundle's version, so a tab compares like with like. `version` stays the env file's, which
       // the pending-update flow compares. An unstamped image sends no `buildVersion`.
@@ -188,8 +191,9 @@ export class SSEService implements OnApplicationShutdown {
         type: 'message',
         data: JSON.stringify({
           event: 'hub_hello',
-          version: this.config.getConfig().version,
+          version,
           ...(this.buildVersion ? { buildVersion: this.buildVersion } : {}),
+          ...(failedUpdate ? { failedUpdate: failedUpdate.version } : {}),
         } satisfies Extract<SSE, { topic: 'app' }>['data']),
       };
       const moves = [...this.unseenPortMoves];

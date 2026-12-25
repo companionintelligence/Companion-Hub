@@ -1300,6 +1300,70 @@ describe('GeneralActionsContainer', () => {
     });
   });
 
+  describe('when the last stack update did not work', () => {
+    const NO_BLOCKS = { updateBlockedReason: null, autoUpdateBlockedReason: null, desktopAppUpdatesHub: false, failedUpdate: null };
+    const FAILED = { ...NO_BLOCKS, failedUpdate: { version: '0.3.5', reason: 'The new version kept restarting.', tried: true } };
+
+    beforeEach(() => {
+      mockUseAppContext.mockReturnValue({
+        version: { current: '0.3.4', latest: '0.3.5', body: '', releases: [{ version: '0.3.5', body: 'Release 0.3.5' }] },
+        refreshAppContext: vi.fn(),
+      } as unknown as ReturnType<typeof useAppContext>);
+    });
+
+    it('says so and why, and still offers the update', async () => {
+      getUpdateBlocks.mockResolvedValue(sdkOk(FAILED));
+
+      render(<GeneralActionsContainer />);
+
+      const notice = await screen.findByTestId('hub-update-failed');
+      expect(notice).toHaveTextContent('The update to 0.3.5 did not work. This Hub still runs 0.3.4.');
+      expect(notice).toHaveTextContent('Auto-update does not try 0.3.5 again.');
+      expect(notice).toHaveTextContent('The new version kept restarting.');
+      expect(screen.getByTestId('hub-update-btn')).toHaveTextContent('Update stack to 0.3.5');
+    });
+
+    // Auto-update tries this one again the next day, so the notice must not say otherwise.
+    it('says that the new version could not be installed when it never got to run', async () => {
+      const reason = 'Before an update the Hub makes a copy of its own data. The disk is too full for that: at least 21 MB must be free.';
+      getUpdateBlocks.mockResolvedValue(sdkOk({ ...NO_BLOCKS, failedUpdate: { version: '0.3.5', reason, tried: false } }));
+
+      render(<GeneralActionsContainer />);
+
+      const notice = await screen.findByTestId('hub-update-failed');
+      expect(notice).toHaveTextContent(`The update to 0.3.5 could not be installed. This Hub still runs 0.3.4. You can try again.${reason}`);
+      expect(notice).not.toHaveTextContent('Auto-update');
+      expect(screen.getByTestId('hub-update-btn')).toHaveTextContent('Update stack to 0.3.5');
+    });
+
+    // The blocks were read before the update, so an open page has to ask the Hub that came back.
+    it('says it on the page that waited for the update, in place of the waiting', async () => {
+      getUpdateBlocks.mockResolvedValue(sdkOk(NO_BLOCKS));
+      markStackUpdatePending('0.3.4');
+      render(<GeneralActionsContainer />);
+      expect(await screen.findByTestId('hub-update-stop-waiting')).toBeInTheDocument();
+
+      getUpdateBlocks.mockResolvedValue(sdkOk(FAILED));
+      act(() => resolveStackUpdate({ state: 'failed', version: '0.3.4' }));
+
+      expect(await screen.findByTestId('hub-update-failed')).toHaveTextContent('The new version kept restarting.');
+      expect(screen.queryByTestId('hub-update-status')).not.toBeInTheDocument();
+      expect(screen.getByTestId('hub-update-btn')).toBeInTheDocument();
+    });
+
+    it('says nothing about the last try while a new one runs', async () => {
+      getUpdateBlocks.mockResolvedValue(sdkOk(FAILED));
+      render(<GeneralActionsContainer />);
+      await screen.findByTestId('hub-update-failed');
+      vi.mocked(performStackUpdate).mockResolvedValue({ ok: true, messageKey: 'SETTINGS_ACTIONS_UPDATE_RESTARTING' });
+
+      await userEvent.click(screen.getByTestId('hub-update-btn'));
+
+      expect(await screen.findByTestId('hub-update-stop-waiting')).toBeInTheDocument();
+      expect(screen.queryByTestId('hub-update-failed')).not.toBeInTheDocument();
+    });
+  });
+
   it('shows only the latest release card when multiple versions are available', async () => {
     mockIsTauri.mockReturnValue(false);
     mockUseAppContext.mockReturnValue({

@@ -192,6 +192,11 @@ const hubHelloEventSchema = z.object({
    * which can name another release. Absent on an unstamped image.
    */
   buildVersion: z.string().optional(),
+  /**
+   * The newer version that did not work on this Hub. A page that waits for an update can stop: without
+   * this it cannot tell a Hub that went back from an old one that has not stopped yet. Absent otherwise.
+   */
+  failedUpdate: z.string().optional(),
 });
 
 /**

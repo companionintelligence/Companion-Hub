@@ -871,6 +871,19 @@ describe('SSEProvider', () => {
       expect(invalidate).not.toHaveBeenCalled();
     });
 
+    it('stops waiting when the old version greets and says the new one did not work', () => {
+      markStackUpdatePending('0.2.71');
+      const outcomes: unknown[] = [];
+      const unsubscribe = subscribeStackUpdate((outcome) => outcomes.push(outcome));
+      const { fire } = mountWithHandler();
+
+      fire({ event: 'hub_hello', version: '0.2.71', failedUpdate: '0.2.72' });
+      unsubscribe();
+
+      expect(outcomes).toEqual([{ state: 'failed', version: '0.2.71' }]);
+      expect(isStackUpdatePending()).toBe(false);
+    });
+
     // What a restart changed was announced while no browser was connected (#2286).
     it('refetches every app record when the Hub greets again after a restart, not on its first greeting', () => {
       const { fire } = mountWithHandler();

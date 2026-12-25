@@ -215,6 +215,7 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
           {
             bundleVersion: import.meta.env.CI_HUB_VERSION,
             helloBuildVersion: payload.buildVersion,
+            helloFailedUpdate: payload.failedUpdate,
             sameOriginBundle: usesSameOriginHubApi() && !import.meta.env.DEV,
           },
           {

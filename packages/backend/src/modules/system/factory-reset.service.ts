@@ -52,6 +52,7 @@ import { CloudFallbackService } from '@/modules/inference/cloud-fallback.service
 import { InferenceRouterService } from '@/modules/inference/inference-router.service';
 import { KeptChatModelsService } from '@/modules/inference/kept-chat-models.service';
 import { ModelRegistryService } from '@/modules/inference/model-registry.service';
+import { updateDatabaseCopies } from '@/modules/system-update/stack-updater';
 import { DOCKERODE } from '@/modules/docker/constants';
 import { Inject, Injectable, type Type } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
@@ -454,6 +455,20 @@ export class FactoryResetService {
     }
   }
 
+  /**
+   * A Hub update that was undone keeps the database it had changed, every row of the old Hub in it. Copies
+   * that cannot be dropped cost a warning, never the rest of the reset.
+   */
+  private async dropUpdateCopies(): Promise<void> {
+    try {
+      for (const name of Object.values(updateDatabaseCopies(this.configuration.get('database').database))) {
+        await this.db.execute(sql`DROP DATABASE IF EXISTS ${sql.identifier(name)} WITH (FORCE)`);
+      }
+    } catch (error) {
+      this.logger.warn(`Factory reset could not drop the database copies of a Hub update: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   public async wipeDatabase(): Promise<void> {
     try {
       // `api_key` is named rather than left to CASCADE, which reaches it through
@@ -467,6 +482,7 @@ export class FactoryResetService {
         sql`, `,
       );
       await this.db.execute(sql`TRUNCATE TABLE ${tables} RESTART IDENTITY CASCADE`);
+      await this.dropUpdateCopies();
     } finally {
       // In `finally` because the TRUNCATE can commit and still reject on the way back: a wiped
       // user table whose cached DTOs and sessions survived is the worst of both states.
