@@ -14,6 +14,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { AGENT_APP_SLUG } from '../helpers/ai-setup-types';
 import { AiSetupStep } from '../components/ai-setup-step';
 import { StepSection } from '../components/ai-setup/primitives';
+import { CrashReportsQuestion } from '../components/crash-reports-question';
 import { InstallStep } from '../components/install-step';
 import { PoolSetupOnboardingSection } from '../components/pool-setup-onboarding-section';
 import { RecommendationsStep } from '../components/recommendations-step';
@@ -356,7 +357,9 @@ function OnboardingWizard() {
               completingRef.current = false;
             }
           }}
-        />
+        >
+          <CrashReportsQuestion />
+        </InstallStep>
       </Shell>
     );
   }

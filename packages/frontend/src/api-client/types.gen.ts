@@ -42,7 +42,7 @@ export type AppContextDto = {
     };
     userSettings: {
         advancedSettings: boolean;
-        allowErrorMonitoring: boolean;
+        allowErrorMonitoring?: boolean;
         appDataPath: string;
         appsRepoUrl?: string;
         defaultAppCpuLimit?: string;

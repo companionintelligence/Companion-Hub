@@ -143,7 +143,8 @@ const poolPinsSchema = z.array(poolPinSchema).max(MAX_POOL_PINS);
 
 export const settingsSchema = z.object({
   advancedSettings: z.boolean(),
-  allowErrorMonitoring: z.boolean(),
+  // Absent until someone has chosen. Setup asks about crash reports only while it is.
+  allowErrorMonitoring: z.boolean().optional(),
   appDataPath: z.string().trim(),
   appsRepoUrl: z.string().url().optional(),
   defaultAppCpuLimit: optionalCpuLimitSchema,

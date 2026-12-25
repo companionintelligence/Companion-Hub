@@ -13,7 +13,7 @@ import { describePullStartError, ensurePullsStarted, fetchTrackedModels, parsePu
 import { claimOnboardingInstallUrn, onboardingInstallUrnClaimed, releaseOnboardingInstallUrn } from '../helpers/install-session';
 import type { TrackedModel } from '@ci-hub/common/types';
 import { Button } from '@/components/ui/Button';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { getInstalledAppsQueryKey, appContextQueryKey } from '@/api-client/@tanstack/react-query.gen';
 import { InstallDialog } from '@/modules/app/components/dialogs/install-dialog/install-dialog';
@@ -54,6 +54,8 @@ interface InstallStepProps {
    * never tracked, so without this the row reads "Downloading..." for good and the pins never finish.
    */
   pullErrorsById?: Record<string, string>;
+  /** Shown between the apps and the Continue button. */
+  children?: ReactNode;
 }
 
 interface AppInstallState {
@@ -171,6 +173,7 @@ export const InstallStep = ({
   start = true,
   resume = false,
   pullErrorsById,
+  children,
 }: InstallStepProps) => {
   const { t } = useTranslation();
   const [states, setStates] = useState<AppInstallState[]>(apps.map((app) => ({ app, status: 'queued' })));
@@ -1218,6 +1221,8 @@ export const InstallStep = ({
           onRefused={(error) => answerEvents?.refused(answering.index, error)}
         />
       )}
+
+      {children}
 
       {start && (
         <div className="mt-6 flex flex-wrap items-center justify-end gap-3 border-t border-border pt-5">

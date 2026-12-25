@@ -8267,7 +8267,6 @@
             },
             "required": [
               "advancedSettings",
-              "allowErrorMonitoring",
               "appDataPath",
               "demoMode",
               "disablePasswordReset",
