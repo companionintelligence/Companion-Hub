@@ -24,6 +24,7 @@ export type ConnectBlockedReason =
   | 'provider_local_only'
   | 'memory_loopback_only'
   | 'memory_hub_computer_only'
+  | 'memory_hub_computer_only_tailnet'
   | 'memory_address_refused';
 
 /**
@@ -40,6 +41,7 @@ const BLOCKED_REASON_KEYS: Record<ConnectBlockedReason, string> = {
   provider_local_only: 'MEMORY_CONNECT_BLOCKED_PROVIDER_LOCAL_ONLY',
   memory_loopback_only: 'MEMORY_CONNECT_BLOCKED_LOOPBACK_ONLY',
   memory_hub_computer_only: 'MEMORY_CONNECT_BLOCKED_HUB_COMPUTER_ONLY',
+  memory_hub_computer_only_tailnet: 'MEMORY_CONNECT_BLOCKED_HUB_COMPUTER_ONLY_TAILNET',
   memory_address_refused: 'MEMORY_CONNECT_BLOCKED_ADDRESS_REFUSED',
 };
 

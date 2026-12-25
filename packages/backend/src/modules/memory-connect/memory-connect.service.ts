@@ -149,6 +149,12 @@ export type ConnectBlockedReason =
    * operator didn't open it on the network, so only a browser on the Hub's own computer can open it.
    */
   | 'memory_hub_computer_only'
+  /**
+   * `memory_hub_computer_only` for a caller on the Hub's tailnet name. A browser on the Hub's own computer
+   * is refused there too, so the reason must not send it to that computer: what works from a tailnet name
+   * is ci-memory on Private VPN.
+   */
+  | 'memory_hub_computer_only_tailnet'
   /** The Portal refused ci-memory a public address, so its consent page has no address to reach. */
   | 'memory_address_refused';
 
@@ -1075,7 +1081,9 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
         `[MemoryConnect] ${input.appUrn}: CI Memory's port is open on this machine only; a caller on ${this.hostnameOf(input.origin?.host) ?? 'an unknown host'} cannot open its consent page`,
       );
 
-      return blocked('memory_hub_computer_only');
+      // A tailnet name never names the Hub's own computer, even in a browser on it, so "connect from the Hub's
+      // computer" would send that browser where it already is.
+      return blocked(locality === 'tailnet' ? 'memory_hub_computer_only_tailnet' : 'memory_hub_computer_only');
     }
 
     // On a listen-all Hub a local-only ci-memory is addressed as 127.0.0.1. `start` can stand the caller's

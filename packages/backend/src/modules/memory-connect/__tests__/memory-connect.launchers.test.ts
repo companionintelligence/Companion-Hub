@@ -478,20 +478,37 @@ describe("launcher selection: ci-memory's port on 127.0.0.1 only", () => {
   const hubComputerOnly = { providerLocalOnly: true, providerOnHostPort: true, providerPortOnLoopback: true };
 
   it.each([
-    ['a LAN address', `${LAN_HOST}:5002`],
-    ['a tailnet name', 'hub.tailnet-abc.ts.net'],
-    ['a local-domain name', 'hub.ci.lan'],
-  ])('blocks a caller on %s, on a listen-all Hub or one with a LAN address', async (_label, host) => {
+    ['a LAN address', `${LAN_HOST}:5002`, 'memory_hub_computer_only'],
+    ['a tailnet name', 'hub.tailnet-abc.ts.net', 'memory_hub_computer_only_tailnet'],
+    ['a local-domain name', 'hub.ci.lan', 'memory_hub_computer_only'],
+  ])('blocks a caller on %s, on a listen-all Hub or one with a LAN address', async (_label, host, reason) => {
     for (const internalIp of ['0.0.0.0', LAN_HOST]) {
       const { service } = makeService({ ...hubComputerOnly, internalIp });
 
       const status = await service.getStatus(APP, { host });
 
       expect(status.connectable).toBe(false);
-      expect(status.reason).toBe('memory_hub_computer_only');
+      expect(status.reason).toBe(reason);
       expect(status.connectUrl).toBeNull();
       expect(status.connectUrlLocal).toBeNull();
     }
+  });
+
+  // A tailnet name never counts as the Hub's own computer, even in a browser on it. "Connect from a browser on the
+  // Hub's computer" sent that browser where it already was, so a tailnet caller gets its own reason.
+  it("gives a tailnet caller its own reason, which doesn't send it to the Hub's computer", async () => {
+    const { service } = makeService({
+      ...hubComputerOnly,
+      internalIp: '0.0.0.0',
+      tailscale: { connected: true, httpsAvailable: true, nodeFqdn: 'hub.tailnet-abc.ts.net' },
+    });
+
+    const tailnet = await service.getUiStatus(APP, { host: 'hub.tailnet-abc.ts.net' });
+    const lan = await service.getUiStatus(APP, { host: `${LAN_HOST}:5002` });
+
+    expect(tailnet.reason).toBe('memory_hub_computer_only_tailnet');
+    expect(tailnet.connectable).toBe(false);
+    expect(lan.reason).toBe('memory_hub_computer_only');
   });
 
   it('keeps Connect for a browser on the Hub itself', async () => {
