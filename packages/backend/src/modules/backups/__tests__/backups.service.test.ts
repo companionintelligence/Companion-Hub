@@ -283,6 +283,21 @@ describe('BackupsService', () => {
       expect(sseService.emit).toHaveBeenLastCalledWith('app', { event: 'status_change', appUrn, appStatus: 'stopped' });
       expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Could not start test-app again'), refusal);
     });
+
+    // A backup goes on when `compose stop` failed, so the app can still be up (CI-Hub#2376).
+    it('settles the app on running when Docker still has it up', async () => {
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1, name: 'test-app', status: 'running', config: {} } as any);
+      appEventsQueue.publish.mockResolvedValue({ success: true, message: 'OK' } as any);
+      configService.get.mockReturnValue(false);
+      appLifecycle.startApp.mockRejectedValue(refusal);
+      appStatusSync.statusAfterFailure.mockResolvedValue('running');
+
+      await service.backupApp({ appUrn, actor: GRANTED_ACTOR });
+
+      await vi.waitFor(() => expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(1, { status: 'running' }));
+      expect(appStatusSync.statusAfterFailure).toHaveBeenCalledExactlyOnceWith(appUrn, 'stopped');
+      expect(sseService.emit).toHaveBeenLastCalledWith('app', { event: 'status_change', appUrn, appStatus: 'running' });
+    });
   });
 
   /*

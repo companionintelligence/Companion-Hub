@@ -196,9 +196,11 @@ export class BackupsService {
     try {
       await this.appLifecycle.startApp({ appUrn, actor: { kind: 'system', reason } });
     } catch (error) {
-      this.logger.error(`Could not start ${appUrn} again (${reason}); it stays stopped`, error);
-      await this.appsRepository.updateAppById(appId, { status: 'stopped' });
-      this.sseService.emit('app', { event: 'status_change', appUrn, appStatus: 'stopped' });
+      // The command stopped it, unless `compose stop` failed: a backup and a restore go on then.
+      const status = await this.appStatusSync.statusAfterFailure(appUrn, 'stopped');
+      this.logger.error(`Could not start ${appUrn} again (${reason}); it is ${status}`, error);
+      await this.appsRepository.updateAppById(appId, { status });
+      this.sseService.emit('app', { event: 'status_change', appUrn, appStatus: status });
     }
   }
 
