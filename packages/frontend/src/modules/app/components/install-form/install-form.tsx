@@ -1181,6 +1181,15 @@ export const InstallForm: React.FC<IProps> = ({
     // An app that must stay on loopback gets nothing from it (`hostPortStaysOnLoopback`).
     if (hostPortStaysOnLoopback(info)) return null;
     if (!(isAdvancedMode || showAdvancedSettings || watch('portOnNetwork') === true)) return null;
+    // On Private VPN the app's own port stays on 127.0.0.1 (`publishesMainPortOnNetwork`), so the label must not name it:
+    // only the other ports the listing publishes (`addPorts`) open.
+    const privateVpn = watchExposureMode === 'tailscale';
+    let label = t('APP_INSTALL_FORM_PORT_ON_NETWORK');
+    if (privateVpn) {
+      label = t('APP_INSTALL_FORM_PORT_ON_NETWORK_PRIVATE_VPN');
+    } else if (watchPort) {
+      label = t('APP_INSTALL_FORM_PORT_ON_NETWORK_WITH_PORT', { port: watchPort });
+    }
 
     return (
       <Controller
@@ -1196,13 +1205,10 @@ export const InstallForm: React.FC<IProps> = ({
             onCheckedChange={onChange}
             label={
               <>
-                {watchPort ? t('APP_INSTALL_FORM_PORT_ON_NETWORK_WITH_PORT', { port: watchPort }) : t('APP_INSTALL_FORM_PORT_ON_NETWORK')}
-                {/* On Private VPN the app's own port stays on 127.0.0.1 (`publishesMainPortOnNetwork`). */}
+                {label}
                 <HintMarker
                   anchorClass="port-on-network-hint"
-                  hint={t(
-                    watchExposureMode === 'tailscale' ? 'APP_INSTALL_FORM_PORT_ON_NETWORK_HINT_PRIVATE_VPN' : 'APP_INSTALL_FORM_PORT_ON_NETWORK_HINT',
-                  )}
+                  hint={t(privateVpn ? 'APP_INSTALL_FORM_PORT_ON_NETWORK_HINT_PRIVATE_VPN' : 'APP_INSTALL_FORM_PORT_ON_NETWORK_HINT')}
                 />
               </>
             }
