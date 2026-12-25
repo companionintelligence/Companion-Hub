@@ -4,7 +4,7 @@
 use super::runtime_env::{
     both_env_paths, launch_twice_with, portal_test_data_dir, portal_test_env_lines,
 };
-use crate::hub_manager::ensure_runtime_env_state_for_portal;
+use crate::hub_manager::{ensure_runtime_env_state_for_portal, DatabaseFiles};
 use crate::portal_url::resolve_portal_url_at;
 
 /// Each switch a launch keeps, with the value it writes back.
@@ -168,8 +168,13 @@ fn when_the_two_env_files_disagree_the_primary_one_decides() {
         .expect("write primary env");
         std::fs::write(&compat_path, compat).expect("write compat env");
 
-        ensure_runtime_env_state_for_portal(&data_dir, &primary_path, &resolve_portal_url_at(None))
-            .expect("launch");
+        ensure_runtime_env_state_for_portal(
+            &data_dir,
+            &primary_path,
+            DatabaseFiles::MadeBy(14),
+            &resolve_portal_url_at(None),
+        )
+        .expect("launch");
 
         let written = std::fs::read_to_string(&primary_path).expect("read primary env");
         assert_eq!(

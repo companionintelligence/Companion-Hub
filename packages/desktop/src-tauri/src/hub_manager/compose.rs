@@ -2,7 +2,8 @@
 
 use super::*;
 
-/// The two variables that name the Hub's env file for every `docker compose` call.
+/// The variables every `docker compose` call gets: two that name the Hub's env file, and the version
+/// of its database.
 ///
 /// The compose file uses the file twice. The `/data/.env` bind is resolved by the Docker engine, so
 /// `ENV_FILE` is the engine's form of the path (see [`docker_bind_mount_path`]). `env_file:` is read
@@ -10,10 +11,17 @@ use super::*;
 /// engine inside WSL those are `/mnt/c/...` and `C:\...`. Given only the first, compose on Windows
 /// could not open it and skipped it without a word (`required: false`), so the Hub started without
 /// the file's settings in its environment. On Linux and macOS the two values are the same path.
-pub(crate) fn compose_env_file_vars(env_path: &Path) -> [(&'static str, String); 2] {
+///
+/// The PostgreSQL version is the one the env file names. A variable in this app's own environment
+/// would win over the file, and a database started on the wrong version doesn't come up.
+pub(crate) fn compose_env_file_vars(env_path: &Path) -> [(&'static str, String); 3] {
     [
         ("ENV_FILE", docker_bind_mount_path(env_path)),
         ("ENV_FILE_NATIVE", env_path.to_string_lossy().into_owned()),
+        (
+            POSTGRES_VERSION_KEY,
+            postgres_version_in(&parse_env_file(env_path)).to_string(),
+        ),
     ]
 }
 
@@ -102,6 +110,7 @@ pub(crate) fn ensure_hub_compose_file(compose_path: &Path, data_dir: &Path) -> R
 /// - Preserved values (read from existing .env, generated if missing): ROOT_FOLDER_HOST, JWT_SECRET, POSTGRES_PASSWORD
 /// - Preserved value learned at pairing (kept, never re-derived once a Portal has answered): DOMAIN
 /// - Preserved device ID (the one the Hub registered as, else the one in .env, else read from the host): DEVICE_ID
+/// - Preserved database version, settled at every start: see `database_version`
 /// - Preserved operator off switches, kept only in the form that turns something off: see OPERATOR_OFF_SWITCHES
 /// - Preserved operator choice, kept only when set to true: HUB_ALLOW_FOREIGN_DEVICE_ID
 /// - Derived values (always recomputed from the current binary): INTERNAL_IP, CI_CLOUD_URL, CI_HUB_VERSION, CI_HUB_IMAGE, DOCKER_PLATFORM

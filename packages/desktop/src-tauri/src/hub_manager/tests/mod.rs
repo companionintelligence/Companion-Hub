@@ -8,6 +8,7 @@ mod compose;
 mod containers;
 mod core;
 mod credentials;
+mod database_version;
 mod docker_access;
 mod docker_versions;
 mod host_probe;

@@ -284,7 +284,7 @@ fn compose_gets_the_env_file_in_the_engines_form_and_the_native_one() {
         PathBuf::from("/home/hub/.local/share/companion-hub/.env")
     };
 
-    let [(bind_key, bind_path), (native_key, native_path)] = compose_env_file_vars(&env_path);
+    let [(bind_key, bind_path), (native_key, native_path), _] = compose_env_file_vars(&env_path);
 
     assert_eq!(bind_key, "ENV_FILE");
     assert_eq!(bind_path, docker_bind_mount_path(&env_path));

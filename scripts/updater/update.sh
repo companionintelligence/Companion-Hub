@@ -218,6 +218,10 @@ fi
 
 echo ""
 echo "4. Pulling new images..."
+# PostgreSQL starts only on files its own major version made. The running database names that version,
+# and an exported one wins over an env file that lost its line (scripts/lib/postgres-version.ts).
+database_version=$(docker exec "${DB_CONTAINER_NAME:-ci-hub-db}" sh -c 'cat "$PGDATA/PG_VERSION"' 2>/dev/null || true)
+if [ -n "$database_version" ]; then export CI_HUB_POSTGRES_VERSION="$database_version"; fi
 docker compose "${COMPOSE_ARGS[@]}" pull
 
 # ── Restart Hub ─────────────────────────────────

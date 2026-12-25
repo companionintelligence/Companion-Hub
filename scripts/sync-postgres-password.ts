@@ -18,6 +18,7 @@
 import { spawnSync } from 'node:child_process';
 import { type ContainerReader, containerReader } from './lib/docker-exec-output';
 import { isDirectScriptRun } from './lib/is-direct-run';
+import { DEFAULT_POSTGRES_VERSION } from './lib/postgres-version';
 import { parseEnvFile } from './env-file';
 
 const DB_CONTAINER = 'ci-hub-db';
@@ -96,6 +97,12 @@ function dbContainerNetworks(): string[] {
     .filter(Boolean);
 }
 
+/** The image ci-hub-db runs, by its ID: it is on this computer already, whatever version it is. */
+function dbContainerImage(): string {
+  const result = spawnSync('docker', ['inspect', '-f', '{{.Image}}', DB_CONTAINER], { encoding: 'utf-8', stdio: 'pipe' });
+  return (result.status === 0 && result.stdout.trim()) || `postgres:${DEFAULT_POSTGRES_VERSION}`;
+}
+
 /**
  * Where to run a TCP client from when the check inside ci-hub-db can't run: every network the
  * database is actually on, then the known names.
@@ -157,10 +164,11 @@ async function checkPostgresSignIn(db: ContainerReader, password: string): Promi
 
   // The check inside could not run. A client on the database's networks still works on a stack whose
   // database is on a network that takes new members (one built before `ci-hub_internal` had a range).
+  const image = dbContainerImage();
   let refused: SignInCheck | undefined;
   for (const network of tcpProbeNetworks(dbContainerNetworks())) {
     // As inside, the password goes in through the environment (`-e PGPASSWORD`), not an argument.
-    const result = spawnSync('docker', ['run', '--rm', '-e', 'PGPASSWORD', '--network', network, 'postgres:14', ...PSQL_SIGN_IN], {
+    const result = spawnSync('docker', ['run', '--rm', '-e', 'PGPASSWORD', '--network', network, image, ...PSQL_SIGN_IN], {
       encoding: 'utf-8',
       stdio: 'pipe',
       env: { ...process.env, PGPASSWORD: password },

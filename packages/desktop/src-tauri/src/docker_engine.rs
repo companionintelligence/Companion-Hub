@@ -79,7 +79,8 @@ pub const DOCKER_CONTEXT_SOCKTAINER: &str = "socktainer";
 pub const DOCKER_ENGINE_STATE_FILENAME: &str = "docker-engine.json";
 
 const HUB_IDENTITY_CONTAINERS: &[&str] = &["ci-hub-db", HUB_CONTAINER, LEGACY_HUB_CONTAINER];
-const HUB_IDENTITY_VOLUME: &str = "ci_hub_pgdata";
+/// The volume with the Hub's database.
+pub(crate) const HUB_IDENTITY_VOLUME: &str = "ci_hub_pgdata";
 
 /// Host ports the appliance publishes; colliding ownership across engines is split-brain.
 const HUB_HOST_PORTS: &[&str] = &["6543", "5002", "80", "443"];

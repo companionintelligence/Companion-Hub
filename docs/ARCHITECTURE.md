@@ -122,7 +122,7 @@ The backend has ~30 NestJS modules organized into **core infrastructure** and **
 
 ### Database schema
 
-PostgreSQL 14 with **Drizzle ORM**. Five core tables:
+PostgreSQL with **Drizzle ORM**, in the version that made the Hub's database (see [Desktop system](system/desktop.md#compose-lifecycle)). Five core tables:
 
 ```
 ┌─────────────────────────┐     ┌───────────────────────────────┐

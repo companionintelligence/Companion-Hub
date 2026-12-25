@@ -22,10 +22,22 @@ describe('desktop startup image pins', () => {
 
   it('finds the list in status.rs', () => {
     expect(startupImages.some((image) => image.startsWith('tailscale/tailscale:'))).toBe(true);
-    expect(startupImages.length).toBeGreaterThanOrEqual(4);
+    expect(startupImages.length).toBeGreaterThanOrEqual(3);
+    // The database's image is not a pin: its version is the one the Hub's env file names.
+    expect(body).toContain('format!("postgres:{}", postgres_version_in(&env))');
   });
 
   it.each(['docker-compose.prod.yml', 'packages/desktop/src-tauri/resources/docker-compose.prod.yml'])('names only images %s runs', (compose) => {
     expect(pinnedImages(compose)).toEqual(expect.arrayContaining(startupImages));
   });
+
+  // Both look into the database's volume before each start, with an image every Hub already has. One
+  // that no compose file runs would be downloaded for that alone, and a start without internet would fail.
+  it.each(['packages/desktop/src-tauri/src/hub_manager/database_version.rs', 'scripts/lib/postgres-version.ts'])(
+    'looks at the database with an image the Hub runs, in %s',
+    (file) => {
+      const image = read(file).match(/const READER_IMAGE[^=]*= ["']([^"']+)["'];/)?.[1];
+      expect(pinnedImages('docker-compose.prod.yml')).toContain(image);
+    },
+  );
 });

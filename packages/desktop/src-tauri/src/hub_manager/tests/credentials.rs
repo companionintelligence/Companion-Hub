@@ -14,7 +14,11 @@ const NAME_LOOKUP_FAILED: &str =
 /// A command's exit status and what it printed to stdout and stderr.
 type Ran = (i32, String, String);
 
-/// An engine running `ci-hub-db` (stock `postgres:14` on `ci-hub_internal`) and `ci-hub-queue`.
+/// The ID of the image `ci-hub-db` runs. A new Hub's is not the one an older Hub's is, and only its
+/// own is on the computer.
+const DB_IMAGE: &str = "sha256:3f1b0d9c";
+
+/// An engine running `ci-hub-db` (stock `postgres` on `ci-hub_internal`) and `ci-hub-queue`.
 /// As in the real image, Postgres trusts loopback connections and asks everyone else for the
 /// role's password.
 struct FakeEngine {
@@ -108,10 +112,15 @@ impl FakeEngine {
             ["cp", source, target] => fake_copy_route_cp(source, target, |dir| {
                 self.container_dirs.borrow().get(dir).cloned()
             }),
+            ["inspect", "-f", "{{.Image}}", "ci-hub-db"] if !self.inspect_fails => {
+                Ok(output(0, &format!("{DB_IMAGE}\n"), ""))
+            }
             ["inspect", "-f", _, "ci-hub-db"] if !self.inspect_fails => {
                 Ok(output(0, "ci-hub_internal\n", ""))
             }
-            ["run", "--rm", "--network", network, "postgres:14", "bash", "-lc", script] => {
+            ["run", "--rm", "--network", network, image, "bash", "-lc", script]
+                if *image == DB_IMAGE || self.inspect_fails =>
+            {
                 let (code, stdout, stderr) = if *network == "ci-hub_internal"
                     && !self.name_lookup_fails_outside
                     && !self.name_lookup_broken_by_alter_user()

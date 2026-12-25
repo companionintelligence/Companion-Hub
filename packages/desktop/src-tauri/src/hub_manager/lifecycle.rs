@@ -339,7 +339,10 @@ fn start_hub_inner(
         with_view_logs_hint(message)
     })?;
 
-    let env_changed = ensure_runtime_env_state(data_dir, env_path).map_err(|error| {
+    // The env file names the PostgreSQL that compose starts, so what is in the database's volume is
+    // looked at first, on every start.
+    let database = read_database_files(&run_docker_cli_until_quiet);
+    let env_changed = ensure_runtime_env_state(data_dir, env_path, database).map_err(|error| {
         let message = format!(
             "Failed to prepare runtime env state before startup: {}",
             error

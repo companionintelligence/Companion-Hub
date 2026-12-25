@@ -49,6 +49,7 @@ vi.mock('../lib/cli-proc.js', () => ({
     return await fn();
   }),
 }));
+vi.mock('../lib/postgres-version.js', () => ({ settlePostgresVersion: vi.fn(() => ({ CI_HUB_POSTGRES_VERSION: '17' })) }));
 vi.mock('../lib/hub-context.js', () => ({
   buildComposeBaseArgs: (envFile: string, files: string[]) => ['compose', '--env-file', envFile, ...files.flatMap((f) => ['-f', f])],
   ensureApplianceInstall: vi.fn(async () => {}),
@@ -71,8 +72,9 @@ vi.mock('../lib/hub-context.js', () => ({
 
 const { startHub } = await import('../lib/cli-lifecycle');
 const { initTraefik } = await import('../init-traefik.js');
-const { runScript } = await import('../lib/cli-proc.js');
+const { run, runScript } = await import('../lib/cli-proc.js');
 const { requireDockerForHubStack, requireHubEngineAnswers } = await import('../lib/docker-versions.js');
+const { settlePostgresVersion } = await import('../lib/postgres-version.js');
 const { healHubPortsBeforeStartup } = await import('../heal-hub-ports.js');
 const { runDockerComposeUpOnce } = await import('../compose-up.js');
 const { initHubDataDirs } = await import('../init-hub-data-dirs.js');
@@ -149,6 +151,28 @@ describe('cihub up on an appliance', () => {
     ]);
     // …and before compose up, which is the point.
     expect(calls.compose.length).toBe(1);
+  });
+
+  // PostgreSQL does not start on files another major version made, and compose makes the database's
+  // volume when it is not there yet. So the version is settled before the first compose call.
+  it('settles the PostgreSQL version before compose can create the database, and hands it to compose', async () => {
+    await startHub('detached', 'prod');
+
+    expect(settlePostgresVersion).toHaveBeenCalledTimes(1);
+    expect(settlePostgresVersion).toHaveBeenCalledWith({
+      envFiles: expect.arrayContaining(['/data/companion-hub/.env', '/data/companion-hub/.env.dev']),
+      composeFiles: ['/data/companion-hub/docker-compose.prod.yml'],
+      cwd: '/data/companion-hub',
+      env: expect.objectContaining({ DOCKER_HOST: 'unix:///pinned/docker.sock' }),
+    });
+    const [settledAt = Number.POSITIVE_INFINITY] = vi.mocked(settlePostgresVersion).mock.invocationCallOrder;
+    const [firstComposeAt = 0] = vi.mocked(run).mock.invocationCallOrder;
+    expect(settledAt).toBeLessThan(firstComposeAt);
+
+    const version = expect.objectContaining({ CI_HUB_POSTGRES_VERSION: '17' });
+    expect(vi.mocked(run).mock.calls[0]?.[1]?.slice(-3)).toEqual(['-d', 'ci-hub-queue', 'ci-hub-db']);
+    expect(vi.mocked(run).mock.calls[0]?.[2]).toEqual(version);
+    expect(vi.mocked(runDockerComposeUpOnce).mock.calls[0]?.[1]?.envOverrides).toEqual(version);
   });
 
   // The stack file's `gw_priority` needs Compose 2.33 and Engine 28; an older Compose refuses the
