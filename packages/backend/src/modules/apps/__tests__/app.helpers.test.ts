@@ -22,6 +22,7 @@ import { MemoryConnectionService } from '@/modules/memory-connect/memory-connect
 import { ForwardAuthSecretResolver } from '@/modules/auth/forward-auth-secret.resolver';
 import { ProxyTrustService } from '@/modules/network/proxy-trust.service';
 import { SubnetManagerService } from '@/modules/network/subnet-manager.service';
+import type { AppEventFormInput } from '@/modules/queue/entities/app-events';
 import { TailscaleService } from '@/modules/tailscale/tailscale.service';
 import { tailscaleServicesStore } from '@/modules/tailscale/tailscale-services.store';
 
@@ -256,6 +257,71 @@ describe('AppHelpers', () => {
       await appHelpers.generateEnvFile(testAppUrn, { onlyRecreateChanged: true });
 
       expect(appFilesManager.writeAppEnv.mock.calls.at(-1)?.[1]).toContain('CI_HUB_VERSION=0.2.99');
+    });
+
+    describe('for an AI app on the start after a Hub update', () => {
+      const engine = {
+        CI_INFERENCE_BACKEND: 'ollama',
+        CI_LLM_BASE_URL: 'http://ci-hub:5002/api/inference/pool/v1',
+        CI_LLM_API_KEY: 'ollama',
+        CI_CHAT_MODEL: 'qwen3.5:4b',
+        OLLAMA_HOST: 'http://ci-hub:5002/api/inference/pool',
+      };
+      let installed: string;
+
+      const start = async (aiEnv: Awaited<ReturnType<InferenceEnvResolver['resolve']>>, form: AppEventFormInput) => {
+        inferenceEnv.resolve.mockResolvedValue(aiEnv);
+        await appHelpers.generateEnvFile(testAppUrn, form);
+        return appFilesManager.writeAppEnv.mock.calls.at(-1)?.[1] ?? '';
+      };
+
+      beforeEach(async () => {
+        const realEnvUtils = new EnvUtils();
+        envUtils.envStringToMap.mockImplementation(realEnvUtils.envStringToMap);
+        envUtils.envMapToString.mockImplementation(realEnvUtils.envMapToString);
+        filesystem.readTextFile.mockResolvedValue('CI_HUB_VERSION=0.2.99\n');
+        appFilesManager.getAppEnv.mockResolvedValue({ path: '/data/app.env', content: '' });
+        appFilesManager.getInstalledAppInfo.mockResolvedValue({
+          ...mockAppInfo,
+          form_fields: [
+            { type: 'text', label: 'Ollama URL', env_variable: 'APP_OLLAMA_URL', default: '' },
+            { type: 'text', label: 'Greeting', env_variable: 'APP_GREETING', default: 'hello' },
+          ],
+          hub_integration: {
+            inference: {
+              llm_base_url: 'APP_OPENAI_BASE_URL',
+              llm_api_key: 'APP_OPENAI_API_KEY',
+              chat_model: 'APP_CHAT_MODEL',
+              ollama_host: 'APP_OLLAMA_URL',
+            },
+          },
+        } as unknown as AppInfo);
+        installed = await start(engine, {});
+        expect(installed).toContain('APP_CHAT_MODEL=qwen3.5:4b');
+        appFilesManager.getAppEnv.mockResolvedValue({ path: '/data/app.env', content: installed });
+      });
+
+      // Taking the settings away recreated the app without them.
+      it.each([
+        ['the engine does not answer', {}],
+        ['the engine lists no chat model yet', { ...engine, CI_CHAT_MODEL: undefined }],
+        [
+          'a cloud provider stands in for the engine',
+          { CI_INFERENCE_BACKEND: 'cloud', CI_LLM_BASE_URL: 'https://cloud.test/v1', CI_LLM_API_KEY: 'key', CI_CHAT_MODEL: 'cloud-model' },
+        ],
+      ])('keeps its engine settings while %s', async (_, aiEnv) => {
+        expect(await start(aiEnv, { onlyRecreateChanged: true })).toBe(installed);
+        expect(await start(aiEnv, {})).not.toBe(installed);
+      });
+
+      it('takes over what did change: another chat model, and a setting saved in the meantime', async () => {
+        expect(await start({ ...engine, CI_CHAT_MODEL: 'qwen3.5:9b' }, { onlyRecreateChanged: true })).toBe(
+          installed.replace('APP_CHAT_MODEL=qwen3.5:4b', 'APP_CHAT_MODEL=qwen3.5:9b'),
+        );
+        expect(await start({}, { onlyRecreateChanged: true, APP_GREETING: 'good morning' })).toBe(
+          installed.replace('APP_GREETING=hello', 'APP_GREETING=good morning'),
+        );
+      });
     });
 
     it('still honours the documented operator pins from the Hub .env', async () => {

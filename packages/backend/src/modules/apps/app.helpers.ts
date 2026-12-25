@@ -212,6 +212,33 @@ export function applyHubInferenceEnv(options: {
 }
 
 /**
+ * The inference entries for the start after a Hub update, which must not recreate a running app for
+ * nothing. An engine that is down or still starting has no address or model to give. Written then, the
+ * env would lose the ones the app holds, so the app keeps its declared variables as they are. The check
+ * that follows the update (`AppLifecycleService.syncInferenceAppsAfterHubUpgrade`) looks at them again.
+ */
+function inferenceEntriesAfterHubUpdate(options: {
+  config: Pick<AppInfo, 'hub_integration'>;
+  /** What the Hub would write now. */
+  entries: Map<string, string>;
+  /** The `app.env` the app has. */
+  held: Map<string, string>;
+  /** The env so far, with what the person typed into the app's settings. */
+  env: Map<string, string>;
+}): Map<string, string> {
+  const { entries, held, env } = options;
+  const declared = Object.values(options.config.hub_integration?.inference ?? {});
+  if (!declared.some((key) => held.has(key) && !entries.has(key) && held.get(key) !== env.get(key))) {
+    return entries;
+  }
+  const keep = [...declared, INFERENCE_ERROR_ENV_KEY];
+  return new Map([
+    ...[...entries].filter(([key]) => !keep.includes(key)),
+    ...keep.flatMap((key): [string, string][] => (held.has(key) ? [[key, held.get(key) as string]] : [])),
+  ]);
+}
+
+/**
  * Returns whether the manifest declares a first-party consumer integration that
  * needs `HUB_APP_KEY`.
  *
@@ -1423,7 +1450,10 @@ export class AppHelpers {
     if (isAiAppInfo(config)) {
       try {
         const inference = await this.buildInferenceEnv(appName, config);
-        for (const [key, value] of inference.entries) {
+        const entries = form.onlyRecreateChanged
+          ? inferenceEntriesAfterHubUpdate({ config, entries: inference.entries, held: existingAppEnvMap, env: envMap })
+          : inference.entries;
+        for (const [key, value] of entries) {
           envMap.set(key, value);
         }
       } catch (err) {

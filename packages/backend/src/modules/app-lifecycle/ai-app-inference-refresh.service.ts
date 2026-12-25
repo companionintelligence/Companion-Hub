@@ -91,7 +91,7 @@ export const AUTOMATIC_RESTART_COOLDOWN_MS = 10 * 60_000;
 
 interface PendingReason {
   reason: string;
-  /** Raised by the membership watcher rather than by an operator's write. */
+  /** Raised by the membership watcher or after a Hub update rather than by an operator's write. */
   automatic: boolean;
   /** Restart a stale app even inside {@link AUTOMATIC_RESTART_COOLDOWN_MS}. */
   ignoreCooldown: boolean;
@@ -109,8 +109,9 @@ export interface AiAppRefreshDecision {
 /**
  * The one code path that brings running AI apps' inference config up to date.
  *
- * Triggers: an operator changing an inference setting (either route), and pool membership changing
- * (a peer paired, unpaired, lost, or back). Before this, pairing and unpairing never regenerated
+ * Triggers: an operator changing an inference setting (either route), pool membership changing (a
+ * peer paired, unpaired, lost, or back), and the first start of another Hub version
+ * (`syncInferenceAppsAfterHubUpgrade`). Before this, pairing and unpairing never regenerated
  * anything: `hasConnectedPeers()` is read when an app's env is generated, so core-4's apps kept the
  * direct Ollama URL after core-6 paired until someone restarted them by hand.
  *
