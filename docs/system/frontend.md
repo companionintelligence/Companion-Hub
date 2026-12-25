@@ -213,6 +213,18 @@ a refusal for a missing answer turns it into such a row. Someone who continues w
 installs the app from the App Store later. See `install-step.test.tsx` and
 `install-step-answers.test.tsx`.
 
+`InstallStep` shows its children between the apps and **Continue**. The page passes
+`CrashReportsQuestion`, which asks once whether the Hub may send crash reports. It decides for itself
+whether to appear: only while the app context holds no `allowErrorMonitoring`, for someone
+`useHubAccess` lets manage the Hub, outside demo mode, and while `GET /api/config/telemetry` gives
+`user-disabled` as its reason, since a saved choice changes no other one. Anything it can't find out
+counts as a reason not to ask. A click on **Yes** or **No** saves the choice through
+`PATCH /api/user-settings`. It isn't saved through `PATCH /api/acknowledge-welcome`, which also marks
+setup as finished. The question reports nothing back to the wizard, so an answer that is missing, still
+being saved, or refused never holds up **Continue**. See `crash-reports-question.test.tsx`,
+`onboarding-page.test.tsx` ("the question about crash reports") and
+[`telemetry.md`](../telemetry.md).
+
 `RecommendationsStep` leaves out a pick whose listing names processors (`supported_architectures`) when
 the Hub's isn't among them, because the Hub refuses that install. A pick the catalog hasn't synced yet
 stays.

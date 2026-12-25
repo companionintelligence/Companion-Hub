@@ -72,9 +72,10 @@ covers = [
   "packages/backend/src/core/config/configuration.service.ts",
   "packages/frontend/src/lib/sentry.ts",
   "packages/frontend/src/lib/telemetry-consent.ts",
+  "packages/frontend/src/modules/onboarding/components/crash-reports-question.tsx",
   "packages/desktop/src-tauri/src/error_reporting.rs",
 ]
-notes = "Model the consent gate: a report is sent only when local-only mode and the off switch allow it and the saved choice is on, and an unreadable choice counts as off. Reports come from a person's own machine, so the choice is always theirs."
+notes = "Model the consent gate: a report is sent only when local-only mode and the off switch allow it and the saved choice is on, and an unreadable choice counts as off. Setup asks for that choice once, only where an answer counts, and no answer leaves it unset. Reports come from a person's own machine, so the choice is always theirs."
 
 [[spec]]
 id = "backup-restore"
