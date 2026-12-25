@@ -1249,7 +1249,7 @@ Human dashboard login by password and by Portal SSO goes through `AuthService.ad
 
 A connect starts and ends on one Hub address, because a browser's Hub session is on one address only. On the
 Hub's own computer that is the loopback address the Hub page is open at, name and port. Connecting there needs
-no public address and no second sign-in (Companion-Hub#2715).
+no second sign-in, and no public address unless CI Memory is on Public web (Companion-Hub#2715).
 
 What **Connect Memory** opens depends on CI Memory's setting and on where the page with the button is open
 (`resolveLaunchers`):
@@ -1257,24 +1257,31 @@ What **Connect Memory** opens depends on CI Memory's setting and on where the pa
 | CI Memory on | Page open on the Hub's own computer, at a loopback address | Page open anywhere else |
 | --- | --- | --- |
 | **This machine only** | The Hub's address on this computer, with the public address up or down | Blocked, unless the page is on the network and CI Memory's port is open there |
-| **Private VPN** | The Hub's public address, or its address on this computer while the public one is down | The Hub's tailnet address, for a page on the tailnet. Blocked for a page at the public address |
-| **Public web** | The Hub's public address. Blocked as `hub_unreachable` while it is down, because CI Memory signs a browser in at its own public address only | The Hub's public address |
+| **Private VPN** | The Hub's public address, or its address on this computer while the public one is down | The Hub's tailnet address, for a page on the tailnet. Its public address, for a page on the network. Blocked for a page at the public address |
+| **Public web** | The Hub's public address. Blocked as `hub_unreachable` while it is down, because CI Memory signs a browser in at its own public address only | The Hub's public address, or its tailnet address for a page on the tailnet |
+
+A desktop install knows no LAN address. A Hub that knows its own offers that one instead of `hub_unreachable`, to a
+page on the network or on the Hub's own computer.
 
 The desktop window opens that address in the system browser. A web page starts the flow on its own address instead,
-and `resolveFlowOrigin` returns the browser there when that address is on CI Memory's list. The page's address comes
-from the browser's `Origin`, which counts more than a loopback `Host` (`withBrowserHost`). A proxy in front of the
-Hub can put the address it dials in `Host`, and a browser on another computer would then be sent to its own.
+and `resolveFlowOrigin` returns the browser there when that address is on CI Memory's list. A page on the Hub's own
+computer at another port, a forwarded one say, isn't on it and still needs the public address. The page's address
+comes from the browser's `Origin`, which counts more than a loopback `Host` (`withBrowserHost`). A proxy in front of
+the Hub can put the address it dials in `Host`, and a browser on another computer would then be sent to its own.
 
 An app's own first screen offers the same addresses. The app's server names the `Host` its browser used
 (`clientHost`), and there is no `Origin` to check it with, so a proxy in front of the app has to keep that `Host`.
 
-CI Memory returns a browser only to an address in `CI_HUB_ORIGINS`, in its `app.env`. The loopback addresses come
-last in that list (`buildHubOwnComputerOrigins`), because CI Memory shows the first one as a link to people on other
-computers. Their port is the one the host publishes, `API_PORT` in the Hub's env file. The container's own
-`API_PORT` is always 5002. CI Memory reads the list when it starts. The Hub writes it again at every start or
-restart of CI Memory, and when a new Hub version starts for the first time and brings the running apps up again. A
-CI Memory that an older Hub started, or whose Hub changed its port since, blocks with `memory_restart_needed`. The
-Hub never restarts CI Memory for this.
+CI Memory returns a browser only to an address in `CI_HUB_ORIGINS`, in its `app.env`. It may also sign a browser in
+at the host names on that list. On This machine only it does that at `127.0.0.1`, which CI Memory 2026.12.23.1 and
+older allows only with that entry. The loopback addresses come last (`buildHubOwnComputerOrigins`), because CI Memory
+shows the first address as a link to people on other computers. Their port is the one the host publishes, `API_PORT`
+in the Hub's env file. The container's own `API_PORT` is always 5002.
+
+CI Memory reads the list when it starts. The Hub writes it again at every start or restart of CI Memory, and when a
+new Hub version starts for the first time and brings the running apps up again. A CI Memory that an older Hub
+started, or whose Hub changed its port since, doesn't list the address on this computer yet. Where the table names
+that address, the button is then blocked with `memory_restart_needed`. The Hub never restarts CI Memory for this.
 
 The desktop window hands its Hub session to the system browser with a one-time ticket. A ticket for a loopback
 address is minted only for a request that came straight to that address, and works only there
