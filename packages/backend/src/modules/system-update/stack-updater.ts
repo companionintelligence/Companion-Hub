@@ -173,11 +173,12 @@ has_room() {
 
 # Postgres copies a database only while nobody uses it, and lets nobody in meanwhile. A session some tool left
 # idle is closed right before, so the tool cannot be back in time. One that is working gets three times 5
-# seconds to finish and is never cut off: it can be a backup. Then there is no copy, and no update.
+# seconds to finish and is never cut off: it can be a backup. Then there is no copy, and no update. A copy that
+# an earlier update left goes, even with a tool still in it, or that tool would hold up every update.
 copy_database() {
   for try in 1 2 3; do
     sql postgres >/dev/null <<'SQL' && return 0
-DROP DATABASE IF EXISTS :"before";
+DROP DATABASE IF EXISTS :"before" WITH (FORCE);
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'live' AND state = 'idle';
 CREATE DATABASE :"before" TEMPLATE :"live";
 SQL

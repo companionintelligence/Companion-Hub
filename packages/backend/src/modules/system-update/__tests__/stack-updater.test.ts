@@ -27,9 +27,10 @@ function plan(container = core6Appliance('ghcr.io/companionintelligence/ci-hub:0
  *
  * `target` and `previous` hold what the script sees at each poll while the Hub runs that version (see
  * {@link POLL}); the last line repeats. `live`, `before` and `after` stand for the three databases, each a
- * file with its newest migration in it. `free` is the free disk space in KB. `busy` holds a line for each try
- * at a copy that finds another program at work in the database, and `away` one for each call that finds no
- * database once the new version has been started.
+ * file with its newest migration in it. `before-in-use` and `after-in-use`: a tool is connected to that one, so
+ * only a drop WITH (FORCE) removes it. `free` is the free disk space in KB. `busy` holds a line for each try at
+ * a copy that finds another program at work in the database, and `away` one for each call that finds no database
+ * once the new version has been started.
  */
 const STUB_DOCKER = `#!/bin/sh
 dir=$(dirname "$0")
@@ -37,6 +38,11 @@ echo "$*" >> "$dir/calls.log"
 version() { if [ "$(cat "$dir/hub-image")" = "${TARGET}" ]; then echo target; else echo previous; fi; }
 stopped() { grep -qx "$1" "$dir/stopped" 2>/dev/null; }
 running_again() { grep -vx "$1" "$dir/stopped" > "$dir/still-stopped" 2>/dev/null; mv "$dir/still-stopped" "$dir/stopped"; }
+drop() {
+  case "$sql" in *"DROP DATABASE IF EXISTS :\\"$1\\" WITH (FORCE);"*) rm -f "$dir/$1-in-use" ;; esac
+  if [ -f "$dir/$1-in-use" ]; then echo 'ERROR:  database is being accessed by other users' >&2; exit 3; fi
+  rm -f "$dir/$1"
+}
 case "$1" in
   ps) if [ "$2" != -q ]; then cat "$dir/running"; elif [ ! -f "$dir/stack-stopped" ]; then echo 0123456789ab; fi ;;
   inspect)
@@ -66,6 +72,7 @@ case "$1" in
           *pg_database_size*) echo 20480 ;;
           'SHOW data_directory;') echo /var/lib/postgresql/data ;;
           *'CREATE DATABASE'*)
+            drop before
             if [ -f "$dir/copy-fails" ]; then echo 'ERROR:  No space left on device' >&2; exit 3; fi
             if [ -s "$dir/busy" ]; then echo 'ERROR:  source database "companiondb" is being accessed by other users' >&2; exit 3; fi
             cp "$dir/live" "$dir/before" ;;
@@ -73,10 +80,10 @@ case "$1" in
             if [ -s "$dir/busy" ]; then echo 4711; sed 1d "$dir/busy" > "$dir/less-busy"; mv "$dir/less-busy" "$dir/busy"; fi ;;
           *RENAME*)
             if [ -f "$dir/swap-fails" ]; then echo 'ERROR:  database is being accessed by other users' >&2; exit 3; fi
-            case "$sql" in *'"after" WITH (FORCE);'*) ;; *) if [ -f "$dir/after-in-use" ]; then echo 'ERROR:  database is being accessed by other users' >&2; exit 3; fi ;; esac
+            drop after
             mv "$dir/live" "$dir/after"; mv "$dir/before" "$dir/live" ;;
-          *'DROP DATABASE IF EXISTS :"before";') rm -f "$dir/before" ;;
-          *'DROP DATABASE IF EXISTS :"after";') rm -f "$dir/after" ;;
+          *'DROP DATABASE IF EXISTS :"before"'*) drop before ;;
+          *'DROP DATABASE IF EXISTS :"after"'*) drop after ;;
         esac ;;
       *' df -Pk /var/lib/postgresql/data')
         echo 'Filesystem     1024-blocks      Used Available Capacity Mounted on'
@@ -429,6 +436,31 @@ describe('stack updater script, run against a stub docker', () => {
       expect(read('after')).toBe('');
       // The log names a database that is really there before it goes.
       expect(read('sql.log')).toMatch(/SELECT 'stack-updater: removing the database copy ' \|\| datname FROM pg_database WHERE datname = :'after';/);
+    });
+
+    // A power cut can leave that copy, and somebody may look into it. A tool they forgot to close must not stop
+    // every update from then on.
+    it('updates although a tool still uses the copy that an earlier update had left', () => {
+      given('before', '70\n');
+      given('before-in-use');
+
+      const { log, read, failed } = run();
+
+      expect(log).toContain('stack-updater: result=ok');
+      expect(failed).toBeNull();
+      expect(read('before')).toBe('');
+    });
+
+    it('leaves a database that a tool still uses after an update that worked, and says so', () => {
+      given('after', '72\n');
+      given('after-in-use');
+
+      const { status, log, read } = run();
+
+      expect(status).toBe(0);
+      expect(log).toContain('stack-updater: could not remove the database copy from after the update');
+      expect(log).toContain('stack-updater: result=ok');
+      expect(read('after')).toBe('72\n');
     });
 
     // The desktop app starts the whole stack again when a new version keeps crashing, the database included.

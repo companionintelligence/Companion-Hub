@@ -119,7 +119,7 @@ The updater leaves the version and the reason in `<ROOT_FOLDER_HOST>/state/hub-u
 - The daily check does not try that version again. It waits for a newer one. If the update failed before the new version ran, for example because the disk was full, the file says `"tried": false` and the daily check does try it again.
 - The Hub does not wake agents about that version. `GET /api/system/update/check` and `hub_check_for_updates` name it in `failedUpdate`.
 
-The next update that works removes both database copies and names them in the log. A factory reset removes them too. If another update has to be undone before that, its migrated database replaces the older `after_update_<database>`, even while a database tool is connected to that one.
+The next update that works removes both database copies and names them in the log. It leaves one that a database tool is still connected to, and a later update removes that. A factory reset removes them too. If another update has to be undone before that, its migrated database replaces the older `after_update_<database>`, even while a database tool is connected to that one. In the same way, the copy that an update makes replaces an older `before_update_<database>`.
 
 The updater can't undo an update in these cases:
 
