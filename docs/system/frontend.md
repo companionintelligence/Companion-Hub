@@ -107,6 +107,8 @@ While a newer version waits, Settings carries a dot: on the gear, on the phone's
 
 On Windows the desktop window also shows `DesktopUpdateBanner` at the top of the page, because nothing else updates a Hub there: the daily check leaves it alone. The banner stays until the update is installed or the person chooses **Later**, which holds until the next version. On macOS and Linux the window shows a short notice once per version instead.
 
+The tests are `use-waiting-update.test.tsx`, `header.test.tsx`, `settings-page.test.tsx` and `desktop-update-banner.test.tsx`.
+
 ## Product name
 
 The UI calls the app Companion Hub, the desktop app's `productName` in `tauri.conf.json`. `APP_NAME` names it in the desktop title bar (`components/titlebar/titlebar.tsx`), the document title (`root.tsx`, the browser tab) and the startup gate's heading (`components/hub-status/hub-status.tsx`). The desktop bootstrap page (`packages/desktop/bootstrap/`) and the PWA manifest (`public/icons/site.webmanifest`) spell it out themselves. `titlebar.test.tsx` fails when a translation file says "CI Hub" again. Names the backend sends, like the Hub's own row in the resource monitor, still say CI Hub.

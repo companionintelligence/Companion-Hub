@@ -36,14 +36,15 @@ separate dev feed so dev desktop builds can update without touching production.
 | Settings UI (desktop) | **Update to X** on the Desktop app card calls the `perform_desktop_update_command` Tauri command and shows the steps from `get_update_progress_command`. See [The one-click update in the desktop window](#the-one-click-update-in-the-desktop-window). |
 | Settings UI (any browser) | backend `POST /api/system/update` — Hub probes `host.docker.internal:17400/health`, then `POST /update` with the listener token. The tab never talks to `127.0.0.1:17400`. If the listener can't be reached, Hub updates the stack only, and Settings says to update from Companion Hub on the computer that runs the Hub, or with `companion-hub update` in a terminal there. A Hub with no listener token, like a `cihub` install, has no desktop app to update, so a browser there gets no such advice. Its Desktop app card only says the Hub was installed with `cihub` and, for someone who can manage the Hub, names the Hub stack card and `cihub pool update`. |
 | CLI | `companion-hub update` (`--check` for exit-code-only: 1 = update available) |
-| Hub Docker stack (separate from app binary) | backend `SystemUpdateService` daily timer, gated by the Settings auto-update toggle; only a release-pinned node moves (see [`hub-stack-self-update.md`](hub-stack-self-update.md)). It never calls the listener. |
+| Hub Docker stack (separate from app binary) | backend `SystemUpdateService` daily check, gated by the Settings auto-update toggle; only a release-pinned node moves (see [`hub-stack-self-update.md`](hub-stack-self-update.md)). It never calls the listener. |
 
 The desktop **app binary** is never updated without a user action; the **stack
-images** auto-update daily when the toggle is on. The daily timer updates the
+images** auto-update when the toggle is on (see
+[When the daily check runs](hub-stack-self-update.md#when-the-daily-check-runs)). The daily check updates the
 stack image only, even when the listener is running: the installer can ask for
 the computer's password, and nobody may be there to type it. Settings offers
 the desktop app update to a person instead. The Hub log says
-`Auto-update: updating the Hub image only` when the timer starts an update.
+`Auto-update: updating the Hub image only` when the check starts an update.
 
 ### The listener token
 
@@ -87,7 +88,7 @@ on Linux. The Hub container mounts `state/` at `/data/state` and reads the token
 
 In the desktop window, an available update shows **Update to X** on Settings → System →
 **Desktop app**. On Windows a notice at the top of every page leads there until the update is
-installed or the person chooses **Later**, because the daily timer can't update a Hub on Windows.
+installed or the person chooses **Later**, because the daily check can't update a Hub on Windows.
 Every system marks Settings with a dot while an update waits
 (see [A waiting update](system/frontend.md#a-waiting-update)). The button needs no listener and no
 token:
