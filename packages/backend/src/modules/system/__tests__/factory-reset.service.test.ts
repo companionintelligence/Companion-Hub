@@ -197,6 +197,27 @@ describe('FactoryResetService', () => {
     expect([...(emptied ?? [])].sort()).toEqual([...tables].sort());
   });
 
+  // An update that was undone keeps the database the new version had changed: every row of the old Hub.
+  it('MUST drop the database copies that a Hub update left', async () => {
+    configuration.get.mockImplementation((key: string) => (key === 'database' ? { database: 'companiondb' } : configurationValue(key)));
+
+    await service.wipeDatabase();
+
+    const statements = db.execute.mock.calls.map(([statement]) => new PgDialect().sqlToQuery(statement).sql);
+    expect(statements.slice(1)).toEqual([
+      'DROP DATABASE IF EXISTS "before_update_companiondb" WITH (FORCE)',
+      'DROP DATABASE IF EXISTS "after_update_companiondb" WITH (FORCE)',
+    ]);
+  });
+
+  it('finishes the reset when those copies cannot be dropped, and says so', async () => {
+    db.execute.mockResolvedValueOnce(undefined).mockRejectedValue(new Error('must be owner of database'));
+
+    await expect(service.execute()).resolves.toMatchObject({ success: true });
+
+    expect(logger.warn).toHaveBeenCalledWith('Factory reset could not drop the database copies of a Hub update: must be owner of database');
+  });
+
   // They cache rows of the tables the TRUNCATE empties. `RESTART IDENTITY` hands an old account's id
   // to the next one: a cached public id was signed for that new person until a restart.
   it('MUST forget the stable ids forward auth signs and the Hub Pool identity and PIN, even when the TRUNCATE rejects', async () => {

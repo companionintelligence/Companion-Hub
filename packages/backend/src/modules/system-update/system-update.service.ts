@@ -43,6 +43,7 @@ import {
   selectReleaseTarget,
 } from './hub-deployment';
 import type { UpdateBlocks } from './dto/update-blocks.dto';
+import { didNotWorkHere, FAILED_UPDATE_PATH, forgetFailedUpdate, readFailedUpdate } from './failed-update';
 import { buildStackUpdaterRunArgs, buildStackUpdaterScript, ENV_RESTORE_VARIABLE, stackUpdaterContainerName } from './stack-updater';
 
 export const HOST_LISTENER_PORT = 17400;
@@ -168,6 +169,9 @@ function normalizeHubVersionTag(version: string): string {
 const NOT_IN_CONTAINER_MESSAGE =
   'This Hub is not running in a container, so there is no Hub image for the self-updater to replace. Update the checkout or the process that runs it instead.';
 
+/** The updater stays until the new version has proven itself or the old one is back, which can take 20 minutes. */
+const UPDATER_RUNNING_MESSAGE = 'The updater is still finishing the last update. Try again in a few minutes.';
+
 /** Seconds the helper waits before compose stops the Hub, so the HTTP response that started it can leave. */
 const HELPER_START_DELAY_SECONDS = 3;
 
@@ -199,7 +203,7 @@ export type UpdateCheckResult = UpdateBlocks & {
 
 /** Every answer is a refusal when the Hub cannot read its own container. */
 function blockedEverywhere(reason: string): UpdateBlocks {
-  return { updateBlockedReason: reason, autoUpdateBlockedReason: reason, desktopAppUpdatesHub: false };
+  return { updateBlockedReason: reason, autoUpdateBlockedReason: reason, desktopAppUpdatesHub: false, failedUpdate: null };
 }
 
 @Injectable()
@@ -268,8 +272,9 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     const updateAvailable = target !== null && blocks.updateBlockedReason === null;
 
     // Only a release newer than the announced one wakes agents again. A registry answer that briefly
-    // lists fewer tags (a stale mirror, a pulled release) must not wake them about an older one.
-    const announcing = updateAvailable ? target : null;
+    // lists fewer tags (a stale mirror, a pulled release) must not wake them about an older one. Nor is one
+    // that did not work here news: an agent that installs what it hears about would try it after every start.
+    const announcing = updateAvailable && !didNotWorkHere(target, blocks.failedUpdate) ? target : null;
     if (announcing !== null && this.agentNotifyService && (this.announcedUpdate === null || semver.gt(announcing, this.announcedUpdate))) {
       this.announcedUpdate = announcing;
       void this.agentNotifyService
@@ -317,19 +322,21 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
   // on core-3 and beta-3-glass (compose read `.env`, the Hub mounts `.env.dev`) and every attempt
   // would end in a 409.
   private async resolveUpdateBlocks(running: RunningHub, includeDesktopApp: boolean): Promise<UpdateBlocks> {
+    const failedUpdate = readFailedUpdate(running.build.version);
     const channelRefusal = channelUpdateRefusal(running.build, this.readDeclaredHubImage());
     if (channelRefusal !== null) {
-      return { updateBlockedReason: channelRefusal, autoUpdateBlockedReason: channelRefusal, desktopAppUpdatesHub: false };
+      return { updateBlockedReason: channelRefusal, autoUpdateBlockedReason: channelRefusal, desktopAppUpdatesHub: false, failedUpdate };
     }
     const plan = resolveComposeUpdatePlan(running.container, this.composeMountTargets());
     if (plan.ok) {
-      return { updateBlockedReason: null, autoUpdateBlockedReason: null, desktopAppUpdatesHub: false };
+      return { updateBlockedReason: null, autoUpdateBlockedReason: null, desktopAppUpdatesHub: false, failedUpdate };
     }
     const desktopAppTakesIt = includeDesktopApp && (await this.probeHostListener());
     return {
       updateBlockedReason: desktopAppTakesIt ? null : plan.reason,
       autoUpdateBlockedReason: plan.reason,
       desktopAppUpdatesHub: plan.updatedByDesktopApp === true,
+      failedUpdate,
     };
   }
 
@@ -475,8 +482,9 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
    * Move this Hub to another release.
    *
    * Every refusal happens before the env file is written or an image is pulled: a node that is not on
-   * a release pin (ConflictException), a stack this container cannot reproduce (ConflictException),
-   * and a malformed target (BadRequestException). A helper that cannot start puts the old pin back.
+   * a release pin (ConflictException), a stack this container cannot reproduce (ConflictException), an
+   * updater that is still at work (ConflictException), and a malformed target (BadRequestException). A
+   * helper that cannot start puts the old pin back.
    *
    * When `includeDesktopApp` allows it and the desktop app's listener answers, the desktop app takes the
    * update instead: it installs its own new version, then recreates the stack on the new pin.
@@ -502,6 +510,10 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     const mountTargets = this.composeMountTargets();
     const envFile = mountTargets.envFile;
     const planResult = resolveComposeUpdatePlan(running.container, mountTargets);
+    if (planResult.ok && (await this.updaterIsRunning(planResult.plan))) {
+      this.logger.warn('Hub stack update refused: the updater container of the last update is still running');
+      throw new ConflictException(UPDATER_RUNNING_MESSAGE);
+    }
 
     const desktopAppMayTakeIt = includeDesktopApp || (desktopAppWhenOnlyWay && !planResult.ok);
     const listenerReachable = desktopAppMayTakeIt && (await this.probeHostListener());
@@ -510,6 +522,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       const host = await this.triggerHostListener();
       if (host === 'started') {
         this.logger.info('Host update listener accepted the update; desktop will stop the stack and pull on relaunch');
+        forgetFailedUpdate();
         return {
           success: true,
           message: 'Update initiated, hub will restart shortly',
@@ -527,7 +540,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       throw new ConflictException(planResult.reason);
     }
 
-    await this.pullAndRecreateHubStack(planResult.plan, imageRef, pinned, envFile, dataDir);
+    await this.pullAndRecreateHubStack(planResult.plan, running.build, imageRef, pinned, envFile, dataDir);
     let host: HostUpdateState = 'skipped';
     if (includeDesktopApp) {
       host = listenerReachable ? 'failed' : 'unavailable';
@@ -586,7 +599,18 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     throw new ConflictException('The Hub could not inspect its own container through the Docker socket, so it cannot tell which image it runs.');
   }
 
-  private async pullAndRecreateHubStack(plan: ComposeUpdatePlan, imageRef: string, version: string, envFile: string, dataDir: string): Promise<void> {
+  private async updaterIsRunning(plan: ComposeUpdatePlan): Promise<boolean> {
+    return (await this.runDockerCapture(['ps', '--quiet', '--filter', `name=^/${stackUpdaterContainerName(plan.container)}$`])).trim() !== '';
+  }
+
+  private async pullAndRecreateHubStack(
+    plan: ComposeUpdatePlan,
+    running: RunningHubBuild,
+    imageRef: string,
+    version: string,
+    envFile: string,
+    dataDir: string,
+  ): Promise<void> {
     try {
       // Pull before anything is written: a registry failure leaves the node exactly as it was. The
       // pulled image is also the helper's image, so it is present by construction.
@@ -614,8 +638,6 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       const value = process.env[key];
       if (value) composeEnv[key] = value;
     }
-    composeEnv.CI_HUB_IMAGE = imageRef;
-    composeEnv.CI_HUB_VERSION = version;
     // Absolute host paths: a relative `.env` resolves against the project directory, which is not
     // where the env file lives on a source checkout (core-4, core-14).
     composeEnv.ENV_FILE = plan.envFileHost;
@@ -627,12 +649,18 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     }
 
     const helperName = stackUpdaterContainerName(plan.container);
+    const { host, port, username, database } = this.config.get('database');
     const script = buildStackUpdaterScript({
       plan,
       targetImage: imageRef,
+      targetVersion: version,
+      // Only a release pin gets this far, and that names its version.
+      previous: { image: running.reference, version: running.version ?? version },
+      database: { host, port, username, database },
       composeEnv,
       logPath: updateLogPath,
       envFilePath: envFile,
+      failedUpdatePath: FAILED_UPDATE_PATH,
       startDelaySeconds: HELPER_START_DELAY_SECONDS,
     });
     const runArgs = buildStackUpdaterRunArgs({
@@ -746,7 +774,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     // nobody there to type it the install fails. Settings offers the desktop app update to a person.
     const hubImageOnly: UpdateOptions = { includeDesktopApp: false };
     try {
-      const { updateAvailable, latest, current, updateBlockedReason, latestLookupError } = await this.checkForUpdates(hubImageOnly);
+      const { updateAvailable, latest, current, updateBlockedReason, latestLookupError, failedUpdate } = await this.checkForUpdates(hubImageOnly);
       this.logger.info(`Auto-update check: current=${current}, latest=${latest}, updateAvailable=${updateAvailable}`);
 
       if (updateBlockedReason) {
@@ -762,6 +790,12 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       }
       if (!this.getAutoUpdatesEnabled()) {
         this.logger.info(`Auto-update skipped: autoUpdates is off for this node (${latest} is available)`);
+        return;
+      }
+      if (failedUpdate?.tried && didNotWorkHere(latest, failedUpdate)) {
+        this.logger.info(
+          `Auto-update skipped: ${failedUpdate.version} did not work on this Hub, so it waits for a newer version than that. ${failedUpdate.reason}`,
+        );
         return;
       }
       this.logger.info(`Auto-update: updating the Hub image only, from ${current} to ${latest}; the desktop app update is offered in Settings`);

@@ -3,6 +3,7 @@ import { BadRequestException, ConflictException, InternalServerErrorException } 
 import { HUB_STACK_IMAGE_REPO, HUB_STACK_REGISTRY_REPO } from '@/common/constants';
 import { resolveHostListenerBaseUrl, SystemUpdateService } from '../system-update.service';
 import { ENV_RESTORE_VARIABLE } from '../stack-updater';
+import { FAILED_UPDATE_PATH, type FailedUpdate } from '../failed-update';
 import type { DockerContainerInspect } from '../hub-deployment';
 import {
   core14HybridCheckout,
@@ -40,6 +41,7 @@ vi.mock('node:fs', () => ({
     fstatSync: vi.fn(),
     lstatSync: vi.fn(),
     closeSync: vi.fn(),
+    rmSync: vi.fn(),
     constants: { O_RDONLY: 0, O_NOFOLLOW: 0o400000, O_NONBLOCK: 0o4000 },
     promises: { writeFile: vi.fn() },
   },
@@ -49,17 +51,20 @@ const RELEASE_PIN = `${HUB_STACK_IMAGE_REPO}:0.2.70`;
 const DEV_CHANNEL = `${HUB_STACK_IMAGE_REPO}:dev`;
 const PINNED_ENV = `JWT_SECRET=secret\nCI_HUB_IMAGE=${RELEASE_PIN}\nCI_HUB_VERSION=0.2.70\n`;
 
+/** What the updater leaves when it gave up on 0.2.71. */
+const DID_NOT_WORK: FailedUpdate = { version: '0.2.71', reason: 'The new version kept restarting.', tried: true };
+
 type SpawnCall = [string, string[], { env: NodeJS.ProcessEnv }];
 
 /**
  * The Docker CLI as the Hub container sees it: `inspect` answers with a recorded fleet container, every
  * other command succeeds unless `failing` names it. `noPullWith` is a config folder that names a credential
- * helper the image does not have, which Docker CLI 29 refuses to pull with. What is under test is the
- * service, not Docker.
+ * helper the image does not have, which Docker CLI 29 refuses to pull with. `updaterRuns`: the last update's
+ * helper is still there. What is under test is the service, not Docker.
  */
 async function installDocker(
   container: DockerContainerInspect,
-  options: { failing?: string; noPullWith?: string; stderr?: string; repoTags?: string[] } = {},
+  options: { failing?: string; noPullWith?: string; stderr?: string; repoTags?: string[]; updaterRuns?: boolean } = {},
 ) {
   const { spawn } = await import('node:child_process');
   vi.mocked(spawn).mockImplementation(((_bin: string, args: string[], spawnOptions: { env: NodeJS.ProcessEnv }) => {
@@ -70,7 +75,9 @@ async function installDocker(
         ? JSON.stringify([container])
         : args[0] === 'image'
           ? JSON.stringify([{ RepoTags: options.repoTags ?? [container.Config?.Image] }])
-          : '';
+          : args[0] === 'ps' && options.updaterRuns
+            ? '0f1e2d3c4b5a\n'
+            : '';
     return {
       stdout: { on: vi.fn((_event: string, cb: (data: Buffer) => void) => stdout && cb(Buffer.from(stdout))) },
       stderr: { on: vi.fn((_event: string, cb: (data: Buffer) => void) => failing && cb(Buffer.from(options.stderr ?? 'boom'))) },
@@ -83,14 +90,15 @@ async function installDocker(
   return vi.mocked(spawn).mock.calls as unknown as SpawnCall[];
 }
 
-/** Inside the Hub container, with this env file at /data/.env and no desktop listener token. */
-function insideHubContainer(envContent: string) {
+/** Inside the Hub container, with this env file at /data/.env, what the updater left, and no desktop listener token. */
+function insideHubContainer(envContent: string, failedUpdate?: FailedUpdate) {
   vi.mocked(fs.existsSync).mockImplementation((target) => {
     const p = String(target);
     return p === '/.dockerenv' || p === '/data/.env';
   });
   vi.mocked(fs.readFileSync).mockImplementation(((target: unknown) => {
     if (String(target) === '/data/.env') return envContent;
+    if (String(target) === FAILED_UPDATE_PATH && failedUpdate) return JSON.stringify(failedUpdate);
     throw new Error(`unexpected read of ${String(target)}`);
   }) as never);
 }
@@ -119,7 +127,11 @@ describe('SystemUpdateService', () => {
     // CI_HUB_VERSION as beta-red had it. Nothing below may read it.
     mockConfig = {
       getConfig: vi.fn(() => ({ __prod__: false, version: 'v0.2.22' })),
-      get: vi.fn(() => ({ dataDir: '/data' })),
+      get: vi.fn((key: string) =>
+        key === 'database'
+          ? { host: 'ci-hub-db', port: 6543, username: 'companion', password: 'database-password', database: 'companiondb' }
+          : { dataDir: '/data' },
+      ),
     };
     mockRegistryService = { getTagsSinceWithHubFallback: vi.fn().mockResolvedValue({ tags: [], error: null }) };
     service = new SystemUpdateService(mockLogger as never, mockConfig as never, mockRegistryService as never);
@@ -327,6 +339,26 @@ describe('SystemUpdateService', () => {
       expect(agentNotifyService.notify).toHaveBeenLastCalledWith('system.update_available', { current: '0.2.70', latest: '0.2.71' }, 'low');
     });
 
+    // An agent that installs what it hears about would put the Hub through the same failed update again.
+    it('does not wake agents about a release that did not work here, only about a newer one', async () => {
+      const agentNotifyService = { notify: vi.fn().mockResolvedValue(true) };
+      service = new SystemUpdateService(mockLogger as never, mockConfig as never, mockRegistryService as never, agentNotifyService as never);
+      insideHubContainer(PINNED_ENV, DID_NOT_WORK);
+      await installDocker(core6Appliance(RELEASE_PIN));
+      mockRegistryService.getTagsSinceWithHubFallback.mockResolvedValue({ tags: ['0.2.71'], error: null });
+
+      const result = await service.checkForUpdates();
+
+      // A person can still start it, and an agent that asks is told.
+      expect(result).toMatchObject({ latest: '0.2.71', updateAvailable: true, failedUpdate: DID_NOT_WORK });
+      expect(agentNotifyService.notify).not.toHaveBeenCalled();
+
+      mockRegistryService.getTagsSinceWithHubFallback.mockResolvedValue({ tags: ['0.2.71', '0.2.72'], error: null });
+      await service.checkForUpdates();
+
+      expect(agentNotifyService.notify).toHaveBeenCalledWith('system.update_available', { current: '0.2.70', latest: '0.2.72' }, 'low');
+    });
+
     it('says the build is unknown outside a container instead of reporting CI_HUB_VERSION', async () => {
       const result = await service.checkForUpdates();
 
@@ -376,6 +408,38 @@ describe('SystemUpdateService', () => {
       expect(blocks.updateBlockedReason).toContain("floating 'dev' tag");
       expect(blocks.desktopAppUpdatesHub).toBe(false);
     });
+
+    it('names the version that did not work here, and why', async () => {
+      insideHubContainer(PINNED_ENV, DID_NOT_WORK);
+      await installDocker(core6Appliance(RELEASE_PIN));
+
+      await expect(service.getUpdateBlocks()).resolves.toEqual({
+        updateBlockedReason: null,
+        autoUpdateBlockedReason: null,
+        desktopAppUpdatesHub: false,
+        failedUpdate: DID_NOT_WORK,
+      });
+    });
+
+    // The new version can come up after the updater gave up on it, or come from the desktop app or `cihub`.
+    it.each(['0.2.71', '0.2.72'])('forgets that version once the Hub runs %s', async (version) => {
+      insideHubContainer(PINNED_ENV, DID_NOT_WORK);
+      await installDocker(core6Appliance(`${HUB_STACK_IMAGE_REPO}:${version}`));
+
+      await expect(service.getUpdateBlocks()).resolves.toMatchObject({ failedUpdate: null });
+    });
+
+    // A full disk is one reason for an update to fail, and it can cut this file short too.
+    it.each(['', '{"version":"0.2.7', 'null', '{"version":"0.2.71"}', '{"version":"latest","reason":"The new version kept restarting."}'])(
+      'reads %j as no failed update',
+      async (content) => {
+        insideHubContainer(PINNED_ENV);
+        vi.mocked(fs.readFileSync).mockImplementation(((target: unknown) => (String(target) === FAILED_UPDATE_PATH ? content : PINNED_ENV)) as never);
+        await installDocker(core6Appliance(RELEASE_PIN));
+
+        await expect(service.getUpdateBlocks()).resolves.toMatchObject({ failedUpdate: null });
+      },
+    );
 
     it('refuses everything outside a container', async () => {
       const blocks = await service.getUpdateBlocks();
@@ -431,19 +495,19 @@ describe('SystemUpdateService', () => {
       const result = await service.performUpdate('v0.2.71');
 
       expect(result).toEqual({ success: true, message: 'Update initiated, hub will restart shortly', stack: 'updating', host: 'unavailable' });
-      expect(calls.map((call) => call[1][0])).toEqual(['inspect', 'image', 'pull', 'rm', 'run']);
-      expect(calls[2]?.[1]).toEqual(['pull', `${HUB_STACK_IMAGE_REPO}:0.2.71`]);
-      expect(calls[3]?.[1]).toEqual(['rm', 'ci-os-hub-stack-updater']);
+      expect(calls.map((call) => call[1][0])).toEqual(['inspect', 'image', 'ps', 'pull', 'rm', 'run']);
+      expect(calls[3]?.[1]).toEqual(['pull', `${HUB_STACK_IMAGE_REPO}:0.2.71`]);
+      expect(calls[4]?.[1]).toEqual(['rm', 'ci-os-hub-stack-updater']);
 
       const written = vi.mocked(fs.writeFileSync).mock.calls.at(-1)?.[1] as string;
       expect(written).toContain(`CI_HUB_IMAGE=${HUB_STACK_IMAGE_REPO}:0.2.71`);
       expect(written).toContain('CI_HUB_VERSION=0.2.71');
       // The pull happened before the pin: a registry failure must leave the file as it was.
-      const pullOrder = vi.mocked(spawn).mock.invocationCallOrder[2];
+      const pullOrder = vi.mocked(spawn).mock.invocationCallOrder[3];
       expect(pullOrder).toBeDefined();
       expect(vi.mocked(fs.writeFileSync).mock.invocationCallOrder[0]).toBeGreaterThan(pullOrder as number);
 
-      const [, runArgs, runOpts] = calls[4] as SpawnCall;
+      const [, runArgs, runOpts] = calls[5] as SpawnCall;
       expect(runArgs.slice(0, 9)).toEqual([
         'run',
         '-d',
@@ -474,7 +538,28 @@ describe('SystemUpdateService', () => {
       expect(script).not.toContain('.internal/.env');
       // The env file sets no ROOT_FOLDER_HOST, so the value this container was created with is passed on.
       expect(script).toContain("'ROOT_FOLDER_HOST=/home/ci/devel/CI-Hub/.internal'");
-      expect(script).toMatch(/^exec >> '\/data\/logs\/hub-stack-update\.log' 2>&1\nsleep 3\n/);
+      expect(script).toMatch(
+        /^exec >> '\/data\/logs\/hub-stack-update\.log' 2>&1\nRECORD='\/data\/state\/hub-update-failed\.json'\nrm -f "\$RECORD"\nsleep 3\n/,
+      );
+      // What it needs to undo the update: the release that runs now, and the database that release knows.
+      expect(script).toContain(`\nPREVIOUS='${RELEASE_PIN}' PREVIOUS_VERSION='0.2.70'\n`);
+      expect(script).toContain("\nDB_CONTAINER='ci-hub-db' DB_PORT=6543 DB_USER='companion'\nDB='companiondb' ");
+      expect(script).not.toContain('database-password');
+    });
+
+    // The updater now outlives the Hub's return, and it rewrites the env file when it goes back.
+    it('refuses while the updater of the last update is still at work', async () => {
+      insideHubContainer(PINNED_ENV);
+      const calls = await installDocker(core6Appliance(RELEASE_PIN), { updaterRuns: true });
+
+      await expect(service.performUpdate('0.2.71')).rejects.toThrow(
+        new ConflictException('The updater is still finishing the last update. Try again in a few minutes.'),
+      );
+
+      expect(calls.map((call) => call[1][0])).toEqual(['inspect', 'image', 'ps']);
+      expect(calls[2]?.[1]).toEqual(['ps', '--quiet', '--filter', 'name=^/ci-hub-stack-updater$']);
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+      expect(axios.post).not.toHaveBeenCalled();
     });
 
     it('refuses a stack it cannot reproduce before pinning or pulling', async () => {
@@ -581,7 +666,7 @@ describe('SystemUpdateService', () => {
 
       await service.performUpdate();
 
-      expect(calls[2]?.[1]).toEqual(['pull', `${HUB_STACK_IMAGE_REPO}:0.2.72`]);
+      expect(calls[3]?.[1]).toEqual(['pull', `${HUB_STACK_IMAGE_REPO}:0.2.72`]);
     });
 
     // Before, a failed lookup "updated" the Hub to the release it already runs and said it had started.
@@ -632,12 +717,14 @@ describe('SystemUpdateService', () => {
       const result = await service.performUpdate('0.2.71');
 
       expect(result).toEqual({ success: true, message: 'Update initiated, hub will restart shortly', stack: 'skipped', host: 'started' });
-      expect(calls.map((call) => call[1][0])).toEqual(['inspect', 'image']);
+      expect(calls.map((call) => call[1][0])).toEqual(['inspect', 'image', 'ps']);
       expect(axios.post).toHaveBeenCalledWith(
         expect.stringMatching(/\/update$/),
         null,
         expect.objectContaining({ headers: { Authorization: 'Bearer listener-token' } }),
       );
+      // The updater clears what an older update left. The desktop app does not know about it.
+      expect(fs.rmSync).toHaveBeenCalledWith(FAILED_UPDATE_PATH, { force: true });
       expect(vi.mocked(fs.writeFileSync).mock.calls.at(-1)?.[1]).toContain(`CI_HUB_IMAGE=${HUB_STACK_IMAGE_REPO}:0.2.71`);
     });
 
@@ -797,6 +884,37 @@ describe('SystemUpdateService', () => {
       expect(perform).toHaveBeenCalledWith('0.2.71', { includeDesktopApp: false });
     });
 
+    it('does not try a release again that did not work here, and waits for a newer one', async () => {
+      insideHubContainer(PINNED_ENV, DID_NOT_WORK);
+      await installDocker(core6Appliance(RELEASE_PIN));
+      mockRegistryService.getTagsSinceWithHubFallback.mockResolvedValue({ tags: ['0.2.71'], error: null });
+      const perform = vi.spyOn(service, 'performUpdate').mockResolvedValue({ success: true, message: '', stack: 'updating', host: 'skipped' });
+
+      await runCheck(service);
+
+      expect(perform).not.toHaveBeenCalled();
+      expect(mockLogger.info).toHaveBeenCalledWith(
+        'Auto-update skipped: 0.2.71 did not work on this Hub, so it waits for a newer version than that. The new version kept restarting.',
+      );
+
+      mockRegistryService.getTagsSinceWithHubFallback.mockResolvedValue({ tags: ['0.2.71', '0.2.72'], error: null });
+      await runCheck(service);
+
+      expect(perform).toHaveBeenCalledWith('0.2.72', { includeDesktopApp: false });
+    });
+
+    // A full disk or a backup at that moment says nothing about the release, which can be a security fix.
+    it('tries a release again that never got to run here', async () => {
+      insideHubContainer(PINNED_ENV, { ...DID_NOT_WORK, tried: false });
+      await installDocker(core6Appliance(RELEASE_PIN));
+      mockRegistryService.getTagsSinceWithHubFallback.mockResolvedValue({ tags: ['0.2.71'], error: null });
+      const perform = vi.spyOn(service, 'performUpdate').mockResolvedValue({ success: true, message: '', stack: 'updating', host: 'skipped' });
+
+      await runCheck(service);
+
+      expect(perform).toHaveBeenCalledWith('0.2.71', { includeDesktopApp: false });
+    });
+
     it('does nothing and says so when the newest release could not be looked up', async () => {
       insideHubContainer(PINNED_ENV);
       await installDocker(core6Appliance(RELEASE_PIN));
@@ -841,8 +959,8 @@ describe('SystemUpdateService', () => {
         host: 'skipped',
       });
       // The stack update ran: pull, then the helper that recreates the Hub.
-      expect(calls.map((call) => call[1][0])).toEqual(['inspect', 'image', 'inspect', 'image', 'pull', 'rm', 'run']);
-      expect(calls[4]?.[1]).toEqual(['pull', `${HUB_STACK_IMAGE_REPO}:0.2.71`]);
+      expect(calls.map((call) => call[1][0])).toEqual(['inspect', 'image', 'inspect', 'image', 'ps', 'pull', 'rm', 'run']);
+      expect(calls[5]?.[1]).toEqual(['pull', `${HUB_STACK_IMAGE_REPO}:0.2.71`]);
       expect(vi.mocked(fs.writeFileSync).mock.calls.at(-1)?.[1]).toContain(`CI_HUB_IMAGE=${HUB_STACK_IMAGE_REPO}:0.2.71`);
       expect(mockLogger.info).toHaveBeenCalledWith(expect.stringMatching(/^Auto-update: updating the Hub image only, .*offered in Settings$/));
       expect(mockLogger.error).not.toHaveBeenCalled();
