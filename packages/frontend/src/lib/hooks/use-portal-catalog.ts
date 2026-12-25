@@ -25,7 +25,11 @@ export function usePortalCatalog(listingsParams: PortalStoreListingsParams = {},
     alternatives: alternativesQuery.data ?? {},
     isLoading:
       (enableConfig && configQuery.isLoading) || (enableListings && listingsQuery.isLoading) || (enableAlternatives && alternativesQuery.isLoading),
-    isError: (enableConfig && configQuery.isError) || (enableListings && listingsQuery.isError) || (enableAlternatives && alternativesQuery.isError),
+    // Nothing to show. After a refresh that failed, what was loaded before is still there and stays on the page.
+    isError:
+      (enableConfig && configQuery.isLoadingError) ||
+      (enableListings && listingsQuery.isLoadingError) ||
+      (enableAlternatives && alternativesQuery.isLoadingError),
     listingsError: enableListings ? listingsQuery.error : undefined,
     refetchListings: listingsQuery.refetch,
     refetchAlternatives: alternativesQuery.refetch,
