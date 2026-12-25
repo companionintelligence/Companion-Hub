@@ -4,8 +4,7 @@ use super::*;
 use crate::hub_manager::{
     compat_hub_env_path_for, compose_env_file_vars, ensure_runtime_env_state_for_portal,
     hub_env_path_for, parse_env_file, postgres_version_in, read_database_files,
-    render_runtime_env_content, DatabaseFiles, DEFAULT_POSTGRES_VERSION, NEW_HUB_POSTGRES_VERSION,
-    POSTGRES_VERSION_KEY,
+    render_runtime_env_content, DatabaseFiles, DEFAULT_POSTGRES_VERSION, POSTGRES_VERSION_KEY,
 };
 use crate::portal_url::resolve_portal_url_at;
 use std::cell::RefCell;
@@ -117,13 +116,10 @@ const HUB_ON_17: &str =
     "JWT_SECRET=abc\nPOSTGRES_PASSWORD=def\nCI_HUB_POSTGRES_VERSION=17\nRABBITMQ_PASSWORD=ghi\n";
 
 #[test]
-fn a_new_database_is_made_with_the_version_for_new_hubs() {
+fn a_new_database_is_made_with_postgresql_17() {
     for before in [None, Some(HUB_ON_14)] {
         let env = env_file_after_start(before, DatabaseFiles::None);
-        let named = version_line(&env)
-            .and_then(|line| line.split_once('=')?.1.parse().ok())
-            .unwrap_or(DEFAULT_POSTGRES_VERSION);
-        assert_eq!(named, NEW_HUB_POSTGRES_VERSION);
+        assert_eq!(version_line(&env), Some("CI_HUB_POSTGRES_VERSION=17"));
     }
 }
 

@@ -122,7 +122,7 @@ The backend has ~30 NestJS modules organized into **core infrastructure** and **
 
 ### Database schema
 
-PostgreSQL with **Drizzle ORM**, in the version that made the Hub's database (see [Desktop system](system/desktop.md#compose-lifecycle)). Five core tables:
+PostgreSQL 17 with **Drizzle ORM**. A Hub whose database was made with 14 stays on that (see [Desktop system](system/desktop.md#compose-lifecycle)). Five core tables:
 
 ```
 ┌─────────────────────────┐     ┌───────────────────────────────┐
@@ -515,7 +515,7 @@ The Hub orchestrates its infrastructure and all user-installed apps via Docker C
 | Service | Image | Purpose | Port |
 |---------|-------|---------|------|
 | `ci-hub` | Built from `Dockerfile` | Backend API + static frontend | 5002 (prod), 3000 (dev) |
-| `ci-hub-db` | `postgres:14` | Primary data store | 6543 |
+| `ci-hub-db` | `postgres:17`, or `postgres:14` if that made the database | Primary data store | 6543 |
 | `ci-hub-queue` | `rabbitmq:4-alpine` | Message broker | 5672 |
 | `traefik` | `traefik:v3.6.12` | Reverse proxy, TLS termination | 80, 443, 8080 (dashboard) |
 

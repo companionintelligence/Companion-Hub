@@ -15,7 +15,7 @@ import { colorize } from './cli-ui.js';
 
 export const POSTGRES_VERSION_VAR = 'CI_HUB_POSTGRES_VERSION';
 /** What a database that doesn't exist yet is made with. */
-export const NEW_HUB_POSTGRES_VERSION = 14;
+export const NEW_HUB_POSTGRES_VERSION = 17;
 /**
  * What docker-compose.prod.yml falls back to. It made every database from before the variable, so an
  * env file says nothing about this version.

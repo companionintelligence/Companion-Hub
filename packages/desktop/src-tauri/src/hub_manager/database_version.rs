@@ -13,8 +13,9 @@ use std::collections::HashMap;
 use std::process::Output;
 
 pub(crate) const POSTGRES_VERSION_KEY: &str = "CI_HUB_POSTGRES_VERSION";
-/// What a database that doesn't exist yet is made with.
-pub(crate) const NEW_HUB_POSTGRES_VERSION: i32 = 14;
+/// What a database that doesn't exist yet is made with. 18 would need more than a new number here:
+/// its image keeps the data in another folder than the one compose mounts the volume at.
+pub(crate) const NEW_HUB_POSTGRES_VERSION: i32 = 17;
 /// What `docker-compose.prod.yml` falls back to. It made every database from before the variable,
 /// so an env file says nothing about this version.
 pub(crate) const DEFAULT_POSTGRES_VERSION: i32 = 14;

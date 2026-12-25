@@ -129,13 +129,10 @@ describe('settlePostgresVersion', () => {
     return { version: vars[POSTGRES_VERSION_VAR], env: files[0], calls };
   }
 
-  /** What a compose call reads from the env file has to be the version compose is handed. */
-  const envFor = (version: number) => (version === DEFAULT_POSTGRES_VERSION ? REST : REST + line(version));
-
-  it('makes a new database with the version for new Hubs', () => {
-    expect(settle(undefined, REST)).toMatchObject({ version: String(NEW_HUB_POSTGRES_VERSION), env: envFor(NEW_HUB_POSTGRES_VERSION) });
+  it('makes a new database with PostgreSQL 17', () => {
+    expect(settle(undefined, REST)).toMatchObject({ version: '17', env: REST + line(17) });
     // A volume from a start that ended before the database was made.
-    expect(settle(3, REST)).toMatchObject({ version: String(NEW_HUB_POSTGRES_VERSION), env: envFor(NEW_HUB_POSTGRES_VERSION) });
+    expect(settle(3, REST)).toMatchObject({ version: '17', env: REST + line(17) });
   });
 
   it('starts a database on the version that made it, whatever the env file says', () => {

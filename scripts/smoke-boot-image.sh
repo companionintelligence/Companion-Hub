@@ -28,7 +28,8 @@
 # Env (all optional):
 #   SMOKE_BOOT_TIMEOUT       seconds to wait for the Hub to become healthy        (default 240)
 #   SMOKE_SETTLE_SECONDS     seconds it must then stay up and healthy             (default 15)
-#   SMOKE_POSTGRES_IMAGE          primary Postgres image (default docker.io/library/postgres:14)
+#   SMOKE_POSTGRES_IMAGE          primary Postgres image (default docker.io/library/postgres:17, which
+#                                 new Hubs get: NEW_HUB_POSTGRES_VERSION in scripts/lib/postgres-version.ts)
 #   SMOKE_POSTGRES_FALLBACK_IMAGE fallback Postgres image (default public ECR)
 #   SMOKE_RABBITMQ_IMAGE          primary RabbitMQ image (default docker.io/library/rabbitmq:4-alpine)
 #   SMOKE_RABBITMQ_FALLBACK_IMAGE fallback RabbitMQ image (default public ECR)
@@ -39,8 +40,8 @@ set -euo pipefail
 IMAGE="${1:?usage: smoke-boot-image.sh <image>}"
 BOOT_TIMEOUT="${SMOKE_BOOT_TIMEOUT:-240}"
 SETTLE_SECONDS="${SMOKE_SETTLE_SECONDS:-15}"
-POSTGRES_IMAGE="${SMOKE_POSTGRES_IMAGE:-docker.io/library/postgres:14}"
-POSTGRES_FALLBACK_IMAGE="${SMOKE_POSTGRES_FALLBACK_IMAGE:-public.ecr.aws/docker/library/postgres:14}"
+POSTGRES_IMAGE="${SMOKE_POSTGRES_IMAGE:-docker.io/library/postgres:17}"
+POSTGRES_FALLBACK_IMAGE="${SMOKE_POSTGRES_FALLBACK_IMAGE:-public.ecr.aws/docker/library/postgres:17}"
 RABBITMQ_IMAGE="${SMOKE_RABBITMQ_IMAGE:-docker.io/library/rabbitmq:4-alpine}"
 RABBITMQ_FALLBACK_IMAGE="${SMOKE_RABBITMQ_FALLBACK_IMAGE:-public.ecr.aws/docker/library/rabbitmq:4-alpine}"
 
