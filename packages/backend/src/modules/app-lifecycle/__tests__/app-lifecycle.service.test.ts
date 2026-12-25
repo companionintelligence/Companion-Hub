@@ -857,43 +857,6 @@ describe('AppLifecycleService', () => {
       expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('NOT created for 2 app(s)'));
     });
 
-    it('excludes only the targeted app URN when releasing DNS for a routing change', async () => {
-      registrationService.getDeviceRegistrationInfo.mockResolvedValue({
-        id: 'org-id',
-        tunnelId: 'tunnel-id',
-        slug: 'cid',
-        name: 'CID',
-        hubSubdomain: 'hub-laptop-cid',
-      } as any);
-      appsRepository.getApps.mockResolvedValue([
-        {
-          appName: 'shared-name',
-          appStoreSlug: 'ci-marketplace',
-          exposedLocal: true,
-          status: 'running',
-          localSubdomain: 'shared-marketplace',
-        },
-        {
-          appName: 'shared-name',
-          appStoreSlug: 'other-store',
-          exposedLocal: true,
-          status: 'running',
-          localSubdomain: 'shared-other',
-        },
-      ] as any);
-      configService.getConfig.mockReturnValue({
-        userSettings: { domain: 'example.com', localDomain: 'lan' },
-        domain: 'example.com',
-      } as any);
-      cloudflareClientService.syncState.mockResolvedValue({ ok: true, failed: [], synced: 2 });
-
-      await service.triggerCloudflareSync({ excludeAppUrns: ['shared-name:ci-marketplace'] as any });
-
-      const syncedApps = cloudflareClientService.syncState.mock.calls[0]?.[1] as any[];
-      const syncedSubdomains = syncedApps.filter((app) => app.privilegedKind !== 'hub').map((app) => app.subdomain);
-      expect(syncedSubdomains).toEqual(['shared-other']);
-    });
-
     it('logs a sync the Portal never answered, without a per-app toast', async () => {
       registrationService.getDeviceRegistrationInfo.mockResolvedValue({
         id: 'org-id',
@@ -5885,9 +5848,9 @@ describe('AppLifecycleService', () => {
 
     it('does not warn that a delivered domain matches no app when the app is merely stopped', async () => {
       // The warning means "Companion Portal wired a hostname no app on this Hub answers
-      // for". An app that is here but absent from this payload — stopped, or
-      // excluded for a release pass — is not that, and telling the operator to
-      // check settings that are correct is how a working feature looks broken.
+      // for". An app that is here but absent from this payload is not that, and
+      // telling the operator to check settings that are correct is how a working
+      // feature looks broken.
       logger.warn.mockClear();
       appsRepository.getApps.mockResolvedValue([runningComfy({ status: 'stopped', customDomain: 'comfy.acme.com' })] as any);
       cloudflareClientService.syncState.mockResolvedValue({
@@ -7835,7 +7798,7 @@ describe('AppLifecycleService', () => {
       expect(appsRepository.updateAppById).toHaveBeenCalledWith(1, expect.objectContaining({ port: 8080 }));
     });
 
-    it('releases previous public DNS before syncing a subdomain change', async () => {
+    it('sends a subdomain change in one sync that names the app, so the Portal can keep the old address', async () => {
       appsRepository.getAppByUrn.mockResolvedValue({
         id: 1,
         status: 'running',
@@ -7870,7 +7833,8 @@ describe('AppLifecycleService', () => {
         domain: 'example.com',
       } as any);
       vi.spyOn(service, 'restartApp').mockResolvedValue({ requestId: crypto.randomUUID() });
-      const syncSpy = vi.spyOn(exposureSyncService, 'triggerCloudflareSync').mockResolvedValue(undefined);
+      cloudflareClientService.syncState.mockResolvedValue({ ok: true, failed: [], failures: [], synced: 1 });
+      const syncSpy = vi.spyOn(exposureSyncService, 'triggerCloudflareSync');
 
       await service.updateAppConfig({
         actor: TEST_ACTOR,
@@ -7878,14 +7842,14 @@ describe('AppLifecycleService', () => {
         form: { exposureMode: 'cloudflare', exposedLocal: true, localSubdomain: 'new-sub', port: 8080 },
       });
 
-      expect(syncSpy).toHaveBeenCalledTimes(2);
-      // Both passes claim the restart: `updateAppConfig` fires its own below, and
-      // a rename reads inside the reconcile as a lost custom hostname.
-      expect(syncSpy).toHaveBeenNthCalledWith(1, {
-        excludeAppUrns: ['myapp:ci-marketplace'],
-        skipAutoRestartAppUrns: ['myapp:ci-marketplace'],
-      });
-      expect(syncSpy).toHaveBeenNthCalledWith(2, { skipAutoRestartAppUrns: ['myapp:ci-marketplace'] });
+      // A sync without the app reads at the Portal as an app taken offline, and its address goes at once.
+      const syncedSubdomains = cloudflareClientService.syncState.mock.calls.map(([, apps]) =>
+        (apps as { privilegedKind?: string; subdomain: string }[]).filter((app) => app.privilegedKind !== 'hub').map((app) => app.subdomain),
+      );
+      expect(syncedSubdomains).toEqual([['new-sub']]);
+      // It claims the restart: `updateAppConfig` fires its own, and a rename reads
+      // inside the reconcile as a lost custom hostname.
+      expect(syncSpy).toHaveBeenCalledWith({ skipAutoRestartAppUrns: ['myapp:ci-marketplace'] });
     });
 
     it("releases nothing when a save names the Hub's own domain for a row that stores none", async () => {

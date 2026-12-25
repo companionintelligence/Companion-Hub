@@ -113,13 +113,13 @@ describe('ExposureSyncService Cloudflare retry', () => {
   });
 
   it('runs the retry with the options of the latest failed pass', async () => {
-    const release = { excludeAppUrns: ['excalidraw:ci-marketplace'] };
-    const full = { skipAutoRestartAppUrns: ['excalidraw:ci-marketplace'] };
-    (service as any).settleCloudflareRetry(false, release);
-    (service as any).settleCloudflareRetry(false, full);
+    const report = { customDomainReportFollowUp: true };
+    const save = { skipAutoRestartAppUrns: ['excalidraw:ci-marketplace'] };
+    (service as any).settleCloudflareRetry(false, report);
+    (service as any).settleCloudflareRetry(false, save);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(trigger).toHaveBeenCalledTimes(1);
-    expect(trigger).toHaveBeenCalledWith(full);
+    expect(trigger).toHaveBeenCalledWith(save);
   });
 
   it('stops after the last delay when the Portal refuses with a 4xx', async () => {

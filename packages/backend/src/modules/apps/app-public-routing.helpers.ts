@@ -175,8 +175,7 @@ function publishedLabel(localSubdomain: string | null | undefined, appName: stri
 }
 
 /**
- * Returns true when a config save changes the public hostname/subdomain Companion Portal
- * publishes, so the previous DNS record must be released before the new one is created.
+ * Returns true when a config save changes the public hostname/subdomain Companion Portal publishes.
  *
  * `defaultPublicDomain` is the domain the tunnel sync publishes a row with no stored one on. A save
  * that names that domain, as the Settings form does, leaves the app where it is.
