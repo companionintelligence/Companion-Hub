@@ -713,8 +713,9 @@ export class AppStatusSyncService {
    * the app-events queue's own timeout for a command (see QueueModule), counted from the entry's
    * creation. A row the registry does not list, as after a backend restart, gets `eventsTimeout`
    * from its last update, or the queue timeout for `installing` and `updating`, whose image pulls
-   * take longer. Apart from an install, a command RabbitMQ hands to the new process writes no status
-   * when it ends, so this sync is what settles that row, and a longer window only keeps it spinning.
+   * take longer. Apart from an install and an uninstall that goes through, a command RabbitMQ hands to
+   * the new process writes no status when it ends, so this sync is what settles that row, and a longer
+   * window only keeps it spinning.
    */
   private getGraceWindowsMs(): { eventsTimeoutMs: number; queueTimeoutMs: number } {
     const eventsTimeoutMinutes = this.configuration.get('userSettings').eventsTimeout;

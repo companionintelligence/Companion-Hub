@@ -340,11 +340,11 @@ Guards prevent false alarms:
   registry doesn't list is skipped for `eventsTimeout` after its last update, or
   for that same queue timeout in the long-running `installing` / `updating` states
   so big image pulls aren't mistaken for failures. The registry lives in memory,
-  so after a backend restart every row is in this case. Apart from an install, a
-  command RabbitMQ hands to the new process writes no status when it finishes,
-  so the sync is what settles the row, and a longer window would only keep it
-  spinning. Apps stuck
-  past their window are logged as stuck.
+  so after a backend restart every row is in this case. Apart from an install and
+  an uninstall that goes through, a command RabbitMQ hands to the new process
+  writes no status when it finishes, so the sync is what settles the row, and a
+  longer window would only keep it spinning. Apps stuck past their window are
+  logged as stuck.
 - **Mid-install protection.** An `installing` / `install_failed` app with no
   containers is **not** marked `missing` (the pull may simply be slow).
 - **A failed install stays failed.** An `install_failed` app stays that way

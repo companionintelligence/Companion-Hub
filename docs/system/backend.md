@@ -618,6 +618,14 @@ Guards against that:
 - **Unique `(app_name, app_store_slug)`** — closes the concurrent-install race that used to insert
   two rows for the same app (duplicate tiles / "Firefly III, Firefly III" in the queue).
 
+## An uninstall nobody waits for
+
+The caller that sent an uninstall drops the app's row and tells the pages when the reply comes. After a
+Hub restart RabbitMQ hands the command to the new process, where nobody waits. The same goes for one that
+outlasts the wait. The worker then does both itself, unless a newer command holds the app
+(`finishUninstallNobodyWaitsFor`). Backups stay in that case, also with **Delete all data**, and the
+notice names their folder.
+
 ## Custom domains
 
 ### Public app identity in the Portal sync

@@ -10848,4 +10848,100 @@ describe('AppLifecycleService', () => {
       settledOn('install_failed', 'start_error');
     });
   });
+
+  // RabbitMQ hands an uninstall a Hub restart cut off to the new process, whose worker finished it with nobody
+  // waiting for the reply. The app stayed listed as installed with nothing behind it (CI-Hub#2376).
+  describe('an uninstall whose publisher no longer waits', () => {
+    const appUrn = 'demo-app:ci-marketplace' as AppUrn;
+    const requestId = '00000000-0000-4000-8000-000000000020';
+    const message = { appUrn, command: 'uninstall', requestId, form: {}, deleteAllData: true } as any;
+    const flushMicrotasks = () => new Promise<void>((r) => setTimeout(r, 0));
+    let execute: ReturnType<typeof vi.fn>;
+
+    const uninstallEvents = () => sseService.emit.mock.calls.filter(([, event]) => (event as any).event === 'uninstall_success');
+
+    beforeEach(() => {
+      execute = vi.fn().mockResolvedValue({ success: true, message: 'uninstalled' });
+      commandFactory.createCommand.mockReturnValue({ execute } as any);
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 7, status: 'running', config: {} } as any);
+      backupManager.listBackupsByAppId.mockResolvedValue([]);
+    });
+
+    it('is finished by the worker after a Hub restart', async () => {
+      await service.invokeCommand(message, vi.fn());
+
+      expect(appsRepository.deleteAppById).toHaveBeenCalledExactlyOnceWith(7);
+      expect(uninstallEvents()).toEqual([['app', expect.objectContaining({ appUrn, appStatus: 'missing', warningCode: undefined })]]);
+      expect(operationRegistry.liveOperation(appUrn)).toBeUndefined();
+    });
+
+    it('is finished by the worker when the wait for its reply ran out first', async () => {
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'timed out' } as any);
+      await service.uninstallApp({ actor: TEST_ACTOR, appUrn, deleteAllData: true });
+      await flushMicrotasks();
+      expect(appsRepository.deleteAppById).not.toHaveBeenCalled();
+      const [published] = appEventsQueue.publish.mock.calls[0];
+
+      await service.invokeCommand(published as any, vi.fn());
+
+      expect(appsRepository.deleteAppById).toHaveBeenCalledExactlyOnceWith(7);
+      expect(uninstallEvents()).toHaveLength(1);
+    });
+
+    it('leaves the backups and says where they are', async () => {
+      backupManager.listBackupsByAppId.mockResolvedValue([{ id: 'demo-app-1.tar.gz', size: 1, date: 1 }]);
+      backupManager.getAppBackupsHostDir.mockReturnValue('/srv/hub/backups/ci-marketplace/demo-app');
+
+      await service.invokeCommand(message, vi.fn());
+
+      expect(backupManager.deleteAppBackupsByUrn).not.toHaveBeenCalled();
+      expect(uninstallEvents()).toEqual([
+        [
+          'app',
+          expect.objectContaining({
+            warningCode: 'APP_UNINSTALL_PARTIAL_REMNANT',
+            warningDetail: '/srv/hub/backups/ci-marketplace/demo-app',
+          }),
+        ],
+      ]);
+    });
+
+    it('says nothing of backups the person chose to keep', async () => {
+      backupManager.listBackupsByAppId.mockResolvedValue([{ id: 'demo-app-1.tar.gz', size: 1, date: 1 }]);
+
+      await service.invokeCommand({ ...message, deleteAllData: false }, vi.fn());
+
+      expect(uninstallEvents()).toEqual([['app', expect.objectContaining({ warningCode: undefined })]]);
+    });
+
+    it.each([
+      ['its publisher, which still waits', requestId, 'uninstall'],
+      ['a newer command that holds the app', '00000000-0000-4000-8000-000000000021', 'start'],
+    ] as const)('leaves the record to %s', async (_case, holder, command) => {
+      operationRegistry.register(appUrn, { requestId: holder, command, tier: 'non_cancellable' });
+
+      await service.invokeCommand(message, vi.fn());
+
+      expect(execute).toHaveBeenCalledOnce();
+      expect(appsRepository.deleteAppById).not.toHaveBeenCalled();
+      expect(uninstallEvents()).toEqual([]);
+    });
+
+    it('keeps the app when it failed', async () => {
+      execute.mockResolvedValue({ success: false, message: 'Docker kept a container' });
+
+      await service.invokeCommand(message, vi.fn());
+
+      expect(appsRepository.deleteAppById).not.toHaveBeenCalled();
+    });
+
+    it('does nothing more for an app whose record is gone', async () => {
+      appsRepository.getAppByUrn.mockResolvedValue(undefined);
+
+      await service.invokeCommand(message, vi.fn());
+
+      expect(appsRepository.deleteAppById).not.toHaveBeenCalled();
+      expect(uninstallEvents()).toEqual([]);
+    });
+  });
 });
