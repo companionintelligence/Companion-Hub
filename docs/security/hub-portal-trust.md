@@ -120,6 +120,8 @@ Skipping or forging this cache cannot download a paid bundle or mint an app regi
 - Require a Hub session for browser memory-connect (`AuthGuard`).
 - Bind managed app keys to an app URN. Don't treat internal-network IP allowlists as the security boundary.
 - An app has one Memory key for everyone on the Hub, and forward auth checks no per-app grant. Whoever connects an app shares what is in their Memory with everyone who can use that app. The app page and Memory's approval page say so before the person agrees (Companion-Hub#2108). See `memory-connect-two-people.test.ts` for the one key and `app-actions.test.tsx` for the app page.
+- Memory returns a browser to the addresses in `CI_HUB_ORIGINS` only, compared by scheme, name, and port. The Hub's loopback addresses are on that list, so a browser on the Hub's own computer can connect without the public address (Companion-Hub#2715). The code a browser brings back is worth nothing alone. Memory exchanges it only for a request signed with the secret it shares with this Hub, and the Hub sends that request only for the person who started the connect.
+- Send a browser to a loopback address only when its own `Origin` is that address. See [`system/backend.md`](../system/backend.md#where-a-connect-runs).
 - Keep agent wake and notify operations on the appliance (Hub → app wake hooks). These operations don't grant Portal marketplace rights.
 
 ## Forward-auth is appliance-local

@@ -1269,6 +1269,38 @@ Human dashboard login by password and by Portal SSO goes through `AuthService.ad
 
 `memory_connection` is unique on `(app_urn, hub_user_id)`. Env generation injects the newest connected key, so an app runs with the connection of the person who connected it last. Looking at the app, its Hub page or its connect gate, or choosing **Not now**, never changes that. Only a finished connect does. It revokes the previous person's key on CI Memory before the exchange mints the new one, because CI Memory revokes by app and its key rotation refuses an app with two owners. If the exchange or the store fails after that revoke, the previous connection is gone for good, so the callback lands on the dashboard with `?memoryConnect=previous_removed` and a toast that says so; a key that was minted but not stored is revoked. Disconnect is refused with `MEMORY_CONNECT_DISCONNECT_REFUSED` (403) to anyone but the person whose connection the app runs with (Companion-Hub#2080). A connected row with `hub_user_id` 0, from before connections were per person, is nobody's: it reads as connected for everyone and anyone may disconnect it. Connecting and disconnecting restart the app, so `/start` and `/disconnect` first take the app's `restart` grant, as the restart route does: `/disconnect` answers 403 `APP_ACTION_GRANT_DENIED`, and `/start`, a browser navigation, lands on `/?memoryConnect=denied`. The callback asks again before the exchange, so a grant taken away while the person is on the consent page ends the connect there, on the same marker. Both status routes report `connectedByOther` (the app page's `/status` and the app gate's `/state`). The app page shows **Memory connected by someone else** and names that person from `connectedByUsername`, which only `/status` carries (`memory-connect.service.test.ts`). The app runs with one key for everyone, and forward auth asks for a sign-in to this Hub, not for a grant on the app. So whoever connects an app shares their Memory with everyone who can use it (Companion-Hub#2108). The app page says so above **Connect Memory**, and CI Memory's approval page says it before **Allow**. Companion Scan and Companion Capture get a key that reads nothing back, so for them both pages say that what anyone sends from the app is saved in that Memory (`app-actions.test.tsx` here, `connectConsentPage.test.ts` in Companion-Memory). Hermes and OpenClaw declare `hub_integration.memory` so Hub can inject `CI_SERVER_URL` / `CI_SERVER_TOKEN` from that connection.
 
+### Where a connect runs
+
+A connect starts and ends on one Hub address, because a browser's Hub session is on one address only. On the
+Hub's own computer that is the loopback address the Hub page is open at, name and port. Connecting there needs
+no public address and no second sign-in (Companion-Hub#2715).
+
+What **Connect Memory** opens depends on CI Memory's setting and on where the page with the button is open
+(`resolveLaunchers`):
+
+| CI Memory on | Page open on the Hub's own computer, at a loopback address | Page open anywhere else |
+| --- | --- | --- |
+| **This machine only** | The Hub's address on this computer, with the public address up or down | Blocked, unless the page is on the network and CI Memory's port is open there |
+| **Private VPN** | The Hub's public address, or its address on this computer while the public one is down | The Hub's tailnet address, for a page on the tailnet. Blocked for a page at the public address |
+| **Public web** | The Hub's public address. Blocked as `hub_unreachable` while it is down, because CI Memory signs a browser in at its own public address only | The Hub's public address |
+
+The desktop window opens that address in the system browser. A web page starts the flow on its own address instead,
+and `resolveFlowOrigin` returns the browser there when that address is on CI Memory's list. The page's address comes
+from the browser's `Origin`. `Host` alone never sends a browser to loopback, since a proxy can put the address it
+dials there.
+
+CI Memory returns a browser only to an address in `CI_HUB_ORIGINS`, in its `app.env`. The loopback addresses come
+last in that list (`buildHubOwnComputerOrigins`), because CI Memory shows the first one as a link to people on other
+computers. Their port is the one the host publishes, `API_PORT` in the Hub's env file. The container's own
+`API_PORT` is always 5002. CI Memory reads the list when it starts. The Hub writes it again at every start or
+restart of CI Memory, and when a new Hub version starts for the first time and brings the running apps up again. A
+CI Memory that an older Hub started, or whose Hub changed its port since, blocks with `memory_restart_needed`. The
+Hub never restarts CI Memory for this.
+
+The desktop window hands its Hub session to the system browser with a one-time ticket. A ticket for a loopback
+address is minted only for a request that came straight to that address, and works only there
+(`AuthController.resolveHandoffHub`). See `memory-connect.hub-computer.test.ts` and `auth.controller.test.ts`.
+
 ## Per-app grants
 
 Routes that read or mutate one app assert the operator's Portal grant through
