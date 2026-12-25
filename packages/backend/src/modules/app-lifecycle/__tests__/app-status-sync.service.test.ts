@@ -309,6 +309,19 @@ describe('AppStatusSyncService', () => {
       expect(appRepository.updateAppByIdIfStatus).toHaveBeenCalledExactlyOnceWith(5, 'stopped', { status: 'running' });
     });
 
+    it('is looked at again when Docker did not answer a look', async () => {
+      givenContainers(crashing);
+      await service.statusAfterFailure(appUrn, 'stopped');
+
+      docker.listContainers.mockReturnValue(new Promise(() => {}));
+      await vi.advanceTimersByTimeAsync(MINUTE + 5_000);
+      givenContainers(['running', 'Up 2 minutes']);
+      await vi.advanceTimersByTimeAsync(MINUTE);
+
+      expect(appRepository.updateAppByIdIfStatus).toHaveBeenCalledExactlyOnceWith(5, 'stopped', { status: 'running' });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
     it.each([
       ['nothing of it is up any more', () => givenContainers(['exited', 'Exited (0) 5 seconds ago'])],
       ['another command has it', () => givenRow('starting')],
@@ -334,6 +347,17 @@ describe('AppStatusSyncService', () => {
       expect(vi.getTimerCount()).toBe(0);
       // One listing for each of the two label sets.
       expect(docker.listContainers).toHaveBeenCalledTimes(20);
+    });
+
+    it('is left to the sync after ten looks Docker refused', async () => {
+      docker.listContainers.mockRejectedValue(new Error('connect ENOENT /var/run/docker.sock'));
+      await service.statusAfterFailure(appUrn, 'stopped');
+      docker.listContainers.mockClear();
+
+      await vi.advanceTimersByTimeAsync(30 * MINUTE);
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(docker.listContainers).toHaveBeenCalledTimes(10);
     });
 
     it('is not looked at when the failure left nothing up', async () => {

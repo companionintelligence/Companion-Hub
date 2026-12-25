@@ -291,7 +291,8 @@ reset, uninstall, backup and restore all settle this way.
 An app left `stopped` or `install_failed` with a container still up or restarting is looked at again
 once a minute (`watchForRecovery`), since Docker's restarts can bring it back, and moves to `running`
 by the status sync's own rule. The looks end after ten, when nothing of the app is up any more or when
-another command sets its status. After that, and after a Hub restart, it's left to the status sync.
+another command sets its status. A look Docker doesn't answer is one of the ten. After that, and after a
+Hub restart, it's left to the status sync.
 
 ### App status sync (every 5 minutes)
 

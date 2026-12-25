@@ -276,18 +276,19 @@ export class AppStatusSyncService {
         return;
       }
       const status = countContainers(containers);
-      if (status.startedJustNow || !(await this.isAppUp(appUrn, status))) {
-        if (looksLeft > 0) {
-          this.watchForRecovery(appUrn, looksLeft);
+      if (!status.startedJustNow && (await this.isAppUp(appUrn, status))) {
+        if (await this.appRepository.updateAppByIdIfStatus(app.id, app.status, { status: 'running' })) {
+          this.sseService.emit('app', { event: 'status_change', appUrn, appStatus: 'running' });
+          this.logger.info(`${appUrn} came up after all: '${app.status}' -> 'running'`);
         }
         return;
       }
-      if (await this.appRepository.updateAppByIdIfStatus(app.id, app.status, { status: 'running' })) {
-        this.sseService.emit('app', { event: 'status_change', appUrn, appStatus: 'running' });
-        this.logger.info(`${appUrn} came up after all: '${app.status}' -> 'running'`);
-      }
     } catch (error) {
       this.logger.warn(`Could not look whether ${appUrn} came up after all: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // Not up yet, or no answer: Docker is at its slowest just when every app starts at once.
+    if (looksLeft > 0) {
+      this.watchForRecovery(appUrn, looksLeft);
     }
   }
 
