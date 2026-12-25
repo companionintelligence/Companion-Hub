@@ -246,6 +246,26 @@ describe('app data in two places', () => {
         expect(read(), `cut off after ${count} changes`).toEqual(expected);
       }
     });
+
+    it('changes over to the newer data also when the start before was cut off on its way to the older', async () => {
+      for (let count = 0, done = false; !done; count++) {
+        fs.rmSync(root, { recursive: true, force: true });
+        fs.mkdirSync(root);
+        times.clear();
+        plantOld();
+        plant(fresh, UPDATED);
+        const power = cutPowerAfter(count);
+        await start(listing).catch(() => undefined);
+        done = !power.ranOut();
+        power.restore();
+
+        // Nothing to ask for while nothing was set aside yet.
+        if (await askForAppData(layout(listing), 'newer')) {
+          await start(listing);
+          expect(read(), `cut off after ${count} changes`).toEqual(newerInUse);
+        }
+      }
+    });
   });
 
   const [openclaw, , slskd] = LISTINGS as [(typeof LISTINGS)[number], (typeof LISTINGS)[number], (typeof LISTINGS)[number]];

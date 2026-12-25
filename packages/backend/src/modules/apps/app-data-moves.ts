@@ -380,12 +380,7 @@ class AppDataFolder {
   }
 
   /** Changes over to the data the person asked for on the app's page, and sets aside what was in use. */
-  private async changeOver(): Promise<DataRename[]> {
-    await this.tidySetAside();
-    const asked = (await this.setAside()).find((folder) => folder.asked);
-    if (!asked) {
-      return [];
-    }
+  private async changeOver(asked: SetAside): Promise<DataRename[]> {
     try {
       for (const place of asked.places) {
         await this.refuseLinks(`${asked.name}/${place}`);
@@ -461,11 +456,14 @@ class AppDataFolder {
   async apply(warn: (message: string) => void): Promise<string[]> {
     const { moves, appName } = this.layout;
     await this.refuseLinks(...moves.flatMap(({ from, to }) => [from, to]));
-    const changed = await this.changeOver();
+    await this.tidySetAside();
+    const asked = (await this.setAside()).find((folder) => folder.asked);
+    const changed = asked ? await this.changeOver(asked) : [];
 
-    // Where older data is set aside, the app goes on with the newer: anything still in the old place belongs to the older.
+    // Where older data is set aside, or the person just asked for the newer, the app goes on with the newer: anything
+    // still in the old place belongs to the older.
     const settled = await this.offered();
-    const goOnWithNewer = new Set(settled?.side === 'older' ? settled.places : []);
+    const goOnWithNewer = new Set([...(settled?.side === 'older' ? settled.places : []), ...(asked?.side === 'newer' ? asked.places : [])]);
     let foundInTwo = false;
     let use: DataSide | undefined;
     try {
