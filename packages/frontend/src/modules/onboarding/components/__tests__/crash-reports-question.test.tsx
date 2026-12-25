@@ -37,6 +37,8 @@ const FRESH_HUB = {
 };
 let hub = { ...FRESH_HUB };
 let saves: unknown[] = [];
+/** How many requests the Hub has had. */
+let heard = 0;
 
 const answers: Record<string, () => unknown> = {
   // JSON leaves an undefined value out, as the Hub's own answer does while no choice is saved.
@@ -53,6 +55,7 @@ const answers: Record<string, () => unknown> = {
 };
 
 async function answerAsHub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  heard += 1;
   const request = input instanceof Request ? input : new Request(new URL(input, 'http://hub.test'), init);
   const path = new URL(request.url).pathname;
   const route = `${request.method} ${path}`;
@@ -73,18 +76,35 @@ async function answerAsHub(input: RequestInfo | URL, init?: RequestInit): Promis
   return Response.json(body);
 }
 
+/** What the open page asks the Hub. */
+let queries: QueryClient;
+
 /** A page that has just been loaded: nothing kept from an earlier one. */
-const openInstallScreen = () =>
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+const openInstallScreen = () => {
+  queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={queries}>
       <AppContextProvider>
         <CrashReportsQuestion />
       </AppContextProvider>
     </QueryClientProvider>,
   );
+};
 
-/** Time for every answer to arrive. The first case below shows that it is enough for the question to appear. */
-const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+/** Requests without an answer. One that failed has its answer, even while the page waits to try again. */
+const unanswered = () => queries.isFetching({ predicate: ({ state }) => state.fetchFailureCount === 0 });
+
+/**
+ * Waits until the page shows the Hub's last answer, however slow the computer is: until a moment passes in
+ * which the page asks nothing new and has every answer. One answer can make it ask the next question.
+ */
+const settle = async () => {
+  let before: number;
+  do {
+    before = heard;
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+  } while (heard !== before || unanswered() > 0);
+};
 const question = () => screen.queryByTestId('crash-reports-question');
 const answerButton = (name: 'Yes' | 'No') => screen.getByRole('button', { name });
 
