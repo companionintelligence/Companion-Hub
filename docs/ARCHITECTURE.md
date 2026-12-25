@@ -424,7 +424,7 @@ The SSE client is auto-generated from the OpenAPI spec and uses the native `Even
 ### UI features
 
 - **Dashboard** — System resource gauges (CPU, RAM, disk), list of running apps with status indicators
-- **App Store** — Full-text search with fuzzy matching, category filters, architecture-aware (only shows apps that support the host CPU)
+- **App Store** — Full-text search with fuzzy matching, category filters, architecture-aware (labels apps that have no build for the host CPU)
 - **App Detail Page** — Live logs terminal (CodeMirror), configuration editor, exposure settings (local/Cloudflare/Tailscale), backup management
 - **Custom Apps** — Docker Compose editor for user-defined apps with dynamic form generation from JSON Schema
 - **Settings** — Theme (dark/light), language selector, timezone, advanced settings toggles

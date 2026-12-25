@@ -2,6 +2,8 @@ import { Skeleton } from '@/components/ui/Skeleton/Skeleton';
 import { getMarketplaceAppImageUrl } from '@/lib/marketplace-image-url';
 import { paidSurfacesVisible } from '@/lib/paid-surfaces';
 import { storeBrowseQueryString } from '@/lib/store-browse-params';
+import { isArchitectureSupported } from '@/modules/app/helpers/architecture-support';
+import { useHubArchitecture } from '@/modules/app/hooks/use-hub-architecture';
 import { useAppStoreState } from '@/stores/app-store';
 import type { AppInfoSimple } from '@/types/app.types';
 import { Check, Download } from 'lucide-react';
@@ -10,7 +12,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 
-type AppCardApp = Pick<AppInfoSimple, 'urn' | 'name' | 'short_desc'> & { icon?: string | null };
+type AppCardApp = Pick<AppInfoSimple, 'urn' | 'name' | 'short_desc'> & { icon?: string | null; supported_architectures?: readonly string[] };
 
 interface AppCardProps {
   app: AppCardApp;
@@ -26,6 +28,8 @@ function resolveAppCardImageUrl(app: AppCardApp, imageUrlOverride?: string | nul
 export const AppCard: React.FC<AppCardProps> = ({ app, isLoading, isInstalled, imageUrlOverride }) => {
   const { t } = useTranslation();
   const { search, category, storeId: browseStoreId } = useAppStoreState();
+  const hubArchitecture = useHubArchitecture();
+  const isUnavailable = !isInstalled && !isArchitectureSupported(app.supported_architectures, hubArchitecture);
   const [appId, storeId] = app.urn.split(':');
   const browseQuery = storeBrowseQueryString({
     q: search.trim() ? search : undefined,
@@ -97,7 +101,8 @@ export const AppCard: React.FC<AppCardProps> = ({ app, isLoading, isInstalled, i
           title={app.name}
           className="mb-1 line-clamp-2 text-base font-medium text-foreground transition-colors group-hover:text-primary sm:text-lg"
         >
-          {app.name}
+          {/* The footer shows the label. Here it is heard with the name, also by someone moving from heading to heading. */}
+          {app.name} {isUnavailable && <span className="sr-only">{t('APP_CARD_NOT_AVAILABLE')}</span>}
         </h3>
         {/*
           Clamp the description itself. A nested span from a character cutoff
@@ -107,11 +112,15 @@ export const AppCard: React.FC<AppCardProps> = ({ app, isLoading, isInstalled, i
           {app.short_desc}
         </p>
 
-        <div className="flex items-center justify-end mt-auto">
+        <div className="flex min-h-8 items-center justify-end mt-auto">
           {isInstalled ? (
             <span className="flex h-8 w-8 items-center justify-center" title={t('APP_CARD_INSTALLED')}>
               <Check className="h-4 w-4 text-success" aria-hidden />
               <span className="sr-only">{t('APP_CARD_INSTALLED')}</span>
+            </span>
+          ) : isUnavailable ? (
+            <span className="w-full break-words text-xs text-muted-foreground" aria-hidden>
+              {t('APP_CARD_NOT_AVAILABLE')}
             </span>
           ) : (
             <span className="flex h-8 w-8 items-center justify-center text-muted-foreground" aria-hidden>

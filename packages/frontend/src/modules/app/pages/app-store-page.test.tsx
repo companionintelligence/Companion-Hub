@@ -142,6 +142,10 @@ vi.mock('@/stores/app-store', () => ({
   useAppStoreState: () => mockStoreState,
 }));
 
+vi.mock('@/context/app-context', () => ({
+  useAppContext: () => ({ architecture: 'amd64', isLoading: false, loadFailed: false }),
+}));
+
 import { pullAppStores } from '@/api-client/sdk.gen';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';

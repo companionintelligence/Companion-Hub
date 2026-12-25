@@ -3,7 +3,6 @@ import {
   normalizeStoreListingsPayload,
   type HubStoreApp,
   CI_MARKETPLACE_STORE_ID,
-  mapPortalStoreAppToHub,
   portalStoreListingsQueryOptions,
   type PortalStoreListingsParams,
 } from '@/lib/portal-store';
@@ -35,10 +34,7 @@ export type FeaturedStoreBundle = {
 
 function remapStore(apps: HubStoreApp[], storeId: string): HubStoreApp[] {
   if (storeId === CI_MARKETPLACE_STORE_ID) return apps;
-  return apps.map((app) => {
-    const slug = app.urn.split(':')[0] ?? app.urn;
-    return mapPortalStoreAppToHub({ id: slug, name: app.name, short_desc: app.short_desc, categories: app.categories, icon: app.iconUrl }, storeId);
-  });
+  return apps.map((app) => ({ ...app, urn: `${app.urn.split(':')[0] ?? app.urn}:${storeId}` }));
 }
 
 export const getFeaturedStoreBundleQueryKey = (storeId = CI_MARKETPLACE_STORE_ID) => ['portal', 'featured-bundle', storeId] as const;

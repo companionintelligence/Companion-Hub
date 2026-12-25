@@ -1,7 +1,9 @@
 import { Card, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/Table/Table';
+import { isArchitectureSupported } from '@/modules/app/helpers/architecture-support';
 import { getCategoryLabel } from '@/modules/app/helpers/category-label';
 import { iconClassForCategory, iconForCategory } from '@/modules/app/helpers/table-helpers';
+import { useHubArchitecture } from '@/modules/app/hooks/use-hub-architecture';
 import type { AltEntry, AltsCategory } from '@/modules/onboarding/helpers/types';
 import clsx from 'clsx';
 import { ArrowRight } from 'lucide-react';
@@ -11,12 +13,14 @@ import { useTranslation } from 'react-i18next';
 type AlternativesCatalogProps = {
   alternatives: AltsCategory;
   marketplaceSlug: string;
+  installedAppUrns: Set<string>;
   title?: string;
   subtitle?: string;
 };
 
-export function AlternativesCatalog({ alternatives, marketplaceSlug, title, subtitle }: AlternativesCatalogProps) {
+export function AlternativesCatalog({ alternatives, marketplaceSlug, installedAppUrns, title, subtitle }: AlternativesCatalogProps) {
   const { t } = useTranslation();
+  const hubArchitecture = useHubArchitecture();
 
   return (
     <div className="min-w-0 space-y-6">
@@ -68,14 +72,26 @@ export function AlternativesCatalog({ alternatives, marketplaceSlug, title, subt
                         <div className="flex flex-wrap gap-2">
                           {item.alternatives.map((alt) => {
                             if (alt.appSlug) {
+                              const isUnavailable =
+                                !installedAppUrns.has(`${alt.appSlug}:${marketplaceSlug}`) &&
+                                !isArchitectureSupported(alt.supported_architectures, hubArchitecture);
                               return (
                                 <Link
                                   key={alt.name}
                                   to={`/store/${marketplaceSlug}/${alt.appSlug}`}
-                                  className="flex items-center gap-2 rounded-full bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary transition-colors hover:bg-primary/20"
+                                  className={clsx(
+                                    'flex items-center gap-2 bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary transition-colors hover:bg-primary/20',
+                                    // The label makes the pill several lines high, most of all on a phone. It keeps the corners of a one-line pill.
+                                    isUnavailable ? 'rounded-[17px]' : 'rounded-full',
+                                  )}
                                 >
                                   {alt.icon && <img src={alt.icon} alt={alt.name} className="h-5 w-5 rounded-full object-cover" loading="lazy" />}
-                                  {alt.name}
+                                  <span>
+                                    {alt.name}{' '}
+                                    {isUnavailable && (
+                                      <span className="block text-xs font-normal text-muted-foreground">{t('APP_CARD_NOT_AVAILABLE')}</span>
+                                    )}
+                                  </span>
                                   <ArrowRight className="h-3 w-3 shrink-0" />
                                 </Link>
                               );

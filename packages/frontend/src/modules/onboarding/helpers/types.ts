@@ -3,6 +3,7 @@ export interface AltAlternative {
   icon: string;
   url: string;
   appSlug?: string;
+  supported_architectures?: string[];
 }
 
 export interface AltProprietary {

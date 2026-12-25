@@ -50,6 +50,18 @@ is required or optional, supported host platforms, and the declared minimum
 VRAM before the user starts an install. This is a disclosure layer; lifecycle
 preflight remains the enforcement point for host-device availability.
 
+An app whose listing names processors (`supported_architectures`), but not this Hub's, says **Not
+available for this Hub's computer** (`APP_CARD_NOT_AVAILABLE`) on its store card and in the Alternatives
+view. It is a label only: nothing is hidden, sorted or blocked by it.
+
+- The rule is `isArchitectureSupported` (`src/modules/app/helpers/architecture-support.ts`), the same one
+  that greys out Install on the app's page. The Hub refuses every one of these installs, even where Docker
+  could emulate the processor. An app that lists both processors gets no label, also if it runs emulated.
+- There is no label for an installed app, for a listing without processors, or while the Hub's processor
+  is unknown. Use `useHubArchitecture()` for that last one: the app context says `amd64` until it has loaded.
+- Store cards read the processors from the listing. Portal's alternatives don't name them, so
+  `MarketplaceService.getStoreAlternatives` adds them from the catalog in memory, or from the last synced one.
+
 ## Hub status gate
 
 `packages/frontend/src/components/hub-status/hub-status.tsx` blocks the Tauri UI until the Hub API is healthy. **iOS/Android** (the thin-client app, including `ios:dev` / `android:dev`) skip this local-Hub gate and go to `/connect` until a remote Hub is chosen. **Mac / Linux / Windows** (browser or desktop Tauri) always set up a Hub the normal way — registration, login, onboarding. Do not send those clients to cloud connect.

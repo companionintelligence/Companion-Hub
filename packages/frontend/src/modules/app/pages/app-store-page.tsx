@@ -445,7 +445,7 @@ export default () => {
           {!isAlternativesDataLoading && !isAlternativesDataError && !hasAlternativeMatches ? (
             <EmptyPage title="APP_STORE_NO_RESULTS" subtitle="APP_STORE_NO_RESULTS_SUBTITLE" />
           ) : !isAlternativesDataLoading && !isAlternativesDataError ? (
-            <AlternativesCatalog alternatives={filteredAlts} marketplaceSlug={marketplaceSlug} />
+            <AlternativesCatalog alternatives={filteredAlts} marketplaceSlug={marketplaceSlug} installedAppUrns={installedAppUrns} />
           ) : null}
         </div>
       ) : catalogFailed ? (
@@ -463,6 +463,7 @@ export default () => {
             <AlternativesCatalog
               alternatives={filteredAlts}
               marketplaceSlug={marketplaceSlug}
+              installedAppUrns={installedAppUrns}
               title={t('APP_STORE_ALTERNATIVES')}
               subtitle={t('APP_STORE_ALTERNATIVES_SUBTITLE')}
             />
