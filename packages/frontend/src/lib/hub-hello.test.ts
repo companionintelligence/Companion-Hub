@@ -51,6 +51,21 @@ describe('decideHubHello', () => {
     });
   });
 
+  // The Hub that comes back can be the old one, and its hello looks like one from before it stopped.
+  it('stops waiting at once when the Hub on the old version says the new one did not work', () => {
+    const pending = { fromVersion: '0.2.71', startedAt: NOW - 30_000 };
+    expect(
+      decideHubHello({
+        helloVersion: '0.2.71',
+        helloFailedUpdate: '0.2.72',
+        bundleVersion: '0.2.71',
+        pending,
+        sameOriginBundle: true,
+        now: NOW,
+      }),
+    ).toEqual({ kind: 'update_failed', version: '0.2.71' });
+  });
+
   it('uses the bundle as the baseline for a legacy marker on a same-origin tab', () => {
     const legacy = { fromVersion: null, startedAt: null };
     expect(decideHubHello({ helloVersion: '0.2.71', bundleVersion: '0.2.71', pending: legacy, sameOriginBundle: true, now: NOW })).toEqual({
@@ -248,6 +263,58 @@ describe('applyHubHello', () => {
     expect(isStackUpdatePending()).toBe(false);
     expect(effects.reload).not.toHaveBeenCalled();
     unsubscribe();
+  });
+
+  it('ends the wait for an update that failed, and leaves no message behind for the next panel', () => {
+    markStackUpdatePending('0.2.71', NOW - STACK_UPDATE_NOT_CONFIRMED_AFTER_MS - 1);
+    const outcomes: unknown[] = [];
+    const unsubscribe = subscribeStackUpdate((outcome) => outcomes.push(outcome));
+    const effects = { invalidateVersion: vi.fn(), reload: vi.fn() };
+
+    applyHubHello('0.2.71', { bundleVersion: '0.2.71', helloFailedUpdate: '0.2.72', sameOriginBundle: true, now: NOW }, effects);
+    unsubscribe();
+
+    expect(outcomes).toEqual([{ state: 'failed', version: '0.2.71' }]);
+    expect(isStackUpdatePending()).toBe(false);
+    expect(readKeptStackUpdateOutcome()).toBeNull();
+    expect(effects.reload).not.toHaveBeenCalled();
+  });
+
+  it('takes back "updated" when the new version greeted this tab and then broke', () => {
+    markStackUpdatePending('0.2.71', NOW - 30_000);
+    const effects = { invalidateVersion: vi.fn(), reload: vi.fn() };
+    applyHubHello('0.2.72', { bundleVersion: '0.2.71', helloBuildVersion: '0.2.72', sameOriginBundle: true, now: NOW }, effects);
+    expect(readKeptStackUpdateOutcome()).toEqual({ state: 'completed', version: '0.2.72' });
+
+    // The tab is on the new version's bundle by now, and the old Hub answers.
+    applyHubHello(
+      '0.2.71',
+      { bundleVersion: '0.2.72', helloBuildVersion: '0.2.71', helloFailedUpdate: '0.2.72', sameOriginBundle: true, now: NOW },
+      effects,
+    );
+
+    expect(readKeptStackUpdateOutcome()).toBeNull();
+    expect(effects.reload).toHaveBeenCalledTimes(2);
+  });
+
+  // The phone app brings its own pages, so it never reloads for a Hub.
+  it('takes back "updated" on a page that does not reload', () => {
+    markStackUpdatePending('0.2.71', NOW - 30_000);
+    const outcomes: unknown[] = [];
+    const unsubscribe = subscribeStackUpdate((outcome) => outcomes.push(outcome));
+    const effects = { invalidateVersion: vi.fn(), reload: vi.fn() };
+    const page = { bundleVersion: '0.2.70', sameOriginBundle: false, now: NOW };
+
+    applyHubHello('0.2.72', { ...page, helloBuildVersion: '0.2.72' }, effects);
+    applyHubHello('0.2.71', { ...page, helloBuildVersion: '0.2.71', helloFailedUpdate: '0.2.72' }, effects);
+    unsubscribe();
+
+    expect(outcomes).toEqual([
+      { state: 'completed', version: '0.2.72' },
+      { state: 'failed', version: '0.2.71' },
+    ]);
+    expect(effects.invalidateVersion).toHaveBeenCalledTimes(2);
+    expect(effects.reload).not.toHaveBeenCalled();
   });
 
   it('reloads a stale tab once per image version, even when the env file never changes', () => {

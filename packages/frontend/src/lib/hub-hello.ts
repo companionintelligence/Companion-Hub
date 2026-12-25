@@ -1,4 +1,10 @@
-import { type StackUpdatePending, keepStackUpdateOutcome, readStackUpdatePending, resolveStackUpdate } from './desktop-stack-session';
+import {
+  type StackUpdatePending,
+  clearKeptStackUpdateOutcome,
+  keepStackUpdateOutcome,
+  readStackUpdatePending,
+  resolveStackUpdate,
+} from './desktop-stack-session';
 
 /**
  * What to do with a `hub_hello` — the first message on every app SSE stream, carrying the
@@ -6,10 +12,12 @@ import { type StackUpdatePending, keepStackUpdateOutcome, readStackUpdatePending
  *
  * A stack update recreates the Hub container. The page's EventSource drops, reconnects
  * with backoff, and the reconnect that succeeds is the new Hub — so the hello is the push
- * signal that the update finished, and nothing has to poll. Two catches this decides:
+ * signal that the update finished, and nothing has to poll. Three catches this decides:
  *
  * - The reconnect can land on the OLD container if it has not stopped yet. A hello with
  *   the version the update started from means "not yet", not "done".
+ * - The updater puts the old version back when the new one does not work. That Hub says so
+ *   in its hello (`failedUpdate`), so the page can stop waiting.
  * - A same-origin tab is running the bundle the old Hub served. Once the Hub runs a
  *   different image than the one that built that bundle, it is stale (new hashed assets),
  *   so it reloads — once per image version.
@@ -24,6 +32,7 @@ const RELOADED_FOR_VERSION_KEY = 'ci-hub-reloaded-for-hub-version';
 export type HubHelloDecision =
   | { kind: 'none' }
   | { kind: 'update_completed'; version: string }
+  | { kind: 'update_failed'; version: string }
   | { kind: 'update_not_confirmed'; version: string }
   /** `version` here is the running image's build stamp, which keys the once-per-version reload. */
   | { kind: 'bundle_stale'; version: string };
@@ -32,6 +41,8 @@ export interface HubHelloInput {
   helloVersion: string | null | undefined;
   /** The hello's `buildVersion`: the running image's build stamp. Absent on an unstamped image or an older Hub. */
   helloBuildVersion?: string | null;
+  /** The hello's `failedUpdate`: the newer version that did not work on this Hub. Absent when there is none. */
+  helloFailedUpdate?: string | null;
   /** `import.meta.env.CI_HUB_VERSION` — the version this bundle was built as. */
   bundleVersion: string | null | undefined;
   pending: StackUpdatePending | null;
@@ -59,6 +70,9 @@ export function decideHubHello(input: HubHelloInput): HubHelloDecision {
     if (baseline === null || hello !== baseline) {
       return { kind: 'update_completed', version: hello };
     }
+    if (input.helloFailedUpdate) {
+      return { kind: 'update_failed', version: hello };
+    }
     if (pending.startedAt !== null && input.now - pending.startedAt > STACK_UPDATE_NOT_CONFIRMED_AFTER_MS) {
       return { kind: 'update_not_confirmed', version: hello };
     }
@@ -72,7 +86,8 @@ export function decideHubHello(input: HubHelloInput): HubHelloDecision {
   if (input.sameOriginBundle && bundle && build && bundle !== build) {
     return { kind: 'bundle_stale', version: build };
   }
-  return { kind: 'none' };
+  // The new version can have greeted this page before it broke, and a page that does not reload still says so.
+  return input.helloFailedUpdate ? { kind: 'update_failed', version: hello } : { kind: 'none' };
 }
 
 export interface HubHelloEffects {
@@ -96,17 +111,21 @@ function claimReloadForVersion(version: string): boolean {
 /** Apply a `hub_hello`: decide, then run the side effects that decision calls for. */
 export function applyHubHello(
   helloVersion: string | null | undefined,
-  context: Pick<HubHelloInput, 'bundleVersion' | 'helloBuildVersion' | 'sameOriginBundle'> & { now?: number },
+  context: Pick<HubHelloInput, 'bundleVersion' | 'helloBuildVersion' | 'helloFailedUpdate' | 'sameOriginBundle'> & { now?: number },
   effects: HubHelloEffects,
 ): HubHelloDecision {
   const decision = decideHubHello({
     helloVersion,
     helloBuildVersion: context.helloBuildVersion,
+    helloFailedUpdate: context.helloFailedUpdate,
     bundleVersion: context.bundleVersion,
     sameOriginBundle: context.sameOriginBundle,
     pending: readStackUpdatePending(),
     now: context.now ?? Date.now(),
   });
+
+  // The new version can have greeted this tab before it broke, which kept "updated" for the next Settings panel.
+  if (context.helloFailedUpdate) clearKeptStackUpdateOutcome();
 
   switch (decision.kind) {
     case 'update_completed': {
@@ -121,6 +140,10 @@ export function applyHubHello(
       }
       break;
     }
+    case 'update_failed':
+      resolveStackUpdate({ state: 'failed', version: decision.version });
+      effects.invalidateVersion();
+      break;
     case 'update_not_confirmed':
       resolveStackUpdate({ state: 'not_confirmed', version: decision.version });
       effects.invalidateVersion();

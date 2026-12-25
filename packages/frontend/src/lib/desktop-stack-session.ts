@@ -32,6 +32,11 @@ export interface StackUpdatePending {
 
 export type StackUpdateOutcome =
   | { state: 'completed'; version: string }
+  /**
+   * The new version did not work and the Hub still runs `version`. A Settings panel that opens later asks
+   * the Hub, which knows why, so `readKeptStackUpdateOutcome` leaves this one out.
+   */
+  | { state: 'failed'; version: string }
   /** The Hub came back on the version it left on, well after the request — the recreate did not land. */
   | { state: 'not_confirmed'; version: string };
 
