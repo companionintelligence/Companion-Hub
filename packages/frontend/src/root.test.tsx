@@ -498,6 +498,23 @@ describe('root shouldRevalidate', () => {
     ).toBe(true);
   });
 
+  it('does not wait for the session check when only the query changes, even before bootstrap is warm', async () => {
+    // The Hub doesn't answer, so bootstrap stays cold. In the phone app it always does.
+    userContext.mockRejectedValue(new Error('offline'));
+    await clientLoader({ request: new Request('http://localhost/store') } as never);
+    const runsFor = (address: string) =>
+      shouldRevalidate({
+        currentUrl: new URL('http://localhost/store?category=all'),
+        nextUrl: new URL(address, 'http://localhost'),
+        defaultShouldRevalidate: true,
+      });
+
+    expect(runsFor('/store?category=media')).toBe(false);
+    // Another page still runs it, and so does a revalidation, which keeps the address.
+    expect(runsFor('/settings?category=media')).toBe(true);
+    expect(runsFor('/store?category=all')).toBe(true);
+  });
+
   it('revalidates when navigating to login', async () => {
     userContext.mockResolvedValue({
       data: {
