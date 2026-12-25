@@ -11,6 +11,7 @@ import { AppsRepository } from '@/modules/apps/apps.repository';
 import { cloudflareOriginHostnameFor, publishesCloudflarePublicRoute } from '@/modules/apps/app-public-routing.helpers';
 import { NestedBindMountsError } from '@/modules/docker/bind-mount-guard';
 import { DockerComposeBuilder } from '@/modules/docker/builders/compose.builder';
+import { namesCertificateResolver } from '@/modules/docker/builders/traefik-labels.builder';
 import { appUrnLabelSets, listContainersMatchingAnyLabelSets } from '@/modules/docker/hub-container-query';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { MarketplaceService } from '@/modules/marketplace/marketplace.service';
@@ -270,6 +271,13 @@ export async function prepareAppComposeDir(
       }
     }
 
+    // The start after a Hub update (`onlyRecreateChanged`) must not recreate a running app over a label it
+    // can do without. The file still is what the app's containers were made from: it is written again below.
+    const { appName, appStoreId } = extractAppUrn(appUrn);
+    const keepCertificateResolver =
+      form.onlyRecreateChanged === true &&
+      namesCertificateResolver((await appFilesManager.getDockerComposeYaml(appUrn)).content, appIdOf(appName, appStoreId));
+
     const dockerComposeBuilder = new DockerComposeBuilder(domain, localDomain, posixPermissionsSupported, {
       loopbackHostPort,
       // A mount a data move relocated keeps its named volume where the Hub uses one (see `dataMoves`).
@@ -280,6 +288,7 @@ export async function prepareAppComposeDir(
       // The hosts the Hub set for this app. compose expands one it left unset from the Hub's own
       // environment or a user env file, so an app's router rule may name only these.
       hostVariables: OWN_HOST_VARIABLES.filter((name) => envMap.has(name)),
+      keepCertificateResolver,
     });
     const subnet = await subnetManager.allocateSubnet(appUrn, 0, options?.excludeSubnets ?? []);
 

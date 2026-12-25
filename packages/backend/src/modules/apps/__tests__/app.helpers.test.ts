@@ -223,6 +223,41 @@ describe('AppHelpers', () => {
       expect(written.get('CI_HUB_VERSION')).toBe('0.2.99');
     });
 
+    // compose recreates a container whose app.env changed. Every Hub update changes the Hub's version, so the
+    // start after one recreated every running app.
+    it('leaves app.env as it was on the start after a Hub update, and writes the new version on any other', async () => {
+      const realEnvUtils = new EnvUtils();
+      envUtils.envStringToMap.mockImplementation(realEnvUtils.envStringToMap);
+      envUtils.envMapToString.mockImplementation(realEnvUtils.envMapToString);
+      let appEnv = '';
+      appFilesManager.getAppEnv.mockImplementation(async () => ({ path: '/data/app.env', content: appEnv }));
+      const startOnHub = async (hubVersion: string, form: { onlyRecreateChanged?: boolean }) => {
+        filesystem.readTextFile.mockResolvedValue(`DOMAIN=example.com\nCI_HUB_VERSION=${hubVersion}\nTZ=Europe/Berlin\n`);
+        await appHelpers.generateEnvFile(testAppUrn, form);
+        appEnv = appFilesManager.writeAppEnv.mock.calls.at(-1)?.[1] ?? '';
+        return appEnv;
+      };
+
+      const installed = await startOnHub('0.2.98', {});
+      expect(installed).toContain('CI_HUB_VERSION=0.2.98');
+
+      expect(await startOnHub('0.2.99', { onlyRecreateChanged: true })).toBe(installed);
+      expect(await startOnHub('0.3.0', { onlyRecreateChanged: true })).toBe(installed);
+      expect(await startOnHub('0.3.0', {})).toBe(installed.replace('CI_HUB_VERSION=0.2.98', 'CI_HUB_VERSION=0.3.0'));
+    });
+
+    it('writes the current version on the start after a Hub update when app.env has none', async () => {
+      const realEnvUtils = new EnvUtils();
+      envUtils.envStringToMap.mockImplementation(realEnvUtils.envStringToMap);
+      envUtils.envMapToString.mockImplementation(realEnvUtils.envMapToString);
+      appFilesManager.getAppEnv.mockResolvedValue({ path: '/data/app.env', content: 'TZ=Europe/Berlin\n' });
+      filesystem.readTextFile.mockResolvedValue('CI_HUB_VERSION=0.2.99\nTZ=Europe/Berlin\n');
+
+      await appHelpers.generateEnvFile(testAppUrn, { onlyRecreateChanged: true });
+
+      expect(appFilesManager.writeAppEnv.mock.calls.at(-1)?.[1]).toContain('CI_HUB_VERSION=0.2.99');
+    });
+
     it('still honours the documented operator pins from the Hub .env', async () => {
       // These are the values `setUnlessOperatorSet` and the maps-key gate read
       // back from the seed on purpose; the allowlist must not silently turn

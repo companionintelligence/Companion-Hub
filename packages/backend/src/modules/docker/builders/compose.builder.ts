@@ -112,6 +112,8 @@ export interface ComposeBuilderOptions {
    * nested its folders can then still be stopped and updated to a version that keeps them apart.
    */
   refuseNestedBindMounts?: boolean;
+  /** Keep naming the certificate resolver on the Hub's own routers, which the running app does (`namesCertificateResolver`). */
+  keepCertificateResolver?: boolean;
 }
 
 /**
@@ -220,6 +222,7 @@ export class DockerComposeBuilder {
   private knownAppIds: string[] = [];
   private hostVariables?: string[];
   private refuseNestedBindMounts = true;
+  private keepCertificateResolver = false;
 
   /**
    * @param posixPermissionsSupported Whether the app-data filesystem can carry POSIX
@@ -310,6 +313,9 @@ export class DockerComposeBuilder {
     }
     if (options.refuseNestedBindMounts !== undefined) {
       this.refuseNestedBindMounts = options.refuseNestedBindMounts;
+    }
+    if (options.keepCertificateResolver !== undefined) {
+      this.keepCertificateResolver = options.keepCertificateResolver;
     }
     return this;
   }
@@ -614,6 +620,7 @@ export class DockerComposeBuilder {
         cloudflarePublicHostname: this.cloudflarePublicHostname,
         localDomain: this.localDomain,
         httpsBackend: params.httpsBackend,
+        keepCertificateResolver: this.keepCertificateResolver,
       });
 
       traefikBuilder.addCloudflareLabels();

@@ -14,6 +14,8 @@ interface TraefikLabelsArgs {
   localDomain?: string;
   tailscaleHostname?: string;
   httpsBackend?: boolean;
+  /** Name the certificate resolver as Hubs up to 0.3.25 did, for an app that runs with that label ({@link namesCertificateResolver}). */
+  keepCertificateResolver?: boolean;
 }
 
 /** The app's router on the `web` entry point, which the Cloudflare tunnel connects to: `<app id>-insecure`. */
@@ -537,10 +539,22 @@ const PRIVATE_HOST_NAME = /(^|\.)(localhost|local|lan|internal|home\.arpa)$/i;
  * HTTPS with Traefik's default certificate. A router that said neither would be left to the entry
  * point, and on a Traefik still running the old traefik.yml that means a certificate request.
  */
-function routerTlsLabel(router: string, hostname: string): Record<string, string> {
-  return process.env.ACME_EMAIL?.trim() && !PRIVATE_HOST_NAME.test(hostname)
-    ? { [`traefik.http.routers.${router}.tls.certresolver`]: 'myresolver' }
+function routerTlsLabel(router: string, hostname: string, keepCertificateResolver = false): Record<string, string> {
+  return keepCertificateResolver || (process.env.ACME_EMAIL?.trim() && !PRIVATE_HOST_NAME.test(hostname))
+    ? { [certificateResolverLabel(router)]: 'myresolver' }
     : { [`traefik.http.routers.${router}.tls`]: 'true' };
+}
+
+const certificateResolverLabel = (router: string) => `traefik.http.routers.${router}.tls.certresolver`;
+
+/**
+ * Whether an app's compose file, as the Hub last wrote it, names the certificate resolver on the Hub's own router.
+ *
+ * Hubs up to 0.3.25 named it for every app on Public web. The label is harmless where it can't be used: Traefik logs
+ * an error and serves its default certificate, as it does without it. So it is no reason to recreate a running app.
+ */
+export function namesCertificateResolver(composeFile: string | null | undefined, appId: string): boolean {
+  return composeFile?.includes(certificateResolverLabel(appId)) ?? false;
 }
 
 export class TraefikLabelsBuilder {
@@ -604,7 +618,7 @@ export class TraefikLabelsBuilder {
       [`traefik.http.routers.${this.params.appId}-${this.params.storeId}.rule`]: hostRule,
       [`traefik.http.routers.${this.params.appId}-${this.params.storeId}.entrypoints`]: 'websecure',
       [`traefik.http.routers.${this.params.appId}-${this.params.storeId}.service`]: `${this.params.appId}-${this.params.storeId}`,
-      ...routerTlsLabel(`${this.params.appId}-${this.params.storeId}`, this.params.cloudflareOriginHostname),
+      ...routerTlsLabel(`${this.params.appId}-${this.params.storeId}`, this.params.cloudflareOriginHostname, this.params.keepCertificateResolver),
     });
 
     if (this.params.cloudflarePublicHostname) {
@@ -641,7 +655,7 @@ export class TraefikLabelsBuilder {
         [`traefik.http.routers.${swResetRouter}.rule`]: swResetRule,
         [`traefik.http.routers.${swResetRouter}.entrypoints`]: 'websecure',
         [`traefik.http.routers.${swResetRouter}.service`]: `${this.params.appId}-${this.params.storeId}`,
-        ...routerTlsLabel(swResetRouter, this.params.cloudflareOriginHostname),
+        ...routerTlsLabel(swResetRouter, this.params.cloudflareOriginHostname, this.params.keepCertificateResolver),
         [`traefik.http.routers.${swResetRouter}.middlewares`]: swResetChain,
       });
     }

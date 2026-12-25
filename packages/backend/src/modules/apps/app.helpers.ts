@@ -875,6 +875,15 @@ export class AppHelpers {
     const appEnv = await this.appFilesManager.getAppEnv(appUrn);
     const existingAppEnvMap = this.envUtils.envStringToMap(appEnv.content);
 
+    // The start after a Hub update recreates only what changed for the app (`onlyRecreateChanged`). The
+    // Hub's own version changes with every update, so writing it anew recreated every running app each
+    // time, which restarts it and drops what it wrote outside its volumes. Such a start keeps the version
+    // the app has. Every other start recreates the containers anyway and writes the current one.
+    const versionOfLastStart = existingAppEnvMap.get('CI_HUB_VERSION');
+    if (form.onlyRecreateChanged && versionOfLastStart) {
+      envMap.set('CI_HUB_VERSION', versionOfLastStart);
+    }
+
     // A manifest that names a value the Hub sets for the app gets the Hub's value. The manifest
     // schema refuses such a manifest, so this is only for one that reaches here some other way.
     const leaveOutManifestEnv = (name: string, source: string) => {

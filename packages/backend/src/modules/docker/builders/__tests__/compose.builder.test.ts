@@ -8,6 +8,7 @@ import yaml from 'yaml';
 import { NestedBindMountsError } from '../../bind-mount-guard';
 import { DockerComposeBuilder, volumePathsBeforeMoves } from '../compose.builder';
 import { ServiceBuilder } from '../service.builder';
+import { namesCertificateResolver } from '../traefik-labels.builder';
 
 const urn = createAppUrn('nginx', 'store-id');
 const subnet = '10.128.1.0/24';
@@ -31,6 +32,33 @@ describe('DockerComposeBuilder', () => {
 
     const compose = await composeBuilder.getDockerCompose([service], {}, urn, subnet);
     expect(compose).toMatchSnapshot();
+  });
+
+  it('writes the certificate resolver a running app has again, and tells such a compose file from one without it', async () => {
+    const service: ServiceInput = { name: 'nginx', image: 'nginx', internalPort: 80, isMain: true };
+    const form = { exposureMode: 'cloudflare' as const, enableAuth: true };
+    const build = (keepCertificateResolver: boolean) =>
+      new DockerComposeBuilder('ci.computer', 'ci.lan', true, { keepCertificateResolver }).getDockerCompose(
+        [service],
+        form,
+        urn,
+        subnet,
+        'ci.computer',
+        'ci.lan',
+        undefined,
+        'nginx-hub.ci.lan',
+      );
+
+    const kept = await build(true);
+    const current = await build(false);
+
+    expect(yaml.parse(kept).services.nginx.labels).toMatchObject({
+      'traefik.http.routers.nginx-store-id.tls.certresolver': 'myresolver',
+      'traefik.http.routers.nginx-store-id-sw-reset.tls.certresolver': 'myresolver',
+    });
+    expect(namesCertificateResolver(kept, 'nginx-store-id')).toBe(true);
+    expect(namesCertificateResolver(current, 'nginx-store-id')).toBe(false);
+    expect(namesCertificateResolver(null, 'nginx-store-id')).toBe(false);
   });
 
   it('labels the app network as Hub-managed and leaves the shared Hub networks unlabelled', async () => {
