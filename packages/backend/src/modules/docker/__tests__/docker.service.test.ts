@@ -3150,6 +3150,55 @@ describe('DockerService', () => {
           expect(settledAfterMs).toBe(s(126));
         });
 
+        describe('beside a server whose health check says starting', () => {
+          const server = (upAfter: number, then: 'healthy' | 'unhealthy'): FakeContainer => ({
+            id: 'server',
+            name: 'app-server',
+            healthcheck: uptimeKumaHealthcheck,
+            at: (elapsed) => ({ state: 'running', health: elapsed < upAfter ? 'starting' : then }),
+          });
+
+          it('passes one that crashes until that server is up, however long that takes', async () => {
+            withContainers([server(s(200), 'healthy'), web(restartedByDocker((_run, startedAt) => (startedAt < s(200) ? s(15) : s(3600))))]);
+
+            const { result, settledAfterMs } = await probe();
+
+            expect(result.healthy).toBe(true);
+            // The first run after the server came up began at 211.4 s and was first seen at 212 s.
+            expect(settledAfterMs).toBe(s(232));
+          });
+
+          it('fails one that still crashes 120 s after that server is up', async () => {
+            withContainers([server(s(200), 'healthy'), web(restartedByDocker(() => s(15)))]);
+
+            const { result, settledAfterMs } = await probe();
+
+            expect(result.healthy).toBe(false);
+            expect(settledAfterMs).toBeGreaterThanOrEqual(s(318));
+            expect(settledAfterMs).toBeLessThanOrEqual(s(342));
+            expect(result.message).toContain('app-web keeps restarting');
+          });
+
+          it('is named too when that server fails its health check', async () => {
+            withContainers([server(s(300), 'unhealthy'), { id: 'db', name: 'app-db', at: restartedByDocker(() => 50) }]);
+
+            const { result, settledAfterMs } = await probe();
+
+            expect(result.healthy).toBe(false);
+            expect(settledAfterMs).toBe(s(300));
+            expect(result.message).toBe(`Health probe failed for ${testUrn}: app-server (unhealthy), app-db keeps restarting (exit 1)`);
+          });
+
+          it('has an answer by waitUntil', async () => {
+            withContainers([server(s(200), 'healthy'), web(restartedByDocker(() => s(5)))]);
+
+            const { result, settledAfterMs } = await probe({ ...updateProbe, waitUntil: probeStartedAt + s(60) });
+
+            expect(result.healthy).toBe(false);
+            expect(settledAfterMs).toBeLessThanOrEqual(s(60));
+          });
+        });
+
         it('fails one that ends with an error and is not restarted', async () => {
           withContainers([web((elapsed) => (elapsed < s(9) ? { state: 'running' } : { state: 'exited', exitCode: 1 }))]);
 

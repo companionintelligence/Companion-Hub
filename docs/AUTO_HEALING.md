@@ -269,8 +269,10 @@ session, so it carries no log text.
 An update checks the new version with the same watch (`DockerService.verifyContainerHealthProbe`).
 Its answer is final, because a yes throws away the snapshot the update can be undone with. So a
 container without a health check has to run for 20 s, and one seen crashing has 120 s to settle
-(`APP_CAME_UP_TIMING_AFTER_UPDATE`). A container with a health check has to turn `healthy` and gets at
-least its own start period for that. Here a one-shot that exited with an error is a failure as well.
+(`APP_CAME_UP_TIMING_AFTER_UPDATE`). While another container's health check says `starting`, those
+120 s don't begin, since a worker can crash until the server it needs is up. A container with a health
+check has to turn `healthy` and gets at least its own start period for that, up to 15 minutes. Here a
+one-shot that exited with an error is a failure as well.
 
 When the check fails, the Hub puts the previous version back, and the toast says whether that worked.
 It says nothing about the data: an update without a backup doesn't copy named volumes (see

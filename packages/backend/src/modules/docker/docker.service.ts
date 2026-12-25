@@ -3616,7 +3616,8 @@ export class DockerService {
    * `waitWhileStarting` also watches a container without a health check past the attempts, until
    * {@link AppCameUpWatch} says whether it keeps running. One look finds a container that crashes over
    * and over `running` too. It may crash at first, as one does that starts before its database, as long
-   * as it settles (see {@link APP_CAME_UP_TIMING_AFTER_UPDATE}).
+   * as it settles (see {@link APP_CAME_UP_TIMING_AFTER_UPDATE}). Its time to settle begins once the probe
+   * no longer waits for a container that is `starting`.
    *
    * `waitUntil` (epoch ms) ends either wait sooner when the caller has to be done by then. An aborted
    * `signal` stops the probe at once with `cancelled` set.
@@ -3640,11 +3641,13 @@ export class DockerService {
     // Looks in a row that Docker did not answer.
     let unansweredLooks = 0;
     const { settleWithinMs, upAfterCrashMs } = APP_CAME_UP_TIMING_AFTER_UPDATE;
-    const cameUpWatch = new AppCameUpWatch(probeStartedAt, {
-      ...APP_CAME_UP_TIMING_AFTER_UPDATE,
-      // A run after a crash that is under way when this time ends is still let finish, and that has to fit in too.
-      settleWithinMs: Math.max(0, Math.min(settleWithinMs, callerWaitMs - upAfterCrashMs)),
-    });
+    const watchFrom = (nowMs: number) =>
+      new AppCameUpWatch(nowMs, {
+        ...APP_CAME_UP_TIMING_AFTER_UPDATE,
+        // A run after a crash that is under way when this time ends is still let finish, and that has to fit in too.
+        settleWithinMs: Math.max(0, Math.min(settleWithinMs, probeStartedAt + callerWaitMs - nowMs - upAfterCrashMs)),
+      });
+    let cameUpWatch = watchFrom(probeStartedAt);
     // Read from the installed files, which during an update are already the new version's.
     const oneShotServices = await this.appFilesManager.getOneShotServiceNames(appUrn);
 
@@ -3742,16 +3745,20 @@ export class DockerService {
         }
       }
 
-      const cameUp = watchedContainers.length > 0 ? cameUpWatch.judge(watchedContainers, Date.now()) : undefined;
-      const isWatched = (c: ContainerHealthProbeDetail) => watchedContainers.some(({ id }) => id === c.id);
-      const keepsRestarting = (c: ContainerHealthProbeDetail) =>
-        cameUp?.outcome === 'failed' && cameUp.containers.some(({ containerName }) => containerName === c.name);
-
       // Docker has not made up its mind about a running container whose health check still says
       // `starting`; while its start period lasts, that is no reason to fail the probe.
       const isStarting = (c: ContainerHealthProbeDetail) =>
         waitWhileStarting && c.hasHealthCheck && c.healthStatus === 'starting' && c.state === 'running';
       const waitingFor = containerDetails.filter((c) => isStarting(c) && elapsedMs < (startingWaitMs.get(c.id) ?? HEALTH_STARTING_MIN_WAIT_MS));
+
+      // A worker can crash for as long as the server it needs is starting, so its time to settle begins after that.
+      if (waitingFor.length > 0) {
+        cameUpWatch = watchFrom(Date.now());
+      }
+      const cameUp = watchedContainers.length > 0 ? cameUpWatch.judge(watchedContainers, Date.now()) : undefined;
+      const isWatched = (c: ContainerHealthProbeDetail) => watchedContainers.some(({ id }) => id === c.id);
+      const keepsRestarting = (c: ContainerHealthProbeDetail) =>
+        cameUp?.outcome === 'failed' && cameUp.containers.some(({ containerName }) => containerName === c.name);
 
       // A container without a health check must be running UNLESS it exited cleanly (code 0) —
       // that's a completed one-shot init job (migrate-database, setup-secrets, fix-db-permissions,
@@ -3789,8 +3796,15 @@ export class DockerService {
           const describe = (c: ContainerHealthProbeDetail) =>
             isStarting(c) ? `${c.name} (still starting after ${formatSeconds(elapsedMs)})` : `${c.name} (${c.healthStatus || c.state})`;
           const reasons = unhealthyContainers.filter((c) => !keepsRestarting(c)).map(describe);
-          if (cameUp?.outcome === 'failed') {
-            const { message, errorDetail, serviceFailure } = await this.dockerReadFacade.describeAppCameUpFailure(cameUp);
+          // One that is crashing when another fails its health check is named as well, since it can be the cause.
+          const crashing = cameUp?.outcome === 'failed' ? cameUp.containers : watchedContainers.filter(({ state }) => state === 'restarting');
+          if (crashing.length > 0) {
+            const { message, errorDetail, serviceFailure } = await this.dockerReadFacade.describeAppCameUpFailure({
+              outcome: 'failed',
+              kind: 'restarting',
+              containers: crashing,
+              containersSeen: containers.length,
+            });
             // This answer reaches every signed-in session and the error reports, so it doesn't quote the app's log.
             reasons.push(serviceFailure ? describeAppServiceFailure({ ...serviceFailure, logLine: undefined }) : message);
             // Undoing the update removes these containers and their logs with them, so the Hub's log keeps the last lines.
