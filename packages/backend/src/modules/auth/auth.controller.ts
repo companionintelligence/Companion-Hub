@@ -592,6 +592,23 @@ export class AuthController {
   }
 
   /**
+   * The Hub address where a hand-over to `next` signs a browser in. That is the loopback address this
+   * request came straight to when `next` is on it, so on the Hub's own computer it works without a public
+   * address (Companion-Hub#2715), and such a ticket is good at that address only. Otherwise it is the
+   * public address.
+   */
+  private async resolveHandoffHub(req: Request, next: string): Promise<{ origin: string; orgSlug: string } | null> {
+    if (isDirectLoopbackRequest(req)) {
+      const { origin } = new URL(resolveHubRequestOrigin(req));
+      if (this.isSafeHandoffNext(next, origin, '')) {
+        return { origin, orgSlug: '' };
+      }
+    }
+
+    return this.resolvePublicHub();
+  }
+
+  /**
    * Match exposure-sync precedence so authentication redirects use the domain the tunnel published.
    * An operator override outranks `DOMAIN` for the life of the process; see the helper for why it
    * does not survive a restart.
@@ -1036,7 +1053,7 @@ export class AuthController {
       throw new TranslatableError('SYSTEM_ERROR_YOU_MUST_BE_LOGGED_IN', undefined, HttpStatus.UNAUTHORIZED);
     }
 
-    const hub = await this.resolvePublicHub();
+    const hub = await this.resolveHandoffHub(req, body.next);
     if (!hub) {
       return BrowserHandoffMintDto.parse({ url: null }, { reportOnly: true });
     }
@@ -1084,7 +1101,7 @@ export class AuthController {
 
     const fetchSite = req.get('sec-fetch-site');
     if (fetchSite !== undefined && fetchSite !== 'none') {
-      return this.renderBrowserHandoffConfirmation(ticket, issued, res, refuse, fetchSite);
+      return this.renderBrowserHandoffConfirmation(ticket, issued, req, res, refuse, fetchSite);
     }
 
     return this.redeemBrowserHandoff(ticket, issued, req, res, refuse);
@@ -1099,11 +1116,9 @@ export class AuthController {
       return refuse('confirmation without a ticket');
     }
 
-    const hub = await this.resolvePublicHub();
-    if (!hub) {
-      return refuse('no public Hub origin');
-    }
-    if (!isSameOriginFormPost(req, hub.origin)) {
+    // A ticket that is no longer good is refused below, with the reason.
+    const found = await this.inspectBrowserHandoffTicket(ticket, issued, req);
+    if ('cached' in found && !isSameOriginFormPost(req, found.hubOrigin)) {
       return refuse(`confirmation not posted from this Hub's own page (origin=${req.get('origin') ?? 'absent'})`);
     }
 
@@ -1133,6 +1148,7 @@ export class AuthController {
   private async inspectBrowserHandoffTicket(
     ticket: string,
     issued: BrowserHandoffIssued | null,
+    req: Request,
   ): Promise<{ hit: true; cached: string; next: string; userId: number; hubOrigin: string } | { hit: boolean; reason: string }> {
     const cached = this.cache.get(`browser_handoff:${ticket}`);
     if (!cached) {
@@ -1154,7 +1170,7 @@ export class AuthController {
     }
 
     // Revalidate in case registration changed after the ticket was minted.
-    const hub = await this.resolvePublicHub();
+    const hub = await this.resolveHandoffHub(req, next);
     if (!sessionId || !next || !hub) {
       return { hit: true, reason: hub ? 'incomplete ticket record' : 'no public Hub origin' };
     }
@@ -1175,11 +1191,12 @@ export class AuthController {
   private async renderBrowserHandoffConfirmation(
     ticket: string,
     issued: BrowserHandoffIssued | null,
+    req: Request,
     res: Response,
     refuse: (reason: string) => void,
     fetchSite: string,
   ) {
-    const found = await this.inspectBrowserHandoffTicket(ticket, issued);
+    const found = await this.inspectBrowserHandoffTicket(ticket, issued, req);
     if (!('cached' in found)) {
       return refuse(found.reason);
     }
@@ -1221,7 +1238,7 @@ export class AuthController {
     res: Response,
     refuse: (reason: string) => void,
   ) {
-    const found = await this.inspectBrowserHandoffTicket(ticket, issued);
+    const found = await this.inspectBrowserHandoffTicket(ticket, issued, req);
     if (found.hit) {
       this.cache.del(`browser_handoff:${ticket}`); // single-use — burn the real hit before acting on it.
       if (issued) {

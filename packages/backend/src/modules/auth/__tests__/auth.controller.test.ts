@@ -5433,6 +5433,142 @@ describe('AuthController', () => {
         expect(res.redirect).toHaveBeenCalledWith(303, '/?handoff=failed');
       });
     });
+
+    /**
+     * The desktop window is open at the Hub's address on its own computer, and Connect Memory can run there
+     * (Companion-Hub#2715). A ticket for that address needs no public one, and is good at that address only.
+     */
+    describe("on the Hub's own computer", () => {
+      const here = 'http://127.0.0.1:5002';
+      const next = `${here}/api/memory-connect/start?app=urn:store:ci-hermes`;
+
+      /** A request as it reaches the Hub's published port from this computer, through Docker's gateway. */
+      const straightTo = (origin: string, headers: Record<string, string> = {}, over: Record<string, unknown> = {}) => {
+        const sent: Record<string, string> = { host: new URL(origin).host, ...headers };
+        return {
+          method: 'GET',
+          protocol: 'http',
+          ip: '172.18.0.1',
+          socket: { remoteAddress: '172.18.0.1' },
+          hubSessionId: 'sess-1',
+          cookies: {},
+          headers: sent,
+          get: vi.fn((name: string) => sent[name.toLowerCase()]),
+          ...over,
+        } as unknown as Request;
+      };
+      const response = () =>
+        ({
+          cookie: vi.fn(),
+          redirect: vi.fn(),
+          clearCookie: vi.fn(),
+          status: vi.fn(),
+          setHeader: vi.fn(),
+          send: vi.fn(),
+        }) as unknown as Response;
+      const withTicketFor = (target: string) => {
+        mockHubOrigin();
+        config.get.mockReturnValue({ experimental: { insecureCookie: false } } as never);
+        cache.get.mockImplementation(((key: string) =>
+          key === 'browser_handoff:ticket-abc' ? JSON.stringify({ sessionId: 'sess-1', next: target }) : undefined) as never);
+        sessionManager.resolveSessionUserId.mockReturnValue(7 as never);
+        sessionManager.createSession.mockResolvedValue('browser-sess');
+        userRepository.getUserDtoById.mockResolvedValue({ id: 7, username: 'op@example.com', accessStatus: 'active' } as never);
+      };
+
+      it.each(['http://127.0.0.1:5002', 'http://localhost:5002', 'http://127.0.0.1:5012'])(
+        'mints a ticket for %s without any public address',
+        async (origin) => {
+          deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(null as never);
+          config.getConfig.mockReturnValue({ domain: 'example.com', localDomain: 'ci.lan' } as never);
+
+          const { url } = await authController.mintBrowserHandoff({ next: `${origin}/api/memory-connect/start?app=a:b` }, straightTo(origin));
+
+          expect(url?.startsWith(`${origin}/api/auth/browser-handoff?ticket=`)).toBe(true);
+        },
+      );
+
+      it('signs the browser in at that address and goes on to the target, once', async () => {
+        withTicketFor(next);
+        const res = response();
+
+        await authController.consumeBrowserHandoff('ticket-abc', straightTo(here, { 'sec-fetch-site': 'none' }), res);
+
+        expect(cache.del).toHaveBeenCalledWith('browser_handoff:ticket-abc');
+        expect(sessionManager.createSession).toHaveBeenCalledWith(7);
+        expect(res.redirect).toHaveBeenCalledWith(signedInAt(next, handoffNonce(res)));
+        // Plain http, so a Secure cookie would never come back to the page that checks it.
+        expect(vi.mocked(res.cookie).mock.calls[0]?.[2]).toMatchObject({ secure: false });
+      });
+
+      it('still sends the desktop window through the public address for a target there', async () => {
+        mockHubOrigin();
+
+        const { url } = await authController.mintBrowserHandoff({ next: `${hubOrigin}/api/memory-connect/start?app=a:b` }, straightTo(here));
+
+        expect(url?.startsWith(`${hubOrigin}/api/auth/browser-handoff?ticket=`)).toBe(true);
+      });
+
+      it.each([
+        ['another program on this computer', 'http://127.0.0.1:9999/collect'],
+        ['a second Hub on this computer', 'http://127.0.0.1:5003/api/memory-connect/start?app=a:b'],
+        ['the other loopback name, which has a session of its own', 'http://localhost:5002/api/memory-connect/start?app=a:b'],
+        ['a name that only starts like this computer', 'http://127.0.0.1:5002@evil.example/'],
+      ])('mints no ticket for %s', async (_label, target) => {
+        mockHubOrigin();
+
+        await expect(authController.mintBrowserHandoff({ next: target }, straightTo(here))).rejects.toThrow('Unsupported handoff target');
+        expect(cache.set).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['through the tunnel, naming this computer', straightTo(here, { 'cf-ray': '8c1f2e3d4a5b6c7d-AMS' })],
+        [
+          'through the tunnel, forwarding that name',
+          straightTo(hubOrigin, { 'x-forwarded-host': '127.0.0.1:5002', 'cf-ray': '8c1f2e3d4a5b6c7d-AMS' }),
+        ],
+        ['through a proxy, from a public address', straightTo(here, { 'x-forwarded-for': '203.0.113.7' })],
+        ['on the LAN address', straightTo('http://192.168.1.20:5002', {}, { ip: '192.168.1.50', socket: { remoteAddress: '192.168.1.50' } })],
+        ['on the Private VPN address', straightTo('https://laptop.tail1234.ts.net', { 'x-forwarded-for': '100.101.102.103' })],
+      ])('mints and redeems no such ticket for a browser that came %s', async (_label, request) => {
+        withTicketFor(next);
+        const res = response();
+
+        await expect(authController.mintBrowserHandoff({ next }, request)).rejects.toThrow('Unsupported handoff target');
+        await authController.consumeBrowserHandoff('ticket-abc', request, res);
+
+        expect(cache.set).not.toHaveBeenCalled();
+        expect(sessionManager.createSession).not.toHaveBeenCalled();
+        expect(res.cookie).not.toHaveBeenCalled();
+        expect(res.redirect).toHaveBeenCalledWith('/?handoff=failed');
+      });
+
+      it('asks first when a page or another program sent the browser here, and goes on from its own page only', async () => {
+        withTicketFor(next);
+        const asked = response();
+        await authController.consumeBrowserHandoff('ticket-abc', straightTo(here, { 'sec-fetch-site': 'cross-site' }), asked);
+        expect(vi.mocked(asked.send).mock.calls[0]?.[0]).toContain('Continue in this browser?');
+
+        const press = (headers: Record<string, string>) => straightTo(here, headers, { method: 'POST' });
+        for (const headers of [
+          { 'sec-fetch-site': 'cross-site', origin: 'https://evil.example' },
+          // Another port on this computer is the same site to a browser, never the same origin.
+          { 'sec-fetch-site': 'same-site', origin: 'http://127.0.0.1:9999' },
+          { origin: 'http://127.0.0.1:9999' },
+          { origin: hubOrigin },
+        ]) {
+          const refused = response();
+          await authController.confirmBrowserHandoff('ticket-abc', press(headers), refused);
+          expect(refused.redirect).toHaveBeenCalledWith(303, '/?handoff=failed');
+        }
+        expect(cache.del).not.toHaveBeenCalled();
+        expect(sessionManager.createSession).not.toHaveBeenCalled();
+
+        const res = response();
+        await authController.confirmBrowserHandoff('ticket-abc', press({ 'sec-fetch-site': 'same-origin', origin: here }), res);
+        expect(res.redirect).toHaveBeenCalledWith(303, signedInAt(next, handoffNonce(res)));
+      });
+    });
   });
 
   /**
