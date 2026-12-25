@@ -651,6 +651,34 @@ describe('MemoryManagerService', () => {
       expect((await service.canFitModel(strixHalo, 100_000)).fits).toBe(true);
     });
 
+    // The driver lends the graphics half of the memory, or 3 GB up to Linux 5.15. Ollama leaves them out and runs the model on
+    // the processor, but the Hub held it to that figure and refused models with twice their size free.
+    it.each([
+      ['half of the memory', 16_092],
+      ['3 GB, on Linux 5.15', 3_584],
+    ])('limits Lemonade and not Ollama to what the graphics of a Ryzen laptop address: %s', async (_name, vramMb) => {
+      const ram = { totalMb: 31_160, availableMb: 25_016, usedMb: 6_144, sampledAt: '2026-12-25T12:00:00.000Z' };
+      const laptop = makeProfile({
+        gpu: { ...unified(ram).gpu, model: 'Radeon 780M Graphics', vramMb },
+        cpu: { arch: 'x86_64', cores: 8, model: 'AMD Ryzen 7 7840U w/ Radeon 780M Graphics' },
+        ram,
+        effectiveInferenceMemoryMb: ram.availableMb,
+      });
+      const freeMb = 25_016 - 2048;
+
+      expect((await service.calculateBudget(laptop)).modelBudgetRamMb).toBe(31_160 - 2048);
+      expect(modelMemoryCeilingMb(laptop)).toBe(freeMb);
+      expect(await service.canFitModel(laptop, 21_112)).toMatchObject({ fits: true, availableMb: freeMb });
+      expect(await service.modelCeilingMb(laptop, 'ollama', 'gemma4:26b')).toBe(freeMb);
+      expect(await service.canPinModel(laptop, 21_112, { backend: 'ollama', backendModelId: 'gemma4:26b' })).toEqual({ canPin: true });
+
+      expect((await service.calculateBudget(laptop, 'lemonade')).modelBudgetRamMb).toBe(vramMb);
+      expect(modelMemoryCeilingMb(laptop, 'lemonade')).toBe(vramMb);
+      expect(await service.canFitModel(laptop, 21_112, 'lemonade')).toMatchObject({ fits: false, availableMb: vramMb });
+      expect(await service.modelCeilingMb(laptop, 'lemonade', 'Gemma-4-26B')).toBe(vramMb);
+      expect(await service.canPinModel(laptop, 21_112, { backend: 'lemonade', backendModelId: 'Gemma-4-26B' })).toMatchObject({ canPin: false });
+    });
+
     describe("a model's own ceiling (modelCeilingMb)", () => {
       // core-7, a Ryzen AI Max+ 395: MiniMax M2 230B resident, its runner holding 56 GB of the 125 GB.
       const coreSeven = (availableMb: number): HardwareProfile => ({

@@ -7,6 +7,7 @@ import {
   type HardwareTier,
   type HostPlatform,
   type InferenceBackendType,
+  isRyzenAiMax,
   type ModelModality,
   type ModelState,
   type TrackedModel,
@@ -50,6 +51,11 @@ function ordinaryRamBudgetMb(totalRamMb: number): number {
   const share = Math.floor(totalRamMb * SYSTEM_RAM_BUDGET_FRACTION);
   return totalRamMb <= SMALL_COMPUTER_MAX_RAM_MB ? Math.min(share, SMALL_COMPUTER_MODEL_BUDGET_MB) : share;
 }
+
+// What stays free beside a model's weights where Ollama leaves out the graphics in an AMD processor: 8 GB for the system, the
+// Hub, and its apps, and about 2 GB that the model takes once it is running. 70% of a 32 GB computer that sets 4 GB aside for
+// its graphics let in Gemma 4 26B, which left 4 GB for everything else.
+const ROOM_BESIDE_MODEL_WEIGHTS_MB = 10 * 1024;
 
 // CPU inference of large models is impractically slow, so cap CPU-only picks to small/fast models.
 const CPU_ONLY_MAX_PARAMETER_SCALE = 14; // billions of parameters
@@ -434,8 +440,9 @@ export class ModelRegistryService implements OnModuleInit {
       // Silicon, NVIDIA Grace) are purpose-built high-bandwidth and run dense models
       // well, so gate on the CPU arch rather than vendor (which also excludes them).
       const ordinaryRam = profile.cpu.arch === 'x86_64';
+      const roomMb = isRyzenAiMax(profile) ? totalRamMb : Math.max(SMALL_COMPUTER_MODEL_BUDGET_MB, totalRamMb - ROOM_BESIDE_MODEL_WEIGHTS_MB);
       return {
-        budgetMb: ordinaryRam ? ordinaryRamBudgetMb(totalRamMb) : Math.floor(totalRamMb * UNIFIED_MEMORY_BUDGET_FRACTION),
+        budgetMb: ordinaryRam ? Math.min(ordinaryRamBudgetMb(totalRamMb), roomMb) : Math.floor(totalRamMb * UNIFIED_MEMORY_BUDGET_FRACTION),
         cpuOnly: false,
         vendor: profile.gpu.vendor as GpuVendorKey,
         bandwidthConstrained: ordinaryRam,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { cardTooSmallForModels, type ModelHardware, modelPoolFor } from '../model-pool.js';
+import type { HardwareProfile } from '../../types/inference.js';
+import { cardTooSmallForModels, type ModelHardware, modelPoolFor, sharedGraphicsLimitMb } from '../model-pool.js';
 
 const GB = 1024;
 const computer = (gpu: Partial<ModelHardware['gpu']>, ramMb = 16 * GB): ModelHardware => ({
@@ -39,5 +40,45 @@ describe('cardTooSmallForModels', () => {
   it('does not judge a card by a size no card has', () => {
     expect(cardTooSmallForModels(computer({ vramMb: 256 }))).toBe(false);
     expect(cardTooSmallForModels(computer({ vramMb: 512 }))).toBe(true);
+  });
+});
+
+describe('sharedGraphicsLimitMb', () => {
+  const sharing = (vramMb: number, cpu: string, gpu: Partial<HardwareProfile['gpu']> = {}): Pick<HardwareProfile, 'gpu' | 'cpu'> => ({
+    gpu: {
+      available: true,
+      vendor: 'amd',
+      model: 'AMD Radeon Graphics',
+      vramMb,
+      unifiedMemory: true,
+      driverVersion: '',
+      runtimeAvailable: true,
+      ...gpu,
+    },
+    cpu: { arch: 'x86_64', cores: 16, model: cpu },
+  });
+  const RYZEN = 'AMD Ryzen 7 7840U w/ Radeon 780M Graphics';
+
+  // Ollama leaves these graphics out and runs the model on the processor. Lemonade uses them.
+  it('limits Lemonade and not Ollama on a Ryzen processor', () => {
+    expect(sharedGraphicsLimitMb(sharing(16_092, RYZEN), 'ollama')).toBe(Number.POSITIVE_INFINITY);
+    expect(sharedGraphicsLimitMb(sharing(16_092, RYZEN), 'lemonade')).toBe(16_092);
+  });
+
+  it.each([
+    ['a Ryzen AI Max, by its processor', sharing(110_592, 'AMD RYZEN AI MAX+ 395 w/ Radeon 8060S')],
+    ['a Ryzen AI Max, by its graphics', sharing(110_592, 'AMD Eng Sample', { model: 'Radeon 8060S' })],
+    ['a Mac', sharing(110_592, 'Apple M4 Max', { vendor: 'apple', model: 'Apple M4 Max (Apple Silicon)' })],
+  ])('limits every engine on %s', (_name, hardware) => {
+    expect(sharedGraphicsLimitMb(hardware, 'ollama')).toBe(110_592);
+    expect(sharedGraphicsLimitMb(hardware, 'lemonade')).toBe(110_592);
+  });
+
+  it.each([
+    ['a driver that gives no figure', sharing(0, RYZEN)],
+    ['a separate card', sharing(24_560, RYZEN, { unifiedMemory: false })],
+    ['no graphics', sharing(16_092, RYZEN, { available: false })],
+  ])('sets no limit with %s', (_name, hardware) => {
+    expect(sharedGraphicsLimitMb(hardware, 'lemonade')).toBe(Number.POSITIVE_INFINITY);
   });
 });

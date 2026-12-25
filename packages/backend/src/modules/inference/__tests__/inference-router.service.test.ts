@@ -491,7 +491,7 @@ describe('InferenceRouterService', () => {
 
       await expect(service.prepareTrackedModel('qwen3-8-27b-mtp')).resolves.toEqual({ backend: 'ollama', backendModelId: 'qwen3.8:27b-mtp-q4_K_M' });
       // No window in the catalog: the 8192 fallback, whose ladder KV (2048 MB) the fit check charges on top.
-      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 22_048);
+      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 22_048, 'ollama');
       // A `/v1` request (the default) runs at Ollama's own default, so the load names no window.
       expect(modelPuller.loadModel).toHaveBeenCalledWith('qwen3-8-27b-mtp', undefined);
     });
@@ -830,7 +830,7 @@ describe('InferenceRouterService', () => {
       await expect(service.loadTrackedModel(lemonadeModel.id, { origin: 'operator' })).resolves.toEqual({ loaded: true });
 
       expect(hardwareInspector.getProfile).toHaveBeenCalledWith({ freshRam: true });
-      expect(memoryManager.canFitModel).toHaveBeenLastCalledWith(after, expect.any(Number));
+      expect(memoryManager.canFitModel).toHaveBeenLastCalledWith(after, expect.any(Number), 'lemonade');
     });
 
     // R7: evicting first and only then finding the model was never downloaded left a 500 and the
@@ -1111,7 +1111,7 @@ describe('InferenceRouterService', () => {
 
       // 24064 (the card less its display reserve) - 18000 = 6064 MB free for context → the 16k rung,
       // charged at the ladder's 0.25 MB/token.
-      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 18_000 + 16_384 * 0.25);
+      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 18_000 + 16_384 * 0.25, 'lemonade');
       expect(modelPuller.loadModel).toHaveBeenCalledWith(lemonadeModel.id, { contextLength: 16_384, kvCacheType: 'f16' });
     });
 
@@ -1138,7 +1138,7 @@ describe('InferenceRouterService', () => {
       await service.loadTrackedModel(ollamaModel.id, { origin: 'operator' });
 
       // 24064 - 18000 - 1024 margin = 5040 MB; 65536 × 0.0625 = 4096 fits, the top unprompted rung.
-      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 18_000 + 4_096 + 1_024);
+      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 18_000 + 4_096 + 1_024, 'ollama');
       expect(modelPuller.loadModel).toHaveBeenCalledWith(ollamaModel.id, { contextLength: 65_536 });
     });
 
@@ -1157,7 +1157,7 @@ describe('InferenceRouterService', () => {
 
       await service.loadTrackedModel(lemonadeModel.id, { origin: 'operator' });
 
-      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 18_000);
+      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 18_000, 'lemonade');
       expect(modelPuller.loadModel).toHaveBeenCalledWith(lemonadeModel.id, undefined);
     });
 
@@ -1169,7 +1169,8 @@ describe('InferenceRouterService', () => {
 
       await expect(service.loadTrackedModel(lemonadeModel.id, { origin: 'operator' })).resolves.toEqual({ loaded: true });
 
-      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 18_000 + 8_192 * 0.25);
+      expect(memoryManager.loadHeadroomMb).toHaveBeenCalledWith(defaultProfile, 'lemonade');
+      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 18_000 + 8_192 * 0.25, 'lemonade');
       expect(memoryManager.planEviction).not.toHaveBeenCalled();
       expect(modelPuller.loadModel).toHaveBeenCalledWith(lemonadeModel.id, { contextLength: 8_192, kvCacheType: 'f16' });
     });
@@ -1236,7 +1237,7 @@ describe('InferenceRouterService', () => {
 
       await expect(service.loadTrackedModel(ollamaModel.id, { origin: 'operator' })).resolves.toEqual({ loaded: true });
 
-      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 6_800);
+      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 6_800, 'ollama');
       expect(modelPuller.loadModel).toHaveBeenCalledWith(ollamaModel.id, { contextLength: 4_096 });
       expect(loggerService.warn).toHaveBeenCalledWith(
         expect.stringContaining('loading it anyway, because ollama was measured serving it here at 4096 in 6800 MB'),
@@ -1261,7 +1262,7 @@ describe('InferenceRouterService', () => {
       memoryManager.planEviction.mockResolvedValue({ canFree: false, candidates: [], freedMb: 0, busy: [] });
 
       await expect(service.loadTrackedModel(ollamaModel.id, { origin: 'request', numCtx: 16_384 })).resolves.toMatchObject({ loaded: false });
-      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 6_800 + 1_024);
+      expect(memoryManager.canFitModel).toHaveBeenCalledWith(defaultProfile, 6_800 + 1_024, 'ollama');
     });
 
     it('tracks a model the engine already holds as loaded without touching memory', async () => {

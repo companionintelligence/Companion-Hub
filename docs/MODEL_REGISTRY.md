@@ -57,7 +57,10 @@ there is no separate hand-maintained ID→hardware-bracket table to keep in sync
    Where the model runs in ordinary system RAM (a CPU-only computer, or an x86 APU) and there is 16 GB of
    it or less, the budget is at most 7 GB (`SMALL_COMPUTER_MODEL_BUDGET_MB`). That computer also runs the
    Hub and its apps, and a running model takes 1 to 3 GB more than its weights. A 16 GB laptop therefore
-   starts on Qwen3.5 4B and not on Gemma 4 12B, which takes 10 to 11 GB once it is running.
+   starts on Qwen3.5 4B and not on Gemma 4 12B, which takes 10 to 11 GB once it is running. Where Ollama
+   leaves out the graphics in an AMD processor, the weights also leave 10 GB of the RAM free
+   (`ROOM_BESIDE_MODEL_WEIGHTS_MB`). So a 32 GB computer that sets 4 GB aside for its graphics starts on
+   Gemma 4 12B and not on Gemma 4 26B, which takes 21 GB once it is running.
    Only NVIDIA, AMD and Apple GPUs count as offload targets, so an Intel GPU is budgeted as CPU. So is an
    NVIDIA card under 4 GB beside 16 GB of RAM or more (see **Cards too small for models** after the list). These
    fractions are the recommender's. A pull, load or pin is checked against a different budget, described
@@ -142,7 +145,7 @@ What the Hub checks at each step, since the fractions above apply only to the re
 |---|---|
 | Browse and pull | Free disk must cover the download, and an engine that says it does not offer the model refuses it. The row must be offered for the node's tier: a chat row hidden by tier cannot be pulled. The embedding and speech rows carry hand-set tier columns in `EXTRAS_TOON`. A vLLM row cannot be pulled through the Hub, which has no download API for it. An oMLX row downloads through oMLX's admin API. |
 | Pull, memory | Item 4 above: the weights' lower bound against the whole model budget, with nothing else loaded. Free memory is reported and never gates a download. |
-| Load and pin | The model budget less what the engines hold now. A discrete card's budget is the pooled VRAM less 512 MB per card. On unified memory, on CPU hosts, and beside a card too small for models or of unknown size it is system RAM less 2,048 MB (on unified memory also capped by what the GPU can address), and the load check reads live available memory where the host reports it. Beside a card of unknown size a pin is refused. `DOCKER_OVERHEAD_PER_CONTAINER_MB` (500) is in the code, but `setRunningAppCount` has no caller outside tests, so no per-container allowance is applied. |
+| Load and pin | The model budget less what the engines hold now. A discrete card's budget is the pooled VRAM less 512 MB per card. On unified memory, on CPU hosts, and beside a card too small for models or of unknown size it is system RAM less 2,048 MB (on unified memory also capped by what the GPU can address, for the engines that use it), and the load check reads live available memory where the host reports it. Beside a card of unknown size a pin is refused. `DOCKER_OVERHEAD_PER_CONTAINER_MB` (500) is in the code, but `setRunningAppCount` has no caller outside tests, so no per-container allowance is applied. |
 | Load for an app's request | A model the Hub tracks gets the load check first. From v0.3.16 so does a catalog model that an engine lists and the Hub has not tracked since it started. Where the model would load into system memory (unified memory, or no GPU), does not fit, no room can be made and nothing else can take the request, the Hub answers 503 (`insufficient_memory`). On a discrete GPU, one too small for models included, the request still goes to the engine. A custom tag the catalog does not know goes straight to the engine. |
 | Context window | A load and an app handout start at 65,536 tokens (an app's own minimum can raise that), step down by halves to 4,096 until the model fits, and are capped by the model's own window. A request an app sends to Ollama with its own `num_ctx` is loaded at that `num_ctx` instead. |
 | Pin after a restart | Pins are saved and restored. After a Hub restart the Hub marks a pinned model as pinned at once if an engine still holds it. Otherwise the Hub keeps the pin, and the model shows as pinned when the Hub next loads or checks it. |
@@ -163,6 +166,20 @@ without a graphics card. The smallest separate Intel cards have 4 GB, so an Inte
 from there up (`SMALLEST_INTEL_CARD_MB`). An Arc card's figure is its window too, not its memory: a 12 GB B580
 reads 16 GB, and an Arc without Resizable BAR reads 256 MB and counts as the processor's graphics. The tests are
 under "graphics in an Intel processor" in `hardware-inspector.service.test.ts`.
+
+The graphics in an AMD processor count as unified memory too. The firmware sets some of the RAM aside for them,
+512 MB on many laptops and several GB on others, and the driver gives that as their VRAM. A card of that size
+would leave models next to nothing. The size can't tell the two apart, because some separate AMD cards have 2 GB,
+and neither the processor's name nor `lspci` always says. On Linux the `amdgpu` driver does: it shows a `vddnb`
+voltage only for graphics in a processor (`amdGraphicsAreInProcessor`). One AMD card without that voltage makes the
+Hub go by the card. The figure also stays the size of a card where the rest of the RAM, less 8 GB for the system and
+apps, is less than what is set aside or under 4 GB: going by the rest would take from such a computer the model it
+runs today. On Windows the Hub can't ask the driver, so from 512 MB up these graphics still count as a card there.
+
+Ollama leaves the graphics in an AMD processor out as well, except in a Ryzen AI Max (`isRyzenAiMax`). So a model on
+Ollama is measured against the RAM, and not against what the graphics can address, which is half of the RAM, or 3 GB
+up to Linux 5.15 (`sharedGraphicsLimitMb`). Lemonade uses the graphics, so its models keep that limit. The tests are
+under "graphics in an AMD processor" in `hardware-inspector.service.test.ts`.
 
 The frontend (onboarding `RecommendedModels`/`OtherModels` in
 `packages/frontend/src/modules/onboarding/components/ai-setup/model-selection-card.tsx`, and the

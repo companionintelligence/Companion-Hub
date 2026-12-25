@@ -120,6 +120,7 @@ describe('ModelRegistryService', () => {
       const profile = (overrides: {
         vendor?: HardwareProfile['gpu']['vendor'];
         available?: boolean;
+        model?: string;
         vramMb?: number;
         unifiedMemory?: boolean;
         arch?: HardwareProfile['cpu']['arch'];
@@ -130,7 +131,7 @@ describe('ModelRegistryService', () => {
         gpu: {
           available: overrides.available ?? true,
           vendor: overrides.vendor ?? 'nvidia',
-          model: 'Test GPU',
+          model: overrides.model ?? 'Test GPU',
           vramMb: overrides.vramMb ?? 0,
           unifiedMemory: overrides.unifiedMemory ?? false,
           driverVersion: '550.0',
@@ -626,6 +627,16 @@ describe('ModelRegistryService', () => {
           ['a 16 GB Mac', { vendor: 'apple', unifiedMemory: true, arch: 'arm64', platform: 'darwin' }, 16 * GB, 'high', 'gemma4-12b'],
         ] as Array<[string, Hardware, number, HardwareTier, string]>)('leaves %s on the model it had', (_name, hw, ramMb, tier, id) => {
           expect(firstPick(hw, ramMb, tier)?.id).toBe(id);
+        });
+
+        // Gemma 4 26B passed the 70% rule on a 32 GB computer that sets 4 GB aside for its graphics. It takes 21 GB once it is
+        // running, in ordinary memory unless the processor is a Ryzen AI Max, and left 4 GB for everything else.
+        it.each([
+          ['31,160 MB, with 512 MB set aside for the graphics,', 'gemma4-26b-mtp', AMD_GRAPHICS, 31_160],
+          ['27,600 MB, with 4 GB set aside,', 'gemma4-12b', AMD_GRAPHICS, 27_600],
+          ['27,600 MB on a Ryzen AI Max', 'gemma4-26b-mtp', { ...AMD_GRAPHICS, model: 'Radeon 8060S' }, 27_600],
+        ] as Array<[string, string, Hardware, number]>)('starts AMD graphics beside %s on %s', (_name, id, hw, ramMb) => {
+          expect(firstPick(hw, ramMb, 'high')?.id).toBe(id);
         });
       });
 

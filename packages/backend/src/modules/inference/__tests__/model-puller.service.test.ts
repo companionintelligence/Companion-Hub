@@ -329,6 +329,16 @@ describe('ModelPullerService.evaluatePull', () => {
     expect(result.canPull).toBe(true);
   });
 
+  // Lemonade uses the graphics in a Ryzen processor and Ollama doesn't, so they don't have the same memory there.
+  it.each(['ollama', 'lemonade'] as const)('judges a model for %s by the memory of that engine', async (backend) => {
+    modelRegistry.getCuratedModel.mockReturnValue({ ...curated, backend } as CuratedModel);
+    lemonadeBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [] });
+
+    await service.evaluatePull('phi-4-mini');
+
+    expect(memoryManager.calculateBudget).toHaveBeenCalledWith(profile, backend);
+  });
+
   it("refuses a Lemonade model the connected server's registry does not list, naming the registry", async () => {
     const lemonadeRow = { ...curated, id: 'qwen3-8-27b-lemonade', backend: 'lemonade', backendModelId: 'Qwen3.8-27B-GGUF' } as CuratedModel;
     modelRegistry.getCuratedModel.mockReturnValue(lemonadeRow);

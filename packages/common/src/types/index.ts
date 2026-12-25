@@ -75,8 +75,10 @@ export { gpuRuntimeReady } from '../inference/gpu-runtime.js';
 export {
   cardTooSmallForModels,
   discreteVramUnknown,
+  isRyzenAiMax,
   MIN_PLAUSIBLE_DISCRETE_VRAM_MB,
   modelPoolFor,
+  sharedGraphicsLimitMb,
   SIXTEEN_GB_COMPUTER_MIN_RAM_MB,
   VRAM_TIER_SLACK_MB,
 } from '../inference/model-pool.js';

@@ -128,6 +128,25 @@ describe('HardwareInspectorService', () => {
       expect(profile.tier).toBe('high');
     });
 
+    /** The suggestions, the download check, and the memory checks, over an Ollama without a model and the computer `service` reads. */
+    const modelServices = () => {
+      const registry = new ModelRegistryService(loggerService);
+      const engine = (type: string, running: boolean) =>
+        ({
+          type,
+          healthCheck: async () => ({ running, healthy: running, modelsLoaded: [] }),
+          listResident: async () => ({ backend: type, source: 'measured', models: [] }),
+        }) as never;
+      const backends = new InferenceBackendRegistry(engine('ollama', true), engine('vllm', false), engine('lemonade', false), engine('omlx', false));
+      const sampler = mock<GpuProcessSamplerService>();
+      sampler.sampleVramByProcess.mockResolvedValue([]);
+      const memory = new MemoryManagerService(loggerService, registry, backends, new ModelResidencyService(backends, loggerService), sampler);
+      const metrics = mock<HostMetricsService>();
+      metrics.getDisplayLoad.mockResolvedValue({ diskSize: 500, diskUsed: 100 } as never);
+      const puller = new ModelPullerService(loggerService, registry, service, memory, metrics, backends);
+      return { registry, memory, puller };
+    };
+
     // lspci in the Hub's container gives an Intel processor's graphics 256 MB, their window into the computer's memory. A UHD 620
     // laptop says 512 MB and an Iris Pro 580 mini PC 1 GB. Read as a card of that size, they left models next to no memory, and
     // the Hub refused to download the model it had suggested itself.
@@ -176,31 +195,136 @@ describe('HardwareInspectorService', () => {
 
       it('leave room to download, load, and pin the model the Hub suggests', async () => {
         const profile = await detectIntel(16_077);
-        const registry = new ModelRegistryService(loggerService);
-        const engine = (type: string, running: boolean) =>
-          ({
-            type,
-            healthCheck: async () => ({ running, healthy: running, modelsLoaded: [] }),
-            listResident: async () => ({ backend: type, source: 'measured', models: [] }),
-          }) as never;
-        const backends = new InferenceBackendRegistry(
-          engine('ollama', true),
-          engine('vllm', false),
-          engine('lemonade', false),
-          engine('omlx', false),
-        );
-        const sampler = mock<GpuProcessSamplerService>();
-        sampler.sampleVramByProcess.mockResolvedValue([]);
-        const memory = new MemoryManagerService(loggerService, registry, backends, new ModelResidencyService(backends, loggerService), sampler);
-        const metrics = mock<HostMetricsService>();
-        metrics.getDisplayLoad.mockResolvedValue({ diskSize: 500, diskUsed: 100 } as never);
-        const puller = new ModelPullerService(loggerService, registry, service, memory, metrics, backends);
+        const { registry, memory, puller } = modelServices();
 
         const suggested = registry.getRecommendedModelsForHardware(profile.tier, profile).find((m) => m.backend === 'ollama' && m.modality === 'llm');
 
         expect(suggested?.id).toBe('qwen3-5-4b');
         const footprintMb = suggested?.runtime.memoryFootprintMb ?? 0;
         await expect(puller.evaluatePull('qwen3-5-4b')).resolves.toMatchObject({ canPull: true });
+        await expect(memory.canFitModel(profile, footprintMb)).resolves.toMatchObject({ fits: true });
+        await expect(memory.canPinModel(profile, footprintMb)).resolves.toEqual({ canPin: true });
+      });
+    });
+
+    // The firmware sets some of the memory aside for the graphics in an AMD processor: 512 MB on many laptops, several GB on
+    // others. The Hub took that for a card of that size, and refused to download the model it had suggested itself.
+    describe('graphics in an AMD processor', () => {
+      /** What the amdgpu driver shows. Only graphics in a processor have a `vddnb` voltage. */
+      type Card = { vramMb: number; gttMb?: number; inProcessor?: boolean };
+      type Computer = { cpu?: string; ramMb: number; freeMb?: number; cards: Card[] };
+      const inProcessor = (vramMb: number, gttMb?: number): Card => ({ vramMb, gttMb, inProcessor: true });
+
+      const showComputer = ({ cpu = 'AMD Ryzen 5 5500H with Radeon Graphics', ramMb, freeMb = 10_000, cards }: Computer) => {
+        (si.graphics as any) = vi.fn().mockResolvedValue({
+          controllers: cards.map((_card, index) => ({ vendor: 'Advanced Micro Devices, Inc. [AMD/ATI]', model: `Chip ${index}`, vram: 256 })),
+        });
+        (si.cpu as any) = vi.fn().mockResolvedValue({ cores: 8, brand: cpu });
+        const files: Record<string, string> = {
+          '/host/proc/meminfo': `MemTotal: ${ramMb * 1024} kB\nMemAvailable: ${freeMb * 1024} kB`,
+          '/data/state/hardware/rocm.json': '{"available":true,"source":"host-dev-kfd"}',
+        };
+        cards.forEach((card, index) => {
+          const device = `/sys/class/drm/card${index}/device`;
+          files[`${device}/mem_info_vram_total`] = `${card.vramMb * 1024 * 1024}\n`;
+          files[`${device}/mem_info_gtt_total`] = `${(card.gttMb ?? ramMb / 2) * 1024 * 1024}\n`;
+          files[`${device}/hwmon/hwmon${index + 3}/in0_label`] = 'vddgfx\n';
+          if (card.inProcessor) files[`${device}/hwmon/hwmon${index + 3}/in1_label`] = 'vddnb\n';
+        });
+        filesystemService.readTextFile.mockImplementation(async (filePath: string) => files[filePath] ?? null);
+        filesystemService.listFiles.mockImplementation(async (dirPath: string) => {
+          const inside = Object.keys(files).filter((file) => file.startsWith(`${dirPath}/`));
+          return [...new Set(inside.map((file) => file.slice(dirPath.length + 1).split('/')[0] ?? ''))];
+        });
+        filesystemService.pathExists.mockResolvedValue(false);
+        execAsyncMock.mockRejectedValue(new Error('no nvidia-smi on this computer'));
+      };
+      const detectAmd = (computer: Computer) => {
+        showComputer(computer);
+        return service.detect();
+      };
+
+      it.each([
+        ['a laptop', { ramMb: 15_394, cards: [inProcessor(512, 7_697)] }, 'Radeon Graphics', 8_209],
+        ['a laptop on Linux 5.15, which lends them 3 GB', { ramMb: 15_394, cards: [inProcessor(512, 3_072)] }, 'Radeon Graphics', 3_584],
+        ['a mini PC that sets 8 GB aside', { ramMb: 23_940, cards: [inProcessor(8_192, 11_970)] }, 'Radeon Graphics', 20_162],
+        [
+          'a desktop whose processor does not mention them',
+          { cpu: 'AMD Ryzen 7 9700X 8-Core Processor', ramMb: 29_700, cards: [inProcessor(2_048, 14_850)] },
+          'AMD Radeon Graphics',
+          16_898,
+        ],
+      ] as Array<[string, Computer, string, number]>)('share the memory of %s', async (_name, computer, model, addressableMb) => {
+        const profile = await detectAmd(computer);
+
+        expect(profile.gpu).toMatchObject({ available: true, vendor: 'amd', model, unifiedMemory: true, vramMb: addressableMb });
+        // Ollama leaves them out, so its models have what is free, also past what the graphics can address.
+        expect(profile.effectiveInferenceMemoryMb).toBe(10_000);
+        expect(modelPoolFor(profile)).toBe('ram');
+      });
+
+      // A 5600U laptop with 16 GB says it has 15,296 MB, and was told that it can't run AI.
+      it('do not make a 16 GB laptop too small for AI', async () => {
+        expect((await detectAmd({ ramMb: 15_296, cards: [inProcessor(512)] })).tier).toBe('medium');
+      });
+
+      it.each([
+        ['an RX 6600M beside them', { ramMb: 15_300, cards: [inProcessor(512), { vramMb: 8_176 }] }, 8_176],
+        ['an RX 6600M the driver lists first', { ramMb: 15_300, cards: [{ vramMb: 8_176 }, inProcessor(512)] }, 8_176],
+        ['a 2 GB card beside them', { ramMb: 31_400, cards: [{ vramMb: 2_048 }, inProcessor(512)] }, 2_048],
+        ['a 2 GB card without them', { cpu: 'Core i5-9400F', ramMb: 31_900, cards: [{ vramMb: 2_048 }] }, 2_048],
+        ['two RX 7900 XTX', { cpu: 'AMD Ryzen 9 7900X', ramMb: 63_400, cards: [inProcessor(512), { vramMb: 24_560 }, { vramMb: 24_560 }] }, 24_560],
+      ] as Array<[string, Computer, number]>)('do not hide a separate card: %s', async (_name, computer, vramMb) => {
+        const profile = await detectAmd(computer);
+
+        expect(profile.gpu).toMatchObject({ vendor: 'amd', unifiedMemory: false, vramMb });
+        expect(modelPoolFor(profile)).toBe('vram');
+      });
+
+      // Sized by the rest of their memory, these would lose the model they run today, or be offered one that never loads.
+      it.each([
+        ['4 of 16 GB are set aside', { ramMb: 11_800, cards: [inProcessor(4_096)] }, 'low'],
+        ['16 of 32 GB are set aside', { ramMb: 15_700, cards: [inProcessor(16_384)] }, 'high'],
+        ['the computer has 8 GB', { ramMb: 7_322, cards: [inProcessor(512)] }, 'insufficient'],
+      ] as Array<[string, Computer, string]>)('keep the size of a card where %s', async (_name, computer, tier) => {
+        const profile = await detectAmd(computer);
+
+        expect(profile.gpu).toMatchObject({ vendor: 'amd', unifiedMemory: false, vramMb: computer.cards[0]?.vramMb });
+        expect(profile.tier).toBe(tier);
+      });
+
+      it('keep the size of a card when the driver does not say what they are', async () => {
+        expect((await detectAmd({ ramMb: 15_394, cards: [{ vramMb: 512 }] })).gpu.unifiedMemory).toBe(false);
+
+        showComputer({ ramMb: 15_394, cards: [inProcessor(512)] });
+        const listFiles = filesystemService.listFiles.getMockImplementation();
+        filesystemService.listFiles.mockImplementation(async (dirPath) => {
+          if (dirPath.endsWith('/hwmon')) throw new Error('EACCES');
+          return (await listFiles?.(dirPath)) ?? null;
+        });
+        expect((await service.detect()).gpu.unifiedMemory).toBe(false);
+      });
+
+      it.each([
+        ['a 16 GB laptop', { ramMb: 15_394, cards: [inProcessor(512)] }, 'qwen3-5-4b'],
+        ['a 16 GB laptop that was told it cannot run AI', { ramMb: 15_296, cards: [inProcessor(512)] }, 'qwen3-5-4b'],
+        ['a 32 GB laptop', { ramMb: 31_160, freeMb: 25_016, cards: [inProcessor(512)] }, 'gemma4-26b-mtp'],
+        ['a 32 GB laptop on Linux 5.15', { ramMb: 31_160, freeMb: 25_016, cards: [inProcessor(512, 3_072)] }, 'gemma4-26b-mtp'],
+        ['a 32 GB laptop that sets 4 GB aside', { ramMb: 27_600, freeMb: 17_940, cards: [inProcessor(4_096)] }, 'gemma4-12b'],
+        [
+          'a 32 GB desktop whose processor does not mention them',
+          { cpu: 'AMD Ryzen 7 9700X 8-Core Processor', ramMb: 29_700, freeMb: 23_556, cards: [inProcessor(2_048)] },
+          'gemma4-26b-mtp',
+        ],
+      ] as Array<[string, Computer, string]>)('leave room to download, load, and pin the suggested model on %s', async (_name, computer, id) => {
+        const profile = await detectAmd(computer);
+        const { registry, memory, puller } = modelServices();
+
+        const suggested = registry.getRecommendedModelsForHardware(profile.tier, profile).find((m) => m.backend === 'ollama' && m.modality === 'llm');
+
+        expect(suggested?.id).toBe(id);
+        const footprintMb = suggested?.runtime.memoryFootprintMb ?? 0;
+        await expect(puller.evaluatePull(id)).resolves.toMatchObject({ canPull: true });
         await expect(memory.canFitModel(profile, footprintMb)).resolves.toMatchObject({ fits: true });
         await expect(memory.canPinModel(profile, footprintMb)).resolves.toEqual({ canPin: true });
       });

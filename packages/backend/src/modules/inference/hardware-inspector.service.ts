@@ -15,6 +15,7 @@ import {
   type HardwareTier,
   MIN_PLAUSIBLE_DISCRETE_VRAM_MB,
   modelPoolFor,
+  sharedGraphicsLimitMb,
   SIXTEEN_GB_COMPUTER_MIN_RAM_MB,
   VRAM_TIER_SLACK_MB,
 } from '@ci-hub/common/types';
@@ -55,6 +56,10 @@ const WMI_VRAM_CAP_MIN_MB = 4000;
 const WMI_VRAM_CAP_MAX_MB = 4095;
 // The smallest separate Intel cards (Arc A310, A350M, and A370M) have 4 GB.
 const SMALLEST_INTEL_CARD_MB = 4096;
+// Of a computer's memory, what the system, the Hub, and its apps use, and the least that has to be left for models: the
+// size of Qwen3.5 4B, the first model on small computers.
+const SYSTEM_AND_APPS_RAM_MB = 8 * 1024;
+const SMALLEST_FIRST_MODEL_MB = 4 * 1024;
 
 type IntegratedGpuInference = {
   vendor: 'amd' | 'intel';
@@ -91,12 +96,11 @@ interface MacOsHostProbe {
 }
 
 /**
- * What models may take on a unified-memory GPU right now: the RAM free now, but never more than the
- * GPU can address (`vramMb`). That is all of RAM on Apple Silicon and on an APU whose driver said
- * nothing, so only an AMD APU with a driver figure is capped. 0 or less is no figure.
+ * What Ollama's models may take right now where they run in ordinary memory: what is free of it, but never more than
+ * shared graphics can address where Ollama uses those (a Mac, a Ryzen AI Max).
  */
-function unifiedInferenceMemoryMb(gpu: HardwareProfile['gpu'], availableRamMb: number): number {
-  return gpu.vramMb > 0 ? Math.min(availableRamMb, gpu.vramMb) : availableRamMb;
+function ordinaryInferenceMemoryMb(hardware: Pick<HardwareProfile, 'gpu' | 'cpu'>, availableRamMb: number): number {
+  return Math.min(availableRamMb, sharedGraphicsLimitMb(hardware, 'ollama'));
 }
 
 /**
@@ -250,11 +254,8 @@ export class HardwareInspectorService implements HostOsReader {
       usedMb: Math.max(0, profile.ram.totalMb - availableMb),
       sampledAt: new Date(liveAvailableMb.sampledAt).toISOString(),
     };
-    const effectiveInferenceMemoryMb = profile.gpu.unifiedMemory
-      ? unifiedInferenceMemoryMb(profile.gpu, availableMb)
-      : modelPoolFor(profile) === 'vram'
-        ? profile.effectiveInferenceMemoryMb
-        : availableMb;
+    const effectiveInferenceMemoryMb =
+      modelPoolFor(profile) === 'vram' ? profile.effectiveInferenceMemoryMb : ordinaryInferenceMemoryMb(profile, availableMb);
     return { ...profile, ram, effectiveInferenceMemoryMb };
   }
 
@@ -489,11 +490,10 @@ export class HardwareInspectorService implements HostOsReader {
       }
     }
 
-    const effectiveInferenceMemoryMb = gpu.unifiedMemory
-      ? unifiedInferenceMemoryMb(gpu, ramInfo.availableMb)
-      : modelPoolFor({ gpu, ram: ramInfo }) === 'vram'
+    const effectiveInferenceMemoryMb =
+      modelPoolFor({ gpu, ram: ramInfo }) === 'vram'
         ? (gpu.poolVramMb ?? gpu.vramMb)
-        : ramInfo.availableMb;
+        : ordinaryInferenceMemoryMb({ gpu, cpu: cpuInfo }, ramInfo.availableMb);
 
     const tier = this.computeTier(gpu, ramInfo);
     const { os, source: osSource } = await this.detectOs(platform, hostPlatform === 'darwin' || hostPlatform === 'win32', {
@@ -612,8 +612,13 @@ export class HardwareInspectorService implements HostOsReader {
 
   /**
    * An AMD APU's `vramMb` is {@link detectAmdApuMemoryFromSysfs}, what the amdgpu driver lets the GPU
-   * address, when the driver states it; without it, the machine's RAM, as always. Sysfs is read only
-   * once the APU inference applies.
+   * address, when the driver states it; without it, the machine's RAM, as always.
+   *
+   * The firmware sets some of the computer's memory aside for graphics in an AMD processor: 512 MB on many laptops, several
+   * GB on others. Taken for a card of that size, they left models next to nothing, and the Hub refused to download any. So
+   * the driver is asked whether they are in the processor ({@link amdGraphicsAreInProcessor}). If the rest of the memory
+   * holds less for models than what is set aside, or no model at all, the size stays that of a card: going by the rest
+   * would take from such a computer the model it runs today.
    */
   private async applyIntegratedGpuInference(
     gpu: HardwareProfile['gpu'],
@@ -621,8 +626,17 @@ export class HardwareInspectorService implements HostOsReader {
     totalRamMb: number,
     rocmRuntimeAvailable: boolean,
   ): Promise<HardwareProfile['gpu']> {
-    const integrated = this.inferIntegratedGpuFromCpu(cpuModel) ?? this.inferIntelGraphicsFromReading(gpu);
-    const looksLikeDiscreteAmd = gpu.available && gpu.vendor === 'amd' && !gpu.unifiedMemory && gpu.vramMb >= MIN_PLAUSIBLE_DISCRETE_VRAM_MB;
+    const inAmdProcessor =
+      gpu.vendor === 'amd' &&
+      totalRamMb - SYSTEM_AND_APPS_RAM_MB >= Math.max(gpu.vramMb, SMALLEST_FIRST_MODEL_MB) &&
+      (await this.amdGraphicsAreInProcessor());
+    const integrated =
+      this.inferIntegratedGpuFromCpu(cpuModel) ??
+      this.inferIntelGraphicsFromReading(gpu) ??
+      // A desktop Ryzen 7000 or 9000 has graphics its name doesn't mention.
+      (inAmdProcessor ? { vendor: 'amd' as const, model: 'AMD Radeon Graphics' } : null);
+    const looksLikeDiscreteAmd =
+      gpu.available && gpu.vendor === 'amd' && !gpu.unifiedMemory && gpu.vramMb >= MIN_PLAUSIBLE_DISCRETE_VRAM_MB && !inAmdProcessor;
 
     if (!integrated || looksLikeDiscreteAmd) {
       return gpu;
@@ -1222,6 +1236,29 @@ export class HardwareInspectorService implements HostOsReader {
       return sizesMb;
     } catch {
       return [];
+    }
+  }
+
+  /**
+   * Whether the AMD graphics are part of the processor: the amdgpu driver shows a `vddnb` voltage for those and for no
+   * separate card. Nothing else tells them apart. The memory set aside for them can be larger than a small card, and
+   * neither the processor's name nor lspci always says. A card without the voltage is a separate one, so then the answer
+   * is no, also beside a processor with graphics of its own.
+   */
+  private async amdGraphicsAreInProcessor(): Promise<boolean> {
+    try {
+      let inProcessor = false;
+      for (const card of await this.listDrmCards()) {
+        const device = `/sys/class/drm/${card}/device`;
+        if ((await this.readSysfsBytes(`${device}/mem_info_vram_total`)) <= 0) continue;
+        const sensors = (await this.filesystem.listFiles(`${device}/hwmon`)) ?? [];
+        const labels = await Promise.all(sensors.map((sensor) => this.filesystem.readTextFile(`${device}/hwmon/${sensor}/in1_label`)));
+        if (!labels.some((label) => label?.trim() === 'vddnb')) return false;
+        inProcessor = true;
+      }
+      return inProcessor;
+    } catch {
+      return false;
     }
   }
 
