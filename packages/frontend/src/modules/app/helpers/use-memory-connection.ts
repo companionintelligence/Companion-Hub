@@ -25,6 +25,7 @@ export type ConnectBlockedReason =
   | 'memory_loopback_only'
   | 'memory_hub_computer_only'
   | 'memory_hub_computer_only_tailnet'
+  | 'memory_restart_needed'
   | 'memory_address_refused';
 
 /**
@@ -42,6 +43,7 @@ const BLOCKED_REASON_KEYS: Record<ConnectBlockedReason, string> = {
   memory_loopback_only: 'MEMORY_CONNECT_BLOCKED_LOOPBACK_ONLY',
   memory_hub_computer_only: 'MEMORY_CONNECT_BLOCKED_HUB_COMPUTER_ONLY',
   memory_hub_computer_only_tailnet: 'MEMORY_CONNECT_BLOCKED_HUB_COMPUTER_ONLY_TAILNET',
+  memory_restart_needed: 'MEMORY_CONNECT_BLOCKED_RESTART_NEEDED',
   memory_address_refused: 'MEMORY_CONNECT_BLOCKED_ADDRESS_REFUSED',
 };
 
@@ -80,7 +82,7 @@ export interface MemoryConnectionStatus {
   state: 'unconfigured' | 'connected' | 'skipped' | 'manual';
   /** Absolute public launcher, or null when the public route is unusable. */
   connectUrl: string | null;
-  /** Absolute LAN launcher, or null when this caller can't use one. */
+  /** Absolute launcher on the Hub's LAN address, or on its own computer's for a page there. Null when this caller can use neither. */
   connectUrlLocal: string | null;
   /** Whether a connect can be started at all right now. */
   connectable: boolean;
@@ -267,7 +269,7 @@ export function useMemoryConnection(appUrn: string) {
     }
 
     // The connect consent round-trip (start → ci-memory consent → callback →
-    // finishing interstitial) runs entirely on the Hub's PUBLIC tunnel origin and
+    // finishing interstitial) runs entirely on one Hub origin, the launcher's, and
     // needs an authenticated session there. In the desktop app the webview is
     // served from the bundled LOCAL origin (tauri://localhost) and wrapped by the
     // HubStatus gate, which depends on the Tauri IPC plus a 127.0.0.1 health probe.
@@ -276,7 +278,7 @@ export function useMemoryConnection(appUrn: string) {
     // unreachable — so HubStatus falls back to "Stopped" and the whole flow
     // collapses to the "Hub Not Running" gate. Hand the flow to the system browser
     // instead (the same escape the Open button uses); `next` is omitted so the
-    // backend returns to the app's own public URL.
+    // backend returns to the app's own address, or to its page in the Hub.
     //
     // openExternalWithHubSession first plants the Hub session cookie in that system
     // browser (via a one-time handoff ticket), so the consent round-trip's Hub hops
@@ -284,9 +286,9 @@ export function useMemoryConnection(appUrn: string) {
     if (getTauriInvoke()) {
       // Desktop needs an ABSOLUTE launcher: the webview is served from
       // tauri://localhost, so a same-origin path would resolve against the
-      // bundle, not the Hub. Prefer the public route and fall back to the LAN
-      // one, which is what makes connecting work from the desktop app while the
-      // tunnel is down.
+      // bundle, not the Hub. Prefer the public route and fall back to the local
+      // one, the Hub's address on this computer or on the LAN, which is what makes
+      // connecting work from the desktop app without the tunnel.
       const desktopLauncher = status.connectUrl ?? status.connectUrlLocal;
 
       if (!desktopLauncher) {
@@ -295,7 +297,7 @@ export function useMemoryConnection(appUrn: string) {
 
       // On the phone, end the flow on a Hub page whose button brings this app back (the
       // consent finishes in Chrome, and otherwise left the person on the app's web page there).
-      // The desktop keeps the backend's default: the app's own public URL.
+      // The desktop keeps the backend's default.
       const returnNext = isTauriMobileSync() ? returnToAppNext(desktopLauncher, appUrn) : null;
       const launcher = returnNext
         ? `${desktopLauncher}${desktopLauncher.includes('?') ? '&' : '?'}next=${encodeURIComponent(returnNext)}`
