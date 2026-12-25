@@ -1066,6 +1066,20 @@ describe('SystemUpdateService', () => {
       expect(pages.announceUpdate.mock.calls).toEqual([[false]]);
     });
 
+    // The Hub greets with the version that runs, so a page can only see the end of an update to a newer one.
+    it.each(['0.2.70', '0.2.69'])('is not told to wait when 0.2.70 is asked to install %s', async (version) => {
+      insideHubContainer(PINNED_ENV, DID_NOT_WORK);
+      await installDocker(core6Appliance(RELEASE_PIN));
+
+      await service.performUpdate(version);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(pages.announceUpdate).not.toHaveBeenCalled();
+      // The daily check still knows that 0.2.71 did not work here.
+      expect(failedUpdate()).toBeNull();
+      await expect(service.performUpdate('0.2.72')).resolves.toMatchObject({ stack: 'updating' });
+    });
+
     it('is not told that the daily check downloads something, only that its updater gave up', async () => {
       insideHubContainer(PINNED_ENV);
       const docker: { failing?: string } = { failing: 'pull' };

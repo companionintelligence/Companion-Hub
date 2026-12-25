@@ -151,7 +151,7 @@ The tests are `daily-check.test.ts` and `hub-use.service.test.ts` in `packages/b
 
 ## What open pages hear
 
-Every page keeps a connection to the Hub. The first message on it, `hub_hello`, names the version that runs. It also says that an update somebody started is under way, or which newer version did not work. A page that is reloaded during the download therefore goes on waiting for the end, and so does a page that somebody else has open.
+Every page keeps a connection to the Hub. The first message on it, `hub_hello`, names the version that runs. It also says that an update somebody started is under way, or which newer version did not work. A page that is reloaded during the download therefore goes on waiting for the end, and so does a page that somebody else has open. The pages hear nothing when somebody installs the running version again, or an older one, because a greeting could not tell them how that ended.
 
 The new Hub greets the pages when they connect again. An update that fails before the Hub is stopped brings no new connection. So the Hub also sends the message when an update that somebody started begins, when it fails, and when an updater container is gone and has not replaced the Hub. It asks Docker every 5 seconds whether that container is still there.
 

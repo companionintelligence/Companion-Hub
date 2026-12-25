@@ -17,6 +17,11 @@ export interface FailedUpdate {
   tried: boolean;
 }
 
+/** Whether `version` is newer than the running one. Only then does the Hub say how an update to it ended. */
+export function isNewer(version: string, runningVersion: string | null): boolean {
+  return semver.valid(version) !== null && (semver.valid(runningVersion) === null || semver.gt(version, runningVersion as string));
+}
+
 /** The last update that did not work, for as long as the Hub runs an older version than that one. */
 export function readFailedUpdate(runningVersion: string | null): FailedUpdate | null {
   let record: Partial<FailedUpdate> | null;
@@ -26,9 +31,9 @@ export function readFailedUpdate(runningVersion: string | null): FailedUpdate | 
     // The last update worked, or a full disk cut the file short.
     return null;
   }
-  if (typeof record?.version !== 'string' || typeof record.reason !== 'string' || !semver.valid(record.version)) return null;
-  // The Hub got there after all: slowly, or from the desktop app or the command line.
-  if (semver.valid(runningVersion) && semver.gte(runningVersion as string, record.version)) return null;
+  if (typeof record?.version !== 'string' || typeof record.reason !== 'string') return null;
+  // Not newer: the Hub got there after all, slowly, or from the desktop app or the command line.
+  if (!isNewer(record.version, runningVersion)) return null;
   return { version: record.version, reason: record.reason, tried: record.tried !== false };
 }
 

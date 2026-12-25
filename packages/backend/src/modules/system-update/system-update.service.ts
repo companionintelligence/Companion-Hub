@@ -44,7 +44,15 @@ import {
   selectReleaseTarget,
 } from './hub-deployment';
 import type { UpdateBlocks } from './dto/update-blocks.dto';
-import { didNotWorkHere, FAILED_UPDATE_PATH, type FailedUpdate, forgetFailedUpdate, readFailedUpdate, writeFailedUpdate } from './failed-update';
+import {
+  didNotWorkHere,
+  FAILED_UPDATE_PATH,
+  type FailedUpdate,
+  forgetFailedUpdate,
+  isNewer,
+  readFailedUpdate,
+  writeFailedUpdate,
+} from './failed-update';
 import { HUB_PAGES, type HubPages } from './hub-pages';
 import { HUB_USE, type HubUse } from './hub-use';
 import { buildStackUpdaterRunArgs, buildStackUpdaterScript, ENV_RESTORE_VARIABLE, stackUpdaterContainerName } from './stack-updater';
@@ -654,7 +662,11 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
         throw new ConflictException(UPDATE_UNDER_WAY_MESSAGE);
       }
       this.askedUpdateUnderWay = true;
-      this.hubPages?.announceUpdate(true);
+      // The next greeting tells a waiting page how it ended. When the running version is only installed again,
+      // that greeting is the same as before, and the page would go on waiting.
+      if (isNewer(pinned, running.build.version)) {
+        this.hubPages?.announceUpdate(true);
+      }
     }
     try {
       await this.pullHubImage(imageRef);
@@ -745,6 +757,8 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
    * the updater ran. The updater writes down its own, unless somebody stopped it.
    */
   private updateDidNotHappen(version: string, runningVersion: string | null, reason?: string): void {
+    this.askedUpdateUnderWay = false;
+    if (!isNewer(version, runningVersion)) return;
     const last = readFailedUpdate(runningVersion);
     if (reason !== undefined || last === null) {
       const failed: FailedUpdate = {
@@ -759,7 +773,6 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
         this.logger.warn(`Could not write ${FAILED_UPDATE_PATH}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    this.askedUpdateUnderWay = false;
     this.hubPages?.announceUpdate(false);
   }
 
