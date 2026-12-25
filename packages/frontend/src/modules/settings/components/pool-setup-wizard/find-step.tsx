@@ -1,6 +1,7 @@
 import { Button } from '@/components/ui/Button';
 import { Checkbox } from '@/components/ui/Checkbox/Checkbox';
 import { Input } from '@/components/ui/Input';
+import { DOCS_URL } from '@/lib/docs-links';
 import { cn } from '@/lib/utils';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,7 +19,6 @@ import {
 } from './pool-setup-model';
 
 const PIN_LENGTH = 6;
-const DOCS_URL = 'https://docs.ci.computer';
 
 interface FindStepProps {
   pool: PoolStatus;
