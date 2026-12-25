@@ -8,11 +8,11 @@
     "fix:dry": "DRY_RUN=true ts-node fix-agent.ts"
   },
   "dependencies": {
-    "openai": "^7.74.1"
+    "openai": "^7.80.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "ts-node": "^10.9.2",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
