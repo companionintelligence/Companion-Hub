@@ -96,6 +96,17 @@ Settings → System → **Desktop app** offers the newest desktop installer for 
 - In the desktop window, an available update installs in one click: `installDesktopUpdate()` in `update-service.ts` calls the app's `perform_desktop_update_command` and reports `get_update_progress_command`. The updater stops the Hub during the update (older releases before they install, current ones once the update is installed), so `HubStatus` keeps the page while `isDesktopUpdateRunning()`, and a failed call starts the Hub again when its API doesn't answer. Then the card offers the download and the manual steps, unless the app had reported `done` or `relaunch`: the update is installed and only the restart failed, so the card says to quit and reopen the app. See [`DESKTOP-AUTO-UPDATE.md`](../DESKTOP-AUTO-UPDATE.md).
 - The card never says the desktop app isn't running. The Hub can't reach the listener of any desktop app up to 0.2.77, so an unreachable listener says nothing about the app. A browser gets where to update instead: Companion Hub on the computer that runs the Hub, or `companion-hub update` there.
 
+## A waiting update
+
+While a newer version waits, Settings carries a dot: on the gear, on the phone's menu button and on Settings inside that menu, and on the **System** tab. The gear then leads to that tab, which has the button. `useWaitingUpdate()` decides, and `UpdateDot` draws it and says the version to a screen reader. There is nothing to close. The dot goes when the version changes.
+
+- It follows the update button on the Hub stack card: only someone who can manage the Hub sees it, by the same version comparison, and not when `GET /api/system/update/blocked` says this Hub refuses the update. A Windows Hub is the exception, because the card then says how the desktop app installs it.
+- A version that ran on this Hub and did not work gets no dot (`failedUpdate.tried`). The next one does.
+- The page asks for the newest version when it loads, when its tab is shown again after 15 seconds or more, every hour, and when the Hub greets it again after a restart (`hub_hello`).
+- In the desktop window it also stands for a newer desktop app, for everyone at that window. `useUpdateChecker()` puts what it found in `useDesktopUpdateStore`.
+
+On Windows the desktop window also shows `DesktopUpdateBanner` at the top of the page, because nothing else updates a Hub there: the daily check leaves it alone. The banner stays until the update is installed or the person chooses **Later**, which holds until the next version. On macOS and Linux the window shows a short notice once per version instead.
+
 ## Product name
 
 The UI calls the app Companion Hub, the desktop app's `productName` in `tauri.conf.json`. `APP_NAME` names it in the desktop title bar (`components/titlebar/titlebar.tsx`), the document title (`root.tsx`, the browser tab) and the startup gate's heading (`components/hub-status/hub-status.tsx`). The desktop bootstrap page (`packages/desktop/bootstrap/`) and the PWA manifest (`public/icons/site.webmanifest`) spell it out themselves. `titlebar.test.tsx` fails when a translation file says "CI Hub" again. Names the backend sends, like the Hub's own row in the resource monitor, still say CI Hub.

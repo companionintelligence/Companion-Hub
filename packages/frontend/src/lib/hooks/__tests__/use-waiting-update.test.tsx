@@ -15,6 +15,8 @@ vi.mock('@/api-client/@tanstack/react-query.gen', () => ({
   getUpdateBlocksOptions: () => ({ queryKey: ['update-blocks'], queryFn: askBlocks }),
 }));
 
+import type { UpdateInfo } from '@/lib/update-service';
+import { useDesktopUpdateStore } from '@/stores/desktop-update-store';
 import { useWaitingUpdate } from '../use-waiting-update';
 
 const NOTHING_BLOCKED = { updateBlockedReason: null, autoUpdateBlockedReason: null, desktopAppUpdatesHub: false, failedUpdate: null };
@@ -43,6 +45,7 @@ describe('useWaitingUpdate', () => {
     askBlocks.mockReset().mockResolvedValue(NOTHING_BLOCKED);
     version.current = '0.3.26';
     version.latest = '0.3.27';
+    useDesktopUpdateStore.setState({ update: null });
     person(true);
   });
 
@@ -113,6 +116,16 @@ describe('useWaitingUpdate', () => {
     const { result } = renderWaitingUpdate();
 
     await waitFor(() => expect(result.current).toBe('0.3.27'));
+  });
+
+  it('names a newer desktop app to everyone at its window, as the Desktop app card does', () => {
+    version.latest = version.current;
+    useDesktopUpdateStore.setState({ update: { latestVersion: '0.3.28', updateAvailable: true } as UpdateInfo });
+
+    const { result } = renderWaitingUpdate();
+
+    expect(result.current).toBe('0.3.28');
+    expect(apiFetch).not.toHaveBeenCalled();
   });
 
   it('says nothing while the Hub has not said whether it takes the update', async () => {

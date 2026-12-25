@@ -2,6 +2,8 @@ import { act, render, screen } from '@/tests/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { DashboardLayout } from '@/components/layouts/dashboard/layout';
+import type { UpdateInfo } from '@/lib/update-service';
+import { useDesktopUpdateStore } from '@/stores/desktop-update-store';
 
 const { appContext, registration } = vi.hoisted(() => ({
   appContext: {
@@ -23,7 +25,7 @@ vi.mock('@/lib/mobile-connection', () => ({
   clearHubConnection: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (_key: string, fallback?: string) => fallback ?? _key }),
+  useTranslation: () => ({ t: (key: string, fallback?: unknown) => (typeof fallback === 'string' ? fallback : key) }),
 }));
 vi.mock('@/context/user-context', () => ({ useUserContext: () => ({ isLoggedIn: true }) }));
 vi.mock('@/context/app-context', () => ({ useAppContext: () => appContext }));
@@ -95,6 +97,17 @@ describe('DashboardLayout page wrapper', () => {
     renderAt('/home');
 
     expect(screen.getByTestId('portal-connection-banner')).toBeInTheDocument();
+  });
+
+  it('shows the desktop app its waiting update on Windows', () => {
+    useDesktopUpdateStore.setState({ update: { latestVersion: '0.3.27', platform: 'windows', updateAvailable: true } as UpdateInfo });
+    try {
+      renderAt('/home');
+
+      expect(screen.getByTestId('desktop-update-banner')).toBeInTheDocument();
+    } finally {
+      useDesktopUpdateStore.setState({ update: null });
+    }
   });
 
   it('fits the page to the height of <main> so pages scroll in their own panes', () => {

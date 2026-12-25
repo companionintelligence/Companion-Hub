@@ -11,6 +11,9 @@ const POLL_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const DISMISSED_KEY = 'ci-hub-update-dismissed-version';
 const TOAST_SHOWN_KEY = 'ci-hub-update-toast-shown';
 
+/** Settings → System, where the Hub stack card and the Desktop app card install an update. */
+export const UPDATE_SETTINGS_PATH = '/settings?tab=system';
+
 export function isTrustedDownloadUrl(url: string): boolean {
   return isTrustedDownloadUrlForHost(url, updateCdnConfig().host);
 }

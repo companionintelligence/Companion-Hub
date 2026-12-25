@@ -14,7 +14,6 @@ vi.mock('react-i18next', () => ({
 const { waiting } = vi.hoisted(() => ({ waiting: { version: null as string | null } }));
 
 vi.mock('@/lib/hooks/use-waiting-update', () => ({
-  UPDATE_SETTINGS_PATH: '/settings?tab=system',
   useWaitingUpdate: () => waiting.version,
 }));
 

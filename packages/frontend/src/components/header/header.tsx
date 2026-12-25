@@ -14,7 +14,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAppContext } from '@/context/app-context';
 import { UpdateDot } from '@/components/update-dot/update-dot';
-import { UPDATE_SETTINGS_PATH, useWaitingUpdate } from '@/lib/hooks/use-waiting-update';
+import { useWaitingUpdate } from '@/lib/hooks/use-waiting-update';
+import { UPDATE_SETTINGS_PATH } from '@/lib/update-service';
 import { isMobileClient } from '@/lib/mobile-connection';
 
 type HeaderProps = {

@@ -86,7 +86,11 @@ on Linux. The Hub container mounts `state/` at `/data/state` and reads the token
 ### The one-click update in the desktop window
 
 In the desktop window, an available update shows **Update to X** on Settings → System →
-**Desktop app**. The button needs no listener and no token:
+**Desktop app**. On Windows a notice at the top of every page leads there until the update is
+installed or the person chooses **Later**, because the daily timer can't update a Hub on Windows.
+Every system marks Settings with a dot while an update waits
+(see [A waiting update](system/frontend.md#a-waiting-update)). The button needs no listener and no
+token:
 
 - The page calls `perform_desktop_update_command` with the installer URL it trusts. The app
   checks it against the release manifest, then downloads, verifies, and installs it, and exits
