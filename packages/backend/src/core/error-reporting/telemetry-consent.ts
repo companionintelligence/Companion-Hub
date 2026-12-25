@@ -3,8 +3,8 @@
  * event is allowed to leave this appliance.
  *
  * Reporting is **opt-in**: off until the user turns on the "Allow error
- * monitoring" switch in Settings. A fresh appliance has made no choice, so it
- * reports nothing. That switch used
+ * monitoring" switch in Settings, or says yes when setup asks. A fresh
+ * appliance has made no choice, so it reports nothing. That switch used
  * to be decorative — `allowErrorMonitoring` was read and discarded, and
  * `ConfigurationService.configure()` hardcoded it back to `true` on every boot —
  * so a documented privacy control had no effect. This module is what makes it
