@@ -1008,6 +1008,27 @@ describe('SystemUpdateService', () => {
       await expect(service.performUpdate('0.2.71')).resolves.toMatchObject({ stack: 'updating' });
     });
 
+    // The desktop app would install its own new version and stop the Hub in the middle of the first update.
+    it('does not hand a second update to the desktop app meanwhile', async () => {
+      insideHubContainer(PINNED_ENV);
+      withListenerToken();
+      vi.mocked(fs.readFileSync).mockImplementation(((target: unknown) =>
+        String(target) === '/data/.env' ? PINNED_ENV : 'listener-token\n') as never);
+      vi.mocked(axios.get).mockResolvedValue({ status: 200 });
+      vi.mocked(axios.post).mockResolvedValue({ status: 200, data: 'update started' });
+      const docker: { holdPull?: (finish: () => void) => void } = {};
+      const downloading = new Promise<() => void>((resolve) => (docker.holdPull = resolve));
+      await installDocker(core6Appliance(RELEASE_PIN), docker);
+      // From a browser on another computer, which leaves the desktop app out.
+      void service.performUpdate('0.2.71', { includeDesktopApp: false, desktopAppWhenOnlyWay: true });
+      await downloading;
+
+      await expect(service.performUpdate('0.2.71')).rejects.toThrow('Another update is already under way. Wait until it is done.');
+
+      expect(axios.post).not.toHaveBeenCalled();
+      expect(lastWrite('/data/.env')).toBeUndefined();
+    });
+
     it('is not cut short by the daily check, which leaves the Hub as it is meanwhile', async () => {
       insideHubContainer(PINNED_ENV);
       mockConfig.getConfig.mockReturnValue({ __prod__: true, version: '0.2.70' });

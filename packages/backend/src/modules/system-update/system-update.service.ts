@@ -419,7 +419,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
   }
 
   // performUpdate refuses a stack it cannot reproduce unless the desktop listener takes the update,
-  // which the daily check never lets it do. Without this the daily timer and Settings would offer it
+  // which the daily check never lets it do. Without this the daily check and Settings would offer it
   // on core-3 and beta-3-glass (compose read `.env`, the Hub mounts `.env.dev`) and every attempt
   // would end in a 409.
   private async resolveUpdateBlocks(running: RunningHub, includeDesktopApp: boolean): Promise<UpdateBlocks> {
@@ -585,8 +585,8 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
    *
    * Every refusal happens before the env file is written or an image is pulled: a node that is not on
    * a release pin (ConflictException), a stack this container cannot reproduce (ConflictException), an
-   * updater that is still at work (ConflictException), and a malformed target (BadRequestException). A
-   * helper that cannot start puts the old pin back.
+   * updater or another update that is still at work (ConflictException), and a malformed target
+   * (BadRequestException). A helper that cannot start puts the old pin back.
    *
    * When `includeDesktopApp` allows it and the desktop app's listener answers, the desktop app takes the
    * update instead: it installs its own new version, then recreates the stack on the new pin.
@@ -616,6 +616,11 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       this.logger.warn('Hub stack update refused: the updater container of the last update is still running');
       throw new ConflictException(UPDATER_RUNNING_MESSAGE);
     }
+    const somebodyAsked = mayRestart === undefined;
+    // Before the desktop app is asked, which would stop the Hub in the middle of the first update.
+    if (somebodyAsked && this.askedUpdateUnderWay) {
+      throw new ConflictException(UPDATE_UNDER_WAY_MESSAGE);
+    }
 
     const desktopAppMayTakeIt = includeDesktopApp || (desktopAppWhenOnlyWay && !planResult.ok);
     const listenerReachable = desktopAppMayTakeIt && (await this.probeHostListener());
@@ -643,8 +648,8 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       throw new ConflictException(planResult.reason);
     }
 
-    const somebodyAsked = mayRestart === undefined;
     if (somebodyAsked) {
+      // Another request can have come this far while this one waited for an answer above.
       if (this.askedUpdateUnderWay) {
         throw new ConflictException(UPDATE_UNDER_WAY_MESSAGE);
       }
