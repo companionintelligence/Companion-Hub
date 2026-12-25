@@ -248,6 +248,103 @@ describe('AppStatusSyncService', () => {
     });
   });
 
+  // After Start all, an app that Docker's restarts brought back read Stopped until the next five-minute sync (CI-Hub#2376).
+  describe('an app that comes up after its start failed', () => {
+    const appUrn = 'ci-memory:ci-marketplace' as AppUrn;
+    const MINUTE = 60_000;
+    const crashing = ['restarting', 'Restarting (1) 2 seconds ago'];
+    const givenRow = (status: string) => appRepository.getAppByUrn.mockResolvedValue({ id: 5, status, config: {} } as never);
+    const givenContainers = (...containers: string[][]) =>
+      docker.listContainers.mockResolvedValue(
+        containers.map(([State, Status], index) => ({ Id: `c${index}`, State, Status, Labels: { 'ci-hub.appurn': appUrn } })) as never,
+      );
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      givenRow('stopped');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('is running once it has been up for a minute, without waiting for the sync', async () => {
+      givenContainers(['running', 'Up 3 minutes'], crashing);
+      await service.statusAfterFailure(appUrn, 'stopped');
+
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      givenContainers(['running', 'Up 5 minutes'], ['running', 'Up 20 seconds']);
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(appRepository.updateAppByIdIfStatus).not.toHaveBeenCalled();
+
+      givenContainers(['running', 'Up 6 minutes'], ['running', 'Up About a minute']);
+      await vi.advanceTimersByTimeAsync(MINUTE);
+
+      expect(appRepository.updateAppByIdIfStatus).toHaveBeenCalledExactlyOnceWith(5, 'stopped', { status: 'running' });
+      expect(sseService.emit).toHaveBeenCalledExactlyOnceWith('app', { event: 'status_change', appUrn, appStatus: 'running' });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('is running too when its install had failed', async () => {
+      givenRow('install_failed');
+      givenContainers(['running', 'Up About a minute']);
+      await expect(service.statusAfterFailure(appUrn, 'install_failed')).resolves.toBe('install_failed');
+
+      await vi.advanceTimersByTimeAsync(MINUTE);
+
+      expect(appRepository.updateAppByIdIfStatus).toHaveBeenCalledExactlyOnceWith(5, 'install_failed', { status: 'running' });
+    });
+
+    it('is looked at again a minute after a sync that found it only just up', async () => {
+      appRepository.getApps.mockResolvedValue([
+        { id: 5, appName: 'ci-memory', appStoreSlug: 'ci-marketplace', status: 'stopped', updatedAt: new Date().toISOString() },
+      ] as never);
+      givenContainers(['running', 'Up 20 seconds']);
+      await service.syncAllAppStatuses();
+      expect(appRepository.updateAppByIdIfStatus).not.toHaveBeenCalled();
+
+      givenContainers(['running', 'Up About a minute']);
+      await vi.advanceTimersByTimeAsync(MINUTE);
+
+      expect(appRepository.updateAppByIdIfStatus).toHaveBeenCalledExactlyOnceWith(5, 'stopped', { status: 'running' });
+    });
+
+    it.each([
+      ['nothing of it is up any more', () => givenContainers(['exited', 'Exited (0) 5 seconds ago'])],
+      ['another command has it', () => givenRow('starting')],
+      ['it is gone', () => appRepository.getAppByUrn.mockResolvedValue(undefined)],
+    ])('is no longer looked at once %s', async (_case, change) => {
+      givenContainers(crashing);
+      await service.statusAfterFailure(appUrn, 'stopped');
+      change();
+
+      await vi.advanceTimersByTimeAsync(MINUTE);
+
+      expect(appRepository.updateAppByIdIfStatus).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('is left to the sync after ten minutes of crashing', async () => {
+      givenContainers(crashing);
+      await service.statusAfterFailure(appUrn, 'stopped');
+      docker.listContainers.mockClear();
+
+      await vi.advanceTimersByTimeAsync(30 * MINUTE);
+
+      expect(vi.getTimerCount()).toBe(0);
+      // One listing for each of the two label sets.
+      expect(docker.listContainers).toHaveBeenCalledTimes(20);
+    });
+
+    it('is not looked at when the failure left nothing up', async () => {
+      givenContainers(['exited', 'Exited (1) 2 seconds ago']);
+
+      await service.statusAfterFailure(appUrn, 'stopped');
+
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
   it('does not mark installing apps as missing while no containers exist within the pull grace', async () => {
     const updatedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
     appRepository.getApps.mockResolvedValue([

@@ -1350,6 +1350,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     }
     this.agentNotifyService?.notify('install_error', { appUrn }, 'high');
     this.reportAppFailure(appUrn, 'install', result.message, result.errorCode, result.serviceFailure);
+    this.appStatusSync.watchForRecovery(appUrn);
   }
 
   /**

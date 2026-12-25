@@ -229,8 +229,10 @@ failed install, start and restart then look at them about once a second
 - a container seen crashing (`restarting`, or a restart count that climbs) hasn't run for 10 s in
   a row. It has 30 s from the first look. A run under way when that ends gets to finish, so
   40 s at most. Docker's retries back off, to one at about 13 s and the next at about 25 s, so a
-  service whose database takes longer than that fails the check. The status sync still moves it
-  to `running` once it settles. A Start or Restart a person or a key asked for has 120 s instead
+  service whose database takes longer than that fails the check. The Hub keeps looking and moves
+  it to `running` once it settles (see
+  [What a failed command leaves an app as](#what-a-failed-command-leaves-an-app-as)). A Start or
+  Restart a person or a key asked for has 120 s instead
   of 30 s, because a failure there removes the containers and nothing retries after that;
 - a container exited with an error, or is `dead`;
 - no container is running after 10 s.
@@ -285,6 +287,11 @@ The status the failure points to stands when Docker can't settle it: no answer w
 containers up, or one that started under a minute ago. A failed install stays `install_failed`. The
 row and the event the page gets carry the same status. Start, stop, force stop, restart, update,
 reset, uninstall, backup and restore all settle this way.
+
+An app left `stopped` or `install_failed` with a container still up or restarting is looked at again
+once a minute (`watchForRecovery`), since Docker's restarts can bring it back, and moves to `running`
+by the status sync's own rule. The looks end after ten, when nothing of the app is up any more or when
+another command sets its status. After that, and after a Hub restart, it's left to the status sync.
 
 ### App status sync (every 5 minutes)
 
@@ -347,7 +354,8 @@ Guards prevent false alarms:
   `running` by itself.
 - **One look can land between two crashes.** A `stopped` or `install_failed` app
   moves to `running` only when no container started under a minute ago. A
-  service that crashes every few seconds always has.
+  service that crashes every few seconds always has. An app passed over for
+  this gets one more look a minute later instead of waiting for the next sync.
 
 When a status actually changes, it is written to the DB and broadcast over SSE
 (`status_change`). **Crash detection:** a `running → stopped` or

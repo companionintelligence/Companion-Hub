@@ -986,6 +986,8 @@ describe('AppLifecycleService', () => {
       await service.invokeCommand(data, reply);
       expect(reply).toHaveBeenCalledWith({ success: false, message: 'Exec failed' });
       expect(appsRepository.updateAppById).toHaveBeenCalledWith(99, expect.objectContaining({ status: 'install_failed' }));
+      // Docker's restarts can still bring up what it left.
+      expect(appStatusSync.watchForRecovery).toHaveBeenCalledExactlyOnceWith('test-app:ci-marketplace');
     });
   });
 
