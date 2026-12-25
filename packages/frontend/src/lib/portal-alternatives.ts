@@ -1,6 +1,6 @@
 import type { AltAlternative, AltEntry, AltProprietary, AltsCategory } from '@/modules/onboarding/helpers/types';
 import { getStoreAlternatives } from '@/api-client/sdk.gen';
-import { sdkResult } from '@/lib/sdk-unwrap';
+import { sdkErrorMessage, sdkResult } from '@/lib/sdk-unwrap';
 
 /** Direct Portal fetch — dev-only when VITE_DEV_DIRECT_PORTAL=true. */
 async function fetchAlternativesDirectFromPortal(portalUrl: string): Promise<AltsCategory> {
@@ -77,19 +77,7 @@ async function fetchPortalAlternatives(): Promise<AltsCategory> {
     }
   }
 
-  let detail = '';
-  try {
-    const body = result.data as { message?: string | string[]; messageKey?: string } | undefined;
-    if (body?.messageKey) {
-      detail = `: ${body.messageKey}`;
-    } else {
-      const m = body?.message;
-      detail = Array.isArray(m) ? `: ${m.join(' ')}` : typeof m === 'string' ? `: ${m}` : '';
-    }
-  } catch {
-    /* ignore */
-  }
-  throw new Error(`Failed to load alternatives (${result.status})${detail}`);
+  throw new Error(`Failed to load alternatives (${result.status}): ${sdkErrorMessage(result.error)}`);
 }
 
 const portalAlternativesQueryKey = ['portal', 'store-alternatives'] as const;

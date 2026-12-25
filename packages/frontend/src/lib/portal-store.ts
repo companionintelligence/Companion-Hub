@@ -1,7 +1,7 @@
 import type { AppCategory, AppInfoSimple } from '@/types/app.types';
 import { APP_CATEGORIES } from '@ci-hub/common/schemas';
 import { getStoreListings } from '@/api-client/sdk.gen';
-import { sdkResult } from '@/lib/sdk-unwrap';
+import { sdkErrorMessage, sdkResult } from '@/lib/sdk-unwrap';
 
 const APP_CATEGORY_SET = new Set<string>(APP_CATEGORIES);
 
@@ -108,19 +108,7 @@ export async function fetchPortalStoreListings(params: PortalStoreListingsParams
     }
   }
 
-  let detail = '';
-  try {
-    const body = result.data as { message?: string | string[]; messageKey?: string } | undefined;
-    if (body?.messageKey) {
-      detail = `: ${body.messageKey}`;
-    } else {
-      const m = body?.message;
-      detail = Array.isArray(m) ? `: ${m.join(' ')}` : typeof m === 'string' ? `: ${m}` : '';
-    }
-  } catch {
-    /* ignore */
-  }
-  throw new Error(`Failed to load store listings (${result.status})${detail}`);
+  throw new Error(`Failed to load store listings (${result.status}): ${sdkErrorMessage(result.error)}`);
 }
 
 export function portalStoreListingsQueryKey(params: PortalStoreListingsParams, storeId = CI_MARKETPLACE_STORE_ID) {
