@@ -272,8 +272,9 @@ describe('UpdateAppCommand', () => {
     expect(dockerService.composeApp).toHaveBeenCalledWith(appUrn, 'up --detach --force-recreate --remove-orphans');
   });
 
-  // The previous version's `compose pull` gets whatever its tag names by now. Unrecorded, that image would stay after an uninstall.
-  it('records an image the pull of a rollback brought in', async () => {
+  // The previous version's image can be gone by then, such as after a `docker image prune`. Unrecorded, the one fetched for
+  // the way back would stay after an uninstall.
+  it('records an image the start of the previous version had to fetch', async () => {
     dockerService.verifyContainerHealthProbe.mockResolvedValue({ ok: false, healthy: false, containers: [], message: 'exited with code 1' });
     vi.mocked(parseComposeJson).mockReturnValue({ services: [{ name: 'web', image: 'app:1' }], overrides: [] } as any);
     appFilesManager.getDockerComposeJson.mockResolvedValue({ path: '/tmp', content: {} });
@@ -281,12 +282,15 @@ describe('UpdateAppCommand', () => {
     appFilesManager.addPulledImages.mockResolvedValue(true);
     dockerService.imageIdsLocally.mockResolvedValue(new Set(['sha256:v1']));
     dockerService.imageTagsLocally.mockResolvedValue(['app:1']);
-    let imageHere = 'sha256:v1';
+    let imageHere: string | null = 'sha256:v1';
     let rollingBack = false;
     dockerService.imageIdLocally.mockImplementation(async () => imageHere);
     dockerService.composeApp.mockImplementation(async (_urn, cmd) => {
-      rollingBack ||= cmd === 'down --remove-orphans';
-      if (rollingBack && cmd === 'pull') {
+      if (cmd === 'down --remove-orphans') {
+        rollingBack = true;
+        imageHere = null;
+      }
+      if (rollingBack && cmd.startsWith('up ')) {
         imageHere = 'sha256:v2';
       }
     });
@@ -914,6 +918,21 @@ describe('UpdateAppCommand', () => {
       const result = await command.execute(appUrn, {});
 
       expect(result).toMatchObject({ success: false, rolledBack: true });
+    });
+
+    // Its images are still here. The registry that gave the new version can refuse the next download (Docker Hub's limit)
+    // or be out of reach by then, and the app stayed down.
+    it('brings the previous version back up while the registry gives nothing any more', async () => {
+      let rollingBack = false;
+      dockerService.composeApp.mockImplementation(async (_urn, cmd) => {
+        rollingBack ||= cmd === 'down --remove-orphans';
+        if (rollingBack && cmd === 'pull') throw new Error('toomanyrequests: You have reached your unauthenticated pull rate limit');
+      });
+
+      const result = await command.execute(appUrn, {});
+
+      expect(result).toMatchObject({ success: false, rolledBack: true });
+      expect(dockerService.composeApp.mock.lastCall).toEqual([appUrn, 'up --detach --force-recreate --remove-orphans']);
     });
 
     it('does not run a second rollback over the first', async () => {

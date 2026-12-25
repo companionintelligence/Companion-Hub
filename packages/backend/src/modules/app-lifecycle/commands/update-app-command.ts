@@ -442,9 +442,12 @@ export class UpdateAppCommand extends AppLifecycleCommand {
 
       await this.refreshWakeOfPreviousVersion(appUrn);
 
-      // The files of the previous version are back by now. A tag of theirs that moved since brings in a new image here.
-      await recordComposeUpPulls(this.moduleRef, appUrn, () => dockerService.composeApp(appUrn, 'pull'), { forced: true });
-      await dockerService.composeApp(appUrn, 'up --detach --force-recreate --remove-orphans');
+      // No pull first. The previous version's images are still here, and a pull asks the registry about each of them anyway:
+      // while Docker Hub limited downloads, or without internet, it failed and the app stayed down. Only an image that has
+      // gone since is fetched, by this `up`.
+      await recordComposeUpPulls(this.moduleRef, appUrn, () => dockerService.composeApp(appUrn, 'up --detach --force-recreate --remove-orphans'), {
+        forced: false,
+      });
       logger.info(`Auto-rollback recovery step completed for ${appUrn} (data and files ${restored ? 'restored' : 'NOT restored'})`);
 
       return restored;

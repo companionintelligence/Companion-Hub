@@ -503,6 +503,9 @@ the same plain words. Docker's own message stays in `errorDetail` and in the Hub
   download and is left to Compose.
 - With a Docker Hub sign-in in the Hub's Docker config, a limit that comes that late is left to Compose
   too. `pullImages` never sends the sign-in. Compose does, and a sign-in has a limit of its own.
+- An app that goes back to its previous version after a failed update starts with the images that are
+  still here. The registry is asked only for one that has gone, so neither the limit nor a missing
+  internet connection keeps the app down.
 
 Tests:
 
@@ -511,7 +514,8 @@ Tests:
 - `docker-credential-helpers.test.ts`, the "composeMaySignInToDockerHub" block
 - `failure-reporting.test.ts`, "says in plain words that Docker Hub's limit stopped the install, and
   keeps Docker's as the detail" (start, restart and update too)
-- `update-app-command.test.ts`, "leaves a running app exactly as it was when the pull fails"
+- `update-app-command.test.ts`, "leaves a running app exactly as it was when the pull fails" and "brings the
+  previous version back up while the registry gives nothing any more"
 
 A start, restart or install can move an app off a host port another program holds. With no page
 connected, `SSEService` keeps the move and sends it to each new `app` subscriber as
