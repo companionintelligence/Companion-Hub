@@ -485,6 +485,34 @@ mid-install shows where the download is instead of waiting for the next tick. `p
 when each image's pull starts, its first event from Docker, and every 30 seconds where the layers
 are.
 
+Docker Hub limits how much one network downloads and then refuses images. `isDockerHubRateLimitError`
+recognizes that in the words of Docker Engine 28 and 29, of both their image stores and of Compose. The
+failure gets the code `docker_hub_rate_limited`, which setup, the pop-up and the app page explain in
+the same plain words. Docker's own message stays in `errorDetail` and in the Hub's log.
+
+- It is Docker Hub's limit only when Docker Hub refused. The address in the error decides, then the
+  registry in the image's name, then Docker Hub's own sentence. A 429 from another registry keeps
+  Docker's message. So does one that Compose passes on without a sign of whose it is.
+- The Hub doesn't try again by itself. The limit lasts for hours, so a quick second try is refused
+  too.
+- `pullImages` fails as soon as one image is refused, and Docker finishes the others. A second install
+  asks only for the images still missing. An update, or an app with `force_pull`, asks for all of them
+  again, and Docker downloads only what it doesn't have yet.
+- Docker Hub's limit also fails the pull when it comes after Docker opened the stream, so an update
+  stops before it takes the app down. Any other error in the stream still counts as a finished
+  download and is left to Compose.
+- With a Docker Hub sign-in in the Hub's Docker config, a limit that comes that late is left to Compose
+  too. `pullImages` never sends the sign-in. Compose does, and a sign-in has a limit of its own.
+
+Tests:
+
+- `docker-hub-rate-limit.test.ts`
+- `docker.service.pull.test.ts`, the "a registry that answers "too many requests"" block
+- `docker-credential-helpers.test.ts`, the "composeMaySignInToDockerHub" block
+- `failure-reporting.test.ts`, "says in plain words that Docker Hub's limit stopped the install, and
+  keeps Docker's as the detail" (start, restart and update too)
+- `update-app-command.test.ts`, "leaves a running app exactly as it was when the pull fails"
+
 A start, restart or install can move an app off a host port another program holds. With no page
 connected, `SSEService` keeps the move and sends it to each new `app` subscriber as
 `host_port_moved`, until one connection has stayed up for five seconds. A tab that reloads on the

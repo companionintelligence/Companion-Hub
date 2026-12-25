@@ -184,6 +184,17 @@ describe('SSEProvider', () => {
         { duration: 10000, ...failureToast('app-failure:comfyui:ci-marketplace:nested_bind_mounts') },
       );
     });
+
+    it('says Docker Hub is limiting downloads, that nothing is broken and to wait', () => {
+      const send = renderProvider();
+
+      send({ errorCode: 'docker_hub_rate_limited' });
+
+      expect(mockToastError).toHaveBeenCalledExactlyOnceWith(
+        "comfyui couldn't be downloaded. Docker Hub is limiting downloads from this network right now. Nothing is wrong with the app or your Hub. Wait a while, then try again.",
+        { duration: 10000, ...failureToast('app-failure:comfyui:ci-marketplace:docker_hub_rate_limited') },
+      );
+    });
   });
 
   // The Hub retries an app it couldn't start (a restart after an inference change, a proxy refresh), and each
@@ -301,6 +312,29 @@ describe('SSEProvider', () => {
       "comfyui wasn't updated: its new version keeps one of its folders inside another folder it can write to. The installed version is unchanged.",
       { duration: 10000, ...failureToast('app-failure:comfyui:ci-marketplace:nested_bind_mounts_update') },
     );
+  });
+
+  it('says Docker Hub is limiting downloads when that is why an update failed', () => {
+    let onEvent: ((data: unknown) => void) | undefined;
+    mockUseSSE.mockImplementation((config: { onEvent: (data: unknown) => void }) => {
+      onEvent = config.onEvent;
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <SSEProvider>
+            <div>child</div>
+          </SSEProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    act(() => onEvent?.({ event: 'update_error', appUrn: 'comfyui:ci-marketplace', errorCode: 'docker_hub_rate_limited' }));
+
+    expect(mockToastError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Docker Hub is limiting downloads from this network right now.'), {
+      duration: 10000,
+      ...failureToast('app-failure:comfyui:ci-marketplace:docker_hub_rate_limited'),
+    });
   });
 
   it("doesn't say the installed version is unchanged when the refusal came after it was taken down", () => {

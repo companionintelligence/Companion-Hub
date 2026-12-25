@@ -41,7 +41,8 @@ import { APP_CAME_UP_TIMING, AppCameUpWatch, type AppCameUpTiming } from './mana
 import { appUrnLabelSets, listContainersMatchingAnyLabelSets, managedAppLabelSets } from './hub-container-query';
 import { removeComposeProjectVolumes, removeContainers } from './app-container-removal';
 import { appComposeEnvironment } from './app-compose-environment';
-import { repairHubDockerConfig } from './docker-credential-helpers';
+import { composeMaySignInToDockerHub, repairHubDockerConfig } from './docker-credential-helpers';
+import { isDockerHubRateLimitError } from './docker-hub-rate-limit';
 import {
   applyLayerEvent,
   type DockerPullLayerSnapshot,
@@ -325,6 +326,8 @@ interface DockerPullProgressEventMessage {
   id?: string;
   status?: string;
   progressDetail?: DockerPullProgressDetail;
+  /** Set on the line that ends a pull Docker gave up on after it had opened the stream. */
+  error?: string;
 }
 
 /** How often a running pull logs where its layers are, so a stalled one shows in the log. */
@@ -332,6 +335,8 @@ const PULL_STATUS_LOG_INTERVAL_MS = 30_000;
 
 const secondsSince = (startedAt: number) => `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
 const megabytes = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
+const imagePullError = (image: string, error: unknown) =>
+  new Error(`Failed to pull image ${image}: ${error instanceof Error ? error.message : String(error)}`);
 
 export interface DockerPullProgressEvent {
   activeImage: string;
@@ -1931,6 +1936,10 @@ export class DockerService {
           const imageStartedAt = Date.now();
           let streamOpened = false;
           let firstEventSeen = false;
+          // Docker can refuse an image after it opened the stream, which docker-modem tells only the progress
+          // callback. Docker Hub's limit then fails the pull, or an update would stop the app without its new
+          // image. Any other error is left to `compose up`, which can still get an image for another platform.
+          let rateLimited: string | undefined;
           this.logger.info(`[pull] ${image}: pull started`);
           const firstEventTimer = globalThis.setTimeout(() => {
             if (!controller.signal.aborted && !pullEnded) {
@@ -1996,8 +2005,8 @@ export class DockerService {
                 stream,
                 (followError) => {
                   cleanupAbort();
-                  if (followError) {
-                    reject(followError);
+                  if (followError || rateLimited) {
+                    reject(followError ?? new Error(rateLimited));
                     return;
                   }
 
@@ -2007,6 +2016,10 @@ export class DockerService {
                   resolve();
                 },
                 (event) => {
+                  if (event?.error && isDockerHubRateLimitError(imagePullError(image, event.error))) {
+                    rateLimited = event.error;
+                  }
+
                   if (!firstEventSeen) {
                     firstEventSeen = true;
                     globalThis.clearTimeout(firstEventTimer);
@@ -2031,11 +2044,20 @@ export class DockerService {
               );
             });
           })
-            .catch((error) => {
+            .catch(async (error) => {
               if (isAbortError(error)) {
                 throw error;
               }
-              throw new Error(`Failed to pull image ${image}: ${error instanceof Error ? error.message : String(error)}`);
+              // A sign-in has a limit of its own. Compose sends it, this download doesn't.
+              if (rateLimited && (await composeMaySignInToDockerHub())) {
+                this.logger.warn(
+                  `[pull] ${image}: Docker Hub refused it without a sign-in, so it is left to Compose, which may have one: ${rateLimited}`,
+                );
+                completedImages.add(image);
+                emitProgress(image, 'complete');
+                return;
+              }
+              throw imagePullError(image, error);
             })
             .finally(() => globalThis.clearTimeout(firstEventTimer));
         }),

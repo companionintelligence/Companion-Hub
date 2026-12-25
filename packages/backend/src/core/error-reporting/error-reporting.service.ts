@@ -5,6 +5,7 @@ import * as Sentry from '@sentry/nestjs';
 import type { AppUrn } from '@ci-hub/common/types';
 import {
   APP_SERVICE_FAILED_CODE,
+  DOCKER_HUB_RATE_LIMITED_CODE,
   KATA_RUNTIME_MISSING_CODE,
   KVM_MISSING_CODE,
   NESTED_BIND_MOUNTS_CODE,
@@ -137,6 +138,8 @@ const ERROR_CODE_CLASSIFICATIONS: Readonly<Record<string, AppFailureClassificati
   [KVM_MISSING_CODE]: { category: 'user_environment', errorClass: 'kvm-unavailable' },
   [KATA_RUNTIME_MISSING_CODE]: { category: 'user_environment', errorClass: 'kata-runtime-unavailable' },
   [NETWORK_OVERLAP_CODE]: { category: 'user_environment', errorClass: 'network-overlap' },
+  // The containerd image store words the refusal like an image reference that does not resolve.
+  [DOCKER_HUB_RATE_LIMITED_CODE]: { category: 'user_environment', errorClass: 'registry-rate-limit' },
   // A listing (or a custom app) that keeps a folder inside another it can write to: the app's layout, not the Hub.
   [NESTED_BIND_MOUNTS_CODE]: { category: 'app_config', errorClass: 'nested-bind-mounts' },
   [NESTED_BIND_MOUNTS_UPDATE_CODE]: { category: 'app_config', errorClass: 'nested-bind-mounts' },

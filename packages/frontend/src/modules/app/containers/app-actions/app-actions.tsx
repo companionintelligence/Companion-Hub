@@ -808,9 +808,11 @@ export const AppActions = ({
         ? t('APP_ERROR_NETWORK_OVERLAP')
         : installError?.errorCode === 'nested_bind_mounts'
           ? t('APP_ERROR_NESTED_BIND_MOUNTS')
-          : installError?.serviceFailure
-            ? appServiceFailureText(t, installError.serviceFailure)
-            : installError?.message && describeInstallFailure(installError.message);
+          : installError?.errorCode === 'docker_hub_rate_limited'
+            ? t('APP_ERROR_DOCKER_HUB_RATE_LIMITED')
+            : installError?.serviceFailure
+              ? appServiceFailureText(t, installError.serviceFailure)
+              : installError?.message && describeInstallFailure(installError.message);
   const installErrorSettingsPath =
     installError?.settingsPath ?? (installError?.errorCode === 'rocm_kfd_missing' ? '/settings?tab=ai&section=rocm' : undefined);
 
@@ -845,6 +847,13 @@ export const AppActions = ({
           ) : null}
         </div>
       )}
+      {/* Docker's words were the message here before the plain one. They stay readable on a phone, which shows no tooltip. */}
+      {installError?.errorCode === 'docker_hub_rate_limited' && installError.errorDetail ? (
+        <details className={clsx('mt-2 text-xs', layout === 'hero' && 'pl-6')}>
+          <summary className="cursor-pointer">{t('APP_ERROR_DOCKER_MESSAGE')}</summary>
+          <p className="mt-1 break-words">{installError.errorDetail}</p>
+        </details>
+      ) : null}
     </div>
   ) : null;
 

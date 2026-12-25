@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { LoggerService } from '@/core/logger/logger.service';
 import { detectHubContainer } from '@/modules/inference/backends/host-url.util';
@@ -110,4 +111,20 @@ export async function repairHubDockerConfig(logger: Pick<LoggerService, 'warn'>)
       `Could not take missing credential helpers out of ${configDir}/config.json, so Docker may refuse to pull: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
+}
+
+/** The name Docker keeps a Docker Hub sign-in under. */
+const DOCKER_HUB = 'https://index.docker.io/v1/';
+
+/**
+ * Whether the Docker config an app's Compose reads may hold a Docker Hub sign-in. The Hub's own download
+ * never sends one, so Docker Hub can refuse that download and still give Compose the image.
+ */
+export async function composeMaySignInToDockerHub(): Promise<boolean> {
+  const configDir = process.env.DOCKER_CONFIG || path.join(os.homedir(), '.docker');
+  const config = await readDockerConfig(path.join(configDir, 'config.json'));
+  if (!config) return false;
+  // What a credential store holds only its program can tell.
+  if (config.credsStore) return true;
+  return [config.auths, config.credHelpers].some((entries) => isObject(entries) && Boolean(entries[DOCKER_HUB]));
 }

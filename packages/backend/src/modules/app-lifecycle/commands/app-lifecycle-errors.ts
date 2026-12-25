@@ -1,5 +1,6 @@
 import type { HostPortMove } from '@ci-hub/common/schemas';
 import { NestedBindMountsError } from '@/modules/docker/bind-mount-guard';
+import { isDockerHubRateLimitError } from '@/modules/docker/docker-hub-rate-limit';
 import { extractOverlapCidrsFromError, isDockerNetworkOverlapError } from '@/modules/network/docker-network-errors';
 import type { AppServiceFailure } from '@ci-hub/common/schemas';
 
@@ -10,6 +11,9 @@ export const KVM_MISSING_CODE = 'kvm_missing';
 export const KATA_RUNTIME_MISSING_CODE = 'kata_runtime_missing';
 
 export const NETWORK_OVERLAP_CODE = 'network_overlap';
+
+/** Docker Hub limits how much this network downloads, so an image the app needs could not be had (`isDockerHubRateLimitError`). */
+export const DOCKER_HUB_RATE_LIMITED_CODE = 'docker_hub_rate_limited';
 
 /** The app's bind mounts nest inside a folder it can write to (`NestedBindMountsError`). */
 export const NESTED_BIND_MOUNTS_CODE = 'nested_bind_mounts';
@@ -162,6 +166,18 @@ export function translateDockerNetworkOverlapError(error: unknown, conflictingCi
   const fromMessage = extractOverlapCidrsFromError(error);
   const merged = [...new Set([...conflictingCidrs, ...fromMessage])];
   return createNetworkOverlapError(merged);
+}
+
+/** Short user-facing message; the frontend maps the code to its own copy. It gives no time to wait, because Docker passes none on. */
+export const DOCKER_HUB_RATE_LIMITED_USER_MESSAGE =
+  'Docker Hub is limiting downloads from this network right now. Nothing is wrong with the app or your Hub. Wait a while, then try again.';
+
+/** Docker Hub's download limit in plain words. Docker's own message stays as the detail. */
+export function translateDockerHubRateLimitError(error: Error): AppLifecycleError | null {
+  if (!isDockerHubRateLimitError(error)) {
+    return null;
+  }
+  return new AppLifecycleError(DOCKER_HUB_RATE_LIMITED_USER_MESSAGE, { code: DOCKER_HUB_RATE_LIMITED_CODE, detail: error.message.trim() });
 }
 
 /** Short user-facing message for an app refused for nested mounts; the frontend maps the code to its own copy. */

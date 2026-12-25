@@ -5,6 +5,7 @@ import { describeAppServiceFailure } from '@/modules/docker/managed-app-containe
 import {
   type AppCommandFailureResult,
   AppLifecycleError,
+  translateDockerHubRateLimitError,
   translateDockerNetworkOverlapError,
   translateKvmInstallMessage,
   translateNestedBindMountsError,
@@ -13,8 +14,9 @@ import {
 
 /**
  * Turns a thrown lifecycle error into the structured failure result the queue replies with,
- * translating the known host-capability failures (ROCm /dev/kfd, KVM, Docker subnet overlap) and
- * a refusal for nested mounts into actionable messages and reporting the rest to Sentry.
+ * translating the known host-capability failures (ROCm /dev/kfd, KVM, Docker subnet overlap), Docker
+ * Hub's download limit and a refusal for nested mounts into actionable messages and reporting the
+ * rest to Sentry.
  */
 export async function reportAndTranslateAppError(moduleRef: ModuleRef, err: unknown, appId: string, event: string): Promise<AppCommandFailureResult> {
   const nestedMounts = translateNestedBindMountsError(err);
@@ -37,6 +39,13 @@ export async function reportAndTranslateAppError(moduleRef: ModuleRef, err: unkn
   }
 
   if (err instanceof Error) {
+    const rateLimited = translateDockerHubRateLimitError(err);
+    if (rateLimited) {
+      // The service logs the message people read, so what Docker said has to reach the log from here.
+      warnBestEffort(moduleRef, `Docker Hub refused a download for ${appId}: ${rateLimited.errorDetail}`);
+      return reportAndTranslateAppError(moduleRef, rateLimited, appId, event);
+    }
+
     const overlapTranslated = translateDockerNetworkOverlapError(err);
     if (overlapTranslated) {
       reportCommandFailure(moduleRef, appId, event, overlapTranslated.errorDetail ?? overlapTranslated.message, overlapTranslated.errorCode);
@@ -115,20 +124,20 @@ function reportCommandFailure(moduleRef: ModuleRef, appId: string, event: string
     // caller is about to return is the queue's only channel for reporting the real failure, so
     // letting a reporting-transport exception escape would replace an actionable, translated
     // failure with a raw Sentry error and strand the caller. Losing the report is the cheaper loss.
-    warnDroppedFailureReport(moduleRef, appId, phase, reportErr);
+    warnBestEffort(moduleRef, `Failed to report ${phase} failure for ${appId} to error reporting: ${reportErr}`);
   }
 }
 
 /**
- * Best-effort note that a failure report was dropped. The logger is optional for the same reason
+ * Best-effort line in the Hub's log. The logger is optional for the same reason
  * ErrorReportingService is (worker contexts that never wired in the core module), and resolving it
  * must not throw either — an exception from this path would leak straight back out of the swallow
  * above and re-create the hazard it exists to contain.
  */
-function warnDroppedFailureReport(moduleRef: ModuleRef, appId: string, phase: AppFailurePhase, reportErr: unknown): void {
+function warnBestEffort(moduleRef: ModuleRef, message: string): void {
   try {
     const logger = moduleRef.get(LoggerService, { strict: false });
-    logger?.warn(`Failed to report ${phase} failure for ${appId} to error reporting: ${reportErr}`);
+    logger?.warn(message);
   } catch {
     // No logger to complain to; the real failure still travels back in the returned result.
   }

@@ -1,11 +1,19 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 import type { LoggerService } from '@/core/logger/logger.service';
+import type { FsMock } from '@/tests/__mocks__/fs';
 import { CONTAINERD_PULL_EVENTS, CONTAINERD_PULL_MANIFEST } from './containerd-pull.fixture';
+import { isDockerHubRateLimitError } from '../docker-hub-rate-limit';
 import { DockerService, type DockerPullProgressEvent } from '../docker.service';
 
-type PullEvent = { id?: string; status?: string; progressDetail?: { current?: number; total?: number; units?: string; hidecounts?: boolean } };
+type PullEvent = {
+  id?: string;
+  status?: string;
+  progressDetail?: { current?: number; total?: number; units?: string; hidecounts?: boolean };
+  error?: string;
+};
 type FollowProgress = (
   stream: unknown,
   onFinished: (error: Error | null, output: unknown[]) => void,
@@ -41,6 +49,7 @@ function watch(promise: Promise<void>) {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe('DockerService.pullImages: a pull that never starts', () => {
@@ -124,6 +133,85 @@ describe('DockerService.pullImages: a pull that never starts', () => {
 
     expect(outcome.error?.name).toBe('AbortError');
     expect(pull).not.toHaveBeenCalled();
+  });
+});
+
+describe('DockerService.pullImages: a registry that answers "too many requests"', () => {
+  const SENTENCE = 'You have reached your unauthenticated pull rate limit. https://www.docker.com/increase-rate-limit';
+
+  /** Docker opens the stream, gives `error` in it and ends it, which docker-modem reports as a pull without an error. */
+  const refusedInStream = (error: string) =>
+    serviceWithPull((_stream, onFinished, onProgress) => {
+      onProgress?.({ id: '1', status: 'Pulling from org/app' });
+      onProgress?.({ error });
+      onFinished(null, []);
+    });
+
+  it('fails an image Docker Hub refuses after Docker opened the stream', async () => {
+    const { service, infoLines } = refusedInStream(`error from registry: ${SENTENCE}`);
+
+    const error = await service.pullImages(['org/app:1'], { forcePull: true }).catch((reason: unknown) => reason);
+
+    expect(error).toEqual(new Error(`Failed to pull image org/app:1: error from registry: ${SENTENCE}`));
+    expect(isDockerHubRateLimitError(error)).toBe(true);
+    expect(infoLines()).not.toContainEqual(expect.stringContaining('done after'));
+  });
+
+  it('leaves that image to compose when compose can sign in to Docker Hub, which this download never does', async () => {
+    vi.stubEnv('DOCKER_CONFIG', '/data/.docker');
+    const config = { auths: { 'https://index.docker.io/v1/': { auth: 'dXNlcjpwYXNz' } } };
+    (fs as unknown as FsMock).__applyMockFiles({ '/data/.docker/config.json': JSON.stringify(config) });
+    const { service, infoLines, warnLines } = refusedInStream(`error from registry: ${SENTENCE}`);
+
+    await expect(service.pullImages(['org/app:1'], { forcePull: true })).resolves.toBeUndefined();
+
+    expect(warnLines()).toEqual([expect.stringContaining(SENTENCE)]);
+    expect(infoLines()).not.toContainEqual(expect.stringContaining('done after'));
+  });
+
+  // `compose up` can still get both: an image for the platform the compose file names, and one whose registry only asked to slow down.
+  it.each([
+    ['an image without a build for this computer', 'org/app:1', 'no matching manifest for linux/arm64 in the manifest list entries'],
+    ['a limit that is not from Docker Hub', 'ghcr.io/org/app:1', 'toomanyrequests: retry-after: 352.942µs, allowed: 44000/minute'],
+  ])('leaves %s to compose when the stream says so', async (_what, image, error) => {
+    const { service } = refusedInStream(error);
+
+    await expect(service.pullImages([image], { forcePull: true })).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['org/app:1', true],
+    ['ghcr.io/org/app:1', false],
+  ])('names the image it asked for, which tells whose limit it is when Docker does not (%s)', async (image, isDockerHub) => {
+    const refusal = new Error('(HTTP code 429) unexpected - toomanyrequests: Too Many Requests (HAP429).\n ');
+    const pull = vi.fn((_image: string, callback: (error: Error | null) => void) => callback(refusal));
+    const service = new DockerService(mock<LoggerService>(), mock(), mock(), mock(), mock(), { pull } as never, mock());
+
+    const error = await service.pullImages([image], { forcePull: true }).catch((reason: unknown) => reason);
+
+    expect(isDockerHubRateLimitError(error)).toBe(isDockerHub);
+  });
+
+  it('asks only for the image still missing when a download of several is tried again', async () => {
+    const here = new Set<string>();
+    const getImage = (image: string) => ({ inspect: async () => (here.has(image) ? {} : Promise.reject(new Error(`No such image: ${image}`))) });
+    const pull = vi.fn((image: string, callback: (error: Error | null, stream?: unknown) => void) =>
+      image === 'org/worker:1' ? callback(new Error(`(HTTP code 429) unexpected - toomanyrequests: ${SENTENCE}`)) : callback(null, image),
+    );
+    const followProgress = (image: string, onFinished: (error: null, output: unknown[]) => void) => {
+      here.add(image);
+      onFinished(null, []);
+    };
+    const docker = { getImage, pull, modem: { followProgress } } as never;
+    const service = new DockerService(mock<LoggerService>(), mock(), mock(), mock(), mock(), docker, mock());
+    const download = () => service.pullImages(['org/db:1', 'org/worker:1', 'org/web:1']);
+
+    await expect(download()).rejects.toThrow('Failed to pull image org/worker:1');
+    expect(pull).toHaveBeenCalledTimes(3);
+    pull.mockClear();
+    await expect(download()).rejects.toThrow('Failed to pull image org/worker:1');
+
+    expect(pull.mock.calls.map(([image]) => image)).toEqual(['org/worker:1']);
   });
 });
 

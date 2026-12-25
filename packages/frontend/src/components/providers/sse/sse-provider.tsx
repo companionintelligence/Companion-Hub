@@ -130,9 +130,10 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
   };
 
   /**
-   * A refusal the Hub can name: a missing host device, a Docker network clash or mounts nested inside a
-   * folder the app can write to. Install, start and restart all run the same checks, so all three say
-   * what stopped them instead of "see logs" (#2376). Returns whether it showed a toast.
+   * A refusal the Hub can name: a missing host device, a Docker network clash, mounts nested inside a
+   * folder the app can write to or Docker Hub's download limit. Install, start and restart can all run
+   * into each of them, so all three say what stopped them instead of "see logs" (#2376). Returns whether
+   * it showed a toast.
    */
   const showRefusalToast = (errorCode: string | undefined, appUrn: string, appName: string, settingsPath: string | undefined): boolean => {
     if (errorCode === 'rocm_kfd_missing') {
@@ -161,6 +162,10 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
     }
     if (errorCode === 'nested_bind_mounts') {
       toast.error(t('APP_ERROR_NESTED_BIND_MOUNTS_TOAST', { id: appName }), { duration: 10000, ...failureToast(appUrn, errorCode) });
+      return true;
+    }
+    if (errorCode === 'docker_hub_rate_limited') {
+      toast.error(t('APP_ERROR_DOCKER_HUB_RATE_LIMITED_TOAST', { id: appName }), { duration: 10000, ...failureToast(appUrn, errorCode) });
       return true;
     }
     return showHostCapabilityToast(errorCode, appUrn);
@@ -348,6 +353,10 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
               duration: 10000,
               ...failureToast(appUrn, errorCode),
             });
+            break;
+          }
+          // An update downloads images too, and the limit reads the same whichever command ran into it.
+          if (errorCode === 'docker_hub_rate_limited' && showRefusalToast(errorCode, appUrn, appName, settingsPath)) {
             break;
           }
           showLogsErrorToast('APP_ERROR_APP_FAILED_TO_UPDATE_TOAST', appName, commandFailure);
