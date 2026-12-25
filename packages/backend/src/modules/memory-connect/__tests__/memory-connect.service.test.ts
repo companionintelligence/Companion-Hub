@@ -69,6 +69,7 @@ function makeService() {
   // Default to a healthy tunnel so the existing expectations exercise the public
   // launcher path; the local-fallback cases override this per test.
   const tunnelHealth = { getHealth: vi.fn().mockReturnValue('up'), getHealthNow: vi.fn().mockResolvedValue('up'), invalidate: vi.fn() };
+  const users = { getUserDtoById: vi.fn().mockResolvedValue(undefined) };
 
   const service = new MemoryConnectService(
     resolver as never,
@@ -81,9 +82,10 @@ function makeService() {
     appsRepository as never,
     tunnelHealth as never,
     moduleRef as never,
+    users as never,
   );
 
-  return { service, resolver, exchange, connections, pending, lifecycle, appsRepository, logger, tunnelHealth, deviceRegistration, config };
+  return { service, resolver, exchange, connections, pending, lifecycle, appsRepository, logger, tunnelHealth, deviceRegistration, config, users };
 }
 
 const PROVIDER = {
@@ -856,6 +858,7 @@ describe('MemoryConnectService side effects', () => {
       reason: null,
       keyExpiresAt: null,
       connectedByOther: false,
+      connectedByUsername: null,
     });
     expect(resolver.findProvider).not.toHaveBeenCalled();
   });
@@ -1237,6 +1240,7 @@ describe('MemoryConnectService with two Hub people', () => {
     ctx.connections.getState.mockImplementation(async (_urn: string, hubUserId?: string | null) =>
       String(hubUserId) === '1' ? 'unconfigured' : 'connected',
     );
+    ctx.users.getUserDtoById.mockImplementation(async (id: number) => (id === 2 ? { id: 2, username: 'sam@example.com' } : undefined));
 
     return ctx;
   }
@@ -1248,6 +1252,7 @@ describe('MemoryConnectService with two Hub people', () => {
 
     expect(status.state).toBe('unconfigured');
     expect(status.connectedByOther).toBe(true);
+    expect(status.connectedByUsername).toBe('sam@example.com');
     expect(exchange.revoke).not.toHaveBeenCalled();
     // Person 2's key is not even probed: it is not the caller's to judge.
     expect(exchange.isKeyValid).not.toHaveBeenCalled();
@@ -1263,6 +1268,14 @@ describe('MemoryConnectService with two Hub people', () => {
 
     expect(status.state).toBe('connected');
     expect(status.connectedByOther).toBe(false);
+    expect(status.connectedByUsername).toBeNull();
+  });
+
+  it('still says another person connected the app when the Hub no longer has that person', async () => {
+    const { service, users } = withPerson2Connected();
+    users.getUserDtoById.mockResolvedValue(undefined);
+
+    expect(await service.getUiStatus(APP, undefined, '1')).toMatchObject({ connectedByOther: true, connectedByUsername: null });
   });
 
   it("person 1 who chose Not now still learns the app runs on person 2's memory", async () => {
@@ -1432,7 +1445,11 @@ describe('MemoryConnectService with two Hub people', () => {
   it("tells OpenClaw's own gate that another person's connection runs the app", async () => {
     const { service } = withPerson2Connected();
 
-    expect(await service.getStatus(APP, undefined, '1')).toMatchObject({ state: 'unconfigured', connectedByOther: true });
+    const gate = await service.getStatus(APP, undefined, '1');
+
+    expect(gate).toMatchObject({ state: 'unconfigured', connectedByOther: true });
+    // The app itself reads this one. Whose connection it is stays on the Hub's own page.
+    expect(gate).not.toHaveProperty('connectedByUsername');
     expect(await service.getStatus(APP, undefined, '2')).toMatchObject({ state: 'connected', connectedByOther: false });
   });
 
@@ -1560,7 +1577,7 @@ describe('MemoryConnectService with an install-global connection', () => {
   it("reads as connected, not as someone else's, on the app page and on the gate", async () => {
     const { service } = withGlobalConnection();
 
-    expect(await service.getUiStatus(APP, undefined, '1')).toMatchObject({ state: 'connected', connectedByOther: false });
+    expect(await service.getUiStatus(APP, undefined, '1')).toMatchObject({ state: 'connected', connectedByOther: false, connectedByUsername: null });
     expect(await service.getStatus(APP, undefined, '1')).toMatchObject({ state: 'connected', connectedByOther: false });
   });
 

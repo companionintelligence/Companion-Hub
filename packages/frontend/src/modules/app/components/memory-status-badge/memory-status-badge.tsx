@@ -21,7 +21,7 @@ import { useMemoryConnection } from '../../helpers/use-memory-connection';
  */
 export function MemoryStatusBadge({ appUrn }: { appUrn: string }) {
   const { t } = useTranslation();
-  const { applicable, connected, connectedByOther, memoryInstalled, providerStatus } = useMemoryConnection(appUrn);
+  const { applicable, connected, connectedByOther, connectedByName, memoryInstalled, providerStatus } = useMemoryConnection(appUrn);
 
   if (!applicable) {
     return null;
@@ -60,7 +60,10 @@ export function MemoryStatusBadge({ appUrn }: { appUrn: string }) {
   // connected" here would hide that a Connect replaces their connection.
   if (connectedByOther && memoryInstalled) {
     return (
-      <span className={cn(pill, 'border-success/30 bg-success/10 text-success')} title={t('MEMORY_CONNECT_CONNECTED_BY_OTHER_DESC')}>
+      <span
+        className={cn(pill, 'border-success/30 bg-success/10 text-success')}
+        title={t('MEMORY_CONNECT_CONNECTED_BY_OTHER_DESC', { name: connectedByName })}
+      >
         <Users className="mr-1 h-3.5 w-3.5" />
         {t('MEMORY_CONNECT_BADGE_CONNECTED_BY_OTHER')}
       </span>

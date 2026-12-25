@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { memoryConnectResultApp, memoryConnectResultToast, memoryConnectResultToastKey } from './memory-provider';
+import { memoryConnectResultApp, memoryConnectResultToast, memoryConnectResultToastKey, onlyAddsToMemory } from './memory-provider';
 
 describe('memoryConnectResultToastKey', () => {
   it('names the toast for each result the Hub callback sends', () => {
@@ -46,5 +46,16 @@ describe('memoryConnectResultToast', () => {
     expect(memoryConnectResultApp('busy', 'plane:ci-marketplace')).toBe('plane:ci-marketplace');
     expect(memoryConnectResultApp('denied', 'plane:ci-marketplace')).toBeNull();
     expect(memoryConnectResultApp('busy', '<script>:x')).toBeNull();
+  });
+});
+
+describe('onlyAddsToMemory', () => {
+  // The same two apps as in Companion-Memory's `scopesForApp`, which gives them the `capture` right alone.
+  it('knows the apps that read nothing back, from any store', () => {
+    expect(onlyAddsToMemory('ci-web-xr-scan:ci-marketplace')).toBe(true);
+    expect(onlyAddsToMemory('ci-capture:my-store')).toBe(true);
+    for (const urn of ['ci-openclaw:ci-marketplace', 'ci-hermes:ci-marketplace', 'ci-memory:ci-marketplace', 'my-app:_user', '']) {
+      expect(onlyAddsToMemory(urn)).toBe(false);
+    }
   });
 });

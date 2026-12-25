@@ -1,4 +1,4 @@
-import { act, render, screen, userEvent, waitFor } from '@/tests/test-utils';
+import { act, render, screen, userEvent, waitFor, within } from '@/tests/test-utils';
 import { stashPendingInstallIntent } from '@/lib/deep-link-install';
 import type { AppDetails, AppInfo, AppMetadata } from '@/types/app.types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -40,6 +40,7 @@ const hoisted = vi.hoisted(() => ({
     applicable: false,
     connected: false,
     connectedByOther: false,
+    connectedByName: 'alice@example.com',
     memoryInstalled: false,
     memoryReady: false,
     connectable: false,
@@ -195,8 +196,16 @@ vi.mock('sonner', () => ({
   },
 }));
 
-const NAMED_UPDATE_KEYS = vi.hoisted(
-  () => new Set(['APP_UPDATE_TO_VERSION', 'APP_UPDATE_VERSION_READY', 'APP_UPDATE_VERSION_SKIPPED', 'APP_UPDATE_UP_TO_DATE']),
+const NAMED_KEYS = vi.hoisted(
+  () =>
+    new Set([
+      'APP_UPDATE_TO_VERSION',
+      'APP_UPDATE_VERSION_READY',
+      'APP_UPDATE_VERSION_SKIPPED',
+      'APP_UPDATE_UP_TO_DATE',
+      'MEMORY_CONNECT_CONNECTED_BY_OTHER_DESC',
+      'MEMORY_CONNECT_REPLACE_OTHER_DESC',
+    ]),
 );
 
 vi.mock('react-i18next', () => {
@@ -212,16 +221,19 @@ vi.mock('react-i18next', () => {
 
   return {
     useTranslation: () => ({
-      // The strings that name the next version, or the app that has none, read "KEY value" so a test sees which.
+      // The strings that name the next version, the app that has none, or the person who connected Memory
+      // read "KEY value" so a test sees which.
       t: (key: string, values?: Record<string, string>) =>
-        copy[key] ?? (NAMED_UPDATE_KEYS.has(key) && values ? `${key} ${values.version ?? values.name}` : key),
+        copy[key] ?? (NAMED_KEYS.has(key) && values ? `${key} ${values.version ?? values.name}` : key),
       i18n: { exists: (key: string) => key in copy },
     }),
   };
 });
 
 vi.mock('react-tooltip', () => ({
-  Tooltip: () => null,
+  Tooltip: ({ id, place, className }: { id: string; place?: string; className?: string }) => (
+    <span data-testid={id} data-place={place} className={className} />
+  ),
 }));
 
 vi.mock('react-router', async () => {
@@ -1325,7 +1337,17 @@ describe('AppActions', () => {
       Object.assign(hoisted.memory, { applicable: true, memoryInstalled: true, memoryReady: true, connectable: true });
       renderCustom('running', ['view']);
 
-      expect(screen.getByTestId('action-memory_connect_action_connect_memory').closest('[data-testid^="withheld-action-"]')).not.toBeNull();
+      const button = screen.getByTestId('action-memory_connect_action_connect_memory');
+      expect(button.closest('[data-testid^="withheld-action-"]')).not.toBeNull();
+      expect(screen.queryByTestId('memory-connect-note')).not.toBeInTheDocument();
+    });
+
+    it('still tells that person whose Memory the app uses', () => {
+      Object.assign(hoisted.memory, { applicable: true, memoryInstalled: true, memoryReady: true, connectable: true, connectedByOther: true });
+      renderCustom('running', ['view']);
+
+      expect(screen.getByTestId('memory-connect-note')).toHaveTextContent(/^MEMORY_CONNECT_CONNECTED_BY_OTHER_DESC alice@example\.com$/);
+      expect(screen.getByTestId('action-memory_connect_action_connect_memory')).toHaveAccessibleDescription('APP_ACTION_MEMBER_NOT_ALLOWED');
     });
 
     it('shows the Memory buttons to a person who may restart the app', () => {
@@ -1771,10 +1793,10 @@ describe('AppActions', () => {
   });
 
   describe('Companion Memory action', () => {
-    const renderRunning = () =>
+    const renderRunning = (info = guiInfo, app = runningApp) =>
       render(
         <MemoryRouter>
-          <AppActions app={runningApp} metadata={metadata} info={guiInfo} urlAvailability={idleAvailability} layout="hero" />
+          <AppActions app={app} metadata={metadata} info={info} urlAvailability={idleAvailability} layout="hero" />
         </MemoryRouter>,
       );
 
@@ -1782,6 +1804,7 @@ describe('AppActions', () => {
       renderRunning();
 
       expect(screen.queryByTestId('action-memory_connect_action_connect_memory')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('memory-connect-note')).not.toBeInTheDocument();
     });
 
     it('offers an enabled Connect when a connect can actually be started', () => {
@@ -1799,8 +1822,77 @@ describe('AppActions', () => {
 
       const button = screen.getByTestId('action-memory_connect_action_connect_memory');
       expect(button).toBeEnabled();
-      expect(button.closest('[data-tooltip-id="app-actions-tooltip"]')).toHaveAttribute('data-tooltip-content', 'MEMORY_CONNECT_REPLACE_OTHER_DESC');
+      expect(button.closest('[data-tooltip-id="app-actions-tooltip"]')).toHaveAttribute(
+        'data-tooltip-content',
+        'MEMORY_CONNECT_REPLACE_OTHER_DESC alice@example.com',
+      );
       expect(screen.queryByTestId('action-memory_connect_action_disconnect_memory')).not.toBeInTheDocument();
+    });
+
+    // One key serves the whole app, so whoever connects lends their Memory to everyone who uses the app (#2108).
+    it('says before Connect that everyone who can use the app can use what is in this Memory', () => {
+      Object.assign(hoisted.memory, { applicable: true, memoryInstalled: true, memoryReady: true, connectable: true });
+
+      renderRunning();
+
+      const note = screen.getByText('MEMORY_CONNECT_SHARED_DESC');
+      const button = screen.getByTestId('action-memory_connect_action_connect_memory');
+      expect(note.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(button).toHaveAccessibleDescription('MEMORY_CONNECT_SHARED_DESC');
+    });
+
+    // These two get a key that reads nothing back: "can use what is in it" would be wrong for them.
+    it.each(['ci-web-xr-scan', 'ci-capture'])('says for %s that what others send is saved in this Memory', (name) => {
+      Object.assign(hoisted.memory, { applicable: true, memoryInstalled: true, memoryReady: true, connectable: true });
+
+      renderRunning(makeInfo({ urn: `${name}:ci-marketplace`, id: name, no_gui: false }));
+
+      expect(screen.getByTestId('memory-connect-note')).toHaveTextContent(/^MEMORY_CONNECT_SHARED_ADD_ONLY_DESC$/);
+    });
+
+    it('names the person whose Memory the app uses, next to what connecting would share', () => {
+      Object.assign(hoisted.memory, { applicable: true, memoryInstalled: true, memoryReady: true, connectable: true, connectedByOther: true });
+
+      renderRunning();
+
+      const lines = within(screen.getByTestId('memory-connect-note')).getAllByText(/^MEMORY_CONNECT_/);
+      expect(lines.map((line) => line.textContent)).toEqual([
+        'MEMORY_CONNECT_CONNECTED_BY_OTHER_DESC alice@example.com',
+        'MEMORY_CONNECT_SHARED_DESC',
+      ]);
+    });
+
+    it('names that person while Connect is out of reach too, without saying what connecting would share', () => {
+      Object.assign(hoisted.memory, { applicable: true, memoryInstalled: true, memoryReady: true, connectable: false, connectedByOther: true });
+
+      const { unmount } = renderRunning();
+      expect(screen.getByTestId('memory-connect-note')).toHaveTextContent(/^MEMORY_CONNECT_CONNECTED_BY_OTHER_DESC alice@example\.com$/);
+      unmount();
+
+      Object.assign(hoisted.memory, { connectable: true });
+      renderRunning(guiInfo, makeApp({ status: 'stopped' }));
+      expect(screen.getByTestId('memory-connect-note')).toHaveTextContent(/^MEMORY_CONNECT_CONNECTED_BY_OTHER_DESC alice@example\.com$/);
+    });
+
+    it('opens the hover texts of the row below it while the lines about Memory stand above it', () => {
+      const { unmount } = renderRunning();
+      expect(screen.getByTestId('app-actions-tooltip')).not.toHaveAttribute('data-place', 'bottom');
+      unmount();
+
+      Object.assign(hoisted.memory, { applicable: true, memoryInstalled: true, memoryReady: true, connectable: false, connectedByOther: true });
+      renderRunning();
+      expect(screen.getByTestId('app-actions-tooltip')).toHaveAttribute('data-place', 'bottom');
+    });
+
+    // An email address has no space to break at. A long one ran out of the hover text's box, and on a phone it
+    // took both lines past the edge of the screen.
+    it('breaks a long address in the lines about Memory and in the hover text', () => {
+      Object.assign(hoisted.memory, { applicable: true, memoryInstalled: true, memoryReady: true, connectable: true, connectedByOther: true });
+
+      renderRunning();
+
+      expect(screen.getByTestId('memory-connect-note')).toHaveClass('[overflow-wrap:anywhere]');
+      expect(screen.getByTestId('app-actions-tooltip')).toHaveClass('[overflow-wrap:anywhere]');
     });
 
     it('keeps Connect visible but disabled — with the REASON — when this browser cannot start one', () => {
@@ -1851,6 +1943,7 @@ describe('AppActions', () => {
 
       expect(screen.getByTestId('action-memory_connect_action_disconnect_memory')).toBeInTheDocument();
       expect(screen.queryByTestId('action-memory_connect_action_connect_memory')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('memory-connect-note')).not.toBeInTheDocument();
     });
 
     it('disables the action while CI Memory is still starting', () => {

@@ -132,6 +132,7 @@ export function CompanionAppsCard({ publicExposureMode, onChange, stepNumber = 5
           <Shield className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden="true" />
           <p className="text-sm text-success">{t('ONBOARDING_COMPANION_PRIVACY_CALLOUT')}</p>
         </div>
+        <p className="mb-4 text-sm text-muted-foreground">{t('ONBOARDING_COMPANION_MEMORY_SHARED_DESC')}</p>
 
         {showLoadingState ? (
           <div className="space-y-2">

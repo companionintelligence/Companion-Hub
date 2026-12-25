@@ -23,6 +23,7 @@ import { AppsRepository } from '@/modules/apps/apps.repository';
 import type { PublicDnsFailureReason } from '@/modules/cloudflare/cloudflare-client.service';
 import { TunnelHealthService } from '@/modules/cloudflare/tunnel-health.service';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
+import { UserRepository } from '@/modules/user/user.repository';
 import { AsyncMutex } from '@/utils/mutex/async-mutex';
 import { INSTALL_GLOBAL_HUB_USER_ID, type MemoryConnectionRow, type MemoryConnectionState } from './memory-connection.repository';
 import { MemoryConnectionService, normalizeHubUserId } from './memory-connection.service';
@@ -198,6 +199,11 @@ export interface MemoryConnectUiStatus extends MemoryConnectStatus {
   providerStatus: MemoryProviderRuntimeStatus;
   /** The UI uses expiry only as a fallback because connected keys rotate automatically. */
   keyExpiresAt: string | null;
+  /**
+   * Whose connection `connectedByOther` is about: their username, or null when it is false or the Hub
+   * no longer has that person. Not part of the state an app reads about itself.
+   */
+  connectedByUsername: string | null;
 }
 
 /**
@@ -264,6 +270,7 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
     private readonly apps: AppsRepository,
     private readonly tunnelHealth: TunnelHealthService,
     private readonly moduleRef: ModuleRef,
+    private readonly users: UserRepository,
   ) {}
 
   /** The delayed initial sweep covers Hubs that restart before the first rotation interval. */
@@ -756,6 +763,7 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
         reason: null,
         keyExpiresAt: null,
         connectedByOther: false,
+        connectedByUsername: null,
       };
     }
 
@@ -817,6 +825,8 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
       origin,
     });
 
+    const connectedByOther = effectiveState !== 'connected' && !!hubUserId && !!active && isAnotherPersons(active, hubUserId);
+
     return {
       applicable: true,
       memoryInstalled,
@@ -825,7 +835,8 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
       state: effectiveState,
       ...launchers,
       keyExpiresAt,
-      connectedByOther: effectiveState !== 'connected' && !!hubUserId && !!active && isAnotherPersons(active, hubUserId),
+      connectedByOther,
+      connectedByUsername: connectedByOther ? ((await this.users.getUserDtoById(active.hubUserId))?.username ?? null) : null,
     };
   }
 

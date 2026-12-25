@@ -285,6 +285,18 @@ describe('useMemoryConnection disconnect()', () => {
     expect(h.get).toHaveBeenCalledTimes(2);
   });
 
+  it('names the person whose connection the app uses, and says "another person" when the Hub has no name', async () => {
+    const byOther = { ...CONNECTED, state: 'unconfigured', connectedByOther: true };
+    h.get.mockResolvedValueOnce({ data: { ...byOther, connectedByUsername: 'alice@example.com' } });
+    const named = renderHook(() => useMemoryConnection(NORMAL), { wrapper: wrapper() });
+    await waitFor(() => expect(named.result.current.connectedByName).toBe('alice@example.com'));
+
+    h.get.mockResolvedValueOnce({ data: { ...byOther, connectedByUsername: null } });
+    const unnamed = renderHook(() => useMemoryConnection(NORMAL), { wrapper: wrapper() });
+    await waitFor(() => expect(unnamed.result.current.connectedByOther).toBe(true));
+    expect(unnamed.result.current.connectedByName).toBe('Another person on this Hub');
+  });
+
   // The interceptor in root.tsx turns the Hub's answer into a TranslatableError carrying its key.
   it('says only the other person can disconnect when the Hub refuses because it is their connection', async () => {
     h.get.mockResolvedValueOnce({ data: CONNECTED }).mockResolvedValue({ data: { ...CONNECTED, state: 'unconfigured', connectedByOther: true } });

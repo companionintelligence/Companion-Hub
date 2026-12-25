@@ -90,6 +90,8 @@ export interface MemoryConnectionStatus {
   keyExpiresAt: string | null;
   /** The app runs with another Hub person's connection; `state` is this person's own. */
   connectedByOther: boolean;
+  /** That person's username, an email address, or null when the Hub has none for them. */
+  connectedByUsername: string | null;
 }
 
 /** Query-key prefix, shared with the SSE cache so ci-memory events can invalidate every consumer's status. */
@@ -340,6 +342,8 @@ export function useMemoryConnection(appUrn: string) {
     connected: status?.state === 'connected',
     /** Another Hub person's connection is the one the app runs with (see the backend's MemoryConnectUiStatus). */
     connectedByOther: !!status?.connectedByOther,
+    /** Who that is, as `{{name}}` for the texts that say so. */
+    connectedByName: status?.connectedByUsername ?? t('MEMORY_CONNECT_ANOTHER_PERSON'),
     memoryInstalled: !!status?.memoryInstalled,
     /** ci-memory is running — a connect can succeed now. */
     memoryReady: !!status?.memoryReady,

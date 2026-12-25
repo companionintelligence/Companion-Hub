@@ -88,6 +88,13 @@ describe('CompanionAppsCard', () => {
     expect(screen.queryByTestId('companion-app-ci-import-tools')).not.toBeInTheDocument();
   });
 
+  it('says before the choice that connecting an agent shares the memory with everyone who can use that agent', () => {
+    render(<Harness onEmit={vi.fn()} />);
+
+    const sentence = screen.getByText('ONBOARDING_COMPANION_MEMORY_SHARED_DESC');
+    expect(sentence.compareDocumentPosition(screen.getByRole('checkbox')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('allows deselecting CI Memory', async () => {
     const user = userEvent.setup();
     const onEmit = vi.fn();
