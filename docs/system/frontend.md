@@ -102,9 +102,9 @@ The UI calls the app Companion Hub, the desktop app's `productName` in `tauri.co
 
 ## Help links
 
-**Help** in the header, and in the phone menu, opens the docs page on getting help. Guests have it too. The screens without a menu show the same link as **Get help** (`GetHelpLink`) while they report a problem: the startup screen, the pairing page and the setup wizard's last step.
+**Help** in the header, and in the phone menu, opens the docs page on getting help. Guests have it too. Three screens without a menu show the same link as **Get help** (`GetHelpLink`) while they report a problem: the startup screen, the pairing page, and the setup wizard's last step.
 
-Links to the docs take their address from `src/lib/docs-links.ts`. Keep `target="_blank"` on them: in the desktop and phone apps, that hands the page to the person's own browser.
+Links to the docs take their address from `src/lib/docs-links.ts`. Keep `target="_blank"` on them: in a browser the Hub stays open beside the page, and in the desktop and phone apps the page opens in the person's own browser.
 
 ## Toasts on the sign-in pages
 

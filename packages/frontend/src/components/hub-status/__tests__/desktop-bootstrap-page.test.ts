@@ -82,7 +82,7 @@ describe('Get help on the desktop startup page', () => {
 
     expect(title()).toBe("Companion Hub couldn't start");
     expect(getHelp()).toBeVisible();
-    // The app's opener plugin takes over clicks on `_blank` links. Any other link would leave the page.
+    // The app's opener plugin hands clicks on `_blank` links to the person's own browser.
     expect(getHelp()).toHaveAttribute('target', '_blank');
   });
 
