@@ -17,7 +17,7 @@ import { FORWARD_AUTH_SECRET_ENV } from '../auth/forward-auth-secret.resolver';
 import { EnvUtils } from '../env/env.utils';
 import { UserRepository } from '../user/user.repository';
 import { ManagedAppKeyGuard } from './managed-app-key.guard';
-import { MemoryConnectService, MemoryConsentUnreachableException } from './memory-connect.service';
+import { MemoryConnectService, MemoryConsentUnreachableException, type RequestOriginContext } from './memory-connect.service';
 
 /**
  * Endpoints backing the memory-connect flow.
@@ -326,8 +326,8 @@ export class MemoryConnectController {
    * request really is the user's browser. The wrapper-facing `/state` route does
    * NOT use this — see its own docstring.
    */
-  private requestOrigin(req: Request): { host?: string } {
-    return { host: req.headers.host };
+  private requestOrigin(req: Request): RequestOriginContext {
+    return { host: req.headers.host, page: req.headers.origin };
   }
 
   /**

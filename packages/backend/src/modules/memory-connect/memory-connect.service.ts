@@ -156,6 +156,11 @@ export type ConnectBlockedReason =
    * is ci-memory on Private VPN.
    */
   | 'memory_hub_computer_only_tailnet'
+  /**
+   * This browser is on the Hub's own computer, and ci-memory was started before it could return a browser
+   * to the Hub's address there. Its next restart changes that.
+   */
+  | 'memory_restart_needed'
   /** The Portal refused ci-memory a public address, so its consent page has no address to reach. */
   | 'memory_address_refused';
 
@@ -163,7 +168,7 @@ export type ConnectBlockedReason =
 export interface ConnectLaunchers {
   /** Public launcher, or null when there is no working public route. */
   connectUrl: string | null;
-  /** LAN launcher, or null when there is no LAN origin or this caller can't use it. */
+  /** Launcher on the Hub's LAN address, or on its own computer's for a browser there. Null when this caller can use neither. */
   connectUrlLocal: string | null;
   /** Whether either launcher above is usable by this caller. */
   connectable: boolean;
@@ -185,6 +190,11 @@ export interface MemoryConnectStatus extends ConnectLaunchers {
 export interface RequestOriginContext {
   /** Host header of the incoming request (`192.168.1.5:80`, `hub-x.example.com`). */
   host?: string;
+  /**
+   * The address the Hub page that sent the request is open at, as its browser names it (`Origin`, sent with
+   * every POST). A proxy in front of the Hub may put the loopback address it dials in `Host`, never here.
+   */
+  page?: string;
 }
 
 /** Richer status for the Hub app-detail UI. */
@@ -436,7 +446,7 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
     }
 
     // Keep the callback, interstitial, and session cookie on one origin to avoid a second login.
-    const hubOrigin = await this.resolveFlowOrigin(origin);
+    const hubOrigin = await this.resolveFlowOrigin(origin, provider.ownComputerOrigins);
 
     if (!hubOrigin) {
       throw new BadRequestException('This Hub has no origin to return to');
@@ -741,6 +751,7 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
       providerOnHostPort: providerInfo.onHostPort,
       providerPortOnLoopback: providerInfo.hostPortOnLoopback,
       providerAddressRefusal: providerInfo.publicAddressRefusal,
+      ownComputerOrigins: providerInfo.ownComputerOrigins,
       origin,
     });
 
@@ -822,6 +833,7 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
       providerOnHostPort: providerInfo.onHostPort,
       providerPortOnLoopback: providerInfo.hostPortOnLoopback,
       providerAddressRefusal: providerInfo.publicAddressRefusal,
+      ownComputerOrigins: providerInfo.ownComputerOrigins,
       origin,
     });
 
@@ -1006,7 +1018,7 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
 
   /**
    * The LAN fallback must also appear in `CI_HUB_ORIGINS` so CI Memory accepts its callback. A loopback one
-   * never does, so a flow is never returned to it (see `resolveFlowOrigin`).
+   * is no address of the Hub (`isUntrustedLoopbackOrigin`), so a flow is never returned to it.
    */
   private hubLocalOrigin(): string | null {
     const { userSettings } = this.config.getConfig();
@@ -1051,6 +1063,7 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
     providerOnHostPort?: boolean;
     providerPortOnLoopback?: boolean;
     providerAddressRefusal?: PublicDnsFailureReason;
+    ownComputerOrigins?: readonly string[];
   }): Promise<ConnectLaunchers> {
     const blocked = (reason: ConnectBlockedReason): ConnectLaunchers => ({
       connectUrl: null,
@@ -1109,6 +1122,17 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
       return blocked('memory_loopback_only');
     }
 
+    // A browser that opened the Hub on this computer opens ci-memory's port as well, so the whole flow runs
+    // here, public address or not. It has to start here too: the Hub can't tell that a browser on its public
+    // address is on this computer, and `start` refuses it (Companion-Hub#2715).
+    if (input.providerOnHostPort) {
+      const onThisComputer = this.ownComputerLaunchers(input);
+
+      if (onThisComputer) {
+        return onThisComputer;
+      }
+    }
+
     // Resolve VPN status only for tailnet callers so other polls avoid the extra read.
     if (locality === 'tailnet') {
       const tailnetOrigin = await this.hubTailnetOrigin();
@@ -1147,6 +1171,14 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
       };
     }
 
+    // ci-memory on Private VPN isn't behind the tunnel either, so this computer connects without it as well. It
+    // does so on the Hub's address here: on the LAN one below, the browser would have to sign in again.
+    const onThisComputer = this.ownComputerLaunchers(input);
+
+    if (onThisComputer?.connectable) {
+      return onThisComputer;
+    }
+
     // Never offer the LAN fallback to a caller that cannot route to it. A loopback LAN origin is no fallback
     // either: `start` never returns there (CI Memory doesn't trust it), so the flow would end on the public
     // origin this branch just found unusable, or on "no origin to return to" (CI-Hub#2655).
@@ -1158,7 +1190,35 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
       return { connectUrl: null, connectUrlLocal: this.launcherFor(localOrigin, input.appUrn), connectable: true, reason: null };
     }
 
-    return blocked(publicOrigin ? 'hub_unreachable' : 'hub_not_provisioned');
+    return onThisComputer ?? blocked(publicOrigin ? 'hub_unreachable' : 'hub_not_provisioned');
+  }
+
+  /**
+   * What a browser on the Hub's own computer gets when the whole flow can run on the Hub's address there.
+   * Null for any other caller, and for a ci-memory on Public web, whose sign-in needs its public address.
+   */
+  private ownComputerLaunchers(input: {
+    appUrn: AppUrn;
+    origin?: RequestOriginContext;
+    ownComputerOrigins?: readonly string[];
+  }): ConnectLaunchers | null {
+    const callerHostname = this.hostnameOf(input.origin?.host);
+
+    if (!input.ownComputerOrigins || !isLoopbackHostname(callerHostname)) {
+      return null;
+    }
+
+    const hubOrigin = input.ownComputerOrigins.find((own) => this.hostnameOf(own) === callerHostname);
+
+    if (!hubOrigin) {
+      this.logger.warn(
+        `[MemoryConnect] ${input.appUrn}: CI Memory does not know the Hub's address on this computer yet; it does after its next restart`,
+      );
+
+      return { connectUrl: null, connectUrlLocal: null, connectable: false, reason: 'memory_restart_needed' };
+    }
+
+    return { connectUrl: null, connectUrlLocal: this.launcherFor(hubOrigin, input.appUrn), connectable: true, reason: null };
   }
 
   private launcherFor(origin: string, appUrn: AppUrn): string {
@@ -1349,6 +1409,14 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
       }
     }
 
+    // A flow on the Hub's own computer ends there too. The app's public address may be down, and would ask
+    // this browser to sign in again.
+    if (isLoopbackHostname(this.hostnameOf(hubOrigin))) {
+      const onThisComputer = [appPublicUrl, appLocalUrl].find((url) => isLoopbackHostname(this.hostnameOf(url)));
+
+      return onThisComputer ?? this.hubAppPage(hubOrigin, appUrn);
+    }
+
     // Prefer a serving primary route, but let local callers fall back to LAN.
     // A remote caller keeps the public URL because a private fallback can never become reachable for it.
     const callerIsRemote = this.callerLocality(origin?.host) === 'remote';
@@ -1394,11 +1462,18 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
    * Preserve the browser's origin only when it matches one the Hub serves, preventing a spoofed Host from becoming a redirect.
    * LAN remains the fallback so an unregistered appliance can complete the flow locally.
    *
-   * A loopback LAN origin is never used: `CI_HUB_ORIGINS` leaves it out, so CI Memory would refuse the
-   * return with "not from a trusted source". A browser on `127.0.0.1:5002` (the desktop app's own address)
-   * goes through the public origin instead, as one on `localhost:5002` always has (CI-Hub#2655).
+   * A browser on the Hub's own computer (`127.0.0.1:5002`, the desktop app's own address) keeps the address
+   * its Hub page is open at, name and port, when CI Memory returns browsers there. Its Hub session is on
+   * that address only, and it works without the public one (Companion-Hub#2715). `Host` alone doesn't put a
+   * browser on this computer, so it isn't enough to return one to loopback. An address CI Memory doesn't
+   * list goes through the public origin: CI Memory would refuse the return with "not from a trusted source"
+   * (CI-Hub#2655).
    */
-  private async resolveFlowOrigin(origin?: RequestOriginContext): Promise<string | null> {
+  private async resolveFlowOrigin(origin?: RequestOriginContext, ownComputerOrigins?: readonly string[]): Promise<string | null> {
+    if (origin?.page && ownComputerOrigins?.includes(origin.page)) {
+      return origin.page;
+    }
+
     const publicOrigin = await this.hubOrigin();
     const lanOrigin = this.hubLocalOrigin();
     const localOrigin = lanOrigin && !isUntrustedLoopbackOrigin(lanOrigin) ? lanOrigin : null;

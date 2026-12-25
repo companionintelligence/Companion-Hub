@@ -342,8 +342,8 @@ describe('launcher selection — loopback guard', () => {
     expect(status.reason).toBe('hub_unreachable');
   });
 
-  // `start` never returns a flow to a loopback origin, which CI_HUB_ORIGINS leaves out, so with the tunnel
-  // down a loopback launcher could only end on the dead public origin (CI-Hub#2655).
+  // CI Memory lists no loopback origin here, so `start` never returns a flow to one, and with the tunnel down
+  // a loopback launcher could only end on the dead public origin (CI-Hub#2655).
   it('offers no loopback launcher as the fallback while the tunnel is down, even to a loopback caller', async () => {
     const { service } = makeService({ tunnelHealth: 'down', internalIp: '0.0.0.0' });
 
