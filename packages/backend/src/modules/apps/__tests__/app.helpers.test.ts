@@ -874,6 +874,55 @@ describe('AppHelpers', () => {
           expect(written().get('APP_BASE_URL')).toBe(LOCAL_URL);
         });
 
+        /*
+         * CI Memory returns a browser only to the addresses in CI_HUB_ORIGINS, and signs one in only at their
+         * names. Without the loopback ones a browser on the Hub's own computer could not connect an app there
+         * (Companion-Hub#2715). On a desktop install INTERNAL_IP is listen-all, so the Hub has no LAN address.
+         */
+        describe('the Hub addresses CI Memory returns a browser to', () => {
+          const HUB_PUBLIC = 'https://core2-acme.example.org';
+
+          const listFor = async (hub: { internalIp: string; publishedPort: number }) => {
+            appFilesManager.getInstalledAppInfo.mockResolvedValue({ ...mockAppInfo, id: 'ci-memory', urn: OFFICIAL_MEMORY_URN });
+            config.getConfig.mockReturnValue(
+              fromPartial({
+                envFilePath: '/data/.env',
+                rootFolderHost: '/opt/ci-hub',
+                domain: 'example.org',
+                ...hub,
+                userSettings: { appDataPath: '/opt/ci-hub', domain: 'example.org', localDomain: 'ci.lan', internalIp: hub.internalIp, port: 80 },
+              }),
+            );
+
+            await appHelpers.generateEnvFile(OFFICIAL_MEMORY_URN, thisMachineOnlyForm);
+
+            return written().get('CI_HUB_ORIGINS')?.split(',');
+          };
+
+          it('adds the ones on its own computer, on the port the Hub is published on', async () => {
+            expect(await listFor({ internalIp: '0.0.0.0', publishedPort: 5012 })).toEqual([
+              HUB_PUBLIC,
+              'http://127.0.0.1:5012',
+              'http://localhost:5012',
+              'http://[::1]:5012',
+            ]);
+          });
+
+          // CI Memory shows the first one as a link, to people on other computers too.
+          it('puts them after every address another computer can open', async () => {
+            const list = await listFor({ internalIp: '192.168.1.20', publishedPort: 5002 });
+
+            expect(list?.slice(0, 2)).toEqual([HUB_PUBLIC, 'http://192.168.1.20']);
+            expect(list?.slice(2)).toEqual(['http://127.0.0.1:5002', 'http://localhost:5002', 'http://[::1]:5002']);
+          });
+
+          it('writes no list with only those in it', async () => {
+            deviceRegistrationRepository.getFirstDeviceRegistration.mockResolvedValue(undefined);
+
+            expect(await listFor({ internalIp: '0.0.0.0', publishedPort: 5002 })).toBeUndefined();
+          });
+        });
+
         it('still gives CI Memory its public address on Public web', async () => {
           appFilesManager.getInstalledAppInfo.mockResolvedValue({ ...mockAppInfo, id: 'ci-memory', urn: OFFICIAL_MEMORY_URN });
 

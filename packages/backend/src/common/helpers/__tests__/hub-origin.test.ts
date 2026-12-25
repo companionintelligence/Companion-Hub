@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildHubLocalOrigin,
+  buildHubOwnComputerOrigins,
   buildHubPublicOrigin,
   buildHubTailnetOrigin,
   isLocalDevDomain,
@@ -10,6 +11,7 @@ import {
   isUntrustedLoopbackOrigin,
   resolveHubLocalDomainRoot,
   resolveHubPublicDomainRoot,
+  resolveHubPublishedPort,
 } from '../hub-origin';
 
 /**
@@ -80,6 +82,30 @@ describe('isUntrustedLoopbackOrigin', () => {
 
   it.each(['http://192.168.1.9', 'https://hub-x.example.com', 'http://127.0.0.10', 'http://127.0.0.1.example.com'])('is false for %s', (origin) => {
     expect(isUntrustedLoopbackOrigin(origin)).toBe(false);
+  });
+});
+
+describe("the Hub's addresses on its own computer", () => {
+  it('names each loopback address a browser can have the Hub open at, on the published port', () => {
+    expect(buildHubOwnComputerOrigins(5002)).toEqual(['http://127.0.0.1:5002', 'http://localhost:5002', 'http://[::1]:5002']);
+  });
+
+  it('writes them as a browser does, without port 80', () => {
+    for (const origin of [...buildHubOwnComputerOrigins(80), ...buildHubOwnComputerOrigins(5002)]) {
+      expect(new URL(origin).origin).toBe(origin);
+    }
+  });
+
+  // Every compose file sets API_PORT to 5002 inside the container, whatever port the host publishes.
+  it('takes the published port from the env file before the container', () => {
+    expect(resolveHubPublishedPort('5012', '5002')).toBe(5012);
+    expect(resolveHubPublishedPort(' "5012" ', '5002')).toBe(5012);
+    expect(resolveHubPublishedPort(undefined, '5002')).toBe(5002);
+  });
+
+  it.each(['', 'auto', '0', '70000', '50.5'])('does not take %j for a port', (value) => {
+    expect(resolveHubPublishedPort(value, '5002')).toBe(5002);
+    expect(resolveHubPublishedPort(value, value)).toBe(3000);
   });
 });
 
