@@ -5,6 +5,7 @@ import type { PropsWithChildren } from 'react';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { client } from '@/api-client/client.gen';
 import { usesCrossOriginDesktopApi } from '@/lib/hub-runtime-mode';
+import { withEnglish } from '@/lib/i18n/with-english';
 import { isMobileClient } from '@/lib/mobile-connection';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import en from '@ci-hub/common/i18n/translations/en.json';
@@ -56,7 +57,7 @@ function initI18n() {
              */
             try {
               const fetched = JSON.parse(data) as Record<string, unknown>;
-              return callback(null, { status: 200, data: JSON.stringify({ ...en, ...fetched }) });
+              return callback(null, { status: 200, data: JSON.stringify(withEnglish(fetched)) });
             } catch {
               return callback(null, { status: 200, data });
             }
