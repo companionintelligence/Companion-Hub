@@ -238,7 +238,8 @@ const NOT_THE_HUBS = ['b55000000001', 'devdb', 'sha256:devpostgres', 'myproject_
  * Removals change the state file the way the engine would: a network with a container still attached, or a volume a
  * container still mounts, can't be removed, and `rm -v` takes only the anonymous volumes not mounted by name. `stop`
  * leaves the container named in FAKE_DOCKER_WONT_STOP running and fails, after stopping the others. With
- * FAKE_DOCKER_ENGINE_DOWN set it answers as docker does when its engine is stopped. `context show` prints
+ * FAKE_DOCKER_ENGINE_DOWN set, or once the file FAKE_DOCKER_STOPPED_FILE exists, it answers as docker does when its
+ * engine is stopped. `context show` prints
  * FAKE_DOCKER_CONTEXT. With FAKE_DOCKER_ONLY_HOST set, only a call whose DOCKER_HOST is that one gets an answer. The
  * connection settings of each call go to FAKE_DOCKER_ENV_LOG.
  */
@@ -329,7 +330,8 @@ const sub = rest[0];
 const clientOnly = command === 'context' && sub === 'show';
 // A stopped engine, such as the one in WSL with its distro stopped: every call that needs it fails.
 const onlyHost = process.env.FAKE_DOCKER_ONLY_HOST;
-if ((process.env.FAKE_DOCKER_ENGINE_DOWN || (onlyHost && onlyHost !== DOCKER_HOST)) && !clientOnly) {
+const stopped = process.env.FAKE_DOCKER_ENGINE_DOWN || fs.existsSync(process.env.FAKE_DOCKER_STOPPED_FILE);
+if ((stopped || (onlyHost && onlyHost !== DOCKER_HOST)) && !clientOnly) {
   fail('error during connect: Get "https://127.0.0.1:2376/v1.51/version": dial tcp 127.0.0.1:2376: connectex: No connection could be made because the target machine actively refused it.');
 }
 if (clientOnly) {
@@ -393,6 +395,30 @@ if (clientOnly) {
 }
 `;
 
+/**
+ * The desktop app's uninstall.exe, for the Scoop uninstaller. It records how it was run and what had happened by then.
+ * When it succeeds it takes the app's files and, like NSIS run in place, leaves itself behind.
+ */
+const FAKE_APP_UNINSTALLER_JS = String.raw`'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+
+const uninstaller = process.argv[1];
+const dir = path.dirname(uninstaller);
+const dockerCalls = fs.readFileSync(process.env.FAKE_DOCKER_LOG, 'utf8').split('\n').filter(Boolean);
+fs.appendFileSync(process.env.FAKE_APP_LOG, JSON.stringify({
+  uninstaller,
+  args: process.argv.slice(2),
+  marker: fs.existsSync(path.join(dir, '.ci-hub-replacing')),
+  dockerCallsBefore: dockerCalls.map((call) => JSON.parse(call)[0]),
+}) + '\n');
+// The real cleanup lets go of the engine in WSL, which then stops.
+if (process.env.FAKE_APP_STOPS_ENGINE) fs.writeFileSync(process.env.FAKE_DOCKER_STOPPED_FILE, '');
+const code = Number(process.env.FAKE_APP_EXIT || 0);
+if (code === 0) fs.rmSync(path.join(dir, 'companion-hub.exe'));
+process.exit(code);
+`;
+
 interface Sandbox {
   root: string;
   env: NodeJS.ProcessEnv;
@@ -437,7 +463,11 @@ function makeSandbox(extraEnv: Record<string, string> = {}): Sandbox {
 
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (!['PATH', 'APPDATA', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'PROGRAMW6432', 'PROGRAMFILES', 'PROGRAMFILES(X86)'].includes(key.toUpperCase()))
+    if (
+      !['PATH', 'APPDATA', 'LOCALAPPDATA', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'PROGRAMW6432', 'PROGRAMFILES', 'PROGRAMFILES(X86)'].includes(
+        key.toUpperCase(),
+      )
+    )
       env[key] = value;
   }
   env.PATH = (process.platform === 'win32' ? [bin, systemDir] : [bin]).join(path.delimiter);
@@ -446,13 +476,16 @@ function makeSandbox(extraEnv: Record<string, string> = {}): Sandbox {
   env.ProgramFiles = programFiles;
   // A 32-bit shell on Windows takes ProgramFiles from this one.
   env['ProgramFiles(x86)'] = programFiles;
-  // Where the Scoop uninstaller looks for the Hub's engine record. Not this machine's.
+  // Where the Scoop uninstaller looks for the Hub's engine record, and for the desktop app. Not this machine's.
   env.APPDATA = path.join(root, 'Roaming');
+  env.LOCALAPPDATA = path.join(root, 'Local');
   env.SANDBOX_ROOT = root;
   env.FAKE_DOCKER_PATH = fakeDocker;
   env.FAKE_DOCKER_STATE = state;
   env.FAKE_DOCKER_LOG = log;
   env.FAKE_DOCKER_ENV_LOG = envLog;
+  env.FAKE_DOCKER_STOPPED_FILE = path.join(root, 'engine-stopped');
+  env.FAKE_APP_LOG = path.join(root, 'app.log');
   return { root, env: { ...env, ...extraEnv }, log, envLog, state, programFiles };
 }
 
@@ -472,6 +505,30 @@ function moveFakeDocker(sandbox: Sandbox, dir: string | null) {
   sandbox.env.FAKE_DOCKER_PATH = moved;
 }
 
+/** Where the setup installs the desktop app unless someone chose another folder. */
+const defaultAppDir = (sandbox: Sandbox) => path.join(sandbox.env.LOCALAPPDATA as string, 'Companion Hub');
+
+/** A stand-in for the installed desktop app. Windows can't run its uninstaller, which is a script. */
+function plantApp(sandbox: Sandbox, dir = defaultAppDir(sandbox)): string {
+  const fakeJs = path.join(sandbox.root, 'fake-app-uninstaller.cjs');
+  fs.writeFileSync(fakeJs, FAKE_APP_UNINSTALLER_JS);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'companion-hub.exe'), '');
+  fs.writeFileSync(path.join(dir, 'uninstall.exe'), `#!${process.execPath}\nrequire(${JSON.stringify(fakeJs)});\n`, { mode: 0o755 });
+  return dir;
+}
+
+/** Each time the stand-in's uninstaller ran. */
+const appRuns = (sandbox: Sandbox) => {
+  const log = sandbox.env.FAKE_APP_LOG as string;
+  if (!fs.existsSync(log)) return [];
+  return fs
+    .readFileSync(log, 'utf-8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { uninstaller: string; args: string[]; marker: boolean; dockerCallsBefore: string[] });
+};
+
 /**
  * A PowerShell script that refuses to run unless every docker the cleanup could find is the fake (on PATH, or in the
  * sandbox's Program Files when PATH has none), optionally defines the cleanup script's functions (and nothing else
@@ -486,7 +543,7 @@ function harness(body: string, { importFunctions }: { importFunctions: boolean }
     // pwsh 7.3+ on Windows passes arguments to a .cmd file with the old rules, even in its default mode, and to
     // docker.exe with the standard ones. The fake is a .cmd file, so ask for what the real docker gets.
     "$PSNativeCommandArgumentPassing = 'Standard'",
-    "foreach ($name in 'ProgramW6432', 'ProgramFiles') {",
+    "foreach ($name in 'ProgramW6432', 'ProgramFiles', 'LOCALAPPDATA') {",
     '  $dir = [Environment]::GetEnvironmentVariable($name)',
     '  if (-not $dir -or -not $dir.StartsWith($env:SANDBOX_ROOT, [StringComparison]::OrdinalIgnoreCase)) {',
     '    throw "$name is outside the sandbox; refusing to run the cleanup"',
@@ -1469,8 +1526,22 @@ describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
     fs.writeFileSync(file, scoopUninstaller());
     return `Invoke-Command ([scriptblock]::Create([IO.File]::ReadAllText('${file}')))`;
   };
+  /**
+   * Stands in for the registry, where the script looks up the desktop app's folder. This machine's stays out of reach:
+   * an app found there would be uninstalled.
+   */
+  const REGISTRY = [
+    'function Get-ItemProperty {',
+    '  [CmdletBinding()] param([string]$LiteralPath)',
+    "  if ($LiteralPath -ne 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Companion Hub' -or -not $env:FAKE_INSTALL_LOCATION) {",
+    '    throw "Cannot find path $LiteralPath because it does not exist."',
+    '  }',
+    // The setup writes the folder in quotes.
+    `  [pscustomobject]@{ InstallLocation = '"' + $env:FAKE_INSTALL_LOCATION + '"' }`,
+    '}',
+  ];
   const runInShell = (sandbox: Sandbox, ...lines: string[]) =>
-    runPowerShell(shell, sandbox, harness(lines.join('\n'), { importFunctions: false })).stdout;
+    runPowerShell(shell, sandbox, harness([...REGISTRY, ...lines].join('\n'), { importFunctions: false })).stdout;
 
   itShutsDownBeforeItRemoves((sandbox) => runInShell(sandbox, invokeUninstaller(sandbox)));
 
@@ -1479,10 +1550,136 @@ describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
     'stops and removes nothing during a Scoop update',
     () => {
       const sandbox = makeSandbox();
+      const app = plantApp(sandbox);
       const update = path.join(sandbox.root, 'scoop-update.ps1');
       fs.writeFileSync(update, invokeUninstaller(sandbox));
       expect(runInShell(sandbox, `& '${update}'`)).toContain('Companion Hub: keeping its containers during a Scoop update.');
       expect(dockerCalls(sandbox)).toEqual([]);
+      expect(appRuns(sandbox)).toEqual([]);
+      expect(fs.readdirSync(app).sort()).toEqual(['companion-hub.exe', 'uninstall.exe']);
+    },
+    PS_TIMEOUT,
+  );
+
+  // The setup that Scoop runs installs the desktop app outside Scoop's folder, and only the app's own uninstaller
+  // removes it. An open app starts a Hub that it finds down, so the app goes before anything is stopped.
+  describe.skipIf(process.platform === 'win32')('with the desktop app installed', () => {
+    const uninstall = (sandbox: Sandbox, ...before: string[]) => runInShell(sandbox, ...before, invokeUninstaller(sandbox));
+
+    it(
+      'runs its uninstaller silently and in place before anything is stopped, then removes what that leaves',
+      () => {
+        const sandbox = makeSandbox();
+        const app = plantApp(sandbox);
+        const output = uninstall(sandbox);
+        // `_?=` runs it in place, so it can be waited for. NSIS wants it last and unquoted: the stand-in gets the
+        // command line split at the space, which a quoted path would not be. No /DELETEAPPDATA, so the data stays.
+        const [upToTheSpace, rest] = app.split(' ');
+        expect(appRuns(sandbox).map((run) => run.args)).toEqual([['/S', `_?=${upToTheSpace}`, rest]]);
+        expect(appRuns(sandbox)[0]?.dockerCallsBefore).toEqual(['version']);
+        expect(output).toContain('Companion Hub: uninstalling the desktop app');
+        expect(fs.existsSync(app)).toBe(false);
+        // The stand-in leaves every container, so all are still there for the script to stop and remove.
+        expect(stops(sandbox)).toEqual([[HUB], DATABASE_QUEUE_AND_APPS]);
+        expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
+      },
+      PS_TIMEOUT,
+    );
+
+    it(
+      "takes the folder from the app's uninstall entry, and keeps that folder when something else is in it",
+      () => {
+        const sandbox = makeSandbox();
+        const inDefaultFolder = plantApp(sandbox);
+        const chosen = plantApp(sandbox, path.join(sandbox.root, 'Chosen Folder'));
+        fs.writeFileSync(path.join(chosen, 'notes.txt'), 'mine');
+        sandbox.env.FAKE_INSTALL_LOCATION = chosen;
+        uninstall(sandbox);
+        expect(appRuns(sandbox).map((run) => run.uninstaller)).toEqual([path.join(chosen, 'uninstall.exe')]);
+        expect(fs.readdirSync(chosen)).toEqual(['notes.txt']);
+        expect(fs.readdirSync(inDefaultFolder).sort()).toEqual(['companion-hub.exe', 'uninstall.exe']);
+      },
+      PS_TIMEOUT,
+    );
+
+    it(
+      'removes a marker a setup left, with which the uninstaller run in place keeps the containers',
+      () => {
+        const sandbox = makeSandbox();
+        fs.writeFileSync(path.join(plantApp(sandbox), '.ci-hub-replacing'), '0.3.26');
+        uninstall(sandbox);
+        expect(appRuns(sandbox).map((run) => run.marker)).toEqual([false]);
+      },
+      PS_TIMEOUT,
+    );
+
+    it(
+      'keeps the uninstaller when it fails, says so, and still removes the containers',
+      () => {
+        const sandbox = makeSandbox({ FAKE_APP_EXIT: '2' });
+        const app = plantApp(sandbox);
+        expect(uninstall(sandbox)).toContain(
+          'Companion Hub: the desktop app was not uninstalled (exit code 2). Uninstall Companion Hub in Windows Settings.',
+        );
+        expect(fs.readdirSync(app).sort()).toEqual(['companion-hub.exe', 'uninstall.exe']);
+        expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
+      },
+      PS_TIMEOUT,
+    );
+
+    it(
+      'goes on when the uninstaller cannot be started, also in a shell that is set to stop at an error',
+      () => {
+        const sandbox = makeSandbox();
+        const app = plantApp(sandbox);
+        fs.chmodSync(path.join(app, 'uninstall.exe'), 0o644);
+        const output = uninstall(sandbox, "$ErrorActionPreference = 'Stop'", '$PSNativeCommandUseErrorActionPreference = $true');
+        expect(output).toMatch(/the desktop app was not uninstalled \(.+\)\. Uninstall Companion Hub in Windows Settings\./);
+        expect(fs.existsSync(path.join(app, 'uninstall.exe'))).toBe(true);
+        expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
+      },
+      PS_TIMEOUT,
+    );
+
+    it(
+      'runs the uninstaller on a PC without docker too',
+      () => {
+        const sandbox = makeSandbox();
+        const app = plantApp(sandbox);
+        moveFakeDocker(sandbox, null);
+        uninstall(sandbox);
+        expect(appRuns(sandbox)).toHaveLength(1);
+        expect(fs.existsSync(app)).toBe(false);
+      },
+      PS_TIMEOUT,
+    );
+
+    // The app's uninstaller stops what keeps the engine's WSL distro running once nothing runs on it, so that engine
+    // can be gone when the script looks for leftovers. That must not read as containers left behind.
+    it.each([
+      { engine: 'stops as the app goes', env: { FAKE_APP_STOPS_ENGINE: '1' }, warns: false },
+      { engine: 'was not answering before that', env: { FAKE_DOCKER_ENGINE_DOWN: '1' }, warns: true },
+    ])(
+      'says that containers may remain only when the engine did not answer before the app went: it $engine',
+      ({ env, warns }) => {
+        const sandbox = makeSandbox(env);
+        plantApp(sandbox);
+        const output = uninstall(sandbox);
+        expect(appRuns(sandbox)).toHaveLength(1);
+        expect(output.includes('containers may remain')).toBe(warns);
+      },
+      PS_TIMEOUT,
+    );
+  });
+
+  it(
+    'says so when there is no uninstaller of the desktop app, and removes the containers',
+    () => {
+      const sandbox = makeSandbox();
+      expect(runInShell(sandbox, invokeUninstaller(sandbox))).toContain(
+        `Companion Hub: found no uninstaller of the desktop app in ${defaultAppDir(sandbox)}`,
+      );
+      expect(names(engineAfter(sandbox).containers)).toEqual(['devdb']);
     },
     PS_TIMEOUT,
   );
@@ -1505,9 +1702,8 @@ describeEachShell('Scoop uninstaller under %s', (_name, shell) => {
   it(
     "removes every marketplace app's containers and networks and keeps all volumes and images",
     () => {
-      const script = scoopUninstaller();
       const sandbox = makeSandbox();
-      runPowerShell(shell, sandbox, harness(script, { importFunctions: false }));
+      runInShell(sandbox, invokeUninstaller(sandbox));
       const removed = removals(sandbox);
       expect(removed).toContain('rm -f a99000000002');
       // The app network goes once the ci-hub container attached to it is gone, and so do ci-hub_edge, ci-hub_internal
@@ -1654,6 +1850,23 @@ describe('Windows uninstall scripts', () => {
       const variables = [...script.matchAll(/\$\{?(\w+)\}?/g)].map((match) => match[1]);
       expect(variables, manifest).toEqual(['dir', 'version']);
     }
+  });
+
+  // Scoop's uninstaller finds the desktop app by the names Tauri's setup derives from these settings.
+  it('Scoop looks for the desktop app where its setup puts it, and removes the marker the NSIS hook looks for', () => {
+    const config = JSON.parse(read('packages/desktop/src-tauri/tauri.conf.json')) as {
+      productName: string;
+      bundle: { windows: { nsis: { installMode?: string } } };
+    };
+    // Unset is per user: HKCU, and the user's own %LOCALAPPDATA%.
+    expect(config.bundle.windows.nsis.installMode ?? 'currentUser').toBe('currentUser');
+    const marker = /!define CI_HUB_REPLACING_MARKER "([^"]+)"/.exec(read('packages/desktop/src-tauri/windows/installer-hooks.nsh'))?.[1];
+    expect(marker).toBeDefined();
+    const { uninstaller } = JSON.parse(read(SCOOP_MANIFEST)) as { uninstaller: { script: string[] } };
+    const script = uninstaller.script.join('\n');
+    expect(script).toContain(`CurrentVersion\\Uninstall\\${config.productName}'`);
+    expect(script).toContain(`[IO.Path]::Combine($env:LOCALAPPDATA, '${config.productName}')`);
+    expect(script).toContain(`'${marker}'`);
   });
 
   it('removes the logon script the WSL engine install writes, for the current user and every profile', () => {
