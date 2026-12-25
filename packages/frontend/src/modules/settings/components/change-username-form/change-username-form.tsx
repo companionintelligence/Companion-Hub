@@ -47,12 +47,18 @@ export const ChangeUsernameForm = ({ username }: Props) => {
     },
   });
 
-  const { register, handleSubmit, formState } = useForm({
+  const { register, handleSubmit, formState, reset } = useForm({
     resolver: zodResolver(schema),
   });
 
   const onSubmit = (body: FormValues) => {
     changeUsername.mutate({ body });
+  };
+
+  const onOpenChange = (open: boolean) => {
+    // The form outlives the dialog, so what was typed, the password too, is cleared here.
+    if (!open) reset();
+    changeUsernameDisclosure.toggle(open);
   };
 
   return (
@@ -61,7 +67,7 @@ export const ChangeUsernameForm = ({ username }: Props) => {
       <Button className="mt-3" onClick={() => changeUsernameDisclosure.open()}>
         {t('COMMON_CHANGE_USERNAME')}
       </Button>
-      <Dialog open={changeUsernameDisclosure.isOpen} onOpenChange={changeUsernameDisclosure.toggle}>
+      <Dialog open={changeUsernameDisclosure.isOpen} onOpenChange={onOpenChange}>
         <DialogContent size="sm">
           <DialogHeader>
             <DialogTitle>{t('COMMON_PASSWORD')}</DialogTitle>
