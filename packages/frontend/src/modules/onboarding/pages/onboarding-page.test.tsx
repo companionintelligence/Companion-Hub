@@ -5,11 +5,12 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { writeOnboardingInstallSession } from '../helpers/install-session';
 import type { InstallSummary } from '../helpers/types';
 import OnboardingPage from './onboarding-page';
 
+const mockUpdateUserSettings = vi.hoisted(() => vi.fn());
 const { mockCatalogState, mockCatalogRefetch, mockAppContext, mockCompleteOnboarding, mockNavigate, mockToast } = vi.hoisted(() => ({
   mockNavigate: vi.fn(),
   mockCatalogState: {
@@ -25,6 +26,7 @@ const { mockCatalogState, mockCatalogRefetch, mockAppContext, mockCompleteOnboar
   mockAppContext: {
     setAppContext: vi.fn(),
     refreshAppContext: vi.fn().mockResolvedValue(undefined),
+    userSettings: {} as { demoMode?: boolean },
   },
   mockCompleteOnboarding: vi.fn(),
   mockToast: {
@@ -57,12 +59,15 @@ vi.mock('@/context/app-context', () => ({
     tailscaleAvailable: true,
     setAppContext: mockAppContext.setAppContext,
     refreshAppContext: mockAppContext.refreshAppContext,
+    userSettings: mockAppContext.userSettings,
   }),
 }));
 
 vi.mock('@/api-client/sdk.gen', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   completeOnboarding: mockCompleteOnboarding,
+  telemetry: async () => ({ data: { enabled: false, reason: 'user-disabled' } }),
+  updateUserSettings: mockUpdateUserSettings,
 }));
 
 vi.mock('../helpers/use-marketplace-catalog-apps', () => ({
@@ -111,7 +116,7 @@ vi.mock('@/context/user-context', () => ({
 }));
 
 vi.mock('@/lib/api-fetch', () => ({
-  apiFetch: vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ services: [] }) }),
+  apiFetch: vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ services: [], manageHub: true }) }),
 }));
 
 // The config sections are exercised in their own suites; here we mock them to drive the page flow.
@@ -293,8 +298,17 @@ vi.mock('../components/recommendations-step', () => ({
 }));
 
 vi.mock('../components/install-step', () => ({
-  InstallStep: ({ apps, onComplete }: { apps: Array<{ appSlug: string }>; onComplete: (summary: InstallSummary) => void | Promise<void> }) => (
+  InstallStep: ({
+    apps,
+    onComplete,
+    children,
+  }: {
+    apps: Array<{ appSlug: string }>;
+    onComplete: (summary: InstallSummary) => void | Promise<void>;
+    children?: ReactNode;
+  }) => (
     <div data-testid="install-step" data-apps={apps.map((a) => a.appSlug).join(',')}>
+      {children}
       <button
         type="button"
         onClick={() =>
@@ -599,6 +613,55 @@ describe('OnboardingPage (single vertical form)', () => {
       releaseFirst?.();
       await waitFor(() => expect(mockNavigate).toHaveBeenCalledTimes(1));
       expect(mockCompleteOnboarding).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('the question about crash reports', () => {
+    const question = { name: 'May this Hub send crash reports?' };
+
+    /** A new Hub, set up by its owner as far as the install screen. */
+    const startInstall = async () => {
+      mockAppContext.userSettings = { demoMode: false };
+      const user = userEvent.setup();
+      renderPage();
+      await user.click(screen.getByRole('button', { name: 'emit-ai-config' }));
+      expect(screen.queryByRole('region', question)).not.toBeInTheDocument();
+      await user.click(screen.getByTestId('finish-setup-btn'));
+      await within(screen.getByTestId('install-step')).findByRole('region', question);
+      return user;
+    };
+
+    afterEach(() => {
+      mockAppContext.userSettings = {};
+    });
+
+    it('saves an answer given while the apps install', async () => {
+      mockUpdateUserSettings.mockReset().mockResolvedValue(sdkOk({}));
+      const user = await startInstall();
+
+      await user.click(screen.getByRole('button', { name: 'No' }));
+
+      expect(await screen.findByText('Saved. This Hub sends no crash reports.')).toBeInTheDocument();
+      expect(mockUpdateUserSettings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: { allowErrorMonitoring: false } }));
+    });
+
+    it.each<[string, (() => Promise<unknown>) | null]>([
+      ['has no answer', null],
+      ['is still being saved', () => new Promise(() => undefined)],
+      ['could not be saved', () => Promise.reject(new Error('Service Unavailable'))],
+    ])('does not hold up the end of setup when it %s', async (_case, save) => {
+      mockUpdateUserSettings.mockReset();
+      const user = await startInstall();
+      if (save) {
+        mockUpdateUserSettings.mockImplementation(save);
+        await user.click(screen.getByRole('button', { name: 'Yes' }));
+      }
+
+      await user.click(screen.getByRole('button', { name: 'install-complete' }));
+
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/home', expect.objectContaining({ replace: true })));
+      expect(mockCompleteOnboarding).toHaveBeenCalledTimes(1);
+      expect(mockUpdateUserSettings).toHaveBeenCalledTimes(save ? 1 : 0);
     });
   });
 

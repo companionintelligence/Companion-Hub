@@ -112,6 +112,22 @@ describe('GET /api/app-context', () => {
     expect(context.userSettings).toMatchObject({ domain: 'ci0.pw', sslPort: 443, inferenceVllmUrl: 'http://host.docker.internal:8000' });
   });
 
+  // Setup asks about crash reports only while this answer holds no choice.
+  it.each([
+    ['leaves the crash report choice out until someone has chosen', undefined],
+    ['sends a saved Yes to crash reports', true],
+    ['sends a saved No to crash reports', false],
+  ])('%s', async (_case, allowErrorMonitoring) => {
+    configuration.getConfig.mockReturnValue({ userSettings: { demoMode: false, allowErrorMonitoring }, architecture: 'amd64' } as never);
+
+    const { userSettings } = await appContext();
+
+    // As the browser gets it, where a value that is not set is missing.
+    const received = JSON.parse(JSON.stringify(userSettings)) as Record<string, unknown>;
+    expect(received.demoMode).toBe(false);
+    expect(received.allowErrorMonitoring).toBe(allowErrorMonitoring);
+  });
+
   it('offers Private VPN on a Hub whose tailnet is connected', async () => {
     await expect(appContext()).resolves.toMatchObject({ tailscaleAvailable: true, tailscaleNodeFqdn: 'laptop.tailxyz.ts.net' });
   });
