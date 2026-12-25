@@ -643,6 +643,22 @@ describe('SystemUpdateService', () => {
       expect(fs.writeFileSync).not.toHaveBeenCalled();
     });
 
+    it('leaves everything as it was after the download when the daily check may not restart the Hub yet', async () => {
+      insideHubContainer(PINNED_ENV);
+      const calls = await installDocker(core6Appliance(RELEASE_PIN));
+      const mayRestart = vi.fn(() => {
+        expect(calls.at(-1)?.[1]).toEqual(['pull', `${HUB_STACK_IMAGE_REPO}:0.2.71`]);
+        return false;
+      });
+
+      await expect(service.performUpdate('0.2.71', { includeDesktopApp: false, mayRestart })).resolves.toMatchObject({ stack: 'skipped' });
+
+      expect(mayRestart).toHaveBeenCalledOnce();
+      expect(calls.at(-1)?.[1][0]).toBe('pull');
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+      expect(fs.appendFileSync).not.toHaveBeenCalled();
+    });
+
     // Refused, the Hub stayed on its release for good: the fix could only have come as another update.
     it('updates although the Docker config names a credential helper the image does not have', async () => {
       insideHubContainer(PINNED_ENV);
@@ -830,7 +846,9 @@ describe('SystemUpdateService', () => {
   });
 
   describe('scheduled auto-update', () => {
-    const runCheck = (s: SystemUpdateService) => (s as unknown as { autoUpdateCheck(): Promise<void> }).autoUpdateCheck();
+    const runCheck = (s: SystemUpdateService) =>
+      (s as unknown as { autoUpdateCheck(remembered: boolean, mayRestart: () => boolean): Promise<boolean> }).autoUpdateCheck(true, () => true);
+    const HUB_IMAGE_ONLY = { includeDesktopApp: false, mayRestart: expect.any(Function) };
 
     it('does not update a node whose operator turned auto-update off', async () => {
       insideHubContainer(PINNED_ENV);
@@ -881,7 +899,7 @@ describe('SystemUpdateService', () => {
 
       await runCheck(service);
 
-      expect(perform).toHaveBeenCalledWith('0.2.71', { includeDesktopApp: false });
+      expect(perform).toHaveBeenCalledWith('0.2.71', HUB_IMAGE_ONLY);
     });
 
     it('does not try a release again that did not work here, and waits for a newer one', async () => {
@@ -900,7 +918,7 @@ describe('SystemUpdateService', () => {
       mockRegistryService.getTagsSinceWithHubFallback.mockResolvedValue({ tags: ['0.2.71', '0.2.72'], error: null });
       await runCheck(service);
 
-      expect(perform).toHaveBeenCalledWith('0.2.72', { includeDesktopApp: false });
+      expect(perform).toHaveBeenCalledWith('0.2.72', HUB_IMAGE_ONLY);
     });
 
     // A full disk or a backup at that moment says nothing about the release, which can be a security fix.
@@ -912,7 +930,7 @@ describe('SystemUpdateService', () => {
 
       await runCheck(service);
 
-      expect(perform).toHaveBeenCalledWith('0.2.71', { includeDesktopApp: false });
+      expect(perform).toHaveBeenCalledWith('0.2.71', HUB_IMAGE_ONLY);
     });
 
     it('does nothing and says so when the newest release could not be looked up', async () => {

@@ -9,6 +9,7 @@ import { AppModule } from '@/app.module';
 import { CacheService } from '@/core/cache/cache.service';
 import type { App } from '@/core/database/drizzle/types';
 import { AppLifecycleService } from '@/modules/app-lifecycle/app-lifecycle.service';
+import { AppOperationRegistry } from '@/modules/app-lifecycle/app-operation-registry';
 import { AppStatusSyncService } from '@/modules/app-lifecycle/app-status-sync.service';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { BackupsService } from '@/modules/backups/backups.service';
@@ -23,6 +24,7 @@ import { SystemEventsQueue } from '@/modules/queue/entities/system-events';
 import { QueueFactory } from '@/modules/queue/queue.factory';
 import { RegistrationService } from '@/modules/registration/registration.service';
 import { StatusReportService } from '@/modules/status-report/status-report.service';
+import { HUB_USE, type HubUse } from '@/modules/system-update/hub-use';
 import { SystemUpdateService } from '@/modules/system-update/system-update.service';
 import { TailscaleService } from '@/modules/tailscale/tailscale.service';
 import { AgentNotifyService } from '../agent-notify.service';
@@ -215,6 +217,19 @@ describe('AppModule wiring', () => {
     expect(poolIdentityRows.insertIfAbsent).not.toHaveBeenCalled();
     for (const spy of sections) spy.mockRestore();
   }, 30_000);
+
+  // It looks its sources up when asked, so a module that stops exporting one would only show in the daily check.
+  it('lets the daily update check see what the Hub is doing', () => {
+    const hubUse = moduleRef.get<HubUse>(HUB_USE, { strict: false });
+    const operations = moduleRef.get(AppOperationRegistry, { strict: false });
+    expect(Object.values(moduleRef.get(SystemUpdateService, { strict: false }))).toContain(hubUse);
+    expect(hubUse.inUse()).toBe(false);
+    expect(hubUse.appOperationUnderWay()).toBe(false);
+
+    operations.register(AGENT_URN, { requestId: 'wiring', command: 'install', tier: 'safe' });
+    expect(hubUse.appOperationUnderWay()).toBe(true);
+    operations.clear(AGENT_URN, 'wiring');
+  });
 
   it('wakes the agent when the status sync finds a running app crashed', async () => {
     appsRepository.getApps.mockResolvedValue([

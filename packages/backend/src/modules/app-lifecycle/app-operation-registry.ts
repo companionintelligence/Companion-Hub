@@ -170,6 +170,11 @@ export class AppOperationRegistry {
     return undefined;
   }
 
+  /** True while any app has a live operation or an install call under way: what a Hub restart would cut off. */
+  anyUnderWay(now = Date.now()): boolean {
+    return this.installCalls.size > 0 || [...this.ops.keys(), ...this.claims.keys()].some((appUrn) => this.liveOperation(appUrn, now) !== undefined);
+  }
+
   /**
    * Claim the app for `command`, or name the operation that already holds it. Checked and taken in
    * one synchronous step, so two callers cannot both get it. `register` takes the claim over; a

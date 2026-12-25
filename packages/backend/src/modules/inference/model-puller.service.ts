@@ -402,6 +402,11 @@ export class ModelPullerService {
     );
   }
 
+  /** Whether any model is queued or downloading. The queue is only in memory, so a Hub restart loses it. */
+  anyPullPending(): boolean {
+    return this.pullActiveIds.size > 0;
+  }
+
   /**
    * Wait until a queued or in-flight pull reaches a terminal tracked state.
    *

@@ -7,6 +7,7 @@ import * as semver from 'semver';
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   InternalServerErrorException,
   OnApplicationBootstrap,
@@ -44,11 +45,25 @@ import {
 } from './hub-deployment';
 import type { UpdateBlocks } from './dto/update-blocks.dto';
 import { didNotWorkHere, FAILED_UPDATE_PATH, forgetFailedUpdate, readFailedUpdate } from './failed-update';
+import { HUB_USE, type HubUse } from './hub-use';
 import { buildStackUpdaterRunArgs, buildStackUpdaterScript, ENV_RESTORE_VARIABLE, stackUpdaterContainerName } from './stack-updater';
+import { readUpdateCheckTimes, UPDATE_CHECK_PATH, type UpdateCheckTimes, writeUpdateCheckTimes } from './update-check-times';
 
 export const HOST_LISTENER_PORT = 17400;
 const HOST_LISTENER_PROBE_TIMEOUT_MS = 1500;
 const HOST_LISTENER_TRIGGER_TIMEOUT_MS = 10_000;
+
+const MINUTE_MS = 60 * 1000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+/**
+ * The first look for a newer Hub after a start: a random time between these two. Late, because whoever has
+ * just switched the computer on is about to use it. Random, so that Hubs that start together do not all ask
+ * at once.
+ */
+const FIRST_LOOK_MIN_MS = 15 * MINUTE_MS;
+const FIRST_LOOK_MAX_MS = 45 * MINUTE_MS;
+/** How often the Hub sees whether a day has passed, or whether a waiting update can go ahead. */
+const LOOK_EVERY_MS = 5 * MINUTE_MS;
 
 export type StackUpdateState = 'updating' | 'skipped' | 'failed';
 /** `skipped`: the desktop app was not asked, because the caller updates the Hub image only. */
@@ -76,6 +91,11 @@ export type UpdateOptions = {
    * update such a Hub. The daily check doesn't, because nobody may be there to answer a password prompt.
    */
   desktopAppWhenOnlyWay?: boolean;
+  /**
+   * Asked once the new image is downloaded, before anything is written or stopped. When it says no, the
+   * Hub stays as it is and the answer is `stack: 'skipped'`. Without it the update always goes ahead.
+   */
+  mayRestart?: () => boolean;
 };
 
 /** Hub container probe — `/.dockerenv` plus Podman's containerenv. Not the `/data` heuristic. */
@@ -201,6 +221,16 @@ export type UpdateCheckResult = UpdateBlocks & {
   build: { reference: string; version: string | null; revision: string | null; channel: RunningHubBuild['channel']['kind'] } | null;
 };
 
+function firstLookDelay(): number {
+  return FIRST_LOOK_MIN_MS + Math.random() * (FIRST_LOOK_MAX_MS - FIRST_LOOK_MIN_MS);
+}
+
+/** A time that is still to come was written by a clock that was wrong, so it counts as long ago. */
+function dayHasPassedSince(time: number): boolean {
+  const now = Date.now();
+  return now < time || now - time >= DAY_MS;
+}
+
 /** Every answer is a refusal when the Hub cannot read its own container. */
 function blockedEverywhere(reason: string): UpdateBlocks {
   return { updateBlockedReason: reason, autoUpdateBlockedReason: reason, desktopAppUpdatesHub: false, failedUpdate: null };
@@ -208,8 +238,11 @@ function blockedEverywhere(reason: string): UpdateBlocks {
 
 @Injectable()
 export class SystemUpdateService implements OnApplicationBootstrap, OnApplicationShutdown {
-  autoUpdateInterval: ReturnType<typeof setInterval> | null = null;
-  private static readonly CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
+  private lookTimer: ReturnType<typeof setTimeout> | null = null;
+  /** What `state/hub-update-check.json` holds. Kept here too, so a full disk does not make every look a check. */
+  private checkTimes: UpdateCheckTimes = { lastCheckAt: null, waitingSince: null };
+  /** When this process last checked, or started, by a clock that nobody can set: checks go on if the other one stands still. */
+  private checkedAt = 0;
   /**
    * The release agents were last woken about. A check runs whenever someone presses Check for
    * updates and whenever an agent calls `hub_check_for_updates`, so without this an agent that looks
@@ -222,21 +255,73 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     private readonly config: ConfigurationService,
     private readonly registryService: RegistryService,
     @Optional() private readonly agentNotifyService?: AgentNotifyService,
+    // Optional only to TypeScript: most tests construct this service without it.
+    @Inject(HUB_USE) private readonly hubUse?: HubUse,
   ) {}
 
   onApplicationBootstrap() {
     const { __prod__ } = this.config.getConfig();
     if (__prod__) {
-      this.logger.info('Scheduling daily auto-update check');
-      this.autoUpdateInterval = setInterval(() => this.autoUpdateCheck(), SystemUpdateService.CHECK_INTERVAL_MS);
+      this.checkTimes = readUpdateCheckTimes();
+      this.checkedAt = performance.now();
+      const firstLook = firstLookDelay();
+      this.logger.info(
+        `Scheduling daily auto-update check: last one ${this.checkTimes.lastCheckAt === null ? 'unknown' : new Date(this.checkTimes.lastCheckAt).toISOString()}, next one once a day has passed, in ${Math.round(firstLook / MINUTE_MS)} minutes at the earliest`,
+      );
+      this.lookIn(firstLook);
     }
   }
 
   onApplicationShutdown() {
-    if (this.autoUpdateInterval) {
-      clearInterval(this.autoUpdateInterval);
-      this.autoUpdateInterval = null;
+    if (this.lookTimer) {
+      clearTimeout(this.lookTimer);
+      this.lookTimer = null;
     }
+  }
+
+  /** Look in `ms`, and from then on every few minutes. */
+  private lookIn(ms: number) {
+    const expectedAt = Date.now() + ms;
+    this.lookTimer = setTimeout(async () => {
+      // Timers stand still while the computer sleeps, so one that comes late means it has just woken up. That
+      // is like a start: somebody has just sat down. The wait that follows is not repeated, so a clock that
+      // keeps jumping can't put the look off for ever.
+      const justWoke = ms === LOOK_EVERY_MS && Date.now() - expectedAt > LOOK_EVERY_MS;
+      if (!justWoke) {
+        await this.look();
+      }
+      // Null once the Hub shuts down.
+      if (this.lookTimer) {
+        this.lookIn(justWoke ? firstLookDelay() : LOOK_EVERY_MS);
+      }
+    }, ms);
+  }
+
+  /** Run the daily check when it is time, and install an update that waits when nobody would notice. */
+  private async look(): Promise<void> {
+    const { lastCheckAt, waitingSince } = this.checkTimes;
+    // A day is long enough: a Hub that is never left alone gets its updates too.
+    const waitedEnough = waitingSince !== null && dayHasPassedSince(waitingSince);
+    const mayRestart = () => !this.hubUse?.appOperationUnderWay() && (waitedEnough || !this.hubUse?.inUse());
+    try {
+      const dayIsOver = lastCheckAt === null || dayHasPassedSince(lastCheckAt) || performance.now() - this.checkedAt >= DAY_MS;
+      if (waitingSince === null ? !dayIsOver : !mayRestart()) return;
+
+      // Written before the check. An update that goes wrong restarts the Hub, which would otherwise check
+      // and try again after every start.
+      const remembered = this.rememberCheck(null);
+      if (await this.autoUpdateCheck(remembered, mayRestart)) {
+        this.rememberCheck(waitingSince ?? Date.now());
+      }
+    } catch (error) {
+      this.logger.error('Auto-update check failed', error);
+    }
+  }
+
+  private rememberCheck(waitingSince: number | null): boolean {
+    this.checkedAt = performance.now();
+    this.checkTimes = { lastCheckAt: Date.now(), waitingSince };
+    return writeUpdateCheckTimes(this.checkTimes);
   }
 
   /**
@@ -491,7 +576,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
    */
   async performUpdate(
     targetVersion?: string,
-    { includeDesktopApp = true, desktopAppWhenOnlyWay = false }: UpdateOptions = {},
+    { includeDesktopApp = true, desktopAppWhenOnlyWay = false, mayRestart }: UpdateOptions = {},
   ): Promise<PerformUpdateResult> {
     const requested = targetVersion === undefined ? undefined : normalizeHubVersionTag(targetVersion);
 
@@ -540,7 +625,11 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       throw new ConflictException(planResult.reason);
     }
 
-    await this.pullAndRecreateHubStack(planResult.plan, running.build, imageRef, pinned, envFile, dataDir);
+    await this.pullHubImage(imageRef);
+    if (mayRestart && !mayRestart()) {
+      return { success: true, message: 'The new version is downloaded. The Hub changes to it later.', stack: 'skipped', host: 'skipped' };
+    }
+    await this.recreateHubStack(planResult.plan, running.build, imageRef, pinned, envFile, dataDir);
     let host: HostUpdateState = 'skipped';
     if (includeDesktopApp) {
       host = listenerReachable ? 'failed' : 'unavailable';
@@ -603,14 +692,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     return (await this.runDockerCapture(['ps', '--quiet', '--filter', `name=^/${stackUpdaterContainerName(plan.container)}$`])).trim() !== '';
   }
 
-  private async pullAndRecreateHubStack(
-    plan: ComposeUpdatePlan,
-    running: RunningHubBuild,
-    imageRef: string,
-    version: string,
-    envFile: string,
-    dataDir: string,
-  ): Promise<void> {
+  private async pullHubImage(imageRef: string): Promise<void> {
     try {
       // Pull before anything is written: a registry failure leaves the node exactly as it was. The
       // pulled image is also the helper's image, so it is present by construction.
@@ -624,7 +706,16 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       this.logger.error('Failed to pull new Hub image', error);
       throw error;
     }
+  }
 
+  private async recreateHubStack(
+    plan: ComposeUpdatePlan,
+    running: RunningHubBuild,
+    imageRef: string,
+    version: string,
+    envFile: string,
+    dataDir: string,
+  ): Promise<void> {
     const updateLogPath = this.stackUpdateLogPath(dataDir);
     fs.appendFileSync(
       updateLogPath,
@@ -768,7 +859,11 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     await this.config.setFileOnlySettings({ autoUpdates: enabled });
   }
 
-  private async autoUpdateCheck() {
+  /**
+   * The daily check. `remembered` says whether its time could be written down, and without that nothing is
+   * installed. Returns true when a newer Hub is downloaded and only waits for `mayRestart` to say yes.
+   */
+  private async autoUpdateCheck(remembered: boolean, mayRestart: () => boolean): Promise<boolean> {
     this.logger.info('Running scheduled auto-update check...');
     // Never handed to the desktop app: its installer can ask for the computer's password, and with
     // nobody there to type it the install fails. Settings offers the desktop app update to a person.
@@ -779,30 +874,39 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
 
       if (updateBlockedReason) {
         this.logger.info(`Auto-update skipped: ${updateBlockedReason}`);
-        return;
+        return false;
       }
       if (latestLookupError) {
         this.logger.warn(`Auto-update skipped: could not get the latest version. ${latestLookupError}`);
-        return;
+        return false;
       }
       if (!updateAvailable) {
-        return;
+        return false;
       }
       if (!this.getAutoUpdatesEnabled()) {
         this.logger.info(`Auto-update skipped: autoUpdates is off for this node (${latest} is available)`);
-        return;
+        return false;
       }
       if (failedUpdate?.tried && didNotWorkHere(latest, failedUpdate)) {
         this.logger.info(
           `Auto-update skipped: ${failedUpdate.version} did not work on this Hub, so it waits for a newer version than that. ${failedUpdate.reason}`,
         );
-        return;
+        return false;
+      }
+      if (!remembered) {
+        this.logger.warn(`Auto-update skipped: could not write ${UPDATE_CHECK_PATH}, so an update that goes wrong could be tried after every start`);
+        return false;
       }
       this.logger.info(`Auto-update: updating the Hub image only, from ${current} to ${latest}; the desktop app update is offered in Settings`);
-      await this.performUpdate(latest, hubImageOnly);
+      const { stack } = await this.performUpdate(latest, { ...hubImageOnly, mayRestart });
+      if (stack === 'skipped') {
+        this.logger.info(`Auto-update: ${latest} is downloaded. The Hub changes to it when nobody is using it, or in a day at the latest`);
+        return true;
+      }
     } catch (error) {
       this.logger.error('Auto-update check failed', error);
     }
+    return false;
   }
 
   /**
