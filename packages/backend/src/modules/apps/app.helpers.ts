@@ -3,7 +3,13 @@ import { HUB_ENV_KEYS_INHERITED_BY_APPS, HUB_ENV_KEYS_INHERITED_BY_FIRST_PARTY_M
 import { getAppDataHostPath } from '@/common/helpers/app-data-path.helper';
 import { extractAppUrn } from '@/common/helpers/app-helpers';
 import { resolveBrowserHost } from '@/common/helpers/browser-host';
-import { buildHubLocalOrigin, buildHubPublicOrigin, buildHubTailnetOrigin, isUntrustedLoopbackOrigin } from '@/common/helpers/hub-origin';
+import {
+  buildHubLocalOrigin,
+  buildHubOwnComputerOrigins,
+  buildHubPublicOrigin,
+  buildHubTailnetOrigin,
+  isUntrustedLoopbackOrigin,
+} from '@/common/helpers/hub-origin';
 import { isTailscaleServeEnabled } from '@/common/helpers/private-vpn';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { FilesystemService } from '@/core/filesystem/filesystem.service';
@@ -738,7 +744,7 @@ export class AppHelpers {
    * @throws If the manifest is invalid or a required variable is missing.
    */
   public generateEnvFile = async (appUrn: AppUrn, form: AppEventFormInput, options: { allowMissingRequired?: boolean } = {}) => {
-    const { internalIp, envFilePath, rootFolderHost, userSettings } = this.config.getConfig();
+    const { internalIp, publishedPort, envFilePath, rootFolderHost, userSettings } = this.config.getConfig();
 
     const config = await this.appFilesManager.getInstalledAppInfo(appUrn);
 
@@ -1750,9 +1756,9 @@ export class AppHelpers {
       // when the tunnel is down or the appliance was never registered. Without it,
       // Companion Memory rejects the local callback (CI-Engineering#75, Problem 4a).
       // A loopback local origin is dropped: on a listen-all INTERNAL_IP,
-      // `buildHubLocalOrigin` resolves to `http://127.0.0.1`, which points to the
-      // `ci-memory` container itself rather than the Hub. A listen-all appliance
-      // has no known LAN address, so it cannot support the LAN callback path.
+      // `buildHubLocalOrigin` resolves to `http://127.0.0.1` on the gateway's port,
+      // where the Hub does not answer. A listen-all appliance has no known LAN
+      // address, so it cannot support the LAN callback path.
       // Include the tailnet origin while the Private VPN is connected because VPN
       // callers complete the entire flow on that origin. Without it, Companion
       // Memory rejects their callbacks (CI-Engineering#78). If the VPN is down
@@ -1764,8 +1770,12 @@ export class AppHelpers {
         await hubTailnetOrigin(),
       ].filter((origin): origin is string => origin != null && origin !== '' && !isUntrustedLoopbackOrigin(origin));
 
+      // The Hub's addresses on its own computer let a browser there connect without the public address,
+      // and `ci-memory` sign it in at `127.0.0.1` (Companion-Hub#2715). `ci-memory` never opens a listed
+      // origin, it only compares, and only the Hub can redeem the code it sends one. They come last, and
+      // never alone: `ci-memory` offers its first origin as a link to people on other computers too.
       if (hubOrigins.length > 0) {
-        envMap.set('CI_HUB_ORIGINS', hubOrigins.join(','));
+        envMap.set('CI_HUB_ORIGINS', [...hubOrigins, ...buildHubOwnComputerOrigins(publishedPort)].join(','));
       }
     }
 

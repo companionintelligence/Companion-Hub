@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { type FileOnlySettings, type PersistedSettings, type UserSettingsBody, parsePersistedSettings, settingsFileSchema } from '@/app.dto';
 import { envSwitchValue } from '@/common/helpers/env-switch';
+import { resolveHubPublishedPort } from '@/common/helpers/hub-origin';
 import { clampContextCap } from '@/common/helpers/inference-context-cap';
 import { clampOllamaSlots } from '@/common/helpers/inference-ollama-slots';
 import { clampOllamaKeepAliveSeconds } from '@/common/helpers/inference-ollama-keep-alive';
@@ -537,6 +538,7 @@ export class ConfigurationService {
       rootFolderHost: env.data.ROOT_FOLDER_HOST,
       envFilePath: this.envPath,
       internalIp: env.data.INTERNAL_IP,
+      publishedPort: resolveHubPublishedPort(envMap.get('API_PORT')),
       jwtSecret: env.data.JWT_SECRET,
       // Dedicated secret provisioned by generateSystemEnvFile. Intentionally NOT
       // falling back to JWT_SECRET: this value is injected into consumer app

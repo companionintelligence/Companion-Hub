@@ -785,6 +785,32 @@ describe('ConfigurationService — error-monitoring consent', () => {
   });
 });
 
+describe('ConfigurationService: the port a browser on this computer opens the Hub on', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  function publishedPort(envFile: Record<string, string>) {
+    // Compose sets this inside the container, whatever port it publishes on the host.
+    vi.stubEnv('API_PORT', '5002');
+    const svc = Object.create(ConfigurationService.prototype) as unknown as {
+      getEnvMap: () => Map<string, string>;
+      readPersistedSettings: () => Record<string, unknown>;
+      configure: () => { publishedPort: number };
+    };
+    svc.getEnvMap = () => new Map(Object.entries({ ...APPLIANCE_ENV, ALLOW_ERROR_MONITORING: 'false', ...envFile }));
+    svc.readPersistedSettings = () => ({});
+
+    return svc.configure().publishedPort;
+  }
+
+  it('is the one in the env file Compose reads, not the one inside the container', () => {
+    expect(publishedPort({ API_PORT: '5012' })).toBe(5012);
+  });
+
+  it("is the container's when the env file names none, as Compose publishes it then", () => {
+    expect(publishedPort({})).toBe(5002);
+  });
+});
+
 describe('ConfigurationService — a restriction written with a trailing comment still applies', () => {
   // The env file reader keeps the comment, so this is what configure() is handed.
   const KEYS = ['DEMO_MODE', 'DISABLE_PASSWORD_RESET'];

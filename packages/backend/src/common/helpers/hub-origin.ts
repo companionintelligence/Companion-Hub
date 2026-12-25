@@ -1,6 +1,7 @@
 import net from 'node:net';
 
 import { resolveBrowserHost } from './browser-host';
+import { envSwitchValue } from './env-switch';
 
 /**
  * Builds browser-reachable Hub origins from one definition of public, local, and
@@ -78,12 +79,41 @@ export function buildHubLocalOrigin(input: { internalIp?: string | null; port?: 
 }
 
 /**
- * Whether the Hub keeps this origin out of `CI_HUB_ORIGINS`: a loopback one, which from ci-memory's
- * container is ci-memory itself. CI Memory refuses to return to an origin missing from that list, so a
- * connect flow must never be started on one.
+ * Whether {@link buildHubLocalOrigin} had no LAN address to build from and answered with loopback. That
+ * is no address of the Hub: the port is the gateway's, where the Hub doesn't answer. So it stays out of
+ * `CI_HUB_ORIGINS`, and a connect flow is never started on it. The Hub's own addresses on its own
+ * computer are {@link buildHubOwnComputerOrigins}.
  */
 export function isUntrustedLoopbackOrigin(origin: string): boolean {
   return /^https?:\/\/(127\.0\.0\.1|\[::1\])(:|\/|$)/.test(origin);
+}
+
+/**
+ * The port a browser on the Hub's own computer reaches it on. Inside the container `API_PORT` is always
+ * 5002, whatever the host publishes: Compose reads that from the Hub's env file (`${API_PORT:-5002}`), so
+ * the file comes first. Outside a container the Hub listens on `API_PORT` itself, and on 3000 without one,
+ * as in `main.ts`.
+ */
+export function resolveHubPublishedPort(envFilePort: string | undefined, processPort: string | undefined = process.env.API_PORT): number {
+  for (const raw of [envFilePort, processPort]) {
+    const port = Number(envSwitchValue(raw));
+
+    if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+      return port;
+    }
+  }
+
+  return 3000;
+}
+
+/**
+ * The Hub's addresses for a browser on the computer it runs on, the desktop app's window included. One
+ * for each loopback name, because a browser keeps a separate Hub session for each.
+ */
+export function buildHubOwnComputerOrigins(publishedPort: number): string[] {
+  const port = publishedPort === 80 ? '' : `:${publishedPort}`;
+
+  return [`http://127.0.0.1${port}`, `http://localhost${port}`, `http://[::1]${port}`];
 }
 
 /**
