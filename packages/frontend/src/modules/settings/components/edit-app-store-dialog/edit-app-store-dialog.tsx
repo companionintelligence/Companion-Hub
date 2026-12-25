@@ -7,6 +7,7 @@ import { useDisclosure } from '@/lib/hooks/use-disclosure';
 import { invalidateStoreCatalogQueries } from '@/lib/invalidate-store-catalog-queries';
 import type { AppStore } from '@/types/app.types';
 import type { TranslatableError } from '@/types/error.types';
+import { APP_STORE_NAME_MAX_LENGTH, appStoreNameSchema } from '@ci-hub/common/validation';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId } from 'react';
@@ -25,7 +26,7 @@ export const EditAppStoreDialog = ({ appStore }: Props) => {
   const queryClient = useQueryClient();
 
   const schema = z.object({
-    name: z.string().max(16),
+    name: appStoreNameSchema,
     enabled: z.boolean(),
   });
 
@@ -69,7 +70,7 @@ export const EditAppStoreDialog = ({ appStore }: Props) => {
               <Input
                 label={t('COMMON_NAME')}
                 className="mb-3"
-                error={formState.errors.name?.message}
+                error={formState.errors.name && t('APP_STORE_NAME_ERROR_LENGTH', { max: APP_STORE_NAME_MAX_LENGTH })}
                 disabled={editAppStore.isPending}
                 type="text"
                 placeholder={appStore.name}

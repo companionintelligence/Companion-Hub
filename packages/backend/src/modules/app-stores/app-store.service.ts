@@ -4,6 +4,7 @@ import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { HttpStatus, Injectable, Inject, forwardRef, OnApplicationBootstrap, type OnApplicationShutdown } from '@nestjs/common';
 import slugify from 'slugify';
+import { APP_STORE_NAME_MAX_LENGTH, appStoreNameSchema } from '@ci-hub/common/validation';
 import type { UpdateAppStoreBodyDto } from '../marketplace/dto/marketplace.dto';
 import { MarketplaceCacheBus } from '../marketplace/marketplace-cache.bus';
 import { RepoEventsQueue } from '../queue/entities/repo-events';
@@ -31,6 +32,15 @@ const RESERVED_USER_STORE_SLUGS = [...RESERVED_APP_STORE_SLUGS, CI_MARKETPLACE_S
  * `slugify` happily returns), no separators, nothing a shell or a path would read specially.
  */
 const APP_STORE_SLUG_PATTERN = /^[a-z0-9_-]+$/;
+
+/** The name to save. The MCP tools come here without passing the API's DTOs, so it is checked here too. */
+function checkedStoreName(name: string): string {
+  const checked = appStoreNameSchema.safeParse(name);
+  if (!checked.success) {
+    throw new TranslatableError('APP_STORE_NAME_ERROR_LENGTH', { max: `${APP_STORE_NAME_MAX_LENGTH}` }, HttpStatus.BAD_REQUEST);
+  }
+  return checked.data;
+}
 
 @Injectable()
 export class AppStoreService implements OnApplicationBootstrap, OnApplicationShutdown {
@@ -225,7 +235,7 @@ export class AppStoreService implements OnApplicationBootstrap, OnApplicationShu
    * @param body The new data to update the app store with
    */
   public async updateAppStore(slug: string, body: UpdateAppStoreBodyDto) {
-    return this.appStoreRepository.updateAppStore(slug, body);
+    return this.appStoreRepository.updateAppStore(slug, { ...body, name: checkedStoreName(body.name) });
   }
 
   /**
@@ -272,6 +282,8 @@ export class AppStoreService implements OnApplicationBootstrap, OnApplicationShu
       throw new TranslatableError('SERVER_ERROR_APP_STORE_INVALID_NAME', { name: body.name }, HttpStatus.BAD_REQUEST);
     }
 
+    const name = checkedStoreName(body.name);
+
     // Check the DERIVED slug (not just the raw name) against the reserved list:
     // slugify('CI Marketplace') === 'ci-marketplace', which a user-added store must
     // never be able to claim (see RESERVED_APP_STORE_SLUGS).
@@ -290,7 +302,7 @@ export class AppStoreService implements OnApplicationBootstrap, OnApplicationShu
       throw new TranslatableError('SERVER_ERROR_DUPLICATE_APP_STORE_NAME', {}, HttpStatus.CONFLICT);
     }
 
-    const created = await this.appStoreRepository.createAppStore({ ...body, slug });
+    const created = await this.appStoreRepository.createAppStore({ ...body, name, slug });
     const { success } = await this.repoHelpers.cloneRepo(body.url, created.slug);
 
     if (!success) {

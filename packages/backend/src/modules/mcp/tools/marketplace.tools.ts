@@ -78,7 +78,7 @@ export class MarketplaceTools implements OnModuleInit {
         type: 'object',
         properties: {
           storeId: { type: 'string', description: 'Store ID' },
-          name: { type: 'string', description: 'New name' },
+          name: { type: 'string', description: 'New name (1-16 chars)' },
           enabled: { type: 'boolean', description: 'Enable/disable' },
         },
         required: ['storeId', 'name', 'enabled'],

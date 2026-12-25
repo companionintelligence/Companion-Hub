@@ -2,7 +2,7 @@ import { getAllAppStoresQueryKey } from '@/api-client/@tanstack/react-query.gen'
 import { render, screen, userEvent, waitFor } from '@/tests/test-utils';
 import type { AppStore } from '@/types/app.types';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditAppStoreDialog } from './edit-app-store-dialog';
 
 const { mutationFn, toastSuccess } = vi.hoisted(() => ({
@@ -20,7 +20,7 @@ vi.mock('sonner', () => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string, params?: object) => (params ? `${key} ${JSON.stringify(params)}` : key) }),
 }));
 
 const APP_STORE: AppStore = { slug: 'ci-marketplace', name: 'CI Marketplace', enabled: true, url: 'https://portal.example.com/api' };
@@ -36,7 +36,53 @@ vi.stubGlobal(
   },
 );
 
+const openDialog = async () => {
+  await userEvent.click(screen.getByRole('button', { name: 'COMMON_EDIT' }));
+  return screen.findByLabelText('COMMON_NAME');
+};
+
 describe('EditAppStoreDialog', () => {
+  beforeEach(() => {
+    mutationFn.mockClear();
+  });
+
+  // The API and the MCP tools refuse the same names: see `app-store-names.http.test.ts` in the backend.
+  it.each([
+    ['no name', ''],
+    ['only spaces', '   '],
+    ['17 characters', 'Seventeen letters'],
+  ])('asks for another name instead of saving %s', async (_what, typed) => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EditAppStoreDialog appStore={APP_STORE} />
+      </QueryClientProvider>,
+    );
+
+    const name = await openDialog();
+    await userEvent.clear(name);
+    if (typed) await userEvent.type(name, typed);
+    await userEvent.click(screen.getByRole('button', { name: 'COMMON_SAVE' }));
+
+    expect(await screen.findByText('APP_STORE_NAME_ERROR_LENGTH {"max":16}')).toBeInTheDocument();
+    expect(mutationFn).not.toHaveBeenCalled();
+  });
+
+  it('saves a name without the spaces around it', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EditAppStoreDialog appStore={APP_STORE} />
+      </QueryClientProvider>,
+    );
+
+    const name = await openDialog();
+    await userEvent.clear(name);
+    await userEvent.type(name, '  Sixteen letters1  ');
+    await userEvent.click(screen.getByRole('button', { name: 'COMMON_SAVE' }));
+
+    await waitFor(() => expect(mutationFn).toHaveBeenCalled());
+    expect(mutationFn).toHaveBeenCalledWith({ path: { id: APP_STORE.slug }, body: { name: 'Sixteen letters1', enabled: true } }, expect.anything());
+  });
+
   it('refreshes the store list before reporting the save', async () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(ALL_STORES_KEY, { appStores: [APP_STORE] });
@@ -58,8 +104,7 @@ describe('EditAppStoreDialog', () => {
       </QueryClientProvider>,
     );
 
-    await userEvent.click(screen.getByRole('button', { name: 'COMMON_EDIT' }));
-    const name = await screen.findByLabelText('COMMON_NAME');
+    const name = await openDialog();
     await userEvent.clear(name);
     await userEvent.type(name, 'Home Shelf');
     await userEvent.click(screen.getByRole('button', { name: 'COMMON_SAVE' }));
