@@ -108,14 +108,15 @@ export class SessionManager {
       return null;
     }
 
-    this.lastUseAt = performance.now();
     return Number(userId);
   }
 
-  /**
-   * How long ago somebody last used this Hub, or an app that asks it who they are. Null when nobody has
-   * since the Hub started. A page left open in the background sends nothing, so it does not count.
-   */
+  /** Somebody is using this Hub, or an app that asks it who they are. */
+  public noteUse(): void {
+    this.lastUseAt = performance.now();
+  }
+
+  /** How long ago that was. Null when nobody has since the Hub started. */
   public msSinceLastUse(): number | null {
     return this.lastUseAt === null ? null : performance.now() - this.lastUseAt;
   }
@@ -243,6 +244,7 @@ export class SessionManager {
     }
 
     this.followParentExpiry(key, raw, parentSessionId);
+    this.noteUse();
     return { userId, parentSessionId, appUrn };
   }
 

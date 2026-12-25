@@ -1,6 +1,6 @@
 /**
- * What a restart of the Hub would interrupt right now. An update takes the Hub away for about a minute and
- * then recreates every running app, so the daily check asks here before it installs one.
+ * What a restart of the Hub would interrupt right now. An update takes the Hub away for about a minute, and
+ * running apps can be started again after it, so the daily check asks here before it installs one.
  *
  * A token and an interface, because {@link HubUseService}, which answers, brings the model engines with it.
  */

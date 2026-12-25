@@ -11,8 +11,8 @@ const LEFT_ALONE_AFTER_MS = 30 * 60 * 1000;
 
 /**
  * {@link HubUse} from what passes through the Hub: its pages, apps that ask it who somebody is, and the model
- * requests and downloads it carries. An app opened at its own port that asks the model engine directly does
- * not show here.
+ * requests and downloads it carries. An app opened at its own port shows here only while the Hub carries a model
+ * request for it.
  *
  * Read through ModuleRef, so that the update module does not import most of the Hub.
  */

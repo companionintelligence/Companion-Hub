@@ -140,10 +140,10 @@ The Hub looks for a new version once a day. It keeps the time of the last look i
 The daily check downloads the new version at once and changes to it in a quiet moment. A moment is quiet when all of these are true:
 
 - No app is being installed, updated, started, stopped, or changed in another way.
-- Nobody used the Hub, or an app through it, in the last 30 minutes.
+- Nobody used the Hub, or an app through it, in the last 30 minutes. A Hub page behind another tab does not count. One that is in front does, also when nobody sits there.
 - The Hub is not passing on a model request and is not downloading a model.
 
-Until then the Hub looks every 5 minutes. After a day it changes to the new version even while somebody uses the Hub, but still not while an app is being changed. The Hub can't see somebody who opens an app at its own port if that app also asks the model engine directly.
+Until then the Hub looks every 5 minutes. After a day it changes to the new version even while somebody uses the Hub, but still not while an app is being changed. The Hub can't see somebody who opens an app at its own port, except while it passes on a model request of that app.
 
 An update that somebody starts does not wait for a quiet moment.
 

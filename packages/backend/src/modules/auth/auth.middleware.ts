@@ -49,6 +49,16 @@ function isSseRoute(req: Request): boolean {
 }
 
 /**
+ * What an open page asks for by itself, also behind another tab and with nobody there: whether crash reports
+ * are allowed, every minute, and its live updates again when the connection was cut. Behind another tab it
+ * asks for nothing else.
+ */
+function isSentByAnIdlePage(req: Request): boolean {
+  const path = (req.originalUrl ?? req.url ?? '').split('?')[0];
+  return path === '/api/config/telemetry' || isSseRoute(req);
+}
+
+/**
  * Session ids the client presented, each opened from a signed session token (`session-token.ts`).
  *
  * ⚠ NOT THE COOKIE. `ci-hub-sid` reaches every port on the Hub's host — every app the operator opens
@@ -256,6 +266,9 @@ export class AuthMiddleware implements NestMiddleware {
       const userId = this.sessionManager.resolveSessionUserId(sessionId);
       if (!userId) {
         continue;
+      }
+      if (!isSentByAnIdlePage(req)) {
+        this.sessionManager.noteUse();
       }
 
       const expiresAt = this.sessionManager.getSessionExpiresAt(sessionId);
