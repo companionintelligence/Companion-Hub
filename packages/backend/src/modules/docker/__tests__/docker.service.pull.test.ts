@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 import type { LoggerService } from '@/core/logger/logger.service';
+import type { FsMock } from '@/tests/__mocks__/fs';
 import { CONTAINERD_PULL_EVENTS, CONTAINERD_PULL_MANIFEST } from './containerd-pull.fixture';
 import { isDockerHubRateLimitError } from '../docker-hub-rate-limit';
 import { DockerService, type DockerPullProgressEvent } from '../docker.service';
@@ -47,6 +49,7 @@ function watch(promise: Promise<void>) {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe('DockerService.pullImages: a pull that never starts', () => {
@@ -151,6 +154,18 @@ describe('DockerService.pullImages: a registry that answers "too many requests"'
 
     expect(error).toEqual(new Error(`Failed to pull image org/app:1: error from registry: ${SENTENCE}`));
     expect(isDockerHubRateLimitError(error)).toBe(true);
+    expect(infoLines()).not.toContainEqual(expect.stringContaining('done after'));
+  });
+
+  it('leaves that image to compose when compose can sign in to Docker Hub, which this download never does', async () => {
+    vi.stubEnv('DOCKER_CONFIG', '/data/.docker');
+    const config = { auths: { 'https://index.docker.io/v1/': { auth: 'dXNlcjpwYXNz' } } };
+    (fs as unknown as FsMock).__applyMockFiles({ '/data/.docker/config.json': JSON.stringify(config) });
+    const { service, infoLines, warnLines } = refusedInStream(`error from registry: ${SENTENCE}`);
+
+    await expect(service.pullImages(['org/app:1'], { forcePull: true })).resolves.toBeUndefined();
+
+    expect(warnLines()).toEqual([expect.stringContaining(SENTENCE)]);
     expect(infoLines()).not.toContainEqual(expect.stringContaining('done after'));
   });
 

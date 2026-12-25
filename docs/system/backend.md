@@ -501,11 +501,14 @@ the same plain words. Docker's own message stays in `errorDetail` and in the Hub
 - Docker Hub's limit also fails the pull when it comes after Docker opened the stream, so an update
   stops before it takes the app down. Any other error in the stream still counts as a finished
   download and is left to Compose.
+- With a Docker Hub sign-in in the Hub's Docker config, a limit that comes that late is left to Compose
+  too. `pullImages` never sends the sign-in. Compose does, and a sign-in has a limit of its own.
 
 Tests:
 
 - `docker-hub-rate-limit.test.ts`
 - `docker.service.pull.test.ts`, the "a registry that answers "too many requests"" block
+- `docker-credential-helpers.test.ts`, the "composeMaySignInToDockerHub" block
 - `failure-reporting.test.ts`, "says in plain words that Docker Hub's limit stopped the install, and
   keeps Docker's as the detail" (start, restart and update too)
 - `update-app-command.test.ts`, "leaves a running app exactly as it was when the pull fails"

@@ -41,7 +41,7 @@ import { APP_CAME_UP_TIMING, AppCameUpWatch, type AppCameUpTiming } from './mana
 import { appUrnLabelSets, listContainersMatchingAnyLabelSets, managedAppLabelSets } from './hub-container-query';
 import { removeComposeProjectVolumes, removeContainers } from './app-container-removal';
 import { appComposeEnvironment } from './app-compose-environment';
-import { repairHubDockerConfig } from './docker-credential-helpers';
+import { composeMaySignInToDockerHub, repairHubDockerConfig } from './docker-credential-helpers';
 import { isDockerHubRateLimitError } from './docker-hub-rate-limit';
 import {
   applyLayerEvent,
@@ -1936,6 +1936,10 @@ export class DockerService {
           const imageStartedAt = Date.now();
           let streamOpened = false;
           let firstEventSeen = false;
+          // Docker can refuse an image after it opened the stream, which docker-modem tells only the progress
+          // callback. Docker Hub's limit then fails the pull, or an update would stop the app without its new
+          // image. Any other error is left to `compose up`, which can still get an image for another platform.
+          let rateLimited: string | undefined;
           this.logger.info(`[pull] ${image}: pull started`);
           const firstEventTimer = globalThis.setTimeout(() => {
             if (!controller.signal.aborted && !pullEnded) {
@@ -1997,11 +2001,6 @@ export class DockerService {
                 return;
               }
 
-              // Docker can refuse an image after it opened the stream, which docker-modem tells only the progress
-              // callback. Docker Hub's limit then fails the pull, or an update would stop the app without its new
-              // image. Any other error is left to `compose up`, which can still get an image for another platform.
-              let rateLimited: string | undefined;
-
               modem.followProgress(
                 stream,
                 (followError) => {
@@ -2045,9 +2044,18 @@ export class DockerService {
               );
             });
           })
-            .catch((error) => {
+            .catch(async (error) => {
               if (isAbortError(error)) {
                 throw error;
+              }
+              // A sign-in has a limit of its own. Compose sends it, this download doesn't.
+              if (rateLimited && (await composeMaySignInToDockerHub())) {
+                this.logger.warn(
+                  `[pull] ${image}: Docker Hub refused it without a sign-in, so it is left to Compose, which may have one: ${rateLimited}`,
+                );
+                completedImages.add(image);
+                emitProgress(image, 'complete');
+                return;
               }
               throw imagePullError(image, error);
             })

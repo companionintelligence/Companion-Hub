@@ -10,7 +10,7 @@ const { detectHubContainer } = vi.hoisted(() => ({ detectHubContainer: vi.fn(() 
 vi.mock('@/modules/inference/backends/host-url.util', () => ({ detectHubContainer }));
 
 const fs = (await import('node:fs')).default;
-const { dropMissingCredentialHelpers, repairHubDockerConfig } = await import('../docker-credential-helpers');
+const { composeMaySignInToDockerHub, dropMissingCredentialHelpers, repairHubDockerConfig } = await import('../docker-credential-helpers');
 
 const SIGN_IN = { 'registry.example': { auth: 'dXNlcjpwYXNz' } };
 const PROXIES = { default: { httpsProxy: 'http://proxy.example:3128' } };
@@ -145,5 +145,46 @@ describe('repairHubDockerConfig', () => {
     expect(logger.warn.mock.calls[0]?.[0]).toContain('EROFS');
     await expect(read()).resolves.toEqual({ credsStore: 'desktop.exe' });
     await expect(fs.promises.readdir(configDir)).resolves.toEqual(['config.json']);
+  });
+});
+
+describe('composeMaySignInToDockerHub', () => {
+  const DOCKER_HUB = 'https://index.docker.io/v1/';
+
+  beforeEach(() => {
+    vi.stubEnv('DOCKER_CONFIG', configDir);
+  });
+
+  it.each([
+    ['a sign-in in the config', { auths: { [DOCKER_HUB]: { auth: 'dXNlcjpwYXNz' } } }],
+    ['a credential store', { credsStore: 'present' }],
+    ['a credential helper for Docker Hub', { credHelpers: { [DOCKER_HUB]: 'present' } }],
+  ])('is true with %s', async (_what, config) => {
+    await write(config);
+
+    await expect(composeMaySignInToDockerHub()).resolves.toBe(true);
+  });
+
+  it.each([
+    ['nothing in the config', {}],
+    ['a sign-in for another registry', { auths: SIGN_IN, credHelpers: { 'ghcr.io': 'present' } }],
+    ['an empty helper name, which means the sign-in in `auths`', { credHelpers: { [DOCKER_HUB]: '' } }],
+    ['a config Docker cannot read either', '{ "auths": '],
+  ])('is false with %s', async (_what, config) => {
+    await write(config);
+
+    await expect(composeMaySignInToDockerHub()).resolves.toBe(false);
+  });
+
+  it('is false without a config', async () => {
+    await expect(composeMaySignInToDockerHub()).resolves.toBe(false);
+  });
+
+  it("reads the home folder's config when DOCKER_CONFIG is not set, as Compose does", async () => {
+    vi.stubEnv('DOCKER_CONFIG', '');
+    vi.spyOn(os, 'homedir').mockReturnValue(scratch);
+    await write({ auths: { [DOCKER_HUB]: {} } });
+
+    await expect(composeMaySignInToDockerHub()).resolves.toBe(true);
   });
 });
