@@ -333,6 +333,12 @@ export function shouldRevalidate({
     return defaultShouldRevalidate;
   }
 
+  // A filter or a search on the same page changes only the query, which the loader reads nowhere but at `/`.
+  // Bootstrap never counts as warm in the phone app, so there each one waited for the session check first.
+  if (currentUrl.pathname === nextUrl.pathname && currentUrl.search !== nextUrl.search) {
+    return false;
+  }
+
   if (!rootBootstrapWarm) {
     return defaultShouldRevalidate;
   }
