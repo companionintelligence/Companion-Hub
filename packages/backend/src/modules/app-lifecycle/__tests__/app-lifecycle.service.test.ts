@@ -70,6 +70,13 @@ vi.mock('../commands/host-device-preflight', () => ({
   assertHostDevicesAvailable: vi.fn().mockResolvedValue(undefined),
 }));
 
+// The shared setup keeps `node:fs` in memory, but not `node:fs/promises`. Through that one the service
+// remembers which Hub version it checked the AI apps for, so without this the test needs a writable /data.
+vi.mock('node:fs/promises', async () => {
+  const { default: fs } = await import('node:fs');
+  return { ...fs.promises, default: fs.promises };
+});
+
 /** Install mechanics, not authorization, are under test here — the gate itself is covered in its own block. */
 const TEST_ACTOR: LifecycleActor = { kind: 'exempt', principal: 'cli' };
 
