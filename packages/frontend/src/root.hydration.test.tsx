@@ -85,6 +85,7 @@ describe('root Layout hydration', () => {
   afterEach(async () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    isMobileClient.mockReturnValue(false);
     await i18next.changeLanguage('en');
   });
 
@@ -162,5 +163,25 @@ describe('root Layout hydration', () => {
 
     expect(recoverable).toEqual([]);
     expect(document.documentElement.lang).toBe('es-ES');
+  });
+
+  // The phone app loads the same built page as a browser.
+  it('hydrates without a recoverable error in the phone app, then puts on its styles', async () => {
+    const html = prerender();
+    document.open();
+    document.write(`<!DOCTYPE html>${html}`);
+    document.close();
+    isMobileClient.mockReturnValue(true);
+
+    const recoverable: unknown[] = [];
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await act(async () => {
+      hydrateRoot(document, tree, { onRecoverableError: (error) => recoverable.push(error) });
+    });
+
+    expect(recoverable).toEqual([]);
+    expect(document.documentElement.classList).toContain('ci-mobile');
+    expect(document.querySelector('[data-testid="route-child"]')).not.toBeNull();
+    expect(document.querySelector(GATE)).toBeNull();
   });
 });

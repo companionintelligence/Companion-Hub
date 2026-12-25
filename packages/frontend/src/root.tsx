@@ -64,7 +64,8 @@ export function DesktopStartupFallback() {
   // Mobile already has a real screen for this: `/connect` (cloud sign-in) or
   // `/login` (chosen Hub). Do not paint a second unstyled "Connect to your Hub"
   // page — send the user there.
-  const isMobile = isMobileClient();
+  // The prerendered page holds the browser's gate, so a phone's first render has to be that one too (#418).
+  const isMobile = useSyncExternalStore(neverChanges, isMobileClient, () => false);
   const hasStoredHub = Boolean(getHubBaseUrlSync());
 
   useEffect(() => {
