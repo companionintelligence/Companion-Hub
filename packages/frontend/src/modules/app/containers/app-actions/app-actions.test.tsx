@@ -231,7 +231,9 @@ vi.mock('react-i18next', () => {
 });
 
 vi.mock('react-tooltip', () => ({
-  Tooltip: ({ id, place }: { id: string; place?: string }) => <span data-testid={id} data-place={place} />,
+  Tooltip: ({ id, place, className }: { id: string; place?: string; className?: string }) => (
+    <span data-testid={id} data-place={place} className={className} />
+  ),
 }));
 
 vi.mock('react-router', async () => {
@@ -1880,6 +1882,17 @@ describe('AppActions', () => {
       Object.assign(hoisted.memory, { applicable: true, memoryInstalled: true, memoryReady: true, connectable: false, connectedByOther: true });
       renderRunning();
       expect(screen.getByTestId('app-actions-tooltip')).toHaveAttribute('data-place', 'bottom');
+    });
+
+    // An email address has no space to break at. A long one ran out of the hover text's box, and on a phone it
+    // took both lines past the edge of the screen.
+    it('breaks a long address in the lines about Memory and in the hover text', () => {
+      Object.assign(hoisted.memory, { applicable: true, memoryInstalled: true, memoryReady: true, connectable: true, connectedByOther: true });
+
+      renderRunning();
+
+      expect(screen.getByTestId('memory-connect-note')).toHaveClass('[overflow-wrap:anywhere]');
+      expect(screen.getByTestId('app-actions-tooltip')).toHaveClass('[overflow-wrap:anywhere]');
     });
 
     it('keeps Connect visible but disabled — with the REASON — when this browser cannot start one', () => {

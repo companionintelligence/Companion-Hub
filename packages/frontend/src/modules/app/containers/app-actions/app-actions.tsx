@@ -1363,7 +1363,7 @@ export const AppActions = ({
           ) : null}
           {shownSecondaryActions.length > 0 ? <div className="hero-action-bar">{shownSecondaryActions}</div> : null}
           {memoryNotes.length > 0 ? (
-            <div id={MEMORY_CONNECT_NOTE_ID} data-testid="memory-connect-note" className="memory-connect-note">
+            <div id={MEMORY_CONNECT_NOTE_ID} data-testid="memory-connect-note" className="memory-connect-note [overflow-wrap:anywhere]">
               {memoryNotes.map((note) => (
                 <p key={note}>{note}</p>
               ))}
@@ -1378,8 +1378,14 @@ export const AppActions = ({
         </div>
         {layout === 'hero' ? null : InstallErrorMessage}
       </div>
-      {/* Above the row, a tooltip would cover the lines about Memory that stand there. */}
-      <Tooltip id="app-actions-tooltip" className="tooltip" positionStrategy="fixed" place={memoryNotes.length > 0 ? 'bottom' : 'top'} />
+      {/* Above the row, a tooltip would cover the lines about Memory that stand there. Like them it can name a
+          person, and an email address has no space to break at. */}
+      <Tooltip
+        id="app-actions-tooltip"
+        className="tooltip [overflow-wrap:anywhere]"
+        positionStrategy="fixed"
+        place={memoryNotes.length > 0 ? 'bottom' : 'top'}
+      />
     </>
   );
 };
