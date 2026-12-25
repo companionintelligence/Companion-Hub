@@ -549,6 +549,8 @@ pub(crate) fn render_runtime_env_content_for_portal(
     let rabbitmq_password = get_non_empty_env_value(existing, "RABBITMQ_PASSWORD")
         .filter(|value| value != "admin")
         .unwrap_or_else(|| generate_hex(32));
+    // Carried forward here, because a launch can't ask Docker. A start settles it.
+    let postgres_version_line = postgres_version_line(existing);
     // Tailscale sidecar: enable only with auth key or persisted state (see private_vpn_should_run).
     // No `PRIVATE_VPN_USER_DISABLED` line is written, and one an earlier launch wrote is dropped:
     // the profile below already keeps a sidecar without credentials from starting.
@@ -693,6 +695,7 @@ pub(crate) fn render_runtime_env_content_for_portal(
          ROOT_FOLDER_HOST={root_folder_host}\n\
          JWT_SECRET={jwt_secret}\n\
          POSTGRES_PASSWORD={postgres_password}\n\
+         {postgres_version_line}\
          RABBITMQ_PASSWORD={rabbitmq_password}\n\
          DOMAIN={domain}\n\
          {device_id_line}\
@@ -718,6 +721,7 @@ pub(crate) fn render_runtime_env_content_for_portal(
         root_folder_host = root_folder_host,
         jwt_secret = jwt_secret,
         postgres_password = postgres_password,
+        postgres_version_line = postgres_version_line,
         domain = domain,
         tailscale_auth_key_lines = tailscale_auth_key_lines,
         allow_foreign_device_id_line = allow_foreign_device_id_line,
@@ -771,8 +775,13 @@ fn log_portal_url_resolution(data_dir: &Path, portal: &PortalUrlResolution) {
     let _ = append_desktop_log_for(data_dir, "hub.portal", &message);
 }
 
-pub(crate) fn ensure_runtime_env_state(data_dir: &Path, env_path: &Path) -> Result<bool, String> {
-    ensure_runtime_env_state_for_portal(data_dir, env_path, &launch_portal_url())
+/// Writes the env file a start uses. `database` is what [`read_database_files`] found just now.
+pub(crate) fn ensure_runtime_env_state(
+    data_dir: &Path,
+    env_path: &Path,
+    database: DatabaseFiles,
+) -> Result<bool, String> {
+    ensure_runtime_env_state_for_portal(data_dir, env_path, database, &launch_portal_url())
 }
 
 /// [`ensure_runtime_env_state`] with the Portal decided by the caller (see
@@ -780,9 +789,11 @@ pub(crate) fn ensure_runtime_env_state(data_dir: &Path, env_path: &Path) -> Resu
 pub(crate) fn ensure_runtime_env_state_for_portal(
     data_dir: &Path,
     env_path: &Path,
+    database: DatabaseFiles,
     portal: &PortalUrlResolution,
 ) -> Result<bool, String> {
-    let existing = load_runtime_env_values(data_dir, env_path);
+    let mut existing = load_runtime_env_values(data_dir, env_path);
+    settle_postgres_version(&mut existing, database, data_dir);
     let env_content = render_runtime_env_content_for_portal(data_dir, &existing, portal);
     let previous_content = std::fs::read_to_string(env_path).unwrap_or_default();
     let changed = strip_port_vars(&previous_content) != env_content;

@@ -381,7 +381,7 @@ fn an_override_planted_in_the_env_files_does_not_choose_the_portal() {
         .expect("write env");
     }
 
-    ensure_runtime_env_state(&data_dir, &env_path).expect("launch");
+    ensure_runtime_env_state(&data_dir, &env_path, DatabaseFiles::MadeBy(14)).expect("launch");
 
     for path in [&env_path, &compat_path] {
         let content = std::fs::read_to_string(path).expect("read env");
@@ -414,13 +414,22 @@ fn portal_override_is_written_to_both_env_files_and_survives_relaunch() {
     .expect("write env");
     let (path, portal) = portal_from_override_file(&data_dir, &format!("{OTHER_PORTAL}\n"));
 
-    assert!(
-        ensure_runtime_env_state_for_portal(&data_dir, &env_path, &portal).expect("first launch")
-    );
+    assert!(ensure_runtime_env_state_for_portal(
+        &data_dir,
+        &env_path,
+        DatabaseFiles::MadeBy(14),
+        &portal
+    )
+    .expect("first launch"));
     let after_first_launch = std::fs::read_to_string(&env_path).expect("read env");
     // The second launch is the one that used to put the compiled Portal back.
-    ensure_runtime_env_state_for_portal(&data_dir, &env_path, &resolve_portal_url_at(Some(&path)))
-        .expect("relaunch");
+    ensure_runtime_env_state_for_portal(
+        &data_dir,
+        &env_path,
+        DatabaseFiles::MadeBy(14),
+        &resolve_portal_url_at(Some(&path)),
+    )
+    .expect("relaunch");
 
     for env_file in [&env_path, &compat_path] {
         let content = std::fs::read_to_string(env_file).expect("read env");
@@ -465,14 +474,16 @@ fn a_launch_leaves_both_env_files_owner_only() {
     let portal = resolve_portal_url_at(None);
 
     // A launch that rewrites the file.
-    ensure_runtime_env_state_for_portal(&data_dir, &env_path, &portal).expect("first launch");
+    ensure_runtime_env_state_for_portal(&data_dir, &env_path, DatabaseFiles::MadeBy(14), &portal)
+        .expect("first launch");
     assert_eq!(mode_of(&env_path), 0o600);
     assert_eq!(mode_of(&compat_path), 0o600);
 
     // A launch that finds nothing to change does not rewrite the primary file but still restricts it.
     chmod(&env_path, 0o664);
     chmod(&compat_path, 0o644);
-    ensure_runtime_env_state_for_portal(&data_dir, &env_path, &portal).expect("relaunch");
+    ensure_runtime_env_state_for_portal(&data_dir, &env_path, DatabaseFiles::MadeBy(14), &portal)
+        .expect("relaunch");
     assert_eq!(mode_of(&env_path), 0o600);
     assert_eq!(mode_of(&compat_path), 0o600);
 }
@@ -483,15 +494,20 @@ fn removing_the_portal_override_file_restores_the_compiled_portal() {
     let [env_path, compat_path] = both_env_paths(&data_dir);
     std::fs::write(&env_path, portal_test_env_lines()).expect("write env");
     let (path, portal) = portal_from_override_file(&data_dir, OTHER_PORTAL);
-    ensure_runtime_env_state_for_portal(&data_dir, &env_path, &portal)
+    ensure_runtime_env_state_for_portal(&data_dir, &env_path, DatabaseFiles::MadeBy(14), &portal)
         .expect("launch with override");
     assert!(std::fs::read_to_string(&env_path)
         .expect("read env")
         .contains(&format!("CI_CLOUD_URL={OTHER_PORTAL}\n")));
 
     std::fs::remove_file(&path).expect("remove override");
-    ensure_runtime_env_state_for_portal(&data_dir, &env_path, &resolve_portal_url_at(Some(&path)))
-        .expect("launch without override");
+    ensure_runtime_env_state_for_portal(
+        &data_dir,
+        &env_path,
+        DatabaseFiles::MadeBy(14),
+        &resolve_portal_url_at(Some(&path)),
+    )
+    .expect("launch without override");
 
     for env_file in [&env_path, &compat_path] {
         let content = std::fs::read_to_string(env_file).expect("read env");
@@ -511,7 +527,8 @@ fn an_invalid_portal_override_keeps_the_compiled_portal_and_logs_why() {
     std::fs::write(&env_path, portal_test_env_lines()).expect("write env");
     let (path, portal) = portal_from_override_file(&data_dir, "http://portal.example.test\n");
 
-    ensure_runtime_env_state_for_portal(&data_dir, &env_path, &portal).expect("launch");
+    ensure_runtime_env_state_for_portal(&data_dir, &env_path, DatabaseFiles::MadeBy(14), &portal)
+        .expect("launch");
 
     for env_file in [&env_path, &compat_path] {
         let content = std::fs::read_to_string(env_file).expect("read env");
@@ -718,8 +735,13 @@ pub(super) fn launch_twice_with(extra_lines: &str) -> (tempfile::TempDir, String
 
     let mut contents = Vec::new();
     for launch in ["first launch", "relaunch"] {
-        ensure_runtime_env_state_for_portal(&data_dir, &env_path, &resolve_portal_url_at(None))
-            .expect(launch);
+        ensure_runtime_env_state_for_portal(
+            &data_dir,
+            &env_path,
+            DatabaseFiles::MadeBy(14),
+            &resolve_portal_url_at(None),
+        )
+        .expect(launch);
         let content = std::fs::read_to_string(&env_path).expect("read env");
         assert_eq!(
             std::fs::read_to_string(&compat_path).expect("read compat env"),
@@ -1011,9 +1033,13 @@ fn a_launch_puts_the_registered_device_id_back_into_a_rewritten_env_file() {
     )
     .expect("write env");
 
-    let changed =
-        ensure_runtime_env_state_for_portal(&data_dir, &env_path, &resolve_portal_url_at(None))
-            .expect("launch");
+    let changed = ensure_runtime_env_state_for_portal(
+        &data_dir,
+        &env_path,
+        DatabaseFiles::MadeBy(14),
+        &resolve_portal_url_at(None),
+    )
+    .expect("launch");
 
     assert!(changed);
     let env = std::fs::read_to_string(&env_path).expect("read env");

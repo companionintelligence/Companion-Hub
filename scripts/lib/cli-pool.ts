@@ -57,6 +57,7 @@ import { resolveEnvFromArgs, usageAndExit } from './cli-args.js';
 import { assumeYesFromEnv, confirmDestructiveAction } from './cli-prompt.js';
 import { run, runCapture, runScript } from './cli-proc.js';
 import { applianceEnvFilePaths } from './paths.js';
+import { settlePostgresVersion } from './postgres-version.js';
 import { ensureStrongRabbitmqPassword } from './seed-appliance.js';
 import { syncRabbitmqPasswordFromEnv } from '../sync-rabbitmq-password.js';
 import {
@@ -711,13 +712,12 @@ async function runPoolUpdateCommand(ctx: HubContext, requestedEnv: HubEnv): Prom
   // file, and `admin` is a credential every install shared (Companion-Hub#884). A replaced value
   // changes the broker's RABBITMQ_DEFAULT_PASS, so the `up` below recreates the broker, and the sync
   // after it confirms the broker takes the new password.
-  const rabbitmqReplaced = ensureStrongRabbitmqPassword(
-    poolUpdateRabbitmqEnvFiles({
-      identity,
-      envFile: ctx.envFile,
-      applianceEnvFiles: ctx.appliance && ctx.dataDir ? applianceEnvFilePaths(ctx.dataDir) : [],
-    }),
-  );
+  const envFiles = poolUpdateRabbitmqEnvFiles({
+    identity,
+    envFile: ctx.envFile,
+    applianceEnvFiles: ctx.appliance && ctx.dataDir ? applianceEnvFilePaths(ctx.dataDir) : [],
+  });
+  const rabbitmqReplaced = ensureStrongRabbitmqPassword(envFiles);
   if (rabbitmqReplaced) {
     lines.push(
       cliWarn(
@@ -725,6 +725,12 @@ async function runPoolUpdateCommand(ctx: HubContext, requestedEnv: HubEnv): Prom
       ),
     );
   }
+  // `up` below can recreate the database too, so the env file has to name the version it runs on.
+  const postgresVersion = settlePostgresVersion({
+    envFiles,
+    composeFiles: identity?.configFiles.length ? identity.configFiles : files,
+    cwd: ctx.cwd,
+  });
   const { pullArgs, upArgs } = buildPoolUpdateComposeArgs(ctx.envFile, files, identity);
   printMessageBox(`Hub Pool update  [${ctx.env}]`, [...lines, '', 'Pulling the published image, then redeploying...'], 'cyan');
   // CI_HUB_IMAGE is exported even without the overlay. On an appliance the seeded compose carries
@@ -732,7 +738,7 @@ async function runPoolUpdateCommand(ctx: HubContext, requestedEnv: HubEnv): Prom
   // `:dev` is fetched once and then never again — an "update" that silently redeploys the cached
   // image it already had. Naming the image explicitly, plus the pull below, is what makes the
   // command mean what it says on a node that has no checkout.
-  const envOverrides = { CI_HUB_IMAGE: image };
+  const envOverrides = { CI_HUB_IMAGE: image, ...postgresVersion };
   if (!overlayApplied) {
     // `docker compose pull` honours pull_policy; `docker pull` does not, so it is the only way to
     // refresh a mutable tag through a compose file this command cannot edit.

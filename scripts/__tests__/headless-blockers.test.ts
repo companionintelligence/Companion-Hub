@@ -118,7 +118,7 @@ describe('appliance pool update', () => {
   it('exports the image name even without the pull overlay', () => {
     // The seeded compose carries `pull_policy: if_not_present`, so a mutable tag is fetched once and
     // never again — an "update" that redeploys the image it already had.
-    expect(src).toContain('const envOverrides = { CI_HUB_IMAGE: image };');
+    expect(src).toContain('const envOverrides = { CI_HUB_IMAGE: image,');
   });
 
   it('pulls the image directly when no overlay can override the policy', () => {

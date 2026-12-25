@@ -35,18 +35,24 @@ import {
 } from './hub-context.js';
 import { describeLoginStartOutcome, ensureLoginStartUnit } from './login-start-unit.js';
 import { applianceEnvFilePaths } from './paths.js';
+import { settlePostgresVersion } from './postgres-version.js';
 import { ensureStrongRabbitmqPassword } from './seed-appliance.js';
 
 const POSTGRES_INFRA_SERVICES = ['ci-hub-queue', 'ci-hub-db'] as const;
 
-/** Start Postgres (and queue), then align DB/broker passwords with the env file. */
+/**
+ * Start Postgres (and queue), then align DB/broker passwords with the env file. `dataDir` is an
+ * installed Hub's data folder. `envOverrides` gets the database's version, for every later compose call.
+ */
 async function ensurePostgresInfraAndSyncPassword(
   envFileName: string,
   composeFiles: string[],
   envOverrides: Record<string, string | undefined>,
-  cwd?: string,
+  dataDir?: string,
 ) {
-  run('docker', [...buildComposeBaseArgs(envFileName, composeFiles), 'up', '-d', ...POSTGRES_INFRA_SERVICES], envOverrides, cwd);
+  const envFiles = dataDir ? applianceEnvFilePaths(dataDir) : [envFileName];
+  Object.assign(envOverrides, settlePostgresVersion({ envFiles, composeFiles, cwd: dataDir, env: envOverrides }));
+  run('docker', [...buildComposeBaseArgs(envFileName, composeFiles), 'up', '-d', ...POSTGRES_INFRA_SERVICES], envOverrides, dataDir);
   await runScript('scripts/sync-postgres-password.ts', () => syncPostgresPasswordFromEnv(envFileName), envOverrides);
   await runScript('scripts/sync-rabbitmq-password.ts', () => syncRabbitmqPasswordFromEnv(envFileName), envOverrides);
 }
