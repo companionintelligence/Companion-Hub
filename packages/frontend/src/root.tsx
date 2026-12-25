@@ -3,7 +3,7 @@ import { Titlebar } from './components/titlebar/titlebar';
 import { HubStatus } from './components/hub-status/hub-status';
 import { useUpdateChecker } from './hooks/use-update-checker';
 import { useDesktopRestartNotice } from './hooks/use-desktop-restart-notice';
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Toaster } from '@/components/ui/Toaster/Toaster';
 import { toasterPlacement } from '@/components/ui/Toaster/toaster-placement';
 import {
@@ -57,6 +57,9 @@ import i18next from 'i18next';
 
 const safeI18nText = (key: string, fallback: string) => (i18next.isInitialized ? i18next.t(key) : fallback);
 
+const CONNECTING_TO_LOCAL_API = 'Connecting to local API...';
+const neverChanges = () => () => undefined;
+
 export function DesktopStartupFallback() {
   // Mobile already has a real screen for this: `/connect` (cloud sign-in) or
   // `/login` (chosen Hub). Do not paint a second unstyled "Connect to your Hub"
@@ -87,6 +90,13 @@ export function DesktopStartupFallback() {
  * featured catalog — which talks to an API that is already up — paints below.
  */
 function ConnectingToLocalApi() {
+  // The prerendered page says this in English. When the visitor's language was there before React, a first
+  // render in it disagreed with that page (#418), so the first render is English whatever the language.
+  const connecting = useSyncExternalStore(
+    neverChanges,
+    () => safeI18nText('ROOT_CONNECTING_TO_LOCAL_API', CONNECTING_TO_LOCAL_API),
+    () => CONNECTING_TO_LOCAL_API,
+  );
   const [showRetry, setShowRetry] = useState(false);
   const gateRef = useRef<HTMLElement>(null);
 
@@ -106,7 +116,7 @@ function ConnectingToLocalApi() {
       role="status"
       aria-busy="true"
     >
-      <p className="text-sm text-muted-foreground">{safeI18nText('ROOT_CONNECTING_TO_LOCAL_API', 'Connecting to local API...')}</p>
+      <p className="text-sm text-muted-foreground">{connecting}</p>
       {showRetry && (
         <button type="button" className="text-sm font-medium text-primary hover:underline" onClick={() => window.location.reload()}>
           {safeI18nText('COMMON_RELOAD', 'Reload')}
@@ -564,7 +574,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
   // identical to the prerender for the first render, then flip in an effect.
   const [apiReady, setApiReady] = useState(false);
   const [documentTitle, setDocumentTitle] = useState(() => (i18next.isInitialized ? i18next.t('APP_NAME') : 'Companion Hub'));
-  const [documentLang, setDocumentLang] = useState(() => i18next.resolvedLanguage || i18next.language || 'en');
+  // React does not correct an attribute that differs from the prerendered page. Starting from the visitor's
+  // language left the page marked as English; starting from the page's own, the effect below changes it.
+  const [documentLang, setDocumentLang] = useState('en');
   // The document is PRERENDERED in Node, where isMobileClient() is false, so the
   // emitted <html>/<body> carry no mobile classes. Rendering them on the very
   // first client pass makes the markup disagree with that document and React
