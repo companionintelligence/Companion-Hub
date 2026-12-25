@@ -30,6 +30,7 @@ describe('PATCH /api/user-settings — inference preferences', () => {
       unused(),
       refresh,
       unused(),
+      unused(),
     );
   });
 

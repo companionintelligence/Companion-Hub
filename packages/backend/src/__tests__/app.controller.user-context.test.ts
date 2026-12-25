@@ -58,6 +58,7 @@ describe('AppController.userContext protocol flags', () => {
       sessionManager,
       unused(),
       unused(),
+      unused(),
     );
   });
 

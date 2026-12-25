@@ -71,6 +71,7 @@ describe('GET /api/app-context', () => {
       unused(),
       unused(),
       whois,
+      unused(),
     );
   });
 

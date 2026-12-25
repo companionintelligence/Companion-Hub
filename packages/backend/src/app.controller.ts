@@ -22,6 +22,7 @@ import { TranslatableError } from '@/common/error/translatable-error';
 import { CloudflareClientService } from './modules/cloudflare/cloudflare-client.service';
 import { TailscaleService } from './modules/tailscale/tailscale.service';
 import { AppStoreService } from './modules/app-stores/app-store.service';
+import { MarketplaceService } from './modules/marketplace/marketplace.service';
 import { buildTailscaleNodeFqdn } from '@ci-hub/common/types';
 import { AiAppInferenceRefreshService, changedInferenceEnvSettings } from './modules/app-lifecycle/ai-app-inference-refresh.service';
 import { MarketplaceWhoIsService } from './core/portal/marketplace-whois.service';
@@ -41,6 +42,7 @@ export class AppController {
     private readonly sessionManager: SessionManager,
     private readonly inferenceRefresh: AiAppInferenceRefreshService,
     private readonly whois: MarketplaceWhoIsService,
+    private readonly marketplaceService: MarketplaceService,
   ) {}
 
   private getSessionMetadata(req: Request): { sessionExpiresAt?: number; sessionRefreshRecommendedAt?: number } {
@@ -217,7 +219,7 @@ export class AppController {
   @ApiResponse({ status: 200, description: 'Alternatives JSON' })
   @ApiResponse({ status: 503, description: 'CI Cloud unreachable or CI_CLOUD_URL not set' })
   async getStoreAlternatives() {
-    return this.appStoreService.fetchCiCloudStoreAlternatives();
+    return this.marketplaceService.getStoreAlternatives();
   }
 
   @Get('store/listings')
