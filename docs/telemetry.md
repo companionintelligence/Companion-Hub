@@ -10,9 +10,21 @@ catalog, pairing and entitlements. That traffic is separate from Sentry, and
 the switches below do not stop it.
 
 **Reporting is off until you turn it on.** The frontend DSN is compiled into the
-web bundle of the published image, but the Hub sends nothing until you turn on
-**Allow anonymous error monitoring** in Settings → General. A fresh appliance
-has made no choice, so it reports nothing.
+web bundle of the published image, but the Hub sends nothing until you say
+**Yes** when setup asks, or turn on **Allow anonymous error monitoring** in
+Settings → General. A fresh appliance has made no choice, so it reports nothing.
+
+**Setup asks once.** While your first apps install, it asks "May this Hub send
+crash reports?" above the **Continue** button. Neither answer is chosen for you.
+If you continue without one, or close or reload the page, nothing is saved and
+reporting stays off. An answer is saved at once as the same choice as the switch
+in Settings, where you can change it later.
+
+Setup asks only a person who may change the Hub's settings, and only while no
+choice is saved, so running setup again doesn't ask you twice. It doesn't ask in
+demo mode, or when `CI_LOCAL_ONLY` or `CI_TELEMETRY` already stops reporting.
+`crash-reports-question.test.tsx` covers each of these cases, and that nothing is
+sent before an answer or after **No**.
 
 `ALLOW_ERROR_MONITORING` does not turn reporting on, and it does not show the
 switch on. A Hub whose user has saved no choice reports nothing, whatever that
@@ -140,6 +152,8 @@ whatever the Hub printed, so check it before you attach it to a public issue.
 - Web app init, transport gate, replay gate and consent timer:
   `packages/frontend/src/lib/sentry.ts`. Cached answer:
   `packages/frontend/src/lib/telemetry-consent.ts`.
+- The question in setup:
+  `packages/frontend/src/modules/onboarding/components/crash-reports-question.tsx`.
 - Scrubbing: `packages/frontend/src/lib/sentry-scrubber.ts` and
   `packages/backend/src/core/error-reporting/sentry-scrubber.ts`.
   `sentry-scrubber.pipeline.test.ts` asserts that no cookie, body, identity

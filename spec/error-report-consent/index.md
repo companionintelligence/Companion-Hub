@@ -155,3 +155,59 @@ pure def sometimesBothAllow(s: Consent): bool =
 pure def sometimesDamagedHeldOff(s: Consent): bool =
   s.choice == Unreadable and not(answerGate(s)) and not(sendGate(s))
 ```
+
+### Setup asks for the choice once, and only where an answer counts
+
+While the chosen apps install, setup asks whether the Hub may send reports. It asks only when no choice is saved, the person may change the Hub's settings, the Hub isn't in demo mode, and neither local-only mode nor the off switch forbids reports. Anything setup can't find out is a reason not to ask.
+
+Neither answer is chosen in advance. Finishing, leaving or reloading setup without an answer saves nothing, so the choice stays unset and counts as off. An answer saves the same choice as the switch in Settings, and it can still be changed while the question is open. Setup that is run again after an answer doesn't ask.
+
+```quint
+type SavedChoice = On | Off | Unset | Unreadable
+
+type SetupQuestion = {
+  choice: SavedChoice,
+  mayManage: bool,
+  demoMode: bool,
+  localOnly: bool,
+  offSwitch: bool,
+  asked: bool,
+  answered: bool,
+  decidedChoice: SavedChoice,
+}
+
+pure val initial: SetupQuestion = {
+  choice: Unset,
+  mayManage: true,
+  demoMode: false,
+  localOnly: false,
+  offSwitch: false,
+  asked: false,
+  answered: false,
+  decidedChoice: Unset,
+}
+
+pure def shouldAsk(choice: SavedChoice, mayManage: bool, demoMode: bool, localOnly: bool, offSwitch: bool): bool =
+  choice == Unset and mayManage and not(demoMode) and not(localOnly) and not(offSwitch)
+
+pure def openSetup(s: SetupQuestion, mayManage: bool, demoMode: bool, localOnly: bool, offSwitch: bool): SetupQuestion =
+  { ...s, mayManage: mayManage, demoMode: demoMode, localOnly: localOnly, offSwitch: offSwitch, asked: shouldAsk(s.choice, mayManage, demoMode, localOnly, offSwitch), decidedChoice: s.choice }
+
+pure def answer(s: SetupQuestion, enable: bool): SetupQuestion =
+  { ...s, choice: if (not(s.asked)) s.choice else if (enable) On else Off, answered: s.answered or s.asked }
+
+pure def closeSetup(s: SetupQuestion): SetupQuestion =
+  { ...s, asked: false }
+
+pure def alwaysAskedOnlyWhereAnAnswerCounts(s: SetupQuestion): bool =
+  not(s.asked) or (s.decidedChoice == Unset and s.mayManage and not(s.demoMode) and not(s.localOnly) and not(s.offSwitch))
+
+pure def alwaysUnansweredStaysUnset(s: SetupQuestion): bool =
+  s.answered or s.choice == Unset
+
+pure def sometimesAsked(s: SetupQuestion): bool =
+  s.asked
+
+pure def sometimesAnsweredNo(s: SetupQuestion): bool =
+  s.answered and s.choice == Off
+```
