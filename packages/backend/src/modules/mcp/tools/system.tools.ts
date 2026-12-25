@@ -43,7 +43,8 @@ export class SystemTools implements OnModuleInit {
       category: 'System',
       name: 'hub_check_for_updates',
       access: 'read',
-      description: 'Check if a Hub update is available. latestLookupError says the newest release could not be looked up.',
+      description:
+        'Check if a Hub update is available. latestLookupError says the newest release could not be looked up. failedUpdate names a version that did not work on this Hub and why: do not install that one again unless the user asks for it.',
       inputSchema: { type: 'object', properties: {}, required: [] },
       handler: () => this.checkForUpdates(),
     });

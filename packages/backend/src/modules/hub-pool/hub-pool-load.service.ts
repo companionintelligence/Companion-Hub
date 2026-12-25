@@ -184,6 +184,11 @@ export class HubPoolLoadService {
     return this.get(LOCAL_CANDIDATE_KEY);
   }
 
+  /** Whether any model request passes through this Hub right now, to its own engines or on to a peer. */
+  anyInFlight(): boolean {
+    return this.inFlight.size > 0;
+  }
+
   /** What `backend` has generations in flight for right now: one entry per canonical model id and window. */
   localGenerationsOn(backend: InferenceBackendType): { model: string; numCtx: number | null }[] {
     return [...(this.generations.get(backend)?.values() ?? [])].map(({ model, numCtx }) => ({ model, numCtx }));

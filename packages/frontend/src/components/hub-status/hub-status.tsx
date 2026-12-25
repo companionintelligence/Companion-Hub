@@ -16,13 +16,7 @@ import { cn } from '@/lib/utils';
 import { DockerAccessStatusPanel } from './docker-access-status-panel';
 import { configureHubApiPort, isViteLocalFrontend, probeHealthyHubApiPort } from '@/lib/tauri-hub-probe';
 import { getTauriInvoke, type TauriInvoke } from '@/lib/helpers/tauri-invoke';
-import {
-  clearHubSteadySession,
-  clearStackUpdatePending,
-  isStackUpdatePending,
-  markHubSteadySession,
-  readHubSteadySession,
-} from '@/lib/desktop-stack-session';
+import { clearHubSteadySession, isStackUpdatePending, markHubSteadySession, readHubSteadySession } from '@/lib/desktop-stack-session';
 import { openLogsFolder } from '@/lib/helpers/open-folder';
 import { isDesktopUpdateRunning } from '@/lib/update-service';
 import { DOCKER_MAC_ARCH_HINT, DOCKER_REQUIRED_HINT, STARTUP_SERVICE_HINTS } from './hub-status-tooltips';
@@ -58,10 +52,6 @@ function formatHubStartError(err: unknown, aclHint: string, previousSticky?: str
     return `${aclHint}\n\n${raw}`;
   }
   return raw;
-}
-
-export function reloadCurrentWindow() {
-  window.location.reload();
 }
 
 /** True when the user explicitly reloaded the WebView (context menu → Reload). */
@@ -1931,17 +1921,9 @@ export function HubStatus({ children }: HubStatusProps) {
     );
   }
 
-  // Hub is running — render the app. After a stack update, reload once so the WebView
-  // picks up the new container UI bundle (same origin, new hashed assets).
+  // Hub is running — render the app. After a stack update the Hub's greeting tells the app how that ended,
+  // and reloads the window once for the new container UI bundle (`lib/hub-hello.ts`).
   if (status === 'Running') {
-    if (isStackUpdatePending()) {
-      clearStackUpdatePending();
-      if (!hasReloadedRef.current) {
-        hasReloadedRef.current = true;
-        reloadCurrentWindow();
-        return null;
-      }
-    }
     return <>{children}</>;
   }
 

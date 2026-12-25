@@ -12,26 +12,15 @@ import { publicWebRepairHasFailures, resolveHubApiBase, runPublicWebRepair, runP
 import { resolveEnvFromArgs, usageAndExit } from './cli-args.js';
 import { getEnvFileOrExit, renderConfigLines } from './cli-compose-env.js';
 import { findComposeName } from './cli-doctor.js';
-import { commandExists, run, runCapture } from './cli-proc.js';
+import { commandExists, run } from './cli-proc.js';
 import { requireRepoRoot } from './cli-repo-context.js';
-import { OLLAMA_RESOLVE_HOST_SH } from './fleet-ollama-version.js';
+import { hostOllamaEnv } from './host-ollama.js';
 import { requireRepoOrApplianceContext, resolveHubContext } from './hub-context.js';
 import { BASE_COMMAND, type HubEnv } from './cli-types.js';
 import { bold, printMessageBox } from './cli-ui.js';
 import { applianceEnvFilePaths } from './paths.js';
 
 // --- models ---
-
-/**
- * The `OLLAMA_HOST` that reaches this machine's Ollama. Its CLI dials loopback unless told otherwise.
- * A service bound to its tailnet address answers nothing there, so the CLI reads "could not connect"
- * on a node that is serving fine. An `OLLAMA_HOST` the operator set stays in charge.
- */
-function hostOllamaEnv(): Record<string, string> {
-  if (process.env.OLLAMA_HOST || process.platform === 'win32') return {};
-  const { stdout, ok } = runCapture('sh', ['-c', [...OLLAMA_RESOLVE_HOST_SH, 'printf %s "$host"'].join('\n')]);
-  return ok && stdout ? { OLLAMA_HOST: stdout } : {};
-}
 
 export function runModelsCommand(args: string[]) {
   const subcommand = args[0] || 'list';

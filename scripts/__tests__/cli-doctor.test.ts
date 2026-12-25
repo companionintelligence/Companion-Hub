@@ -22,6 +22,7 @@ import { stripAnsi } from '../lib/cli-ui.js';
 const mocks = vi.hoisted(() => ({
   checkDockerAvailable: vi.fn(() => true),
   runCapture: vi.fn(() => ({ stdout: 'Docker Compose version v2.0.0', ok: true })),
+  commandExists: vi.fn(() => false),
   runNetworkDoctorSection: vi.fn(async () => ({ lines: ['Duplicate DB subnets     ok'], issueCount: 0, failureCount: 0 })),
   runBridgeDoctorSection: vi.fn(async () => ({
     lines: ['Docker bridge            ok'],
@@ -60,6 +61,7 @@ vi.mock('../lib/cli-repo-context.js', async (importOriginal) => ({
 vi.mock('../lib/cli-proc.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/cli-proc.js')>()),
   runCapture: mocks.runCapture,
+  commandExists: mocks.commandExists,
 }));
 
 vi.mock('../lib/cli-prompt.js', async (importOriginal) => ({
@@ -152,6 +154,7 @@ import {
   describeVersionSkewSection,
   doctorHub,
   readRunningHubOrigin,
+  showStatus,
   uninstallHub,
 } from '../lib/cli-doctor.js';
 import { compareDeclaredToRunning, describePinDrift } from '../lib/cli-image-pin.js';
@@ -791,5 +794,91 @@ describe('doctor target', () => {
       await doctorHub('prod');
       expect(doctorText()).not.toContain('Targeting checkout');
     });
+  });
+});
+
+describe('cihub status on an installed Hub, away from a checkout', () => {
+  /** The data dir of an install, with the zone that registration wrote and a port of its own. */
+  const installDir = join(dataDir, 'companion-hub');
+  const HOST_MODELS = 'NAME          ID    SIZE    MODIFIED\nqwen3:4b      abc   2.5 GB  2 days ago';
+  let running: string[];
+  let hostOllama: { stdout: string; ok: boolean };
+
+  const status = () => {
+    showStatus('local');
+    return stripAnsi(log.mock.calls.map((call: unknown[]) => call.join(' ')).join('\n'));
+  };
+  const line = (start: string) =>
+    status()
+      .split('\n')
+      .find((text) => text.includes(start)) ?? '';
+
+  beforeEach(() => {
+    mkdirSync(installDir, { recursive: true });
+    writeFileSync(join(installDir, '.env'), 'API_PORT=5099\nDOMAIN=zone.example\n');
+    Object.assign(mocks.hubContext, { env: 'prod', appliance: true, envFile: join(installDir, '.env'), dataDir: installDir, cwd: installDir });
+    vi.stubEnv('CF_DOMAIN', '');
+    vi.stubEnv('OLLAMA_HOST', '127.0.0.1:11434');
+    running = ['ci-hub', 'cloudflared'];
+    hostOllama = { stdout: HOST_MODELS, ok: true };
+    mocks.commandExists.mockReturnValue(true);
+    const answer = (cmd: string, args: string[]) => {
+      if (cmd === 'ollama') return hostOllama;
+      if (cmd === 'docker' && args[0] === 'ps') {
+        const name = args.find((arg) => arg.startsWith('name='))?.slice('name='.length) ?? '';
+        return { stdout: running.filter((container) => container.includes(name)).join('\n'), ok: true };
+      }
+      return { stdout: '', ok: false };
+    };
+    mocks.runCapture.mockImplementation(answer as () => { stdout: string; ok: boolean });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(join(dataDir, 'tunnel'), { recursive: true, force: true });
+    Object.assign(mocks.hubContext, { env: 'prod', appliance: true });
+  });
+
+  it("reads the installed Hub's own file, not one in the folder it runs in", () => {
+    expect(line('Dashboard')).toContain('http://localhost:5099');
+    expect(status()).toContain('Hub status  [prod]');
+  });
+
+  it("does not show the organization's zone as this Hub's address", () => {
+    const text = line('Cloudflare');
+    expect(text).toContain('active');
+    expect(text).not.toContain('zone.example');
+  });
+
+  it('says that the tunnel of a registered Hub is down', () => {
+    running = ['ci-hub'];
+    expect(line('Cloudflare')).toContain('not configured');
+
+    mkdirSync(join(dataDir, 'tunnel'), { recursive: true });
+    writeFileSync(join(dataDir, 'tunnel', 'token'), 'x');
+    writeFileSync(join(dataDir, 'tunnel', 'registration.json'), '{}');
+    log.mockClear();
+    expect(line('Cloudflare')).toContain('tunnel down');
+  });
+
+  it("lists the models of this machine's Ollama when the Hub has no Ollama container", () => {
+    expect(status()).toContain('qwen3:4b');
+  });
+
+  it('does not say that no model is installed when Ollama gave no answer', () => {
+    hostOllama = { stdout: '', ok: false };
+    const text = status();
+    expect(text).toContain('Ollama does not answer');
+    expect(text).not.toContain('None installed');
+  });
+
+  it('leaves the models out when there is no Ollama at all', () => {
+    mocks.commandExists.mockReturnValue(false);
+    expect(status()).not.toContain('Models (Ollama)');
+  });
+
+  it('goes on showing the domain of a checkout', () => {
+    Object.assign(mocks.hubContext, { appliance: false });
+    expect(line('Cloudflare')).toContain('https://zone.example');
   });
 });

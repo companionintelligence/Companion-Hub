@@ -58,6 +58,9 @@ import {
   type UpdateInfo,
 } from '@/lib/update-service';
 
+/** The newer version that did not work on this Hub, and why. `tried` is false when it never got to run. */
+type FailedHubUpdate = { version: string; reason: string; tried: boolean };
+
 /**
  * Why the Hub would refuse an update, from `GET /api/system/update/blocked` or the same fields of
  * `GET /api/system/update/check`, whose body the generated client leaves untyped.
@@ -69,6 +72,7 @@ type HubUpdateBlocks = {
   autoUpdateBlockedReason?: string | null;
   /** The desktop app on the Hub's computer is what updates it. */
   desktopAppUpdatesHub?: boolean;
+  failedUpdate?: FailedHubUpdate | null;
 };
 
 type HubUpdateCheck = HubUpdateBlocks & {
@@ -100,10 +104,14 @@ const SHELL_INSTALL_PHASE_KEYS: Record<string, string> = {
   relaunch: 'SETTINGS_ACTIONS_SHELL_INSTALL_RESTARTING_APP',
 };
 
-const stackUpdateOutcomeMessage = (t: TFunction, outcome: StackUpdateOutcome) =>
-  outcome.state === 'completed'
+/** `null` for an update that failed: the card's own notice says so, with the reason the Hub gives. */
+const stackUpdateOutcomeMessage = (t: TFunction, outcome: StackUpdateOutcome) => {
+  if (outcome.state === 'failed') return null;
+  if (outcome.state === 'under_way') return t('SETTINGS_ACTIONS_UPDATE_RESTARTING');
+  return outcome.state === 'completed'
     ? t('SETTINGS_ACTIONS_UPDATE_COMPLETE', { version: outcome.version })
     : t('SETTINGS_ACTIONS_UPDATE_NOT_CONFIRMED', { version: outcome.version });
+};
 
 /** A factory reset unpairs the Hub, so it ends on the pairing page: nobody can sign in before that. */
 const FACTORY_RESET_DONE_ROUTE = '/device-registration';
@@ -178,11 +186,12 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
   // The app context offers a stack update whenever the registry has a newer tag. Only the Hub knows
   // whether it will take it (a Windows desktop install, a node whose compose env file isn't the one
   // it mounts). Without its answer the button ends in "Update failed".
-  const [stackBlock, setStackBlock] = useState<{ update: string | null; auto: string | null; desktopApp: boolean }>({
-    update: null,
-    auto: null,
-    desktopApp: false,
-  });
+  const [stackBlock, setStackBlock] = useState<{
+    update: string | null;
+    auto: string | null;
+    desktopApp: boolean;
+    failed: FailedHubUpdate | null;
+  }>({ update: null, auto: null, desktopApp: false, failed: null });
   // Bumped when a newer update check starts, so the slower answer of an older one is dropped.
   const stackCheckSeq = useRef(0);
   const autoUpdatesBlockedId = `${autoUpdatesId}-blocked`;
@@ -361,7 +370,7 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
       subscribeStackUpdate((outcome) => {
         // On screen now, so the next visit doesn't repeat it.
         clearKeptStackUpdateOutcome();
-        setUpdating(false);
+        setUpdating(outcome.state === 'under_way');
         setStackMessage(stackUpdateOutcomeMessage(t, outcome));
         void refreshAppContext();
         // Asked while the Hub was restarting, it couldn't say whether it has a desktop app.
@@ -398,6 +407,7 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
       update: blocks?.updateBlockedReason ?? null,
       auto: blocks?.autoUpdateBlockedReason ?? null,
       desktopApp: blocks?.desktopAppUpdatesHub === true,
+      failed: blocks?.failedUpdate ?? null,
     });
   }, []);
   // A browser's update leaves the desktop app out (#2316) unless only the desktop app can update this
@@ -407,21 +417,26 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
   // `blocked`, not `check`: this runs on every visit, and `check` also looks up the registry and wakes
   // every connected agent when an update is available. Only the Hub update card reads the answer, so a
   // member, who doesn't see that card, isn't asked.
+  const askHub = useCallback(async (): Promise<HubUpdateBlocks | null> => {
+    const seq = ++stackCheckSeq.current;
+    // A Hub that is restarting doesn't answer. The update button then shows as it did before.
+    const blocks = (await unwrapSdkOrNull(getUpdateBlocks()).catch(() => undefined)) as HubUpdateBlocks | null | undefined;
+    if (blocks !== undefined && seq === stackCheckSeq.current) applyStackBlock(blocks);
+    return blocks ?? null;
+  }, [applyStackBlock]);
+
   useEffect(() => {
     if (!manageHub) {
       return;
     }
-    const seq = ++stackCheckSeq.current;
-    unwrapSdkOrNull(getUpdateBlocks())
-      .then((data) => {
-        if (seq === stackCheckSeq.current) applyStackBlock(data as HubUpdateBlocks | null);
-      })
-      // A Hub that is restarting doesn't answer. The update button then shows as it did before.
-      .catch(() => undefined);
+    void askHub();
+    // The Hub that is back after an update knows whether that update worked.
+    const unsubscribe = subscribeStackUpdate(() => void askHub());
     return () => {
+      unsubscribe();
       stackCheckSeq.current += 1;
     };
-  }, [applyStackBlock, manageHub]);
+  }, [askHub, manageHub]);
 
   useEffect(() => {
     if (!manageHub) {
@@ -472,15 +487,20 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
         markStackUpdatePending(version.current);
         clearHubSteadySession();
         setStackMessage(getUpdateMessage(stackResult));
-      } else {
-        setStackMessage(getUpdateMessage(stackResult));
+      } else if (!isStackUpdatePending()) {
+        // A Hub that started and then failed has written down why, and the card's own notice says it.
+        const refused = stackResult.messageKey === 'SETTINGS_ACTIONS_UPDATE_REFUSED';
+        const failed = refused ? null : (await askHub())?.failedUpdate;
+        setStackMessage(failed ? null : getUpdateMessage(stackResult));
         setUpdating(false);
       }
+      // Otherwise the Hub has said that the update is under way and not that it failed. Only this request was
+      // cut off: some proxies between a page and the Hub don't wait for a long download.
     } catch {
       setStackMessage(t('SETTINGS_ACTIONS_UPDATE_REQUEST_FAILED'));
       setUpdating(false);
     }
-  }, [desktopWindow, getUpdateMessage, hostListener, stackBlock.desktopApp, t, version.latest, version.current]);
+  }, [askHub, desktopWindow, getUpdateMessage, hostListener, stackBlock.desktopApp, t, version.latest, version.current]);
 
   const handleShellUpdate = useCallback(async () => {
     setUpdatingShell(true);
@@ -836,6 +856,17 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
             <p className="text-sm text-muted-foreground mb-4">
               {stackUpdateAvailable ? t('SETTINGS_ACTIONS_NEW_VERSION', { version: latestVersion }) : t('SETTINGS_ACTIONS_STAY_UP_TO_DATE')}
             </p>
+            {stackBlock.failed && !updating ? (
+              <div className="mb-4 space-y-1 rounded-md bg-muted p-3 text-sm" data-testid="hub-update-failed">
+                <p>
+                  {t(stackBlock.failed.tried ? 'SETTINGS_ACTIONS_STACK_UPDATE_DID_NOT_WORK' : 'SETTINGS_ACTIONS_STACK_UPDATE_NOT_INSTALLED', {
+                    version: stackBlock.failed.version,
+                    current: displayVersion,
+                  })}
+                </p>
+                <p className="text-xs text-muted-foreground">{stackBlock.failed.reason}</p>
+              </div>
+            ) : null}
             {renderUpdateButton()}
 
             <div className="mt-6 pt-6 border-t">

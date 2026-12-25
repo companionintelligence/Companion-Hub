@@ -26,6 +26,7 @@ describe('AuthMiddleware transient DB handling', () => {
   const sessionManager = {
     resolveSessionUserId: vi.fn(),
     getSessionExpiresAt: vi.fn(),
+    noteUse: vi.fn(),
     touchSession: vi.fn(),
     destroyAllSessionsByUserId: vi.fn(),
   };
@@ -151,6 +152,7 @@ describe('AuthMiddleware session fallback', () => {
   const sessionManager = {
     resolveSessionUserId: vi.fn(),
     getSessionExpiresAt: vi.fn(),
+    noteUse: vi.fn(),
     touchSession: vi.fn(),
     destroyAllSessionsByUserId: vi.fn(),
   };

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { firstValueFrom } from 'rxjs';
 import { take, toArray } from 'rxjs/operators';
 import { mock } from 'vitest-mock-extended';
@@ -5,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { DockerService } from '@/modules/docker/docker.service';
+import { FAILED_UPDATE_PATH } from '@/modules/system-update/failed-update';
 import { SSEService } from '../sse.service';
 
 describe('SSEService app stream', () => {
@@ -27,6 +30,7 @@ describe('SSEService app stream', () => {
     // The constructor arms a one-minute topic sweep; drop it so vitest can exit.
     service.onApplicationShutdown();
     vi.unstubAllEnvs();
+    fs.rmSync(FAILED_UPDATE_PATH, { force: true });
   });
 
   const collect = (count: number) => firstValueFrom(service.getAppEventsObservable().pipe(take(count), toArray()));
@@ -49,6 +53,45 @@ describe('SSEService app stream', () => {
     service = createService({ CI_HUB_VERSION: '0.2.75' });
     const [first] = await collect(1);
     expect(JSON.parse(first.data as string)).not.toHaveProperty('buildVersion');
+  });
+
+  // A page that waited for the update gets the version it already knows, which alone means "not yet".
+  it('names the newer version that did not work, for as long as the Hub runs an older one', async () => {
+    fs.mkdirSync(path.dirname(FAILED_UPDATE_PATH), { recursive: true });
+    fs.writeFileSync(FAILED_UPDATE_PATH, '{"version":"0.2.73","reason":"The new version kept restarting.","tried":true}\n');
+    const [failed] = await collect(1);
+    expect(JSON.parse(failed.data as string)).toEqual({ event: 'hub_hello', version: '0.2.72', failedUpdate: '0.2.73' });
+
+    fs.writeFileSync(FAILED_UPDATE_PATH, '{"version":"0.2.72","reason":"The new version kept restarting.","tried":true}\n');
+    const [reached] = await collect(1);
+    expect(JSON.parse(reached.data as string)).toEqual({ event: 'hub_hello', version: '0.2.72' });
+  });
+
+  // The Hub is only replaced when an update works. When it fails before that, no page reconnects.
+  it('greets the open pages again when an update begins, and when it ended and this Hub still runs', async () => {
+    const pages = [collect(3), collect(3)];
+
+    service.announceUpdate(true);
+    fs.mkdirSync(path.dirname(FAILED_UPDATE_PATH), { recursive: true });
+    fs.writeFileSync(FAILED_UPDATE_PATH, '{"version":"0.2.73","reason":"The disk is too full.","tried":false}\n');
+    service.announceUpdate(false);
+
+    for (const page of pages) {
+      expect((await page).map((event) => JSON.parse(event.data as string)).slice(1)).toEqual([
+        { event: 'hub_hello', version: '0.2.72', updateUnderWay: true },
+        { event: 'hub_hello', version: '0.2.72', failedUpdate: '0.2.73' },
+      ]);
+    }
+  });
+
+  it('tells a page that loads during an update that one is under way, and nothing of the try before', async () => {
+    fs.mkdirSync(path.dirname(FAILED_UPDATE_PATH), { recursive: true });
+    fs.writeFileSync(FAILED_UPDATE_PATH, '{"version":"0.2.73","reason":"The new version kept restarting.","tried":true}\n');
+    service.announceUpdate(true);
+
+    const [first] = await collect(1);
+
+    expect(JSON.parse(first.data as string)).toEqual({ event: 'hub_hello', version: '0.2.72', updateUnderWay: true });
   });
 
   it('still delivers ordinary app events after the hello', async () => {

@@ -12,6 +12,7 @@ import { useCoreServerBanner } from '@/hooks/use-core-server-banner';
 import { useLeaveWhenHubUnpaired } from '@/lib/hooks/use-leave-when-hub-unpaired';
 import { PortalConnectionBanner } from '@/components/portal-connection-banner/portal-connection-banner';
 import { TunnelStatusBanner } from '@/components/tunnel-status-banner/tunnel-status-banner';
+import { DesktopUpdateBanner } from '@/components/desktop-update-banner/desktop-update-banner';
 import { shouldSkipIosPageSlide } from '@/lib/ios-webview-guards';
 import { usePageScrollRestoration } from '@/lib/hooks/use-page-scroll-restoration';
 import { scrollPageToTop } from '@/lib/scroll-page-to-top';
@@ -130,6 +131,7 @@ export const DashboardLayout = ({ children }: PropsWithChildren) => {
           {showCoreServerBanner && <CoreServerBanner onDismiss={dismiss} />}
           <TunnelStatusBanner />
           <PortalConnectionBanner />
+          <DesktopUpdateBanner />
         </div>
         {shouldSkipIosPageSlide() ? (
           <div className="w-full min-h-0 min-w-0 flex-1" data-page-key={pageKey} data-testid="dashboard-page">

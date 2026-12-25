@@ -59,6 +59,9 @@ export interface AppSession {
 
 @Injectable()
 export class SessionManager {
+  /** On `performance.now()`, so a clock set forward cannot make somebody at work look long gone. */
+  private lastUseAt: number | null = null;
+
   constructor(private cache: CacheService) {}
 
   /**
@@ -106,6 +109,16 @@ export class SessionManager {
     }
 
     return Number(userId);
+  }
+
+  /** Somebody is using this Hub, or an app that asks it who they are. */
+  public noteUse(): void {
+    this.lastUseAt = performance.now();
+  }
+
+  /** How long ago that was. Null when nobody has since the Hub started. */
+  public msSinceLastUse(): number | null {
+    return this.lastUseAt === null ? null : performance.now() - this.lastUseAt;
   }
 
   /** Extend a valid session to the full TTL window. */
@@ -231,6 +244,7 @@ export class SessionManager {
     }
 
     this.followParentExpiry(key, raw, parentSessionId);
+    this.noteUse();
     return { userId, parentSessionId, appUrn };
   }
 

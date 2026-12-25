@@ -3,6 +3,7 @@ import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, waitFor } from '@/tests/test-utils';
 import type { UpdateInfo } from '@/lib/update-service';
+import { useDesktopUpdateStore } from '@/stores/desktop-update-store';
 
 /**
  * Tests the desktop self-update checker.
@@ -34,6 +35,7 @@ const svc = vi.hoisted(() => ({
   isTauri: vi.fn(() => true),
   isVersionDismissed: vi.fn(() => false),
   markToastShown: vi.fn(),
+  UPDATE_SETTINGS_PATH: '/settings?tab=system',
   wasToastShown: vi.fn(() => false),
 }));
 vi.mock('@/lib/update-service', () => svc);
@@ -54,6 +56,7 @@ const info = (over: Partial<UpdateInfo> = {}): UpdateInfo => ({
 });
 
 beforeEach(() => {
+  useDesktopUpdateStore.setState({ update: null });
   mc.mobile = false;
   toastMock.info.mockClear();
   toastMock.dismiss.mockClear();
@@ -269,6 +272,58 @@ describe('useUpdateChecker — desktop behaviour', () => {
     await act(async () => {
       await expect(result.current.recheck()).resolves.toBeNull();
     });
+  });
+});
+
+describe('useUpdateChecker: what the page shows for as long as an update waits', () => {
+  const waiting = () => useDesktopUpdateStore.getState().update;
+
+  it('leaves the offer on Windows to the page, where it stays, instead of a toast that goes', async () => {
+    const onWindows = info({ platform: 'windows', downloadUrl: 'https://dl.ci.computer/hub-1.1.0.exe' });
+    svc.checkForUpdates.mockResolvedValue(onWindows);
+
+    renderHook(() => useUpdateChecker());
+
+    await waitFor(() => expect(waiting()).toEqual(onWindows));
+    expect(toastMock.info).not.toHaveBeenCalled();
+  });
+
+  it('goes on after the toast is gone and after Later, which only stops the toast', async () => {
+    svc.isVersionDismissed.mockReturnValue(true);
+
+    renderHook(() => useUpdateChecker());
+
+    await waitFor(() => expect(waiting()).toEqual(info()));
+  });
+
+  it('ends when the update is installed and only a restart is left', async () => {
+    useDesktopUpdateStore.setState({ update: info() });
+    svc.getDesktopRestartState.mockResolvedValue({ runningVersion: '1.0.0', installedVersion: '1.1.0', restartRequired: true });
+
+    renderHook(() => useUpdateChecker());
+
+    await waitFor(() => expect(waiting()).toBeNull());
+  });
+
+  it('does not end because a later check got no answer', async () => {
+    const { result } = renderHook(() => useUpdateChecker());
+    await waitFor(() => expect(waiting()).toEqual(info()));
+
+    svc.checkForUpdates.mockResolvedValue(null);
+    await act(async () => {
+      await result.current.recheck();
+    });
+
+    expect(waiting()).toEqual(info());
+  });
+
+  it('never begins on a phone', async () => {
+    mc.mobile = true;
+
+    renderHook(() => useUpdateChecker());
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(waiting()).toBeNull();
   });
 });
 

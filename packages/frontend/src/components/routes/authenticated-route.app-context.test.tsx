@@ -15,6 +15,7 @@ const { appContextQueryFn, captureHubException, getRehydrateStatus, session, out
 
 vi.mock('@/api-client/sdk.gen', () => ({ getRehydrateStatus }));
 vi.mock('@/api-client/@tanstack/react-query.gen', () => ({
+  getUpdateBlocksOptions: () => ({ queryKey: ['update-blocks'], queryFn: () => null }),
   appContextOptions: () => ({ queryKey: ['app-context'], queryFn: appContextQueryFn }),
   appContextQueryKey: () => ['app-context'],
   getUpdatesAvailableOptions: () => ({ queryKey: ['updates-available'], queryFn: async () => ({ updatesAvailable: 0 }) }),
@@ -72,7 +73,13 @@ describe('AuthenticatedRoute and the app context', () => {
     session.isGuestDashboardEnabled = false;
     outlet.element = <div data-testid="outlet" />;
     getRehydrateStatus.mockResolvedValue(sdkOk({ completed: false, restoreIntent: false, checking: false, noticePending: false }));
-    appContextQueryFn.mockResolvedValue({ user: { hasCompletedOnboarding: true }, userSettings: {}, apps: [], updatesAvailable: 0 });
+    appContextQueryFn.mockResolvedValue({
+      version: { current: '0.3.27', latest: '0.3.27', body: '', releases: [] },
+      user: { hasCompletedOnboarding: true },
+      userSettings: {},
+      apps: [],
+      updatesAvailable: 0,
+    });
     // React logs a page that throws before the error boundary takes it.
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
   });

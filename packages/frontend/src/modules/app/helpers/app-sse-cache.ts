@@ -43,6 +43,10 @@ export type AppSsePayload = {
   version?: string;
   /** `hub_hello` only: the running image's build stamp, when the image carries one. */
   buildVersion?: string;
+  /** `hub_hello` only: the newer version that did not work on this Hub, when there is one. */
+  failedUpdate?: string;
+  /** `hub_hello` only: whether this Hub is downloading or installing an update that somebody asked for. */
+  updateUnderWay?: boolean;
   appUrn?: string;
   appStatus?: string;
   error?: string;

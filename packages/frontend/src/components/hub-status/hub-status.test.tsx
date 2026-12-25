@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { isStackUpdatePending, markStackUpdatePending } from '@/lib/desktop-stack-session';
 import * as hubStatusModule from './hub-status';
 
 const { HubStatus, detectMacChip, getDockerDesktopGuideContent } = hubStatusModule;
@@ -651,7 +652,6 @@ describe('HubStatus steady running and recovery', () => {
 
   it('does not reload after a transient Starting blip once the hub is already running', async () => {
     vi.useFakeTimers();
-    const reloadSpy = vi.spyOn(hubStatusModule, 'reloadCurrentWindow').mockImplementation(() => {});
 
     mockMacTauriWithStatus(['Running', 'Starting', 'Running']);
 
@@ -671,7 +671,6 @@ describe('HubStatus steady running and recovery', () => {
     });
     await flushAsyncWork();
 
-    expect(reloadSpy).not.toHaveBeenCalled();
     expect(screen.getByText('Hub child')).toBeInTheDocument();
   });
 
@@ -685,7 +684,6 @@ describe('HubStatus steady running and recovery', () => {
   it('keeps the app mounted across a brief API probe miss after the hub is steady', async () => {
     vi.useFakeTimers();
     sessionStorage.setItem('ci-hub-steady-running', '1');
-    const reloadSpy = vi.spyOn(hubStatusModule, 'reloadCurrentWindow').mockImplementation(() => {});
     probeMocks.probeHealthyHubApiPort.mockResolvedValueOnce(null).mockResolvedValue(5002);
 
     mockMacTauriWithStatus(['Running', 'Running']);
@@ -693,7 +691,6 @@ describe('HubStatus steady running and recovery', () => {
     await flushAsyncWork();
     expect(screen.getByText('Hub child')).toBeInTheDocument();
     expect(screen.queryByText('Starting Companion Hub')).not.toBeInTheDocument();
-    expect(reloadSpy).not.toHaveBeenCalled();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5000);
@@ -702,13 +699,11 @@ describe('HubStatus steady running and recovery', () => {
 
     expect(screen.getByText('Hub child')).toBeInTheDocument();
     expect(screen.queryByText('Starting Companion Hub')).not.toBeInTheDocument();
-    expect(reloadSpy).not.toHaveBeenCalled();
   });
 
   it('keeps the app mounted through sustained probe misses while Docker reports Starting', async () => {
     vi.useFakeTimers();
     sessionStorage.setItem('ci-hub-steady-running', '1');
-    const reloadSpy = vi.spyOn(hubStatusModule, 'reloadCurrentWindow').mockImplementation(() => {});
     probeMocks.probeHealthyHubApiPort.mockResolvedValue(null);
 
     mockMacTauriWithStatus(['Starting', 'Starting', 'Starting', 'Starting']);
@@ -724,7 +719,6 @@ describe('HubStatus steady running and recovery', () => {
 
     expect(screen.getByText('Hub child')).toBeInTheDocument();
     expect(screen.queryByText('Starting Companion Hub')).not.toBeInTheDocument();
-    expect(reloadSpy).not.toHaveBeenCalled();
   });
 
   it('keeps the app mounted while the desktop app installs an update that stopped the Hub', async () => {
@@ -756,7 +750,6 @@ describe('HubStatus steady running and recovery', () => {
 
   it('revalidates routes after the hub becomes healthy without a full window reload', async () => {
     vi.useFakeTimers();
-    const reloadSpy = vi.spyOn(hubStatusModule, 'reloadCurrentWindow').mockImplementation(() => {});
     probeMocks.probeHealthyHubApiPort.mockResolvedValue(null);
 
     mockMacTauriWithStatus(['Stopped', 'Running']);
@@ -773,7 +766,25 @@ describe('HubStatus steady running and recovery', () => {
 
     expect(screen.getByText('Hub child')).toBeInTheDocument();
     expect(revalidateMock).toHaveBeenCalled();
-    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
+  // The window used to forget the update here, so nobody was told that it had worked, or that it had not.
+  it.each([
+    ['all along', ['Running', 'Running']],
+    ['again', ['Stopped', 'Running']],
+  ])('leaves a waiting update to the greeting of the Hub that runs %s', async (_when, statuses) => {
+    vi.useFakeTimers();
+    markStackUpdatePending('0.3.4');
+    mockMacTauriWithStatus(statuses);
+    await flushAsyncWork();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    await flushAsyncWork();
+
+    expect(screen.getByText('Hub child')).toBeInTheDocument();
+    expect(isStackUpdatePending()).toBe(true);
   });
 
   it('isUserInitiatedPageReload returns false when navigation timing is unavailable', () => {

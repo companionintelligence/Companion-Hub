@@ -10,10 +10,12 @@ import {
   isTauri,
   isVersionDismissed,
   markToastShown,
+  UPDATE_SETTINGS_PATH,
   type UpdateInfo,
   wasToastShown,
 } from '@/lib/update-service';
 import { isTauriMobileSync } from '@/lib/mobile-connection';
+import { useDesktopUpdateStore } from '@/stores/desktop-update-store';
 
 export type { UpdateInfo } from '@/lib/update-service';
 
@@ -50,7 +52,7 @@ export function useUpdateChecker(): UseUpdateCheckerResult {
         <span className="flex flex-col gap-1">
           <strong>{t('UPDATE_TOAST_AVAILABLE', { version: info.latestVersion })}</strong>
           <span className="flex gap-2 mt-1">
-            <Link to="/settings" className="underline font-medium" onClick={() => toast.dismiss(toastId)}>
+            <Link to={UPDATE_SETTINGS_PATH} className="underline font-medium" onClick={() => toast.dismiss(toastId)}>
               {t('UPDATE_TOAST_OPEN_SETTINGS')}
             </Link>
             <button
@@ -86,6 +88,8 @@ export function useUpdateChecker(): UseUpdateCheckerResult {
         // one until the app restarts. The restart notice covers that, so don't also call it
         // available.
         const restart = await getDesktopRestartState();
+        // Not after a check that failed: what the last one found still waits.
+        useDesktopUpdateStore.setState({ update: result.updateAvailable && !restart?.restartRequired ? result : null });
         if (restart?.restartRequired) {
           setUpdate(null);
           return result;
@@ -98,7 +102,8 @@ export function useUpdateChecker(): UseUpdateCheckerResult {
 
         setUpdate(result.updateAvailable ? result : null);
 
-        if (showToastNotification && result.updateAvailable && !wasToastShown(result.latestVersion)) {
+        // On Windows the page itself makes the offer, and it stays (`DesktopUpdateBanner`).
+        if (showToastNotification && result.updateAvailable && result.platform !== 'windows' && !wasToastShown(result.latestVersion)) {
           markToastShown(result.latestVersion);
           showUpdateToast(result, () => dismissVersion(result.latestVersion));
         }

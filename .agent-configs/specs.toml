@@ -266,7 +266,7 @@ covers = [
   "packages/backend/src/modules/system-update/dto/update-blocks.dto.ts",
   "packages/frontend/src/lib/desktop-stack-session.ts",
 ]
-notes = "Model the update the Hub starts, from its checks to health: a refusal pulls nothing and leaves the settings file as it was, the updater container recreates only the Hub service, and a failure restores the settings file and restarts every container that was running."
+notes = "Model the update the Hub starts, from its checks to health: a refusal pulls nothing and leaves the settings file as it was, the updater container recreates only the Hub service, and a failure restores the settings file and restarts every container that was running. A version that does not become healthy makes way for the previous one, which never gets a database it does not know, and the daily check does not try that version again."
 
 [[spec]]
 id = "hub-stack-start"

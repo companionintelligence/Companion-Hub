@@ -25,6 +25,7 @@ vi.mock('@/context/app-context', () => ({
   }),
 }));
 vi.mock('@/lib/hooks/use-registration-status', () => ({ useRegistrationStatus: () => ({ data: null }) }));
+vi.mock('@/lib/hooks/use-waiting-update', () => ({ useWaitingUpdate: () => null }));
 vi.mock('@/api-client/@tanstack/react-query.gen', () => ({
   logoutMutation: () => ({ mutationFn: vi.fn() }),
   systemLoadOptions: () => ({ queryKey: ['system-load'], queryFn: async () => null }),

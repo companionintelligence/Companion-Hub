@@ -232,9 +232,14 @@ describe('runCli command routing', () => {
     { argv: ['wizard'], expected: [{ handler: 'runWizard', args: ['local'] }] },
     {
       argv: ['register', 'dev', '--fresh', '--code', '8XNYEB'],
-      expected: [{ handler: 'registerHub', args: ['dev', { fresh: true, code: '8XNYEB' }] }],
+      expected: [{ handler: 'registerHub', args: ['dev', { fresh: true, move: false, code: '8XNYEB' }] }],
     },
-    { argv: ['register'], expected: [{ handler: 'registerHub', args: ['local', { fresh: false, code: undefined }] }] },
+    { argv: ['register'], expected: [{ handler: 'registerHub', args: ['local', { fresh: false, move: false, code: undefined }] }] },
+    // The command that a refused move tells people to run. Dropped here, it was refused again.
+    {
+      argv: ['register', 'prod', '--code', '8XNYEB', '--move'],
+      expected: [{ handler: 'registerHub', args: ['prod', { fresh: false, move: true, code: '8XNYEB' }] }],
+    },
     // Both spellings of --email reach the handler identically. The inline form being invisible to a
     // parser is a bug this CLI has already shipped once (`api-key --capability=full`), and here it
     // would drop the command into a prompt on a machine with no terminal.

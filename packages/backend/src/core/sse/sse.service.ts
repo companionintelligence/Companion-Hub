@@ -1,4 +1,5 @@
 import { DockerService } from '@/modules/docker/docker.service';
+import { readFailedUpdate } from '@/modules/system-update/failed-update';
 import { Injectable, type MessageEvent, type OnApplicationShutdown } from '@nestjs/common';
 import type { HostPortMove, SSE, Topic } from '@ci-hub/common/schemas';
 import type { AppUrn } from '@ci-hub/common/types';
@@ -64,6 +65,9 @@ export class SSEService implements OnApplicationShutdown {
    * keeps the move.
    */
   private readonly unseenPortMoves = new Map<string, HostPortMove>();
+
+  /** Whether an update that somebody asked for is under way. See `announceUpdate`. */
+  private updateUnderWay = false;
 
   /**
    * Emits an event to the specified topic.
@@ -181,17 +185,6 @@ export class SSEService implements OnApplicationShutdown {
    */
   getAppEventsObservable(): Observable<MessageEvent> {
     return defer(() => {
-      // `buildVersion` is the image stamp `GET /api/hub/build` serves, which image builds set to the
-      // page bundle's version, so a tab compares like with like. `version` stays the env file's, which
-      // the pending-update flow compares. An unstamped image sends no `buildVersion`.
-      const hello: MessageEvent = {
-        type: 'message',
-        data: JSON.stringify({
-          event: 'hub_hello',
-          version: this.config.getConfig().version,
-          ...(this.buildVersion ? { buildVersion: this.buildVersion } : {}),
-        } satisfies Extract<SSE, { topic: 'app' }>['data']),
-      };
       const moves = [...this.unseenPortMoves];
       const moveEvents = moves.map(
         ([appUrn, movedHostPort]): MessageEvent => ({
@@ -202,10 +195,39 @@ export class SSEService implements OnApplicationShutdown {
       // While this connection is up, a new move goes out live and is not kept, so all of these are what it was sent.
       const heard = moves.length > 0 ? timer(PORT_MOVE_HEARD_AFTER_MS).subscribe(() => this.forgetUnseenPortMoves(moves)) : undefined;
       return this.getTopicObservable('app').pipe(
-        startWith(hello, ...this.installProgress.values(), ...moveEvents),
+        startWith(this.hello(), ...this.installProgress.values(), ...moveEvents),
         finalize(() => heard?.unsubscribe()),
       );
     });
+  }
+
+  private hello(): MessageEvent {
+    const { version } = this.config.getConfig();
+    // While a new try is under way, how the last one ended is no news. A page would take it for the end of this one.
+    const failedUpdate = this.updateUnderWay ? null : readFailedUpdate(version);
+    // `buildVersion` is the image stamp `GET /api/hub/build` serves, which image builds set to the
+    // page bundle's version, so a tab compares like with like. `version` stays the env file's, which
+    // the pending-update flow compares. An unstamped image sends no `buildVersion`.
+    return {
+      type: 'message',
+      data: JSON.stringify({
+        event: 'hub_hello',
+        version,
+        ...(this.buildVersion ? { buildVersion: this.buildVersion } : {}),
+        ...(failedUpdate ? { failedUpdate: failedUpdate.version } : {}),
+        ...(this.updateUnderWay ? { updateUnderWay: true } : {}),
+      } satisfies Extract<SSE, { topic: 'app' }>['data']),
+    };
+  }
+
+  /**
+   * Greet every open page again, because an update has begun or has ended. One that works replaces this Hub,
+   * and the new one's greeting says so. One that fails before that leaves the pages connected to this Hub, so
+   * without a greeting they would wait for ever.
+   */
+  announceUpdate(underWay: boolean): void {
+    this.updateUnderWay = underWay;
+    this.topics.get('app')?.next(this.hello());
   }
 
   private forgetUnseenPortMoves(moves: ReadonlyArray<[string, HostPortMove]>): void {

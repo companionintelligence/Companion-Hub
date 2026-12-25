@@ -82,8 +82,13 @@ export async function runScript<T>(
   }
 }
 
-export function runCapture(cmd: string, args: string[], extraEnv: Record<string, string | undefined> = {}): { stdout: string; ok: boolean } {
-  const result = spawnSync(cmd, args, { encoding: 'utf-8', stdio: 'pipe', env: { ...process.env, ...extraEnv } });
+export function runCapture(
+  cmd: string,
+  args: string[],
+  extraEnv: Record<string, string | undefined> = {},
+  timeoutMs?: number,
+): { stdout: string; ok: boolean } {
+  const result = spawnSync(cmd, args, { encoding: 'utf-8', stdio: 'pipe', env: { ...process.env, ...extraEnv }, timeout: timeoutMs });
   return { stdout: (result.stdout || '').trim(), ok: result.status === 0 };
 }
 

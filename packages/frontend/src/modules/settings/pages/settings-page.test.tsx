@@ -14,9 +14,15 @@ vi.mock('@/lib/hooks/use-hub-access', () => ({
   useHubAccess: () => hubAccess,
 }));
 
+const { waiting } = vi.hoisted(() => ({ waiting: { version: null as string | null } }));
+
+vi.mock('@/lib/hooks/use-waiting-update', () => ({
+  useWaitingUpdate: () => waiting.version,
+}));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key,
+    t: (_key: string, fallback?: string | { version: string }) => (typeof fallback === 'object' ? `${_key} ${fallback.version}` : (fallback ?? _key)),
   }),
 }));
 
@@ -70,6 +76,20 @@ describe('SettingsPage', () => {
   beforeEach(() => {
     hubAccess.manageHub = true;
     hubAccess.isPending = false;
+    waiting.version = null;
+  });
+
+  it('marks the System tab while an update waits there, and only then', async () => {
+    waiting.version = '0.3.27';
+    const view = renderSettingsPage('/settings');
+    expect(await screen.findByRole('tab', { name: /^COMMON_SYSTEM\s*SETTINGS_ACTIONS_UPDATE_AVAILABLE 0\.3\.27$/ })).toBeInTheDocument();
+    expect(screen.getAllByTestId('update-dot')).toHaveLength(1);
+    view.unmount();
+
+    waiting.version = null;
+    renderSettingsPage('/settings');
+    expect(await screen.findByRole('tab', { name: 'COMMON_SYSTEM' })).toBeInTheDocument();
+    expect(screen.queryByTestId('update-dot')).not.toBeInTheDocument();
   });
 
   it('uses the default constrained layout for non-log settings tabs', async () => {

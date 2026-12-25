@@ -18870,12 +18870,34 @@
           },
           "desktopAppUpdatesHub": {
             "type": "boolean"
+          },
+          "failedUpdate": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "tried": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "version",
+              "reason",
+              "tried"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
           "updateBlockedReason",
           "autoUpdateBlockedReason",
-          "desktopAppUpdatesHub"
+          "desktopAppUpdatesHub",
+          "failedUpdate"
         ],
         "additionalProperties": false
       },

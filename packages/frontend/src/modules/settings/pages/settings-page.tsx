@@ -1,6 +1,8 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAppContext } from '@/context/app-context';
+import { UpdateDot } from '@/components/update-dot/update-dot';
 import { useHubAccess } from '@/lib/hooks/use-hub-access';
+import { useWaitingUpdate } from '@/lib/hooks/use-waiting-update';
 import { cn } from '@/lib/utils';
 import { Suspense, lazy, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -39,6 +41,7 @@ export default () => {
   const linkedSection = navigationType !== 'POP' || location.key === 'default' ? searchParams.get('section') : null;
   const { userSettings, user } = useAppContext();
   const { manageHub, isPending: hubAccessPending } = useHubAccess();
+  const waitingUpdate = useWaitingUpdate();
   const showsTab = (value: string) => manageHub || MEMBER_TABS.has(value);
 
   const publicHubHostname = useMemo(() => {
@@ -94,7 +97,10 @@ export default () => {
               {manageHub && <TabsTrigger value="network">{t('COMMON_NETWORK')}</TabsTrigger>}
               {manageHub && <TabsTrigger value="ai">{t('COMMON_AI')}</TabsTrigger>}
               {manageHub && <TabsTrigger value="mcp">{t('COMMON_MCP')}</TabsTrigger>}
-              <TabsTrigger value="system">{t('COMMON_SYSTEM')}</TabsTrigger>
+              <TabsTrigger value="system" className="relative">
+                {t('COMMON_SYSTEM')}
+                {waitingUpdate && <UpdateDot version={waitingUpdate} className="right-1 top-1" />}
+              </TabsTrigger>
               {manageHub && <TabsTrigger value="logs">{t('COMMON_LOGS')}</TabsTrigger>}
             </TabsList>
           </div>

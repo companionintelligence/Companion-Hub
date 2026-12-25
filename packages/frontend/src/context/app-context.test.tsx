@@ -69,6 +69,32 @@ describe('AppContextProvider warm-ups', () => {
   });
 });
 
+describe('AppContextProvider on a page that stays open', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('asks again every hour, so the page learns that a new Hub version is out', async () => {
+    vi.useFakeTimers();
+    appContextQueryFn.mockReset().mockResolvedValue({ user: { hasCompletedOnboarding: true }, userSettings: {}, apps: [], updatesAvailable: 0 });
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <AppContextProvider>
+          <Probe />
+        </AppContextProvider>
+      </QueryClientProvider>,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(appContextQueryFn).toHaveBeenCalledTimes(1);
+
+    // Half an hour more, because each hour counts from the last answer.
+    await vi.advanceTimersByTimeAsync(3.5 * 60 * 60_000);
+
+    expect(appContextQueryFn).toHaveBeenCalledTimes(4);
+  });
+});
+
 describe('GuestAppContextProvider', () => {
   it('serves the defaults without asking the Hub for the app context', () => {
     appContextQueryFn.mockClear();

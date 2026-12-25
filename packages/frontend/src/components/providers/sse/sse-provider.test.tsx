@@ -1,4 +1,5 @@
 import { render, screen, userEvent } from '@/tests/test-utils';
+import { appContextQueryKey, getUpdateBlocksQueryKey } from '@/api-client/@tanstack/react-query.gen';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router';
@@ -871,6 +872,51 @@ describe('SSEProvider', () => {
       expect(invalidate).not.toHaveBeenCalled();
     });
 
+    it('stops waiting when the old version greets and says the new one did not work', () => {
+      markStackUpdatePending('0.2.71');
+      const outcomes: unknown[] = [];
+      const unsubscribe = subscribeStackUpdate((outcome) => outcomes.push(outcome));
+      const { fire } = mountWithHandler();
+
+      fire({ event: 'hub_hello', version: '0.2.71', failedUpdate: '0.2.72' });
+      unsubscribe();
+
+      expect(outcomes).toEqual([{ state: 'failed', version: '0.2.71' }]);
+      expect(isStackUpdatePending()).toBe(false);
+    });
+
+    // The page that started the update forgot it when it was loaded again during the download, and a page of
+    // somebody else never knew.
+    it('waits for an update that the Hub says is under way, and hears how it ended', () => {
+      const outcomes: unknown[] = [];
+      const unsubscribe = subscribeStackUpdate((outcome) => outcomes.push(outcome));
+      const { fire } = mountWithHandler();
+
+      fire({ event: 'hub_hello', version: '0.2.71', updateUnderWay: true });
+      expect(isStackUpdatePending()).toBe(true);
+
+      fire({ event: 'hub_hello', version: '0.2.71', failedUpdate: '0.2.72' });
+      unsubscribe();
+
+      expect(outcomes).toEqual([
+        { state: 'under_way', version: '0.2.71' },
+        { state: 'failed', version: '0.2.71' },
+      ]);
+      expect(isStackUpdatePending()).toBe(false);
+    });
+
+    // Without the Hub's word, a wait of more than ten minutes ends as "not confirmed".
+    it('goes on waiting through a long download when the page connects again', () => {
+      markStackUpdatePending('0.2.71', Date.now() - 30 * 60 * 1000);
+      const { fire } = mountWithHandler();
+
+      fire({ event: 'hub_hello', version: '0.2.71', updateUnderWay: true });
+      expect(isStackUpdatePending()).toBe(true);
+
+      fire({ event: 'hub_hello', version: '0.2.71' });
+      expect(isStackUpdatePending()).toBe(false);
+    });
+
     // What a restart changed was announced while no browser was connected (#2286).
     it('refetches every app record when the Hub greets again after a restart, not on its first greeting', () => {
       const { fire } = mountWithHandler();
@@ -880,6 +926,17 @@ describe('SSEProvider', () => {
       fire({ event: 'hub_hello', version: '0.2.72' });
 
       expect(mockInvalidateAppRecords).toHaveBeenCalledTimes(1);
+    });
+
+    // The update can have been started on another page or by the daily check, so this one waits for nothing.
+    it('asks for the Hub version and a failed update again when the Hub is back, so the dot on Settings goes', () => {
+      const { fire, invalidate } = mountWithHandler();
+      fire({ event: 'hub_hello', version: '0.2.71' });
+
+      fire({ event: 'hub_hello', version: '0.2.71', failedUpdate: '0.2.72' });
+
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: appContextQueryKey() });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: getUpdateBlocksQueryKey() });
     });
 
     it('is inert when nothing is pending', () => {

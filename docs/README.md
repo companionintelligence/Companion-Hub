@@ -48,7 +48,7 @@ Follow the [Google developer documentation style guide](https://developers.googl
 | [`CLI.md`](CLI.md) | `cihub` CLI |
 | [`apple-container.md`](apple-container.md) | Run a Hub on Apple container through socktainer on a Mac: setup, how the desktop app chooses an engine, and what differs from Docker |
 | [`editor-inference.md`](editor-inference.md) | Point Continue, Zed, Cline, Aider, or an OpenAI SDK at the Hub: base URL, `inference` key, and model |
-| [`hub-stack-self-update.md`](hub-stack-self-update.md) | What the Hub self-updater moves and refuses, and how to turn off auto-update on a node |
+| [`hub-stack-self-update.md`](hub-stack-self-update.md) | What the Hub self-updater moves and refuses, what it does when the new version does not work, and how to turn off auto-update on a node |
 | [`fleet-setup.md`](fleet-setup.md) | End-to-end setup: account, devices, operators, tailnet, and pooling — the order to do them in |
 | [`private-vpn.md`](private-vpn.md) | Tailscale private VPN |
 | [`hub-pool.md`](hub-pool.md) | Multi-Hub inference pooling over Tailscale, with a quick start for the setup guide and the CLI |

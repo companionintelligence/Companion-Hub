@@ -13,6 +13,9 @@ import { useAppStoreState } from '@/stores/app-store';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAppContext } from '@/context/app-context';
+import { UpdateDot } from '@/components/update-dot/update-dot';
+import { useWaitingUpdate } from '@/lib/hooks/use-waiting-update';
+import { UPDATE_SETTINGS_PATH } from '@/lib/update-service';
 import { isMobileClient } from '@/lib/mobile-connection';
 
 type HeaderProps = {
@@ -33,6 +36,7 @@ export const Header = (props: HeaderProps) => {
   const isLoggedIn = props.isLoggedIn ?? userContext.isLoggedIn;
   const { onScrollToTop } = props;
   const headerRef = useRef<HTMLElement>(null);
+  const waitingUpdate = useWaitingUpdate();
 
   const navigate = useNavigate();
   const { t } = useTranslation();
@@ -136,14 +140,20 @@ export const Header = (props: HeaderProps) => {
           <>
             {/* Settings Link */}
             <NavLink
-              to="/settings"
-              title={t('COMMON_SETTINGS', 'Settings')}
+              to={waitingUpdate ? UPDATE_SETTINGS_PATH : '/settings'}
+              title={waitingUpdate ? t('SETTINGS_ACTIONS_UPDATE_AVAILABLE', { version: waitingUpdate }) : t('COMMON_SETTINGS', 'Settings')}
               className={({ isActive }) =>
-                clsx(buttonVariants({ variant: 'ghost', size: 'icon' }), navButtonBase, isActive ? clsx(navButtonActive, 'btn-active') : '')
+                clsx(
+                  buttonVariants({ variant: 'ghost', size: 'icon' }),
+                  navButtonBase,
+                  'relative',
+                  isActive ? clsx(navButtonActive, 'btn-active') : '',
+                )
               }
             >
               <Settings className="size-4" />
               <span className="sr-only">{t('COMMON_SETTINGS', 'Settings')}</span>
+              {waitingUpdate && <UpdateDot version={waitingUpdate} className="right-1.5 top-1.5" />}
             </NavLink>
 
             <Button
@@ -163,6 +173,7 @@ export const Header = (props: HeaderProps) => {
 
       <MobileAppMenu
         isLoggedIn={isLoggedIn}
+        waitingUpdate={waitingUpdate}
         loggingOut={logout.isPending}
         onLogout={handleLogout}
         onOpenStore={openStoreWithFeaturedDefaults}
@@ -177,6 +188,7 @@ const menuItemClass = 'flex min-h-[44px] w-full items-center rounded-sm px-2 tex
 
 function MobileAppMenu({
   isLoggedIn,
+  waitingUpdate,
   loggingOut,
   onLogout,
   onOpenStore,
@@ -184,6 +196,7 @@ function MobileAppMenu({
   setTheme,
 }: {
   isLoggedIn: boolean;
+  waitingUpdate: string | null;
   loggingOut: boolean;
   onLogout: () => void;
   onOpenStore: () => void;
@@ -241,12 +254,13 @@ function MobileAppMenu({
         aria-expanded={open}
         aria-haspopup="menu"
         data-testid="mobile-app-menu-btn"
-        className="min-h-[44px] min-w-[44px] text-foreground"
+        className="relative min-h-[44px] min-w-[44px] text-foreground"
         loading={loggingOut}
         onClick={() => setOpen((current) => !current)}
       >
         <Menu className="size-5" />
         <span className="sr-only">{t('HEADER_OPEN_MENU')}</span>
+        {isLoggedIn && waitingUpdate && <UpdateDot version={waitingUpdate} className="right-2 top-2" />}
       </Button>
       {open ? (
         <>
@@ -296,9 +310,15 @@ function MobileAppMenu({
                   <Activity className="mr-2 size-4" />
                   {t('RESOURCE_MONITOR_NAV')}
                 </Link>
-                <Link role="menuitem" to="/settings" className={menuItemClass} onClick={() => setOpen(false)}>
+                <Link
+                  role="menuitem"
+                  to={waitingUpdate ? UPDATE_SETTINGS_PATH : '/settings'}
+                  className={`${menuItemClass} relative`}
+                  onClick={() => setOpen(false)}
+                >
                   <Settings className="mr-2 size-4" />
                   {t('COMMON_SETTINGS', 'Settings')}
+                  {waitingUpdate && <UpdateDot version={waitingUpdate} className="right-3" />}
                 </Link>
                 <div className="my-1 h-px bg-muted" />
                 <p className="px-2 py-1 text-xs text-muted-foreground">{t('HEADER_THEME')}</p>

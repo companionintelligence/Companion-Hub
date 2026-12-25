@@ -2455,6 +2455,11 @@ export type UpdateBlocksDto = {
     updateBlockedReason: string;
     autoUpdateBlockedReason: string;
     desktopAppUpdatesHub: boolean;
+    failedUpdate: {
+        version: string;
+        reason: string;
+        tried: boolean;
+    };
 };
 
 export type DesktopReleaseDto = {
