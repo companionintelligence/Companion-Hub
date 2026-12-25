@@ -450,7 +450,7 @@ export class ReposHelpers {
             }
             const appDir = path.join(appsPath, appSlug);
 
-            // Incremental sync: this runs on a 15-minute cron, so skip apps whose
+            // Incremental sync: this runs every 15 minutes, so skip apps whose
             // local config already matches the published version instead of
             // re-downloading every description and icon on each pass.
             if (await this.isCiCloudAppUpToDate(appDir, app)) {
@@ -589,7 +589,7 @@ export class ReposHelpers {
 
   private async writeCatalogSnapshotIndex(repoPath: string, source: string, apps: Array<{ id?: unknown; slug?: unknown }>) {
     const indexPath = catalogSnapshotIndexPath(repoPath);
-    // Syncs can overlap (the 15-minute job, the hourly pull, a manual pull). A shared temp name would
+    // Syncs can overlap (the 15-minute job, the one at startup, a manual pull). A shared temp name would
     // let one sync rename or remove the file another is still writing.
     const tmpPath = `${indexPath}.${crypto.randomUUID()}.tmp`;
     try {

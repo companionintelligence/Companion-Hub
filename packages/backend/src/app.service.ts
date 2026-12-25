@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Inject, Injectable, type OnApplicationShutdown } from '@nestjs/common';
@@ -42,6 +43,15 @@ const BOOT_CONTAINER_LIST_TIMEOUT_MS = 15_000;
  */
 const BOOT_START_QUEUE_WAIT_MS = 10 * 60_000;
 const BOOT_START_QUEUE_POLL_MS = 2_000;
+
+/**
+ * Cron pattern for every 15 minutes from a random second on, for the jobs that ask Portal. On the usual
+ * pattern every Hub asks at :00, :15, :30, and :45 of its clock, all of them in the same second.
+ */
+function everyQuarterHour(): string {
+  const minute = randomInt(15);
+  return `${randomInt(60)} ${[0, 15, 30, 45].map((quarter) => quarter + minute).join(',')} * * * *`;
+}
 
 /** How long the boot waits on each Docker call that starts Traefik after its ACME store was recreated. */
 const BOOT_TRAEFIK_START_TIMEOUT_MS = 15_000;
@@ -204,12 +214,11 @@ export class AppService implements OnApplicationShutdown {
           this.logger.warn(`Background app store catalog sync failed: ${error instanceof Error ? error.message : String(error)}`);
         });
 
-      // Every 15 minutes, check for updates to the apps repo
-      if (__prod__) {
-        this.logger.info('Setting up repeatable repo update job...');
-        this.repoQueue.publishRepeatable({ command: 'update_all' }, '*/15 * * * *');
-        this.logger.info('Repo update job scheduled');
-      }
+      // The one regular sync of the app stores
+      this.logger.info('Setting up repeatable repo update job...');
+      this.repoQueue.publishRepeatable({ command: 'update_all' }, everyQuarterHour());
+      this.logger.info('Repo update job scheduled');
+
       this.logger.info('Setting up repeatable orphan network reconcile job...');
       this.systemEventsQueue.publishRepeatable({ command: 'reconcile_orphan_networks' }, '*/30 * * * *');
       this.logger.info('Orphan network reconcile job scheduled');
@@ -217,8 +226,9 @@ export class AppService implements OnApplicationShutdown {
       // Keeps CI_HUB_STATUS.md current for fleet auditing. The file carries its own
       // generatedAt, so a Hub that stops writing is visible as a stale timestamp
       // rather than as a file that quietly describes a machine it no longer matches.
+      // It checks in with Portal, and reading the installed apps refreshes the catalog from there.
       this.logger.info('Setting up repeatable status report job...');
-      this.systemEventsQueue.publishRepeatable({ command: 'write_status_report' }, '*/15 * * * *');
+      this.systemEventsQueue.publishRepeatable({ command: 'write_status_report' }, everyQuarterHour());
       this.logger.info('Status report job scheduled');
 
       this.logger.info('Copying assets...');

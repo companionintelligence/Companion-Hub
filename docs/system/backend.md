@@ -199,6 +199,10 @@ does not ask Docker anything. A backup made where the database is in a volume an
 is a folder (Windows to Linux) still comes back without it, because nothing maps a volume key back
 to a path.
 
+## When the Hub downloads the app list
+
+The Hub syncs its app stores at startup, every 15 minutes (`update_all`), and when someone checks for updates. The status report runs every 15 minutes too: it checks in with Portal, and reading the installed apps refreshes the catalog in memory. Each start therefore draws a random time in the quarter hour for each of the two jobs (`everyQuarterHour` in `app.service.ts`). On the quarter hour itself, every Hub would ask Portal in the same second. Tests: `app.service.test.ts`.
+
 ## Apps the CI Marketplace no longer offers
 
 The store sync (`ReposHelpers`) writes `repos/<store>/apps/<app>/` from Portal's listing and never prunes it, so an app withdrawn from the catalog keeps its copy. After each listing that is not empty, the sync asks Portal's install endpoint about every installed app the listing lacks. Only `404 {"error":"App not found"}` marks an app, in `repos/<store>/catalog-withdrawn.json`; a failed or refused request leaves its mark as it was. The mark is lifted when the listing names the app again, when Portal hands over its files or asks for payment, or once the app is uninstalled. A marked app is offered no update (`MarketplaceService.getAppUpdateInfo`, `metadata.withdrawnFromCatalog`) unless the Portal catalog the Hub holds in memory lists it. Installing or updating it answers `APP_ERROR_WITHDRAWN_FROM_MARKETPLACE`. Neither the installed app nor the synced copy is changed. Tests: `repos.helpers.test.ts`, `marketplace.service.test.ts`.

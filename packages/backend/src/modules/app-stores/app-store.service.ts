@@ -2,7 +2,7 @@ import { TranslatableError, type TranslationKey } from '@/common/error/translata
 import { PortalClientService } from '@/core/portal/portal-client.service';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
-import { HttpStatus, Injectable, Inject, forwardRef, OnApplicationBootstrap, type OnApplicationShutdown } from '@nestjs/common';
+import { HttpStatus, Injectable, Inject, forwardRef } from '@nestjs/common';
 import slugify from 'slugify';
 import { APP_STORE_NAME_MAX_LENGTH, appStoreNameSchema } from '@ci-hub/common/validation';
 import type { UpdateAppStoreBodyDto } from '../marketplace/dto/marketplace.dto';
@@ -43,9 +43,7 @@ function checkedStoreName(name: string): string {
 }
 
 @Injectable()
-export class AppStoreService implements OnApplicationBootstrap, OnApplicationShutdown {
-  private pullInterval: NodeJS.Timeout | null = null;
-
+export class AppStoreService {
   constructor(
     private readonly logger: LoggerService,
     private readonly repoQueue: RepoEventsQueue,
@@ -101,23 +99,6 @@ export class AppStoreService implements OnApplicationBootstrap, OnApplicationShu
         }
       }
     });
-  }
-
-  onApplicationBootstrap() {
-    this.logger.info('Scheduling app store catalog sync every 1 hour (CI Marketplace + legacy git stores)');
-    this.pullInterval = setInterval(
-      () => {
-        this.pullRepositories().catch((e) => this.logger.error('Failed to scheduled pull repositories', e));
-      },
-      1000 * 60 * 60,
-    );
-  }
-
-  onApplicationShutdown() {
-    if (this.pullInterval) {
-      clearInterval(this.pullInterval);
-      this.pullInterval = null;
-    }
   }
 
   /**

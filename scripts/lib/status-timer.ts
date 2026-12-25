@@ -15,7 +15,7 @@
 export const STATUS_TIMER_UNIT = 'companion-hub-status.timer';
 export const STATUS_SERVICE_UNIT = 'companion-hub-status.service';
 
-/** Every 15 minutes on the quarter hour, matching the Hub's own write cadence. */
+/** As often as the Hub writes the report, which it does at a time of its own in the quarter hour. */
 export const STATUS_TIMER_CALENDAR = '*:0/15';
 
 export function renderStatusService(cihubPath = '/usr/local/bin/cihub'): string {
