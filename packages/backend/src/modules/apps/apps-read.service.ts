@@ -389,12 +389,11 @@ export class AppsReadService {
 
   /**
    * Why an app is down, from its last lifecycle job. The event that carried the reason reached only
-   * the tabs open at the time and a reload lost it. A failed install keeps its reason, whatever it
-   * was. A stopped app keeps only the reason its containers did not come up: any other failed start
-   * is told once, by its toast. That reason also ends when the row changes well after the job: the
-   * status sync brought the app back and it stopped again, with no job to say so. A job that threw has
-   * a stack trace and no recorded failure. It is left out. Best effort, like the rest of the page's
-   * extras.
+   * the tabs open at the time and a reload lost it. A failed install and a stopped app keep the reason,
+   * whatever it was. A failed Stop is no reason for a stopped app. A stopped app's reason also ends when
+   * the row changes well after the job: the status sync brought the app back and it stopped again, with
+   * no job to say so. A job that threw has a stack trace and no recorded failure. It is left out. Best
+   * effort, like the rest of the page's extras.
    */
   private async lastFailure(appUrn: AppUrn, app: { status: string; updatedAt: string } | null | undefined) {
     if (!app || (app.status !== 'install_failed' && app.status !== 'stopped')) {
@@ -411,7 +410,7 @@ export class AppsReadService {
       }
       const rowMovedOn =
         job.finishedAt !== null && parseDbTimestampMs(app.updatedAt) - parseDbTimestampMs(job.finishedAt) > FAILURE_OUTLIVED_AFTER_MS;
-      if (app.status === 'stopped' && (!failure.serviceFailure || rowMovedOn)) {
+      if (app.status === 'stopped' && (job.operation === 'stop' || rowMovedOn)) {
         return null;
       }
       return { message: job.error, ...failure };
