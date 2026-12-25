@@ -7,7 +7,7 @@ vi.unmock('node:fs');
 vi.unmock('fs');
 
 const fs = (await import('node:fs')).default;
-const { applyAppDataMoves, AppDataMoveError } = await import('../app-data-moves');
+const { applyAppDataMoves } = await import('../app-data-moves');
 
 /** Writes `files` (path → content) under `root`. */
 function plant(root: string, files: Record<string, string>) {
@@ -86,11 +86,11 @@ describe('applyAppDataMoves', () => {
     expect(tree(root)).toEqual(['data/new/x']);
   });
 
-  it('refuses to overwrite: both places holding files stops the move and names them', async () => {
+  it('never overwrites: with files in both places the app goes on with the new ones and the old are set aside', async () => {
     plant(root, { 'data/postgres/PG_VERSION': '17', 'data/db/PG_VERSION': '18' });
-    await expect(run([{ from: 'data/postgres', to: 'data/db' }])).rejects.toThrow(AppDataMoveError);
-    await expect(run([{ from: 'data/postgres', to: 'data/db' }])).rejects.toThrow(/"data\/postgres" to "data\/db".*both places hold files/);
-    expect(tree(root)).toEqual(['data/db/PG_VERSION', 'data/postgres/PG_VERSION']);
+    await run([{ from: 'data/postgres', to: 'data/db' }]);
+    expect(tree(root)).toEqual(['data/db/PG_VERSION', expect.stringMatching(/^older-data-\d{4}-\d{2}-\d{2}\/data\/db\/PG_VERSION$/)]);
+    expect(fs.readFileSync(path.join(root, 'data/db/PG_VERSION'), 'utf8')).toBe('18');
   });
 
   it('from the data folder itself, leaves app.env, backups and the mounts, and runs steps in order', async () => {

@@ -10,7 +10,8 @@ import { FilesystemService } from '@/core/filesystem/filesystem.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { AsyncMutex } from '@/utils/mutex/async-mutex';
 import { Injectable } from '@nestjs/common';
-import { applyAppDataMoves } from './app-data-moves';
+import { applyAppDataMoves, askForAppData, type DataInTwoPlaces, readDataInTwoPlaces, type RenameAsRoot } from './app-data-moves';
+import { type DataSide, setAsideFolders } from './app-data-two-places';
 import { securityGrantsFor } from './security-grants';
 import { parseInstalledAppInfo, parseInstalledComposeJson } from '@ci-hub/common/schemas';
 import type { AppUrn } from '@ci-hub/common/types';
@@ -507,21 +508,42 @@ export class AppFilesManager {
    *
    * @returns what was moved, as `from → to` lines
    */
-  public async applyDataMoves(appUrn: AppUrn): Promise<string[]> {
+  public async applyDataMoves(appUrn: AppUrn, renameAsRoot?: RenameAsRoot): Promise<string[]> {
+    const layout = await this.getDataLayout(appUrn);
+    if (!layout) {
+      return [];
+    }
+    const moved = await applyAppDataMoves({ ...layout, renameAsRoot, warn: (message) => this.logger.warn(message) });
+    if (moved.length > 0) {
+      this.logger.info(`Moved the data of ${appUrn} to its new layout: ${moved.join(', ')}`);
+    }
+    return moved;
+  }
+
+  /** Whether the app's data was found in two places, and which of the two it uses (see readDataInTwoPlaces). */
+  public async getDataInTwoPlaces(appUrn: AppUrn): Promise<DataInTwoPlaces | null> {
+    const layout = await this.getDataLayout(appUrn);
+    return layout && readDataInTwoPlaces(layout);
+  }
+
+  /** Notes which of its two sets of data the app is to use from its next start (see askForAppData). */
+  public async askForData(appUrn: AppUrn, use: DataSide): Promise<boolean | null> {
+    const layout = await this.getDataLayout(appUrn);
+    return layout && askForAppData(layout, use);
+  }
+
+  /** The installed version's data moves with what they act on, or `null` when it has none. */
+  private async getDataLayout(appUrn: AppUrn) {
     const moves = (await this.getInstalledAppInfo(appUrn))?.data_moves ?? [];
     if (moves.length === 0) {
-      return [];
+      return null;
     }
     const { appDataDir } = this.getAppPaths(appUrn);
     const keepSources = (await this.getAppDataBindMounts(appUrn))
       .map((mount) => path.relative(appDataDir, mount.target))
       .filter((relative) => relative !== '' && !relative.startsWith('..'))
       .map((relative) => relative.split(path.sep).join('/'));
-    const moved = await applyAppDataMoves({ appName: extractAppUrn(appUrn).appName, appDataDir, moves, keepSources });
-    if (moved.length > 0) {
-      this.logger.info(`Moved the data of ${appUrn} to its new layout: ${moved.join(', ')}`);
-    }
-    return moved;
+    return { appName: extractAppUrn(appUrn).appName, appDataDir, moves, keepSources };
   }
 
   /**
@@ -653,6 +675,7 @@ export class AppFilesManager {
    *    need traversal permission on the host's ancestors, so a non-root
    *    service can still mount and read a subdirectory the root service
    *    created.
+   *  - data the Hub set aside (`setAsideFolders`), which no container uses.
    *
    * Nor may "writable by everyone" reach the other accounts on the computer.
    * The folder that holds the store's apps (`app-data/<store>`) is set to 0700,
@@ -690,7 +713,8 @@ export class AppFilesManager {
     const privateRoots = await this.getPrivateVolumePaths(appUrn);
     const appEnvPath = path.join(appDataDir, 'app.env');
     const hubUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
-    const { stderr } = await execAsync(buildPermissionsCommand(appDataDir, [...privateRoots, appEnvPath], hubUid));
+    const setAside = (await setAsideFolders(appDataDir)).map(({ name }) => path.join(appDataDir, name));
+    const { stderr } = await execAsync(buildPermissionsCommand(appDataDir, [...privateRoots, appEnvPath, ...setAside], hubUid));
     if (stderr) {
       this.logger.error(`Error setting permissions for app ${appUrn}: ${stderr}`);
     }
