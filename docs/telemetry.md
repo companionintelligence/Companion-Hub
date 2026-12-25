@@ -21,8 +21,9 @@ reporting stays off. An answer is saved at once as the same choice as the switch
 in Settings, where you can change it later.
 
 Setup asks only a person who may change the Hub's settings, and only while no
-choice is saved, so running setup again doesn't ask you twice. It doesn't ask in
-demo mode, or when `CI_LOCAL_ONLY` or `CI_TELEMETRY` already stops reporting.
+choice is saved. Once you have answered, running setup again doesn't ask you
+again. It doesn't ask in demo mode, or when `CI_LOCAL_ONLY` or `CI_TELEMETRY`
+already stops reporting.
 `crash-reports-question.test.tsx` covers each of these cases, and that nothing is
 sent before an answer or after **No**.
 
