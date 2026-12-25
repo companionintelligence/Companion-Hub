@@ -123,7 +123,7 @@ The next update that works removes both database copies and names them in the lo
 
 The updater can't undo an update in these cases:
 
-- **The computer or Docker restarts while the updater waits.** The updater is gone, and the new version stays. After a restart before the new version runs, the previous Hub comes back by itself.
+- **The computer or Docker restarts while the updater is at work.** The updater is gone, and the new version stays. After a restart before the new version runs, the previous Hub comes back by itself. The env file can then name the other version, which the next `docker compose up` starts. `cihub doctor` shows that in its `Image pin` line, with the command that puts it right.
 - **The updater can't copy the Hub's database.** It uses `psql` in the container that `POSTGRES_HOST` names, as the Hub's own database user. If that does not work, or the user may not create databases, it updates without a copy and says so in the log. It then goes back only if the new version never started.
 - **The database does not answer for a minute after the new version was stopped.** The new version stays, because the updater can't tell whether the previous one can use the database.
 - **The new version changed files in the data folder.** The updater puts back the database, not files such as those in `state/`.

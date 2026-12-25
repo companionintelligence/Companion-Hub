@@ -300,7 +300,7 @@ go_back() {
   note "FAILED: $WHY The last lines of its log:"
   docker logs --tail 50 "$HUB" 2>&1 | sed 's/^/  | /'
   record true
-  # The database before the env file: if this is cut off halfway, no older version starts on a newer database.
+  # The database before the env file: until that names the older version, nothing starts one on a newer database.
   [ -z "$SCHEMA" ] || stop_hub
   previous_database || stay 'the previous version cannot use the Hub database as it is now'
   record true
