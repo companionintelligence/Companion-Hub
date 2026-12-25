@@ -421,7 +421,8 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
     }
   }
 
-  async startConnect(appUrn: AppUrn, next: string | undefined, userId: string, origin?: RequestOriginContext): Promise<string> {
+  async startConnect(appUrn: AppUrn, next: string | undefined, userId: string, request?: RequestOriginContext): Promise<string> {
+    const origin = this.withBrowserHost(request);
     // Only the browser leg needs the public consent URL, so only this path pays for an availability probe.
     const provider = await this.resolver.findProvider({ withPublicUrl: true });
 
@@ -1294,6 +1295,20 @@ export class MemoryConnectService implements OnApplicationBootstrap, OnModuleDes
     }
 
     return isLoopbackHostname(hostname) || this.callerLocality(callerHost) !== 'remote';
+  }
+
+  /**
+   * The request with the host its browser has the Hub open at. A proxy in front of the Hub may put the loopback
+   * address it dials in `Host`. A browser on another computer would then pass for one on this computer and be
+   * sent to its own, so a page that is open elsewhere counts more than that `Host`.
+   */
+  private withBrowserHost(origin?: RequestOriginContext): RequestOriginContext | undefined {
+    if (!origin?.page || !namesOwnComputer(this.hostnameOf(origin.host)) || namesOwnComputer(this.hostnameOf(origin.page))) {
+      return origin;
+    }
+
+    // `null`, from a page that hides its address, names no host.
+    return { ...origin, host: URL.canParse(origin.page) ? new URL(origin.page).host : undefined };
   }
 
   /**
