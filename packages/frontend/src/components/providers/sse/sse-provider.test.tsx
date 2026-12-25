@@ -885,6 +885,38 @@ describe('SSEProvider', () => {
       expect(isStackUpdatePending()).toBe(false);
     });
 
+    // The page that started the update forgot it when it was loaded again during the download, and a page of
+    // somebody else never knew.
+    it('waits for an update that the Hub says is under way, and hears how it ended', () => {
+      const outcomes: unknown[] = [];
+      const unsubscribe = subscribeStackUpdate((outcome) => outcomes.push(outcome));
+      const { fire } = mountWithHandler();
+
+      fire({ event: 'hub_hello', version: '0.2.71', updateUnderWay: true });
+      expect(isStackUpdatePending()).toBe(true);
+
+      fire({ event: 'hub_hello', version: '0.2.71', failedUpdate: '0.2.72' });
+      unsubscribe();
+
+      expect(outcomes).toEqual([
+        { state: 'under_way', version: '0.2.71' },
+        { state: 'failed', version: '0.2.71' },
+      ]);
+      expect(isStackUpdatePending()).toBe(false);
+    });
+
+    // Without the Hub's word, a wait of more than ten minutes ends as "not confirmed".
+    it('goes on waiting through a long download when the page connects again', () => {
+      markStackUpdatePending('0.2.71', Date.now() - 30 * 60 * 1000);
+      const { fire } = mountWithHandler();
+
+      fire({ event: 'hub_hello', version: '0.2.71', updateUnderWay: true });
+      expect(isStackUpdatePending()).toBe(true);
+
+      fire({ event: 'hub_hello', version: '0.2.71' });
+      expect(isStackUpdatePending()).toBe(false);
+    });
+
     // What a restart changed was announced while no browser was connected (#2286).
     it('refetches every app record when the Hub greets again after a restart, not on its first greeting', () => {
       const { fire } = mountWithHandler();

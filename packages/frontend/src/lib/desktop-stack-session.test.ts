@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  awaitStackUpdate,
   clearHubSteadySession,
   clearKeptStackUpdateOutcome,
   clearStackUpdatePending,
@@ -9,6 +10,7 @@ import {
   markStackUpdatePending,
   readHubSteadySession,
   readKeptStackUpdateOutcome,
+  readStackUpdatePending,
 } from './desktop-stack-session';
 
 describe('desktop-stack-session', () => {
@@ -34,6 +36,14 @@ describe('desktop-stack-session', () => {
     expect(isStackUpdatePending()).toBe(true);
     clearStackUpdatePending();
     expect(isStackUpdatePending()).toBe(false);
+  });
+
+  it('goes on from the start it knows when the Hub says that the update is under way', () => {
+    markStackUpdatePending('0.3.8', 1_700_000_000_000);
+    awaitStackUpdate('0.3.9');
+    expect(readStackUpdatePending()).toEqual({ fromVersion: '0.3.8', startedAt: 1_700_000_000_000 });
+    // The next panel must not find it as the end of an update.
+    expect(readKeptStackUpdateOutcome()).toBeNull();
   });
 
   it('keeps an update outcome until it is cleared', () => {

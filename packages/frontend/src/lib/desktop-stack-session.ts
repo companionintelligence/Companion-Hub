@@ -31,6 +31,8 @@ export interface StackUpdatePending {
 }
 
 export type StackUpdateOutcome =
+  /** Not over yet: the Hub, which still runs `version`, says that an update is under way. Never kept. */
+  | { state: 'under_way'; version: string }
   | { state: 'completed'; version: string }
   /**
    * The new version did not work and the Hub still runs `version`. A Settings panel that opens later asks
@@ -106,6 +108,15 @@ export function clearStackUpdatePending(): void {
   }
 }
 
+/**
+ * The Hub says that an update is under way. This page then waits for the end like the one that started it: it
+ * can be that page, loaded again during the download, or somebody else's.
+ */
+export function awaitStackUpdate(version: string): void {
+  if (!isStackUpdatePending()) markStackUpdatePending(version);
+  window.dispatchEvent(new CustomEvent<StackUpdateOutcome>(STACK_UPDATE_EVENT, { detail: { state: 'under_way', version } }));
+}
+
 /** Clear the marker and tell subscribers how the update ended. */
 export function resolveStackUpdate(outcome: StackUpdateOutcome): void {
   clearStackUpdatePending();
@@ -146,7 +157,7 @@ export function clearKeptStackUpdateOutcome(): void {
   }
 }
 
-/** Subscribe to {@link resolveStackUpdate}; returns the unsubscribe. */
+/** Subscribe to {@link awaitStackUpdate} and {@link resolveStackUpdate}; returns the unsubscribe. */
 export function subscribeStackUpdate(listener: (outcome: StackUpdateOutcome) => void): () => void {
   const handler = (event: Event) => {
     const detail = (event as CustomEvent<StackUpdateOutcome>).detail;

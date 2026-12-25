@@ -1,5 +1,6 @@
 import { appContextQueryKey, getUpdateBlocksQueryKey } from '@/api-client/@tanstack/react-query.gen';
 import { useSSE } from '@/lib/hooks/use-sse';
+import { awaitStackUpdate } from '@/lib/desktop-stack-session';
 import { applyHubHello } from '@/lib/hub-hello';
 import { usesSameOriginHubApi } from '@/lib/hub-runtime-mode';
 import { visibleCopyKey } from '@/lib/paid-surfaces';
@@ -205,7 +206,8 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
       // In dev the bundle is Vite's and the version never matches the API's, so a same-origin
       // reload is a production-only concern.
       if (event === 'hub_hello') {
-        // Any greeting after the first means the stream dropped and came back, most often a Hub restart.
+        // Any greeting after the first means the stream dropped and came back, most often a Hub restart, or
+        // that an update has begun or ended.
         if (greetedBefore.current) {
           invalidateAppRecords(queryClient);
           // The Hub can be back on another version, or have found that one does not work here. The dot on
@@ -214,6 +216,11 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
           void queryClient.invalidateQueries({ queryKey: getUpdateBlocksQueryKey() });
         }
         greetedBefore.current = true;
+        if (payload.updateUnderWay) {
+          // This Hub is about to be replaced, so nothing else in its greeting matters.
+          awaitStackUpdate(payload.version ?? '');
+          return;
+        }
         applyHubHello(
           payload.version,
           {

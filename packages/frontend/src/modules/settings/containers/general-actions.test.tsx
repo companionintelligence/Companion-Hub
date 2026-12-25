@@ -18,7 +18,14 @@ import {
 } from '@/lib/update-service';
 import { factoryReset } from '@/api-client/sdk.gen';
 import { handleSessionExpired, holdPageOnSessionExpiry } from '@/lib/session-expired';
-import { keepStackUpdateOutcome, markStackUpdatePending, readKeptStackUpdateOutcome, resolveStackUpdate } from '@/lib/desktop-stack-session';
+import {
+  awaitStackUpdate,
+  isStackUpdatePending,
+  keepStackUpdateOutcome,
+  markStackUpdatePending,
+  readKeptStackUpdateOutcome,
+  resolveStackUpdate,
+} from '@/lib/desktop-stack-session';
 import { TranslatableError } from '@/types/error.types';
 import { sdkFail, sdkOk } from '@/tests/sdk-mock-helpers';
 import { toast } from 'sonner';
@@ -1349,6 +1356,78 @@ describe('GeneralActionsContainer', () => {
       expect(await screen.findByTestId('hub-update-failed')).toHaveTextContent('The new version kept restarting.');
       expect(screen.queryByTestId('hub-update-status')).not.toBeInTheDocument();
       expect(screen.getByTestId('hub-update-btn')).toBeInTheDocument();
+    });
+
+    describe('while the Hub still answers', () => {
+      const update = async () => userEvent.click(await screen.findByTestId('hub-update-btn'));
+      const waiting = () => screen.findByTestId('hub-update-stop-waiting');
+
+      beforeEach(() => {
+        getUpdateBlocks.mockResolvedValue(sdkOk(NO_BLOCKS));
+      });
+
+      it('waits when the Hub says that an update is under way, whoever started it', async () => {
+        render(<GeneralActionsContainer />);
+        expect(await screen.findByTestId('hub-update-btn')).toBeInTheDocument();
+
+        act(() => awaitStackUpdate('0.3.4'));
+
+        expect(await waiting()).toBeInTheDocument();
+        expect(screen.getByTestId('hub-update-status')).toHaveTextContent('Pulling the new Hub image and recreating the stack.');
+        expect(screen.queryByTestId('hub-update-btn')).not.toBeInTheDocument();
+      });
+
+      // Cloudflare gives up on a request after 100 seconds, and the download goes on.
+      it('goes on waiting when only the request that started the update was cut off', async () => {
+        vi.mocked(performStackUpdate).mockImplementation(async () => {
+          awaitStackUpdate('0.3.4');
+          return { ok: false, messageKey: 'SETTINGS_ACTIONS_UPDATE_FAILED' };
+        });
+        render(<GeneralActionsContainer />);
+
+        await update();
+
+        expect(await waiting()).toBeInTheDocument();
+        expect(screen.getByTestId('hub-update-status')).not.toHaveTextContent('Update failed');
+        expect(isStackUpdatePending()).toBe(true);
+      });
+
+      it('says once that the download failed, with the reason the Hub wrote down', async () => {
+        const reason = 'The new version could not be downloaded. Docker says: lookup ghcr.io: no such host';
+        vi.mocked(performStackUpdate).mockImplementation(async () => {
+          awaitStackUpdate('0.3.4');
+          getUpdateBlocks.mockResolvedValue(sdkOk({ ...NO_BLOCKS, failedUpdate: { version: '0.3.5', reason, tried: false } }));
+          resolveStackUpdate({ state: 'failed', version: '0.3.4' });
+          return { ok: false, messageKey: 'SETTINGS_ACTIONS_UPDATE_FAILED' };
+        });
+        render(<GeneralActionsContainer />);
+
+        await update();
+
+        expect(await screen.findByTestId('hub-update-failed')).toHaveTextContent(reason);
+        expect(screen.queryByTestId('hub-update-status')).not.toBeInTheDocument();
+        expect(screen.getByTestId('hub-update-btn')).toBeEnabled();
+      });
+
+      it('shows why the Hub refused, also when an earlier update failed', async () => {
+        getUpdateBlocks.mockResolvedValue(sdkOk(FAILED));
+        const reason = 'Another update is already under way. Wait until it is done.';
+        vi.mocked(performStackUpdate).mockResolvedValue({ ok: false, messageKey: 'SETTINGS_ACTIONS_UPDATE_REFUSED', messageParams: { reason } });
+        render(<GeneralActionsContainer />);
+
+        await update();
+
+        expect(await screen.findByTestId('hub-update-status')).toHaveTextContent(reason);
+      });
+
+      it('still says that an update failed when the Hub has no reason for it', async () => {
+        vi.mocked(performStackUpdate).mockResolvedValue({ ok: false, messageKey: 'SETTINGS_ACTIONS_UPDATE_REQUEST_FAILED' });
+        render(<GeneralActionsContainer />);
+
+        await update();
+
+        expect(await screen.findByTestId('hub-update-status')).toHaveTextContent('Update request failed.');
+      });
     });
 
     it('says nothing about the last try while a new one runs', async () => {

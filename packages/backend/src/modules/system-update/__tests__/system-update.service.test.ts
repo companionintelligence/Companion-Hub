@@ -60,11 +60,18 @@ type SpawnCall = [string, string[], { env: NodeJS.ProcessEnv }];
  * The Docker CLI as the Hub container sees it: `inspect` answers with a recorded fleet container, every
  * other command succeeds unless `failing` names it. `noPullWith` is a config folder that names a credential
  * helper the image does not have, which Docker CLI 29 refuses to pull with. `updaterRuns`: the last update's
- * helper is still there. What is under test is the service, not Docker.
+ * helper is still there. `holdPull` gets what ends the download. What is under test is the service, not Docker.
  */
 async function installDocker(
   container: DockerContainerInspect,
-  options: { failing?: string; noPullWith?: string; stderr?: string; repoTags?: string[]; updaterRuns?: boolean } = {},
+  options: {
+    failing?: string;
+    noPullWith?: string;
+    stderr?: string;
+    repoTags?: string[];
+    updaterRuns?: boolean;
+    holdPull?: (finish: () => void) => void;
+  } = {},
 ) {
   const { spawn } = await import('node:child_process');
   vi.mocked(spawn).mockImplementation(((_bin: string, args: string[], spawnOptions: { env: NodeJS.ProcessEnv }) => {
@@ -82,7 +89,9 @@ async function installDocker(
       stdout: { on: vi.fn((_event: string, cb: (data: Buffer) => void) => stdout && cb(Buffer.from(stdout))) },
       stderr: { on: vi.fn((_event: string, cb: (data: Buffer) => void) => failing && cb(Buffer.from(options.stderr ?? 'boom'))) },
       on: vi.fn((event: string, cb: (...a: unknown[]) => void) => {
-        if (event === 'close') cb(failing ? 125 : 0);
+        if (event !== 'close') return;
+        if (args[0] === 'pull' && options.holdPull) options.holdPull(() => cb(0));
+        else cb(failing ? 125 : 0);
       }),
       unref: vi.fn(),
     };
@@ -101,6 +110,11 @@ function insideHubContainer(envContent: string, failedUpdate?: FailedUpdate) {
     if (String(target) === FAILED_UPDATE_PATH && failedUpdate) return JSON.stringify(failedUpdate);
     throw new Error(`unexpected read of ${String(target)}`);
   }) as never);
+}
+
+/** What was last written to one file. */
+function lastWrite(target: string): string | undefined {
+  return vi.mocked(fs.writeFileSync).mock.calls.findLast(([file]) => String(file) === target)?.[1] as string | undefined;
 }
 
 /** The desktop listener token in state/, as the desktop app writes it: a small regular file. */
@@ -590,7 +604,7 @@ describe('SystemUpdateService', () => {
         .join('');
       expect(appended).toContain('updater container failed to start');
       expect(appended).toContain('conflict: name in use');
-      expect(vi.mocked(fs.writeFileSync).mock.calls.at(-1)?.[1]).toBe(PINNED_ENV);
+      expect(lastWrite('/data/.env')).toBe(PINNED_ENV);
     });
 
     // Companion-Hub#884: an env file with no broker password recreated the Hub through the older
@@ -639,8 +653,8 @@ describe('SystemUpdateService', () => {
       insideHubContainer(PINNED_ENV);
       await installDocker(core6Appliance(RELEASE_PIN), { failing: 'pull' });
 
-      await expect(service.performUpdate('0.2.71')).rejects.toThrow(/docker exited with code 125/);
-      expect(fs.writeFileSync).not.toHaveBeenCalled();
+      await expect(service.performUpdate('0.2.71')).rejects.toThrow('The new version could not be downloaded. Docker says: boom');
+      expect(lastWrite('/data/.env')).toBeUndefined();
     });
 
     it('leaves everything as it was after the download when the daily check may not restart the Hub yet', async () => {
@@ -834,6 +848,21 @@ describe('SystemUpdateService', () => {
       expect(vi.mocked(fs.writeFileSync).mock.calls.at(-1)?.[1]).toBe(PINNED_ENV);
     });
 
+    // The desktop app answers 200 to that as well, and leaves the Hub as it is. Settings then waited for ever.
+    it('updates the Hub itself when the desktop app has no newer version of its own', async () => {
+      insideHubContainer(PINNED_ENV);
+      withListenerToken();
+      vi.mocked(fs.readFileSync).mockImplementation(((target: unknown) =>
+        String(target) === '/data/.env' ? PINNED_ENV : 'listener-token\n') as never);
+      vi.mocked(axios.get).mockResolvedValue({ status: 200 });
+      vi.mocked(axios.post).mockResolvedValue({ status: 200, data: 'already latest' });
+      const calls = await installDocker(core6Appliance(RELEASE_PIN));
+
+      await expect(service.performUpdate('0.2.71')).resolves.toMatchObject({ stack: 'updating', host: 'failed' });
+
+      expect(calls.at(-1)?.[1][0]).toBe('run');
+    });
+
     it('treats a probe timeout as an unavailable host listener', async () => {
       withListenerToken();
       vi.mocked(fs.readFileSync).mockReturnValue('listener-token\n');
@@ -842,6 +871,189 @@ describe('SystemUpdateService', () => {
       await expect(service.probeHostListener()).resolves.toBe(false);
       await expect(service.getHostListenerStatus()).resolves.toMatchObject({ reachable: false });
       expect(axios.get).toHaveBeenCalledWith(expect.stringMatching(/\/health$/), expect.anything());
+    });
+  });
+
+  // An update that works replaces this Hub, and the new one greets the pages. Every other end left them waiting.
+  describe('what the open pages hear of an update that somebody asked for', () => {
+    let pages: { announceUpdate: ReturnType<typeof vi.fn<(underWay: boolean) => void>> };
+    const failedUpdate = () => JSON.parse(lastWrite(FAILED_UPDATE_PATH) ?? 'null');
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      pages = { announceUpdate: vi.fn() };
+      service = new SystemUpdateService(mockLogger as never, mockConfig as never, mockRegistryService as never, undefined, undefined, pages);
+    });
+
+    it('is told before the download starts', async () => {
+      insideHubContainer(PINNED_ENV);
+      const calls = await installDocker(core6Appliance(RELEASE_PIN));
+      let lastCommand: string | undefined;
+      pages.announceUpdate.mockImplementation(() => {
+        lastCommand = calls.at(-1)?.[1][0];
+      });
+
+      await service.performUpdate('0.2.71');
+
+      expect(pages.announceUpdate.mock.calls).toEqual([[true]]);
+      expect(lastCommand).toBe('ps');
+    });
+
+    it('says that the download failed, and why', async () => {
+      insideHubContainer(PINNED_ENV);
+      const stderr = 'Error response from daemon: lookup ghcr.io: no such host';
+      await installDocker(core6Appliance(RELEASE_PIN), { failing: 'pull', stderr });
+
+      await expect(service.performUpdate('0.2.71')).rejects.toThrow(InternalServerErrorException);
+
+      expect(failedUpdate()).toEqual({ version: '0.2.71', reason: `The new version could not be downloaded. Docker says: ${stderr}`, tried: false });
+      expect(pages.announceUpdate.mock.calls).toEqual([[true], [false]]);
+      // The greeting reads it.
+      const written = vi.mocked(fs.writeFileSync).mock.invocationCallOrder.at(-1);
+      expect(written).toBeLessThan(pages.announceUpdate.mock.invocationCallOrder[1] as number);
+    });
+
+    // Otherwise the daily check would go back to a version that is known not to work here.
+    it.each([
+      ['0.2.71', true],
+      ['0.2.72', false],
+    ])('keeps in mind that 0.2.71 did not work here when the download of %s fails', async (version, tried) => {
+      insideHubContainer(PINNED_ENV, DID_NOT_WORK);
+      await installDocker(core6Appliance(RELEASE_PIN), { failing: 'pull' });
+
+      await expect(service.performUpdate(version)).rejects.toThrow(InternalServerErrorException);
+
+      expect(failedUpdate()).toMatchObject({ version, tried });
+    });
+
+    it('says that the updater could not start', async () => {
+      insideHubContainer(PINNED_ENV);
+      await installDocker(core6Appliance(RELEASE_PIN), { failing: 'run', stderr: 'no space left on device' });
+
+      await expect(service.performUpdate('0.2.71')).rejects.toThrow(InternalServerErrorException);
+
+      expect(failedUpdate().reason).toContain('no space left on device');
+      expect(pages.announceUpdate).toHaveBeenLastCalledWith(false);
+    });
+
+    it('says so when the updater has given up and this Hub was never replaced', async () => {
+      const left: FailedUpdate = { version: '0.2.71', reason: 'The disk is too full.', tried: false };
+      insideHubContainer(PINNED_ENV, left);
+      const docker = { updaterRuns: false };
+      await installDocker(core6Appliance(RELEASE_PIN), docker);
+      await service.performUpdate('0.2.71');
+      docker.updaterRuns = true;
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(pages.announceUpdate).not.toHaveBeenCalledWith(false);
+
+      docker.updaterRuns = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(pages.announceUpdate.mock.calls).toEqual([[true], [false]]);
+      // The updater's own words stay.
+      expect(lastWrite(FAILED_UPDATE_PATH)).toBeUndefined();
+    });
+
+    it('says so too when somebody stopped the updater, which then left no word', async () => {
+      insideHubContainer(PINNED_ENV);
+      await installDocker(core6Appliance(RELEASE_PIN));
+      await service.performUpdate('0.2.71');
+
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(failedUpdate()).toEqual({ version: '0.2.71', reason: 'The updater stopped before it was done.', tried: false });
+      expect(pages.announceUpdate).toHaveBeenLastCalledWith(false);
+    });
+
+    it('goes on waiting while Docker does not answer', async () => {
+      insideHubContainer(PINNED_ENV);
+      const docker: { failing?: string } = {};
+      await installDocker(core6Appliance(RELEASE_PIN), docker);
+      await service.performUpdate('0.2.71');
+      docker.failing = 'ps';
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(pages.announceUpdate).not.toHaveBeenCalledWith(false);
+
+      docker.failing = undefined;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(pages.announceUpdate).toHaveBeenLastCalledWith(false);
+    });
+
+    it('refuses a second update while the first one is still being downloaded, and takes one after it', async () => {
+      insideHubContainer(PINNED_ENV);
+      const docker: { failing?: string; holdPull?: (finish: () => void) => void } = {};
+      const downloaded = new Promise<() => void>((resolve) => (docker.holdPull = resolve));
+      const calls = await installDocker(core6Appliance(RELEASE_PIN), docker);
+      const first = service.performUpdate('0.2.71');
+      const finish = await downloaded;
+
+      await expect(service.performUpdate('0.2.71')).rejects.toThrow(
+        new ConflictException('Another update is already under way. Wait until it is done.'),
+      );
+      expect(calls.filter(([, args]) => args[0] === 'pull')).toHaveLength(1);
+      // The first one is still under way.
+      expect(pages.announceUpdate.mock.calls).toEqual([[true]]);
+
+      docker.failing = 'run';
+      finish();
+      await expect(first).rejects.toThrow(InternalServerErrorException);
+      docker.failing = undefined;
+      docker.holdPull = undefined;
+      await expect(service.performUpdate('0.2.71')).resolves.toMatchObject({ stack: 'updating' });
+    });
+
+    it('is not cut short by the daily check, which leaves the Hub as it is meanwhile', async () => {
+      insideHubContainer(PINNED_ENV);
+      mockConfig.getConfig.mockReturnValue({ __prod__: true, version: '0.2.70' });
+      mockRegistryService.getTagsSinceWithHubFallback.mockResolvedValue({ tags: ['0.2.71'], error: null });
+      const docker: { holdPull?: (finish: () => void) => void } = {};
+      const downloading = new Promise<() => void>((resolve) => (docker.holdPull = resolve));
+      const calls = await installDocker(core6Appliance(RELEASE_PIN), docker);
+      void service.performUpdate('0.2.71');
+      await downloading;
+      docker.holdPull = undefined;
+
+      service.onApplicationBootstrap();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      service.onApplicationShutdown();
+
+      expect(calls.filter(([, args]) => args[0] === 'pull')).toHaveLength(2);
+      expect(calls.filter(([, args]) => args[0] === 'run')).toHaveLength(0);
+    });
+
+    // Only the desktop app knows how that goes, and it says nothing when it gives up.
+    it('greets the pages again when this Hub still runs a quarter of an hour after the desktop app took the update', async () => {
+      insideHubContainer(PINNED_ENV);
+      withListenerToken();
+      vi.mocked(fs.readFileSync).mockImplementation(((target: unknown) =>
+        String(target) === '/data/.env' ? PINNED_ENV : 'listener-token\n') as never);
+      vi.mocked(axios.get).mockResolvedValue({ status: 200 });
+      vi.mocked(axios.post).mockResolvedValue({ status: 200, data: 'update started' });
+      await installDocker(core6Appliance(RELEASE_PIN));
+
+      await expect(service.performUpdate('0.2.71')).resolves.toMatchObject({ host: 'started' });
+      await vi.advanceTimersByTimeAsync(14 * 60_000);
+      expect(pages.announceUpdate).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(pages.announceUpdate.mock.calls).toEqual([[false]]);
+    });
+
+    it('is not told that the daily check downloads something, only that its updater gave up', async () => {
+      insideHubContainer(PINNED_ENV);
+      const docker: { failing?: string } = { failing: 'pull' };
+      await installDocker(core6Appliance(RELEASE_PIN), docker);
+      const daily = { includeDesktopApp: false, mayRestart: () => true };
+
+      await expect(service.performUpdate('0.2.71', daily)).rejects.toThrow(InternalServerErrorException);
+      expect(pages.announceUpdate).not.toHaveBeenCalled();
+      expect(failedUpdate()).toBeNull();
+
+      docker.failing = undefined;
+      await service.performUpdate('0.2.71', daily);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(pages.announceUpdate.mock.calls).toEqual([[false]]);
     });
   });
 

@@ -8,6 +8,7 @@ import { mock } from 'vitest-mock-extended';
 import { AppModule } from '@/app.module';
 import { CacheService } from '@/core/cache/cache.service';
 import type { App } from '@/core/database/drizzle/types';
+import { SSEService } from '@/core/sse/sse.service';
 import { AppLifecycleService } from '@/modules/app-lifecycle/app-lifecycle.service';
 import { AppOperationRegistry } from '@/modules/app-lifecycle/app-operation-registry';
 import { AppStatusSyncService } from '@/modules/app-lifecycle/app-status-sync.service';
@@ -229,6 +230,10 @@ describe('AppModule wiring', () => {
     operations.register(AGENT_URN, { requestId: 'wiring', command: 'install', tier: 'safe' });
     expect(hubUse.appOperationUnderWay()).toBe(true);
     operations.clear(AGENT_URN, 'wiring');
+  });
+
+  it('lets an update tell the open pages how it goes', () => {
+    expect(Object.values(moduleRef.get(SystemUpdateService, { strict: false }))).toContain(moduleRef.get(SSEService, { strict: false }));
   });
 
   it('wakes the agent when the status sync finds a running app crashed', async () => {

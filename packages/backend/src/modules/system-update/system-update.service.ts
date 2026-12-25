@@ -44,7 +44,8 @@ import {
   selectReleaseTarget,
 } from './hub-deployment';
 import type { UpdateBlocks } from './dto/update-blocks.dto';
-import { didNotWorkHere, FAILED_UPDATE_PATH, forgetFailedUpdate, readFailedUpdate } from './failed-update';
+import { didNotWorkHere, FAILED_UPDATE_PATH, type FailedUpdate, forgetFailedUpdate, readFailedUpdate } from './failed-update';
+import { HUB_PAGES, type HubPages } from './hub-pages';
 import { HUB_USE, type HubUse } from './hub-use';
 import { buildStackUpdaterRunArgs, buildStackUpdaterScript, ENV_RESTORE_VARIABLE, stackUpdaterContainerName } from './stack-updater';
 import { readUpdateCheckTimes, UPDATE_CHECK_PATH, type UpdateCheckTimes, writeUpdateCheckTimes } from './update-check-times';
@@ -52,6 +53,8 @@ import { readUpdateCheckTimes, UPDATE_CHECK_PATH, type UpdateCheckTimes, writeUp
 export const HOST_LISTENER_PORT = 17400;
 const HOST_LISTENER_PROBE_TIMEOUT_MS = 1500;
 const HOST_LISTENER_TRIGGER_TIMEOUT_MS = 10_000;
+/** What the listener answers, with a 200, when the desktop app is at the newest version. It then does nothing. */
+const HOST_LISTENER_NOTHING_TO_DO = 'already latest';
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -64,6 +67,14 @@ const FIRST_LOOK_MIN_MS = 15 * MINUTE_MS;
 const FIRST_LOOK_MAX_MS = 45 * MINUTE_MS;
 /** How often the Hub sees whether a day has passed, or whether a waiting update can go ahead. */
 const LOOK_EVERY_MS = 5 * MINUTE_MS;
+
+/** How often the Hub sees whether the updater container it started is still there. */
+const FOLLOW_UPDATER_EVERY_MS = 5_000;
+/**
+ * How long the desktop app gets for an update that was handed to it. It stops this Hub when it is ready, and
+ * says nothing when it gives up. Longer than a waiting page needs to call an update not confirmed.
+ */
+const DESKTOP_APP_UPDATE_MS = 15 * MINUTE_MS;
 
 export type StackUpdateState = 'updating' | 'skipped' | 'failed';
 /** `skipped`: the desktop app was not asked, because the caller updates the Hub image only. */
@@ -93,7 +104,8 @@ export type UpdateOptions = {
   desktopAppWhenOnlyWay?: boolean;
   /**
    * Asked once the new image is downloaded, before anything is written or stopped. When it says no, the
-   * Hub stays as it is and the answer is `stack: 'skipped'`. Without it the update always goes ahead.
+   * Hub stays as it is and the answer is `stack: 'skipped'`. Without it the update always goes ahead, and
+   * counts as one that somebody asked for and waits for: the Hub's pages hear how it goes.
    */
   mayRestart?: () => boolean;
 };
@@ -191,6 +203,7 @@ const NOT_IN_CONTAINER_MESSAGE =
 
 /** The updater stays until the new version has proven itself or the old one is back, which can take 20 minutes. */
 const UPDATER_RUNNING_MESSAGE = 'The updater is still finishing the last update. Try again in a few minutes.';
+const UPDATE_UNDER_WAY_MESSAGE = 'Another update is already under way. Wait until it is done.';
 
 /** Seconds the helper waits before compose stops the Hub, so the HTTP response that started it can leave. */
 const HELPER_START_DELAY_SECONDS = 3;
@@ -249,6 +262,8 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
    * into the wake would wake itself again for the same release.
    */
   private announcedUpdate: string | null = null;
+  /** Whether an update that somebody asked for is under way. The daily check does not count: nobody waits for that. */
+  private askedUpdateUnderWay = false;
 
   constructor(
     private readonly logger: LoggerService,
@@ -257,6 +272,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     @Optional() private readonly agentNotifyService?: AgentNotifyService,
     // Optional only to TypeScript: most tests construct this service without it.
     @Inject(HUB_USE) private readonly hubUse?: HubUse,
+    @Inject(HUB_PAGES) private readonly hubPages?: HubPages,
   ) {}
 
   onApplicationBootstrap() {
@@ -302,7 +318,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     const { lastCheckAt, waitingSince } = this.checkTimes;
     // A day is long enough: a Hub that is never left alone gets its updates too.
     const waitedEnough = waitingSince !== null && dayHasPassedSince(waitingSince);
-    const mayRestart = () => !this.hubUse?.appOperationUnderWay() && (waitedEnough || !this.hubUse?.inUse());
+    const mayRestart = () => !this.askedUpdateUnderWay && !this.hubUse?.appOperationUnderWay() && (waitedEnough || !this.hubUse?.inUse());
     try {
       const dayIsOver = lastCheckAt === null || dayHasPassedSince(lastCheckAt) || performance.now() - this.checkedAt >= DAY_MS;
       if (waitingSince === null ? !dayIsOver : !mayRestart()) return;
@@ -557,7 +573,8 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
         headers: { Authorization: `Bearer ${token}` },
         validateStatus: () => true,
       });
-      return response.status >= 200 && response.status < 300 ? 'started' : 'failed';
+      const nothingToDo = String(response.data).trim() === HOST_LISTENER_NOTHING_TO_DO;
+      return response.status >= 200 && response.status < 300 && !nothingToDo ? 'started' : 'failed';
     } catch {
       return 'failed';
     }
@@ -608,6 +625,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       if (host === 'started') {
         this.logger.info('Host update listener accepted the update; desktop will stop the stack and pull on relaunch');
         forgetFailedUpdate();
+        setTimeout(() => this.hubPages?.announceUpdate(this.askedUpdateUnderWay), DESKTOP_APP_UPDATE_MS).unref();
         return {
           success: true,
           message: 'Update initiated, hub will restart shortly',
@@ -625,11 +643,27 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       throw new ConflictException(planResult.reason);
     }
 
-    await this.pullHubImage(imageRef);
-    if (mayRestart && !mayRestart()) {
-      return { success: true, message: 'The new version is downloaded. The Hub changes to it later.', stack: 'skipped', host: 'skipped' };
+    const somebodyAsked = mayRestart === undefined;
+    if (somebodyAsked) {
+      if (this.askedUpdateUnderWay) {
+        throw new ConflictException(UPDATE_UNDER_WAY_MESSAGE);
+      }
+      this.askedUpdateUnderWay = true;
+      this.hubPages?.announceUpdate(true);
     }
-    await this.recreateHubStack(planResult.plan, running.build, imageRef, pinned, envFile, dataDir);
+    try {
+      await this.pullHubImage(imageRef);
+      if (mayRestart && !mayRestart()) {
+        return { success: true, message: 'The new version is downloaded. The Hub changes to it later.', stack: 'skipped', host: 'skipped' };
+      }
+      await this.recreateHubStack(planResult.plan, running.build, imageRef, pinned, envFile, dataDir);
+    } catch (error) {
+      if (somebodyAsked) {
+        this.updateDidNotHappen(pinned, running.build.version, error instanceof Error ? error.message : String(error));
+      }
+      throw error;
+    }
+    void this.followUpdater(planResult.plan, pinned, running.build.version);
     let host: HostUpdateState = 'skipped';
     if (includeDesktopApp) {
       host = listenerReachable ? 'failed' : 'unavailable';
@@ -692,6 +726,38 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     return (await this.runDockerCapture(['ps', '--quiet', '--filter', `name=^/${stackUpdaterContainerName(plan.container)}$`])).trim() !== '';
   }
 
+  /** An updater that does its work replaces this Hub. So one that is gone while this Hub still runs has given up. */
+  private async followUpdater(plan: ComposeUpdatePlan, version: string, runningVersion: string | null): Promise<void> {
+    do {
+      await new Promise((resolve) => setTimeout(resolve, FOLLOW_UPDATER_EVERY_MS).unref());
+      // Without an answer from Docker it counts as running: the next look tells.
+    } while (await this.updaterIsRunning(plan).catch(() => true));
+    this.updateDidNotHappen(version, runningVersion);
+  }
+
+  /**
+   * Tell the pages that this Hub is not being replaced after all. `reason` is for an update that ended before
+   * the updater ran. The updater writes down its own, unless somebody stopped it.
+   */
+  private updateDidNotHappen(version: string, runningVersion: string | null, reason?: string): void {
+    const last = readFailedUpdate(runningVersion);
+    if (reason !== undefined || last === null) {
+      const failed: FailedUpdate = {
+        version,
+        reason: reason ?? 'The updater stopped before it was done.',
+        // A version that ran here once and did not work is still one that the daily check leaves alone.
+        tried: last?.version === version && last.tried,
+      };
+      try {
+        fs.writeFileSync(FAILED_UPDATE_PATH, `${JSON.stringify(failed)}\n`);
+      } catch (error) {
+        this.logger.warn(`Could not write ${FAILED_UPDATE_PATH}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    this.askedUpdateUnderWay = false;
+    this.hubPages?.announceUpdate(false);
+  }
+
   private async pullHubImage(imageRef: string): Promise<void> {
     try {
       // Pull before anything is written: a registry failure leaves the node exactly as it was. The
@@ -704,7 +770,10 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       this.logger.info(`Successfully pulled ${imageRef}`);
     } catch (error) {
       this.logger.error('Failed to pull new Hub image', error);
-      throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new InternalServerErrorException(
+        `The new version could not be downloaded. Docker says: ${message.replace(/^docker exited with code \d+: /, '')}`,
+      );
     }
   }
 

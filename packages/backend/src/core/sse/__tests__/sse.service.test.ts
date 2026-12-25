@@ -30,6 +30,7 @@ describe('SSEService app stream', () => {
     // The constructor arms a one-minute topic sweep; drop it so vitest can exit.
     service.onApplicationShutdown();
     vi.unstubAllEnvs();
+    fs.rmSync(FAILED_UPDATE_PATH, { force: true });
   });
 
   const collect = (count: number) => firstValueFrom(service.getAppEventsObservable().pipe(take(count), toArray()));
@@ -64,6 +65,33 @@ describe('SSEService app stream', () => {
     fs.writeFileSync(FAILED_UPDATE_PATH, '{"version":"0.2.72","reason":"The new version kept restarting.","tried":true}\n');
     const [reached] = await collect(1);
     expect(JSON.parse(reached.data as string)).toEqual({ event: 'hub_hello', version: '0.2.72' });
+  });
+
+  // The Hub is only replaced when an update works. When it fails before that, no page reconnects.
+  it('greets the open pages again when an update begins, and when it ended and this Hub still runs', async () => {
+    const pages = [collect(3), collect(3)];
+
+    service.announceUpdate(true);
+    fs.mkdirSync(path.dirname(FAILED_UPDATE_PATH), { recursive: true });
+    fs.writeFileSync(FAILED_UPDATE_PATH, '{"version":"0.2.73","reason":"The disk is too full.","tried":false}\n');
+    service.announceUpdate(false);
+
+    for (const page of pages) {
+      expect((await page).map((event) => JSON.parse(event.data as string)).slice(1)).toEqual([
+        { event: 'hub_hello', version: '0.2.72', updateUnderWay: true },
+        { event: 'hub_hello', version: '0.2.72', failedUpdate: '0.2.73' },
+      ]);
+    }
+  });
+
+  it('tells a page that loads during an update that one is under way, and nothing of the try before', async () => {
+    fs.mkdirSync(path.dirname(FAILED_UPDATE_PATH), { recursive: true });
+    fs.writeFileSync(FAILED_UPDATE_PATH, '{"version":"0.2.73","reason":"The new version kept restarting.","tried":true}\n');
+    service.announceUpdate(true);
+
+    const [first] = await collect(1);
+
+    expect(JSON.parse(first.data as string)).toEqual({ event: 'hub_hello', version: '0.2.72', updateUnderWay: true });
   });
 
   it('still delivers ordinary app events after the hello', async () => {

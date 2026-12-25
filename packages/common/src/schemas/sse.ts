@@ -197,6 +197,12 @@ const hubHelloEventSchema = z.object({
    * this it cannot tell a Hub that went back from an old one that has not stopped yet. Absent otherwise.
    */
   failedUpdate: z.string().optional(),
+  /**
+   * This Hub is downloading or installing an update that somebody asked for. A page that was loaded again
+   * meanwhile, or that belongs to somebody else, learns of it here. Absent otherwise. The Hub greets its open
+   * pages once more when such an update begins, and when it is over and this Hub still runs.
+   */
+  updateUnderWay: z.boolean().optional(),
 });
 
 /**
