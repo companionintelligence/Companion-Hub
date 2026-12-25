@@ -67,6 +67,19 @@ describe('MainExceptionFilter', () => {
     expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ message: 'INTERNAL_SERVER_ERROR' }));
   });
 
+  it('names a request that Portal answered with an error in the log', () => {
+    request.url = '/api/store/alternatives';
+    request.path = '/api/store/alternatives';
+
+    filter.catch(
+      new TranslatableError('PORTAL_REQUEST_FAILED', { status: '500', path: '/store/alternatives' }, HttpStatus.BAD_GATEWAY),
+      createHost(),
+    );
+
+    expect(logger.warn).toHaveBeenCalledWith('Portal request failed while calling: /api/store/alternatives (500 for /store/alternatives)');
+    expect(response.status).toHaveBeenCalledWith(HttpStatus.BAD_GATEWAY);
+  });
+
   it('returns JSON for desktop-exchange errors instead of redirecting to login', () => {
     filter.catch(new BadRequestException('Invalid or expired desktop exchange token'), createHost());
 

@@ -99,6 +99,9 @@ export class MainExceptionFilter implements ExceptionFilter {
         { route: request.path, errorCode: exception.errorCode },
         { debounceKey: `portal-unreachable:${exception.errorCode}` },
       );
+    } else if (exception instanceof TranslatableError && exception.message === 'PORTAL_REQUEST_FAILED') {
+      const { intlParams } = exception.getResponse() as { intlParams?: { status?: string; path?: string } };
+      this.logger.warn(`Portal request failed while calling: ${request.url} (${intlParams?.status} for ${intlParams?.path})`);
     }
 
     if (this.tryRedirectPortalSsoError(request, response)) {
