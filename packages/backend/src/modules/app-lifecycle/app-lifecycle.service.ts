@@ -930,6 +930,17 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     void action().catch((err) => this.logLifecycleHandlerError(command, appUrn, err));
   }
 
+  /**
+   * Tells CI-Server what a newly installed app can do. The worker does it: it ends the install itself, so the
+   * publisher, which used to, finds nothing left to complete and never did it (CI-Hub#2376).
+   */
+  private async registerIntentsOfInstalled(appUrn: AppUrn): Promise<void> {
+    const info = this.appIntentSyncService && (await this.appFilesManager.getInstalledAppInfo(appUrn));
+    if (info) {
+      await this.appIntentSyncService?.registerAppIntents(appUrn, info);
+    }
+  }
+
   /** Answers a command that will not run because its app was already settled. A failed reply is only logged. */
   private async endSettledCommand(
     data: z.infer<typeof appEventSchema>,
@@ -1101,6 +1112,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
         // sent to it as "already being installed", the sync's own custom-domain restart included.
         if (isInstall) {
           this.operationRegistry.clear(data.appUrn, data.requestId);
+          this.fireAndForgetLifecycle('register-intents', data.appUrn, () => this.registerIntentsOfInstalled(data.appUrn));
         }
         if (data.command === 'uninstall') {
           await this.finishUninstallNobodyWaitsFor(data.appUrn, data.deleteAllData, result);
@@ -2366,11 +2378,6 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
           if (claimed) {
             await this.appRepository.updateAppById(appId, { status: 'running' });
             this.sseService.emit('app', { event: 'install_success', appUrn, appStatus: 'running', movedHostPort });
-
-            const appIntentSyncService = this.appIntentSyncService;
-            if (appIntentSyncService) {
-              this.fireAndForgetLifecycle('register-intents', appUrn, () => appIntentSyncService.registerAppIntents(appUrn, appInfo));
-            }
 
             if (recordExposedLocal || (appInfo.exposable && !exposedLocal)) {
               await this.syncExposure();

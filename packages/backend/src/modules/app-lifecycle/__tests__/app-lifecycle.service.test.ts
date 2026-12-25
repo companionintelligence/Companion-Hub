@@ -2902,6 +2902,52 @@ describe('AppLifecycleService', () => {
      * the registry, so a second install restarted the new app right after it installed, and an
      * uninstall never finished and left a row that "started" with no containers.
      */
+    // The worker ends an install itself, so the publisher skipped its own last step and an app's intents were
+    // never registered (CI-Hub#2376). Both halves run here, as in the Hub.
+    describe('the intents an installed app declares', () => {
+      const installedInfo = { ...baseAppInfo, agents: { intents: [{ name: 'notes.create' }] } };
+      const execute = vi.fn();
+      let registerAppIntents: ReturnType<typeof vi.fn>;
+
+      beforeEach(() => {
+        registerAppIntents = vi.fn().mockResolvedValue(undefined);
+        (service as any).appIntentSyncService = { registerAppIntents };
+        appFilesManager.getInstalledAppInfo.mockResolvedValue(installedInfo as any);
+        commandFactory.createCommand.mockReturnValue({ execute } as any);
+        execute.mockResolvedValue({ success: true, message: 'installed' });
+        appEventsQueue.publish.mockImplementation(
+          (message) => new Promise((resolve) => void service.invokeCommand(message as any, async (result) => resolve(result as any))),
+        );
+      });
+
+      it('are registered once its install went through', async () => {
+        await service.installApp({ actor: TEST_ACTOR, appUrn, form: {} });
+
+        await vi.waitFor(() => expect(registerAppIntents).toHaveBeenCalledExactlyOnceWith(appUrn, installedInfo));
+        expect(execute).toHaveBeenCalledOnce();
+      });
+
+      it('are registered for an install that resumed after a Hub restart', async () => {
+        appsRepository.getAppByUrn.mockResolvedValue({ id: 1, status: 'installing' } as any);
+
+        await service.invokeCommand(
+          { appUrn, command: 'install', requestId: '00000000-0000-4000-8000-000000000030', form: {} } as any,
+          vi.fn().mockResolvedValue(undefined),
+        );
+
+        await vi.waitFor(() => expect(registerAppIntents).toHaveBeenCalledExactlyOnceWith(appUrn, installedInfo));
+      });
+
+      it('are not registered when its install failed', async () => {
+        execute.mockResolvedValue({ success: false, message: 'no such image' });
+
+        await service.installApp({ actor: TEST_ACTOR, appUrn, form: {} });
+        await vi.waitFor(() => expect(operationRegistry.get(appUrn)).toBeUndefined());
+
+        expect(registerAppIntents).not.toHaveBeenCalled();
+      });
+    });
+
     describe('while the same app is still installing or uninstalling', () => {
       const held = <T>() => {
         let release!: (value: T) => void;
