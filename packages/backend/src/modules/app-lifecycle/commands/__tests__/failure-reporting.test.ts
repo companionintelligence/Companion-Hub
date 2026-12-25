@@ -1,9 +1,10 @@
 import { TranslatableError } from '@/common/error/translatable-error';
-import { type AppFailureContext, ErrorReportingService } from '@/core/error-reporting/error-reporting.service';
+import { type AppFailureContext, classifyAppFailure, ErrorReportingService } from '@/core/error-reporting/error-reporting.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import type { ModuleRef } from '@nestjs/core';
 import { describe, expect, it } from 'vitest';
 import {
+  APP_DATA_MOVE_CODE,
   AppLifecycleError,
   DOCKER_HUB_RATE_LIMITED_CODE,
   DOCKER_HUB_RATE_LIMITED_USER_MESSAGE,
@@ -20,6 +21,7 @@ import {
   ROCM_KFD_MISSING_USER_MESSAGE,
 } from '../app-lifecycle-errors';
 import { reportAndTranslateAppError } from '../failure-reporting';
+import { AppDataMoveError } from '@/modules/apps/app-data-moves';
 import { NestedBindMountsError } from '@/modules/docker/bind-mount-guard';
 
 type ModuleRefLookup = { token: unknown; options: unknown };
@@ -152,6 +154,21 @@ describe('reportAndTranslateAppError — result translation', () => {
     });
     expect(reported).toEqual([
       { appUrn: 'ci-openclaw:ci-marketplace', phase: 'start', message: refusal.message, errorCode: NESTED_BIND_MOUNTS_CODE },
+    ]);
+  });
+
+  it("gives data that can't be moved a code, so the app's page keeps the reason", async () => {
+    const { moduleRef, reported } = createHarness();
+    const refusal = new AppDataMoveError('Can\'t move "data/db" to "data/app/db" for "ci-openclaw": the disk is full.', {
+      cause: new Error('ENOSPC: no space left on device, rename'),
+    });
+
+    const result = await reportAndTranslateAppError(moduleRef, refusal, 'ci-openclaw:ci-marketplace', 'start');
+
+    expect(result).toMatchObject({ success: false, message: refusal.message, errorCode: APP_DATA_MOVE_CODE });
+    // The report still tells a full disk from a fault of the app.
+    expect(reported.map(({ message, errorCode }) => classifyAppFailure(message, errorCode))).toEqual([
+      { category: 'user_environment', errorClass: 'disk-full' },
     ]);
   });
 
