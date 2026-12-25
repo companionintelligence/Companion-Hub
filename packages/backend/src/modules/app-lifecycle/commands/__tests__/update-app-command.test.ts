@@ -130,6 +130,9 @@ describe('UpdateAppCommand', () => {
       await command.execute(appUrn, {});
 
       expect(order.slice(order.indexOf('pull'))).toEqual(['pull', 'move', 'up']);
+      const renames = [['data/db', 'data/app/db']] as const;
+      await appFilesManager.applyDataMoves.mock.calls[0]?.[1]?.(renames);
+      expect(dockerService.renameInAppDataDirAsRoot).toHaveBeenCalledWith(appUrn, renames);
       for (const [, , options] of (command as any).ensureAppDir.mock.calls) {
         expect(options).toMatchObject({ applyDataMoves: false });
       }
@@ -181,7 +184,7 @@ describe('UpdateAppCommand', () => {
     });
 
     it('rolls the data back from the backup when a move fails, as it does for a new version that fails', async () => {
-      appFilesManager.applyDataMoves.mockRejectedValue(new Error('both places hold files'));
+      appFilesManager.applyDataMoves.mockRejectedValue(new Error('the disk is full'));
 
       const result = await command.execute(appUrn, {});
 

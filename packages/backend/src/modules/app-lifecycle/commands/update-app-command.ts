@@ -304,7 +304,7 @@ export class UpdateAppCommand extends AppLifecycleCommand {
         // The new version's data layout, if it changed one (`data_moves`). The app is down, and from
         // here a failure rolls the data back from the backup or snapshot, the moves with it. A stopped
         // app gets them at its next start (prepareAppComposeDir).
-        await appFilesManager.applyDataMoves(appUrn);
+        await appFilesManager.applyDataMoves(appUrn, (renames) => dockerService.renameInAppDataDirAsRoot(appUrn, renames));
         await dockerService.composeApp(appUrn, 'up --detach --force-recreate --remove-orphans');
         checkpoint('after starting the new version');
 

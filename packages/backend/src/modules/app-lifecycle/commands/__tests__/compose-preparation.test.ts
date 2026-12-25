@@ -14,6 +14,7 @@ import { ResourceAllocatorService } from '@/modules/system/resource-allocator.se
 import { appEventSchema, type AppEventFormInput } from '@/modules/queue/entities/app-events';
 import type { AppUrn } from '@ci-hub/common/types';
 import { NestedBindMountsError } from '@/modules/docker/bind-mount-guard';
+import { DockerService } from '@/modules/docker/docker.service';
 import { prepareAppComposeDir } from '../compose-preparation';
 
 /** One captured `DockerComposeBuilder.getDockerCompose(...)` invocation, by parameter name. */
@@ -182,6 +183,7 @@ interface Stubs {
   resourceAllocator: { getEffectiveAppDefaults: Stub; getDockerCapacity: Stub; getDockerServerVersion: Stub };
   registrationService: { getDeviceRegistrationInfo: Stub };
   appsRepository: { getAppCustomDomain: Stub; getApps: Stub };
+  dockerService: { renameInAppDataDirAsRoot: Stub };
   docker: { pruneContainers: Stub; listContainers: Stub };
 }
 
@@ -228,6 +230,7 @@ const createHarness = () => {
     },
     registrationService: { getDeviceRegistrationInfo: vi.fn().mockResolvedValue({ hubSubdomain: 'hub-desk-acme', slug: 'acme' }) },
     appsRepository: { getAppCustomDomain: vi.fn().mockResolvedValue(null), getApps: vi.fn().mockResolvedValue([]) },
+    dockerService: { renameInAppDataDirAsRoot: vi.fn().mockResolvedValue(true) },
     docker: {
       pruneContainers: vi.fn().mockResolvedValue({ ContainersDeleted: [], SpaceReclaimed: 0 }),
       listContainers: vi.fn().mockResolvedValue([]),
@@ -244,6 +247,7 @@ const createHarness = () => {
       if (token === ResourceAllocatorService) return stubs.resourceAllocator;
       if (token === RegistrationService) return stubs.registrationService;
       if (token === AppsRepository) return stubs.appsRepository;
+      if (token === DockerService) return stubs.dockerService;
       // A new collaborator must be wired here deliberately rather than silently resolving undefined.
       throw new Error(`Unexpected moduleRef.get token: ${String((token as { name?: string })?.name ?? token)}`);
     },
@@ -360,12 +364,22 @@ describe('prepareAppComposeDir', () => {
       expect(stubs.appFilesManager.createVolumeHostDirs).toHaveBeenCalled();
     });
 
-    it('stops the prepare when a move would overwrite files', async () => {
+    it("hands them the way to move another user's folders", async () => {
       const { stubs, moduleRef, docker } = createHarness();
       stubs.appFilesManager.declaresDataMoves.mockResolvedValue(true);
-      stubs.appFilesManager.applyDataMoves.mockRejectedValue(new Error('both places hold files'));
+      await prepareAppComposeDir(moduleRef, docker, APP_URN, makeForm());
 
-      await expect(prepareAppComposeDir(moduleRef, docker, APP_URN, makeForm())).rejects.toThrow('both places hold files');
+      const renames = [['data/db', 'data/app/db']];
+      await expect(stubs.appFilesManager.applyDataMoves.mock.calls[0]?.[1](renames)).resolves.toBe(true);
+      expect(stubs.dockerService.renameInAppDataDirAsRoot).toHaveBeenCalledWith(APP_URN, renames);
+    });
+
+    it("stops the prepare when the app's data can't be moved", async () => {
+      const { stubs, moduleRef, docker } = createHarness();
+      stubs.appFilesManager.declaresDataMoves.mockResolvedValue(true);
+      stubs.appFilesManager.applyDataMoves.mockRejectedValue(new Error('the disk is full'));
+
+      await expect(prepareAppComposeDir(moduleRef, docker, APP_URN, makeForm())).rejects.toThrow('the disk is full');
       expect(stubs.appFilesManager.createVolumeHostDirs).not.toHaveBeenCalled();
     });
 
