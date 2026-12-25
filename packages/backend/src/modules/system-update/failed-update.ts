@@ -37,6 +37,19 @@ export function didNotWorkHere(version: string, failed: FailedUpdate | null): bo
   return failed !== null && !semver.gt(version, failed.version);
 }
 
+/**
+ * For an update that ended while this Hub still runs. Throws when it can't be written, on a full disk for one,
+ * and the record from before then stays.
+ *
+ * Renamed into place, because a record that the updater left belongs to root. The Hub may not write into that
+ * file, but the folder is its own, so it can put another file there.
+ */
+export function writeFailedUpdate(failed: FailedUpdate): void {
+  const temporary = `${FAILED_UPDATE_PATH}.tmp`;
+  fs.writeFileSync(temporary, `${JSON.stringify(failed)}\n`);
+  fs.renameSync(temporary, FAILED_UPDATE_PATH);
+}
+
 /** For an update that somebody else takes over, so the outcome of an older one is not mistaken for its own. */
 export function forgetFailedUpdate(): void {
   try {

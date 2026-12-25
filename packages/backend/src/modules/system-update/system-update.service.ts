@@ -44,7 +44,7 @@ import {
   selectReleaseTarget,
 } from './hub-deployment';
 import type { UpdateBlocks } from './dto/update-blocks.dto';
-import { didNotWorkHere, FAILED_UPDATE_PATH, type FailedUpdate, forgetFailedUpdate, readFailedUpdate } from './failed-update';
+import { didNotWorkHere, FAILED_UPDATE_PATH, type FailedUpdate, forgetFailedUpdate, readFailedUpdate, writeFailedUpdate } from './failed-update';
 import { HUB_PAGES, type HubPages } from './hub-pages';
 import { HUB_USE, type HubUse } from './hub-use';
 import { buildStackUpdaterRunArgs, buildStackUpdaterScript, ENV_RESTORE_VARIABLE, stackUpdaterContainerName } from './stack-updater';
@@ -749,7 +749,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
         tried: last?.version === version && last.tried,
       };
       try {
-        fs.writeFileSync(FAILED_UPDATE_PATH, `${JSON.stringify(failed)}\n`);
+        writeFailedUpdate(failed);
       } catch (error) {
         this.logger.warn(`Could not write ${FAILED_UPDATE_PATH}: ${error instanceof Error ? error.message : String(error)}`);
       }

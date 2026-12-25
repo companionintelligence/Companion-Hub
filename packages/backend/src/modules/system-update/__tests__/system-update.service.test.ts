@@ -41,6 +41,7 @@ vi.mock('node:fs', () => ({
     fstatSync: vi.fn(),
     lstatSync: vi.fn(),
     closeSync: vi.fn(),
+    renameSync: vi.fn(),
     rmSync: vi.fn(),
     constants: { O_RDONLY: 0, O_NOFOLLOW: 0o400000, O_NONBLOCK: 0o4000 },
     promises: { writeFile: vi.fn() },
@@ -877,7 +878,11 @@ describe('SystemUpdateService', () => {
   // An update that works replaces this Hub, and the new one greets the pages. Every other end left them waiting.
   describe('what the open pages hear of an update that somebody asked for', () => {
     let pages: { announceUpdate: ReturnType<typeof vi.fn<(underWay: boolean) => void>> };
-    const failedUpdate = () => JSON.parse(lastWrite(FAILED_UPDATE_PATH) ?? 'null');
+    /** The record this Hub put in place, or null when it left the one that was there. */
+    const failedUpdate = () => {
+      const [from, to] = vi.mocked(fs.renameSync).mock.lastCall ?? [];
+      return to === FAILED_UPDATE_PATH ? JSON.parse(lastWrite(String(from)) ?? 'null') : null;
+    };
 
     beforeEach(() => {
       vi.useFakeTimers();
@@ -909,7 +914,7 @@ describe('SystemUpdateService', () => {
       expect(failedUpdate()).toEqual({ version: '0.2.71', reason: `The new version could not be downloaded. Docker says: ${stderr}`, tried: false });
       expect(pages.announceUpdate.mock.calls).toEqual([[true], [false]]);
       // The greeting reads it.
-      const written = vi.mocked(fs.writeFileSync).mock.invocationCallOrder.at(-1);
+      const written = vi.mocked(fs.renameSync).mock.invocationCallOrder.at(-1);
       expect(written).toBeLessThan(pages.announceUpdate.mock.invocationCallOrder[1] as number);
     });
 
@@ -951,7 +956,7 @@ describe('SystemUpdateService', () => {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(pages.announceUpdate.mock.calls).toEqual([[true], [false]]);
       // The updater's own words stay.
-      expect(lastWrite(FAILED_UPDATE_PATH)).toBeUndefined();
+      expect(failedUpdate()).toBeNull();
     });
 
     it('says so too when somebody stopped the updater, which then left no word', async () => {
