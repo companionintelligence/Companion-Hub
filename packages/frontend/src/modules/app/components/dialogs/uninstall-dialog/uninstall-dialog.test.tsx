@@ -82,7 +82,30 @@ describe('UninstallDialog', () => {
     expect(screen.queryByText(/connected to CI Memory/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Uninstall' }));
-    expect(h.mutate).toHaveBeenCalledWith({ path: { urn: 'plane:ci-marketplace' }, body: { deleteAllData: true, force: false } });
+    expect(h.mutate).toHaveBeenCalledWith({ path: { urn: 'plane:ci-marketplace' }, body: { deleteAllData: false, force: false } });
+  });
+
+  // It opened with Delete all data on, so pressing Uninstall straight away also deleted the app's data and backups.
+  it('opens with Delete all data off and says the data, backups and user config stay', () => {
+    render(<UninstallDialog info={normalApp} isOpen onClose={vi.fn()} canReset />);
+
+    expect(screen.getByRole('switch', { name: 'Delete all data' })).not.toBeChecked();
+    expect(screen.getByText(DATA_KEPT)).toBeInTheDocument();
+    expect(screen.queryByText(DATA_LOST)).not.toBeInTheDocument();
+    expect(screen.queryByText(RESET_HINT)).not.toBeInTheDocument();
+  });
+
+  it('opens with Delete all data off again after it was turned on and the dialog was closed', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<UninstallDialog info={normalApp} isOpen onClose={vi.fn()} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Delete all data' }));
+    expect(screen.getByRole('switch', { name: 'Delete all data' })).toBeChecked();
+
+    rerender(<UninstallDialog info={normalApp} isOpen={false} onClose={vi.fn()} />);
+    rerender(<UninstallDialog info={normalApp} isOpen onClose={vi.fn()} />);
+
+    expect(screen.getByRole('switch', { name: 'Delete all data' })).not.toBeChecked();
   });
 
   it('asks "Uninstall <name>?" with no space before the question mark', () => {
@@ -91,8 +114,11 @@ describe('UninstallDialog', () => {
     expect(screen.getByRole('dialog', { name: 'Uninstall Plane?' })).toBeInTheDocument();
   });
 
-  it('says the data and its backups will be lost while Delete all data is on', () => {
+  it('says the data and its backups will be lost while Delete all data is on', async () => {
+    const user = userEvent.setup();
     render(<UninstallDialog info={normalApp} isOpen onClose={vi.fn()} canReset />);
+
+    await user.click(screen.getByRole('switch', { name: 'Delete all data' }));
 
     expect(screen.getByRole('switch', { name: 'Delete all data' })).toBeChecked();
     expect(screen.getByText(DATA_LOST)).toBeInTheDocument();
@@ -100,17 +126,30 @@ describe('UninstallDialog', () => {
     expect(screen.queryByText(DATA_KEPT)).not.toBeInTheDocument();
   });
 
-  it('points at Reset app only when the page offers it', () => {
+  it('points at Reset app only when the page offers it', async () => {
+    const user = userEvent.setup();
     render(<UninstallDialog info={normalApp} isOpen onClose={vi.fn()} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Delete all data' }));
 
     expect(screen.getByText(DATA_LOST)).toBeInTheDocument();
     expect(screen.queryByText(RESET_HINT)).not.toBeInTheDocument();
   });
 
-  it('says the data will be kept once Delete all data is off, and uninstalls without deleting it', async () => {
+  it('deletes the data only once Delete all data is turned on', async () => {
     const user = userEvent.setup();
     render(<UninstallDialog info={normalApp} isOpen onClose={vi.fn()} />);
 
+    await user.click(screen.getByRole('switch', { name: 'Delete all data' }));
+    await user.click(screen.getByRole('button', { name: 'Uninstall' }));
+    expect(h.mutate).toHaveBeenCalledWith({ path: { urn: 'plane:ci-marketplace' }, body: { deleteAllData: true, force: false } });
+  });
+
+  it('says the data will be kept once Delete all data is turned off again, then uninstalls without deleting it', async () => {
+    const user = userEvent.setup();
+    render(<UninstallDialog info={normalApp} isOpen onClose={vi.fn()} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Delete all data' }));
     await user.click(screen.getByRole('switch', { name: 'Delete all data' }));
 
     expect(screen.getByText(DATA_KEPT)).toBeInTheDocument();
@@ -141,7 +180,7 @@ describe('UninstallDialog', () => {
     expect(submit).toBeEnabled();
 
     await user.click(submit);
-    expect(h.mutate).toHaveBeenCalledWith({ path: { urn: 'ci-memory:ci-marketplace' }, body: { deleteAllData: true, force: true } });
+    expect(h.mutate).toHaveBeenCalledWith({ path: { urn: 'ci-memory:ci-marketplace' }, body: { deleteAllData: false, force: true } });
   });
 
   it('shows a generic warning and still gates when the consumer list could not be verified', async () => {
@@ -155,7 +194,7 @@ describe('UninstallDialog', () => {
 
     await user.click(screen.getByRole('switch', { name: 'I understand — disconnect these apps and proceed' }));
     await user.click(submit);
-    expect(h.mutate).toHaveBeenCalledWith({ path: { urn: 'ci-memory:ci-marketplace' }, body: { deleteAllData: true, force: true } });
+    expect(h.mutate).toHaveBeenCalledWith({ path: { urn: 'ci-memory:ci-marketplace' }, body: { deleteAllData: false, force: true } });
   });
 
   it('treats the provider like a normal app when no consumers are connected', async () => {
@@ -166,7 +205,7 @@ describe('UninstallDialog', () => {
     expect(screen.queryByText(/connected to CI Memory/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Uninstall' }));
-    expect(h.mutate).toHaveBeenCalledWith({ path: { urn: 'ci-memory:ci-marketplace' }, body: { deleteAllData: true, force: false } });
+    expect(h.mutate).toHaveBeenCalledWith({ path: { urn: 'ci-memory:ci-marketplace' }, body: { deleteAllData: false, force: false } });
   });
 
   it('toasts and re-syncs the app on a failed uninstall so the status never sticks on "uninstalling"', () => {

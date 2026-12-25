@@ -10,7 +10,7 @@ import type { AppInfo } from '@/types/app.types';
 import type { TranslatableError } from '@/types/error.types';
 import { AlertTriangle } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 
@@ -33,11 +33,19 @@ export const UninstallDialog = ({ info, isOpen, onClose, canReset = false, portE
   const queryClient = useQueryClient();
   const { setOptimisticStatus } = useAppStatus();
 
-  const [shouldDeleteAllData, setShouldDeleteAllData] = useState(true);
+  // Delete all data starts off each time the dialog opens: a person who only wants the app gone keeps its data,
+  // backups and user config unless they turn it on. Always mounted, so a choice from an earlier opening is reset too.
+  const [shouldDeleteAllData, setShouldDeleteAllData] = useState(false);
   const { requiresForce, consumers, unableToVerify, forceConfirmed, setForceConfirmed, submitDisabled } = useMemoryProviderForceGate(
     info.urn,
     isOpen,
   );
+
+  useEffect(() => {
+    if (isOpen) {
+      setShouldDeleteAllData(false);
+    }
+  }, [isOpen]);
 
   const uninstallMutation = useMutation({
     ...uninstallAppMutation(),
@@ -102,7 +110,8 @@ export const UninstallDialog = ({ info, isOpen, onClose, canReset = false, portE
             onClick={() =>
               uninstallMutation.mutate({
                 path: { urn: info.urn },
-                body: { deleteAllData: shouldDeleteAllData, force: requiresForce && forceConfirmed },
+                // A port expose has no data to keep and no switch, so its removal still clears everything, as before.
+                body: { deleteAllData: isPortExpose || shouldDeleteAllData, force: requiresForce && forceConfirmed },
               })
             }
             disabled={submitDisabled}
