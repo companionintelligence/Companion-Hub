@@ -2688,6 +2688,7 @@
   "MEMORY_CONNECT_BLOCKED_ADDRESS_REFUSED": "CI Memory has no public address, so this app can't connect to it. Open CI Memory's page to see why and what you can change.",
   "MEMORY_CONNECT_BLOCKED_LOOPBACK_ONLY": "CI Memory is only reachable on your local network, and this page reached the Hub another way. Open the Hub by its local address, such as http://192.168.1.20, and connect from there, or give CI Memory a Public web address.",
   "MEMORY_CONNECT_BLOCKED_HUB_COMPUTER_ONLY": "CI Memory's port is open on the Hub's own computer only, so this browser can't open its connect page. Connect from a browser on the Hub's computer, or give CI Memory a Public web address.",
+  "MEMORY_CONNECT_BLOCKED_HUB_COMPUTER_ONLY_TAILNET": "CI Memory is on This machine only, so its connect page can't open at the Hub's Private VPN address, not even in a browser on the Hub's own computer. Put CI Memory on Private VPN to connect from here, or give it a Public web address.",
   "ROOT_CONNECTING": "Connecting…",
   "MOBILE_CONNECT_TITLE": "Connect to your Hub",
   "MOBILE_CONNECT_DESC": "Sign in to your Companion Intelligence account to find the Hubs you own.",
