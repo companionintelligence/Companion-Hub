@@ -5,6 +5,7 @@ import es from '@ci-hub/common/i18n/translations/es-ES.json';
 import i18next from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 
+import { withEnglish } from '@/lib/i18n/with-english';
 import { QueuedInstallsIndicator } from './queued-installs-indicator';
 
 vi.mock('react-i18next', () => ({
@@ -24,15 +25,13 @@ vi.mock('react-i18next', () => ({
 }));
 
 describe('install queue wording', () => {
-  // i18n-provider stores every fetched language as { ...en, ...fetched }, so a language file
-  // has to carry the same plural keys as en.json or the English ones win.
   it.each([
     ['en', en, '1 install waiting in queue', '2 installs waiting in queue'],
     ['en-US', enUS, '1 install waiting in queue', '2 installs waiting in queue'],
     ['es-ES', es, '1 instalación esperando en la cola', '2 instalaciones esperando en la cola'],
   ])('counts one waiting install in the singular in %s', async (lng, fetched, one, two) => {
     const i18n = i18next.createInstance();
-    await i18n.init({ lng, resources: { [lng]: { translation: { ...en, ...fetched } } } });
+    await i18n.init({ lng, fallbackLng: 'en', resources: { [lng]: { translation: withEnglish(fetched) }, en: { translation: en } } });
 
     expect(i18n.t('INSTALL_QUEUE_WAITING_ONLY', { count: 1 })).toBe(one);
     expect(i18n.t('INSTALL_QUEUE_WAITING_ONLY', { count: 2 })).toBe(two);

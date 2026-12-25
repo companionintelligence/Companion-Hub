@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import i18next from 'i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withEnglish } from '@/lib/i18n/with-english';
 import type { LemonadeStatus } from '@/modules/onboarding/helpers/ai-setup-types';
 import { LemonadeSetupCard } from '../lemonade-setup-card';
 
@@ -266,9 +267,8 @@ describe('LemonadeSetupCard', () => {
 });
 
 describe('downloaded count wording', () => {
-  // i18n-provider stores every fetched language as { ...en, ...fetched }. A file without its own forms
-  // takes English's, so a language with one plural form (Japanese: `_other` for every count) showed
-  // "1 models downloaded". Each file needs every form its counts reach, from 1 up: the card shows none for 0.
+  // A file without its own forms shows this text in English. Each file needs every form its counts reach,
+  // from 1 up: the card shows none for 0.
   const TRANSLATIONS = resolve(__dirname, '../../../../../../../common/i18n/translations');
   const load = (file: string) => JSON.parse(readFileSync(join(TRANSLATIONS, file), 'utf8')) as Record<string, string>;
   const en = load('en.json');
@@ -278,7 +278,7 @@ describe('downloaded count wording', () => {
   const translate = async (file: string) => {
     const lng = file.replace(/\.json$/, '');
     const i18n = i18next.createInstance();
-    await i18n.init({ lng, fallbackLng: 'en', resources: { en: { translation: en }, [lng]: { translation: { ...en, ...load(file) } } } });
+    await i18n.init({ lng, fallbackLng: 'en', resources: { [lng]: { translation: withEnglish(load(file)) }, en: { translation: en } } });
     return (count: number) => i18n.t(KEY, { count });
   };
 
