@@ -337,6 +337,15 @@ describe('DockerService', () => {
       expect(child_process.spawn).not.toHaveBeenCalled();
     });
 
+    // The name of an image can carry a secret of the app's env to a registry of the override's choice.
+    it('refuses to download the images of a stored override the sandbox does not allow, and runs nothing', async () => {
+      useUserConfig(REFUSED);
+
+      await expect(service.composeApp(appUrn, 'pull --policy always')).rejects.toThrow(/COMPOSE_OVERRIDE_SETTING_NOT_ALLOWED/);
+
+      expect(child_process.spawn).not.toHaveBeenCalled();
+    });
+
     it('refuses to create containers from an override that cannot be read', async () => {
       useUserConfig('services:\n  web: [');
 
@@ -393,6 +402,73 @@ describe('DockerService', () => {
       composeRuns();
       await service.composeApp(appUrn, 'up --detach');
       expect(child_process.spawn).toHaveBeenCalledWith('docker', expect.arrayContaining(['up', '--detach']), expect.anything());
+    });
+  });
+
+  describe('servicesByImageHere', () => {
+    const appUrn = 'nitter:ci-marketplace' as any;
+
+    const composeConfigPrints = (output: string) => {
+      appFilesManager.getAppEnv.mockResolvedValue({ path: '/apps/nitter/app.env', content: 'FOO=BAR' });
+      appFilesManager.getUserEnv.mockResolvedValue({ path: '/apps/nitter/user.env', content: null });
+      appFilesManager.getDockerComposeYaml.mockResolvedValue({ path: '/apps/nitter/docker-compose.yml', content: 'services:' });
+      appFilesManager.getUserComposeFile.mockResolvedValue({ path: '/apps/nitter/user-compose.yml', content: null });
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1, userConfigEnabled: true } as any);
+      const config = createMockSpawnProcess();
+      (child_process.spawn as any)
+        .mockImplementationOnce(() => createComposeProbeProcess(0))
+        .mockImplementationOnce(() => {
+          setImmediate(() => {
+            config.stdout.emit('data', Buffer.from(output));
+            config.emit('close', 0);
+          });
+          return config;
+        });
+    };
+    const imagesHere = (architectures: Record<string, string>) => {
+      dockerode.getImage.mockImplementation((image: string) => {
+        const Architecture = architectures[image];
+        const inspect = Architecture ? vi.fn().mockResolvedValue({ Architecture }) : vi.fn().mockRejectedValue(new Error(`No such image: ${image}`));
+        return { inspect } as any;
+      });
+    };
+
+    it('tells the services whose image is on this computer from the others', async () => {
+      composeConfigPrints('services:\n  redis:\n    image: redis:alpine\n  web:\n    image: zedeus/nitter:latest\n');
+      imagesHere({ 'redis:alpine': 'amd64' });
+
+      await expect(service.servicesByImageHere(appUrn)).resolves.toEqual({ here: ['redis'], missing: ['web'] });
+
+      // The compose Compose itself runs, with the user config merged in.
+      expect(child_process.spawn).toHaveBeenLastCalledWith('docker', expect.arrayContaining(['compose', 'config']), expect.anything());
+    });
+
+    // `up --pull missing` downloads such an image, so an app that has only this one can't come up without the registry.
+    it('counts an image for another platform than the service asks for as missing', async () => {
+      composeConfigPrints(
+        'services:\n  old:\n    image: a:1\n    platform: linux/amd64\n  web:\n    image: b:1\n    platform: linux/amd64\n  any:\n    image: a:1\n',
+      );
+      imagesHere({ 'a:1': 'arm64', 'b:1': 'amd64' });
+
+      await expect(service.servicesByImageHere(appUrn)).resolves.toEqual({ here: ['web', 'any'], missing: ['old'] });
+    });
+
+    // `docker compose config` would load the files it includes, which is part of what the sandbox refuses.
+    it('refuses a user config the app sandbox does not allow before Compose reads it', async () => {
+      composeConfigPrints('services:\n  web:\n    image: zedeus/nitter:latest\n');
+      appFilesManager.getUserComposeFile.mockResolvedValue({ path: '/apps/nitter/user-compose.yml', content: 'include:\n  - /etc/other.yml\n' });
+      appsRepository.getApps.mockResolvedValue([]);
+
+      await expect(service.servicesByImageHere(appUrn)).rejects.toThrow("a user config the app sandbox doesn't allow");
+
+      expect(child_process.spawn).not.toHaveBeenCalled();
+    });
+
+    it('fails when Docker cannot be asked, rather than call an image missing', async () => {
+      composeConfigPrints('services:\n  web:\n    image: zedeus/nitter:latest\n');
+      dockerode.getImage.mockReturnValue({ inspect: vi.fn().mockRejectedValue(new Error('connect ECONNREFUSED /var/run/docker.sock')) } as any);
+
+      await expect(service.servicesByImageHere(appUrn)).rejects.toThrow('ECONNREFUSED');
     });
   });
 

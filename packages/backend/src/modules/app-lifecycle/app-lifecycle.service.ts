@@ -1054,7 +1054,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
           },
           data,
         );
-        await reply({ success: false, cancelled: true, message: 'Operation cancelled before it started' });
+        await reply({ success: false, cancelled: true, rolledBack: true, message: 'Operation cancelled before it started' });
         this.operationRegistry.clear(data.appUrn, data.requestId);
         return;
       }
@@ -1210,8 +1210,27 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
       return;
     }
 
+    if (message?.command === 'start' || message?.command === 'restart') {
+      await this.finalizeCancelledStart(appUrn, message.command, message.statusBefore);
+      return;
+    }
+
     // Other commands report a cancelled-status resting state in later phases; nothing to do yet.
     this.logger.info(`[lifecycle] '${command}' for ${appUrn} cancelled (no finalization wired yet)`);
+  }
+
+  /**
+   * Settle a cancelled start or restart worker-side, as a cancelled update is. Such a command can only be cancelled
+   * before it touches a container, so the app is as it was and goes back to the status it had.
+   */
+  private async finalizeCancelledStart(appUrn: AppUrn, command: 'start' | 'restart', statusBefore: string | undefined) {
+    const app = await this.appRepository.getAppByUrn(appUrn).catch(() => null);
+    const status = this.statusAfterFailedCommand(undefined, (statusBefore as AppStatus | undefined) ?? 'stopped', 'stopped', true);
+    if (!app || !(await this.appRepository.updateAppByIdIfStatus(app.id, command === 'start' ? 'starting' : 'restarting', { status }))) {
+      return;
+    }
+    this.logger.info(`[lifecycle] ${command} of ${appUrn} cancelled; the app is ${status}`);
+    this.sseService.emit('app', { event: `${command}_cancelled`, appUrn, appStatus: status });
   }
 
   /**
@@ -1515,13 +1534,17 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
       appUrn,
       command: 'start',
       requestId,
+      statusBefore: app.status,
       form: this.lifecycleCommandForm(app.config, { skipPull, onlyRecreateChanged, stopIfNotUp }),
     })
       .then(async (raw) => {
-        const { success, message, errorCode, errorDetail, settingsPath, serviceFailure, movedHostPort, rolledBack } = raw as z.output<
-          typeof appEventResultSchema
-        >;
+        const { success, message, errorCode, errorDetail, settingsPath, serviceFailure, movedHostPort, warningCode, rolledBack, cancelled } =
+          raw as z.output<typeof appEventResultSchema>;
         keptOldContainers = keptOldContainers && keptContainersAfter({ success, errorCode, rolledBack });
+        if (cancelled) {
+          // Settled by the worker (`finalizeCancelledStart`).
+          return;
+        }
         if (success) {
           this.logger.info(`App ${appUrn} started successfully`);
           await this.settleCommandOutcome({
@@ -1534,6 +1557,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
             successOutcome: {
               status: 'running',
               event: 'start_success',
+              warningCode,
               clearPendingRestart: true,
               configAtDispatch: app.config,
               afterApply: async () => {
@@ -2629,12 +2653,15 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     const purgeEdgeCacheWhenSettled = this.exposureSyncService.takeEdgeCachePurgeDue(appUrn);
     // Until the queue answers, the containers that were up are still the old ones.
     let keptOldContainers = !STATUSES_MEANING_NOT_RUNNING.has(app.status);
-    this.publishRegistered(appUrn, requestId, { command: 'restart', appUrn, requestId, form })
+    this.publishRegistered(appUrn, requestId, { command: 'restart', appUrn, requestId, statusBefore: app.status, form })
       .then(async (raw) => {
-        const { success, message, errorCode, errorDetail, settingsPath, serviceFailure, movedHostPort, rolledBack } = raw as z.output<
-          typeof appEventResultSchema
-        >;
+        const { success, message, errorCode, errorDetail, settingsPath, serviceFailure, movedHostPort, warningCode, rolledBack, cancelled } =
+          raw as z.output<typeof appEventResultSchema>;
         keptOldContainers = keptOldContainers && keptContainersAfter({ success, errorCode, rolledBack });
+        if (cancelled) {
+          // Settled by the worker (`finalizeCancelledStart`).
+          return;
+        }
         if (success) {
           this.logger.info(`App ${appUrn} restarted successfully`);
           await this.settleCommandOutcome({
@@ -2647,6 +2674,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
             successOutcome: {
               status: 'running',
               event: 'restart_success',
+              warningCode,
               clearPendingRestart: true,
               configAtDispatch: app.config,
             },
@@ -2717,11 +2745,16 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
       appUrn,
       command: 'start',
       requestId,
+      statusBefore: app.status,
       form: this.lifecycleCommandForm(app.config, { skipPull, onlyRecreateChanged }),
     });
-    const { success, message, errorCode, errorDetail, settingsPath, serviceFailure, movedHostPort, rolledBack } = raw as z.output<
-      typeof appEventResultSchema
-    >;
+    const { success, message, errorCode, errorDetail, settingsPath, serviceFailure, movedHostPort, warningCode, rolledBack, cancelled } =
+      raw as z.output<typeof appEventResultSchema>;
+
+    if (cancelled) {
+      // Settled by the worker (`finalizeCancelledStart`).
+      return false;
+    }
 
     if (success) {
       this.logger.info(`App ${appUrn} started successfully`);
@@ -2735,6 +2768,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
         successOutcome: {
           status: 'running',
           event: 'start_success',
+          warningCode,
           clearPendingRestart: true,
           configAtDispatch: app.config,
           afterApply: async () => {
@@ -2825,11 +2859,16 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
       command: 'restart',
       appUrn,
       requestId,
+      statusBefore: app.status,
       form: this.lifecycleCommandForm(app.config, { skipPull }),
     });
-    const { success, message, errorCode, errorDetail, settingsPath, serviceFailure, movedHostPort, rolledBack } = raw as z.output<
-      typeof appEventResultSchema
-    >;
+    const { success, message, errorCode, errorDetail, settingsPath, serviceFailure, movedHostPort, warningCode, rolledBack, cancelled } =
+      raw as z.output<typeof appEventResultSchema>;
+
+    if (cancelled) {
+      // Settled by the worker (`finalizeCancelledStart`).
+      return false;
+    }
 
     if (success) {
       this.logger.info(`App ${appUrn} restarted successfully`);
@@ -2843,6 +2882,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
         successOutcome: {
           status: 'running',
           event: 'restart_success',
+          warningCode,
           clearPendingRestart: true,
           configAtDispatch: app.config,
         },
@@ -4265,6 +4305,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     successOutcome?: {
       status: AppStatus;
       event: AppOutcomeSseEvent;
+      /** A caveat of a command that worked, which the person is told about in place of the plain success. */
+      warningCode?: string;
       clearPendingRestart?: boolean;
       /**
        * The config the command was dispatched with. A restart owed for settings saved after that
@@ -4302,6 +4344,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
           event: params.successOutcome.event,
           appUrn: params.appUrn,
           appStatus: params.successOutcome.status,
+          warningCode: params.successOutcome.warningCode,
           movedHostPort: params.movedHostPort,
         });
       } finally {

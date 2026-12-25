@@ -50,8 +50,8 @@ export class SSEService implements OnApplicationShutdown {
 
   /**
    * The latest progress tick of each running install and the latest step of each running update,
-   * by app. A page opened mid-install has no tick of its own until the next one, which on a long
-   * download can be minutes away. An update can wait as long for its health checks. So every new
+   * start or restart, by app. A page opened mid-install has no tick of its own until the next one, which on
+   * a long download can be minutes away. An update can wait as long for its health checks. So every new
    * `app` subscriber gets these after the hello. Any other event for the app (success, error,
    * cancel, a new attempt) ends the entry.
    */
@@ -81,14 +81,15 @@ export class SSEService implements OnApplicationShutdown {
       // We want to use this topic for a specific app
       formattedTopic = `${topic}:${appUrn}` as T;
     } else if (topic === 'app' && 'appUrn' in data && data.event !== 'operation_change' && data.event !== 'ignored_version_changed') {
-      // An install's progress tick, an update's step or a backup's figure: the latest one is replayed to new subscribers.
+      // An install's progress tick, the step of an update, start or restart, or a backup's figure: the latest one is
+      // replayed to new subscribers.
       // Not `operation_change`, which says only what holds the app: an install refused during an update
       // sends two, and they ended the update's replayed step. Nor `ignored_version_changed`, which an
       // ignore during an update sends and which ends nothing.
       const replayed =
         data.event === 'status_change' &&
         ((data.appStatus === 'installing' && typeof data.progress === 'number') ||
-          (data.appStatus === 'updating' && data.updatePhase !== undefined) ||
+          data.updatePhase !== undefined ||
           ((data.appStatus === 'backing_up' || data.appStatus === 'restoring') && data.dataProgress !== undefined));
       if (replayed) {
         this.installProgress.set(data.appUrn, event);
@@ -178,7 +179,7 @@ export class SSEService implements OnApplicationShutdown {
    * is this Hub's version. See `hubHelloEventSchema` in `@ci-hub/common/schemas` for why
    * it exists. It is built per subscription, not emitted on the topic, because a Hub
    * that has just started has no subscribers to emit to — the clients are all mid-reconnect.
-   * The latest tick of a running install or step of a running update follows the hello (`installProgress`),
+   * The latest tick of a running install or step of another running command follows the hello (`installProgress`),
    * then any host port move nobody has heard about yet (`unseenPortMoves`). A replayed move counts as
    * heard once a connection that got it has stayed up for `PORT_MOVE_HEARD_AFTER_MS`; a newer live move
    * replaces any older replay notice because connected pages receive it directly.

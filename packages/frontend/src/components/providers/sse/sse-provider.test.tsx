@@ -1,10 +1,12 @@
-import { render, screen, userEvent } from '@/tests/test-utils';
+import { render, renderHook, screen, userEvent } from '@/tests/test-utils';
 import { appContextQueryKey, getUpdateBlocksQueryKey } from '@/api-client/@tanstack/react-query.gen';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isStackUpdatePending, markStackUpdatePending, subscribeStackUpdate } from '@/lib/desktop-stack-session';
+import { setUpdatePhase, useUpdatePhase } from '@/modules/app/helpers/use-update-phase';
+import type { AppUrn } from '@ci-hub/common/types';
 import { SSEProvider } from './sse-provider';
 
 const { appNameCache } = vi.hoisted(() => ({ appNameCache: { dropped: false } }));
@@ -554,6 +556,33 @@ describe('SSEProvider', () => {
       expect(mockToastWarning).toHaveBeenCalledWith(expect.stringMatching(/^Uptime Kuma updated, but its saved settings/), expect.anything());
     });
 
+    it.each(['start_success', 'restart_success'])('%s says when the app runs an image the Hub could not check for a newer one', (event) => {
+      const getOnEvent = renderProvider();
+
+      act(() => {
+        getOnEvent()?.({ event, appUrn: 'uptime-kuma:ci-marketplace', warningCode: 'APP_STARTED_WITHOUT_IMAGE_CHECK' });
+      });
+
+      expect(mockToastSuccess).not.toHaveBeenCalled();
+      expect(mockToastWarning).toHaveBeenCalledWith("Uptime Kuma is running, but your Hub couldn't check for a newer version.", expect.anything());
+    });
+
+    it('says both when the app also moved off its port', () => {
+      const getOnEvent = renderProvider();
+
+      act(() => {
+        getOnEvent()?.({
+          event: 'start_success',
+          appUrn: 'uptime-kuma:ci-marketplace',
+          warningCode: 'APP_STARTED_WITHOUT_IMAGE_CHECK',
+          movedHostPort,
+        });
+      });
+
+      expect(mockToastWarning).toHaveBeenCalledTimes(2);
+      expect(mockToastWarning).toHaveBeenCalledWith(expect.stringMatching(/^Uptime Kuma is now on port 10001 /), expect.anything());
+    });
+
     it('names the app the same way in a failed install and its port notice', () => {
       const getOnEvent = renderProvider();
 
@@ -948,6 +977,35 @@ describe('SSEProvider', () => {
   });
 });
 
+// The end of a download was announced while the page was away, so it went on showing it and offering Cancel.
+it('forgets the step each app was in when the page connects again', () => {
+  let connected: (() => void) | undefined;
+  mockUseSSE.mockImplementation((config: { onOpen?: () => void }) => {
+    connected = config.onOpen;
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <SSEProvider>
+          <div>child</div>
+        </SSEProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const nitter = 'nitter:ci-marketplace' as AppUrn;
+  const send = 'send:ci-marketplace' as AppUrn;
+  const steps = renderHook(() => [useUpdatePhase(nitter), useUpdatePhase(send)]);
+  act(() => {
+    setUpdatePhase(nitter, 'pulling');
+    setUpdatePhase(send, 'verifying');
+  });
+  expect(steps.result.current).toEqual(['pulling', 'verifying']);
+
+  act(() => connected?.());
+
+  expect(steps.result.current).toEqual([null, null]);
+});
+
 describe('SSEProvider: a cancelled install of a custom app', () => {
   // biome-ignore lint/correctness/noComponentHookFactories: this one-shot test fixture is created once per suite.
   const Where = () => <span data-testid="where">{useLocation().pathname}</span>;
@@ -1076,6 +1134,17 @@ describe('SSEProvider: a cancelled install of a custom app', () => {
     expect(mockToastError).toHaveBeenCalledTimes(1);
     const { container } = render(<MemoryRouter>{mockToastError.mock.calls[0]?.[0] as ReactNode}</MemoryRouter>);
     expect(container).toHaveTextContent("its previous version couldn't be put back");
+  });
+
+  it.each([
+    ['start_cancelled', 'Start of Uptime Kuma cancelled. Nothing changed.'],
+    ['restart_cancelled', 'Restart of Uptime Kuma cancelled. Nothing changed.'],
+  ])('says that a cancelled command changed nothing on %s', (event, text) => {
+    const send = renderOnAppPage();
+
+    send({ event, appUrn: 'uptime-kuma:ci-marketplace', appStatus: 'running' });
+
+    expect(mockToastSuccess).toHaveBeenCalledWith(text);
   });
 
   it('names the app as its page does when its update was cancelled, not by its id', () => {

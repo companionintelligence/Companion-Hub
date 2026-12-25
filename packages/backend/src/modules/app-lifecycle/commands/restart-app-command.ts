@@ -8,14 +8,15 @@ import type { AppEventFormInput } from '@/modules/queue/entities/app-events';
 import type { HostPortMove } from '@ci-hub/common/schemas';
 import type { AppUrn } from '@ci-hub/common/types';
 import { createAppFilesMissingError } from './app-lifecycle-errors';
-import { AppLifecycleCommand } from './command';
+import { AppLifecycleCommand, type CommandExecutionContext } from './command';
 import { hostPortMoveOf } from './main-host-port';
 
 export class RestartAppCommand extends AppLifecycleCommand {
   public async execute(
     appUrn: AppUrn,
     form: AppEventFormInput,
-  ): Promise<{ success: boolean; message: string; movedHostPort?: HostPortMove; rolledBack?: boolean }> {
+    ctx?: CommandExecutionContext,
+  ): Promise<{ success: boolean; message: string; movedHostPort?: HostPortMove; warningCode?: string; rolledBack?: boolean; cancelled?: boolean }> {
     const logger = this.moduleRef.get(LoggerService, { strict: false });
     const appFilesManager = this.moduleRef.get(AppFilesManager, { strict: false });
     const dockerService = this.moduleRef.get(DockerService, { strict: false });
@@ -33,6 +34,9 @@ export class RestartAppCommand extends AppLifecycleCommand {
         return { ...(await this.handleAppError(createAppFilesMissingError(appUrn, 'restart'), appUrn, 'restart')), rolledBack: true };
       }
 
+      const forcePull = !form.skipPull && config.force_pull;
+      let warningCode: string | undefined;
+
       // Host-device preflight — a device present at install time (e.g. /dev/kfd for ROCm)
       // can be gone by the time the app is restarted (driver not loaded yet at boot, host
       // reconfigured). Catch that here with friendly guidance instead of letting Docker's
@@ -41,9 +45,18 @@ export class RestartAppCommand extends AppLifecycleCommand {
         await this.assertRequiredHostDevices(appUrn);
 
         await this.ensureAppDir(appUrn, form);
+
+        if (forcePull) {
+          // Compose can't read the app without an app.env. One that is there is rewritten only once the app is down:
+          // a restart refused here would leave the containers with settings the Hub no longer has on file.
+          if (!form.skipEnv && !(await appFilesManager.getAppEnv(appUrn)).content) {
+            await appHelpers.generateEnvFile(appUrn, form);
+          }
+          warningCode = await this.fetchImagesFirst(appUrn, 'restart', ctx);
+        }
       } catch (err) {
-        // Refused before `down`: the containers still run, so the app keeps the status it had rather than "stopped".
-        return { ...(await this.handleAppError(err, appUrn, 'restart')), rolledBack: true };
+        // Before `down`: the containers still run, so the app keeps the status it had rather than "stopped".
+        return await this.endedBeforeTouching(err, appUrn, 'restart', ctx);
       }
 
       // Not `form.exposedLocal`, which a Private VPN app leaves off: its routes go through Traefik too.
@@ -69,12 +82,11 @@ export class RestartAppCommand extends AppLifecycleCommand {
         await appHelpers.generateEnvFile(appUrn, form);
       }
 
-      const forcePull = !form.skipPull && config.force_pull;
       // Another program can hold the port the app restarts on. Move the app off it, as install does, rather than fail.
       await this.composeUpRecordingPulls(
         appUrn,
         form,
-        `up --detach --force-recreate --remove-orphans ${forcePull ? '--pull always' : ''}`,
+        `up --detach --force-recreate --remove-orphans ${forcePull ? '--pull missing' : ''}`,
         3,
         undefined,
         {
@@ -100,7 +112,12 @@ export class RestartAppCommand extends AppLifecycleCommand {
 
       logger.info(`App ${appUrn} restarted`);
 
-      return { success: true, message: `App ${appUrn} restarted successfully`, movedHostPort: hostPortMoveOf(form, refusedHostPorts, portOnRestart) };
+      return {
+        success: true,
+        message: `App ${appUrn} restarted successfully`,
+        movedHostPort: hostPortMoveOf(form, refusedHostPorts, portOnRestart),
+        warningCode,
+      };
     } catch (err) {
       // The row, config and app.env stay on a port the run moved to, whatever failed after the move.
       return { ...(await this.handleAppError(err, appUrn, 'restart')), movedHostPort: hostPortMoveOf(form, refusedHostPorts, portOnRestart) };

@@ -165,15 +165,14 @@ describe('StartAppCommand — pull policy', () => {
     expect(upCmd).not.toContain('--pull');
   });
 
-  it('MUST include --pull always when force_pull is true', async () => {
+  it('MUST pull first when force_pull is true, and only what is missing from compose up', async () => {
     appFilesManager.getInstalledAppInfo.mockResolvedValue({
       id: 'test-app',
       force_pull: true,
     } as any);
 
     await command.execute(appUrn, {});
-    const upCmd = composeArgs.find((a) => a.includes('up'));
-    expect(upCmd).toContain('--pull always');
+    expect(composeArgs).toEqual(['pull --policy always', 'up --detach --force-recreate --remove-orphans --pull missing']);
   });
 
   it('MUST omit --pull when skipPull is true even if force_pull is true', async () => {
@@ -1257,13 +1256,13 @@ describe('removeRestartingAppContainers', () => {
 });
 
 describe('startComposeCommand', () => {
-  it('keeps --pull always independent of the recreate mode, so a boot reconcile still honours force_pull', () => {
-    expect(startComposeCommand({ forcePull: true, onlyRecreateChanged: true })).toBe('up --detach --remove-orphans --pull always');
-    expect(startComposeCommand({ forcePull: true })).toBe('up --detach --force-recreate --remove-orphans --pull always');
+  it('downloads only a missing image once the images are fetched, whichever containers it recreates', () => {
+    expect(startComposeCommand({ imagesFetched: true, onlyRecreateChanged: true })).toBe('up --detach --remove-orphans --pull missing');
+    expect(startComposeCommand({ imagesFetched: true })).toBe('up --detach --force-recreate --remove-orphans --pull missing');
   });
 
   it('never emits empty arguments, which compose would reject as a service name', () => {
-    for (const command of [startComposeCommand({ forcePull: false }), startComposeCommand({ forcePull: false, onlyRecreateChanged: true })]) {
+    for (const command of [startComposeCommand({ imagesFetched: false }), startComposeCommand({ imagesFetched: false, onlyRecreateChanged: true })]) {
       expect(command.split(' ')).not.toContain('');
     }
   });

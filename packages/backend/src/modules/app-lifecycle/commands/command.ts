@@ -1,6 +1,8 @@
+import { isAbortError, throwIfAborted } from '@/common/abort';
 import type { AppCommandDeadline } from '@/common/helpers/app-command-deadline';
 import { LoggerService } from '@/core/logger/logger.service';
 import { MarketplaceEntitlementService } from '@/core/portal/marketplace-entitlement.service';
+import { SSEService } from '@/core/sse/sse.service';
 import { getEffectiveExposureMode } from '@/modules/apps/app-exposure.helpers';
 import { DockerReadFacade } from '@/modules/docker/docker-read.facade';
 import { DockerService } from '@/modules/docker/docker.service';
@@ -18,7 +20,7 @@ import { reportAndTranslateAppError } from './failure-reporting';
 import { assertHostDevicesAvailable } from './host-device-preflight';
 import { moveMainPortOffHostConflict, writeMainHostPort } from './main-host-port';
 import { type ComposeRecoveryDeps, removeAppProjectNetworks, runComposeWithNetworkRecovery } from './network-recovery';
-import { recordComposeUpPulls } from './pull-app-images';
+import { fetchImagesOrUseLocal, recordComposeUpPulls } from './pull-app-images';
 
 /**
  * Optional cancellation context threaded into a command's `execute()`.
@@ -142,9 +144,55 @@ export class AppLifecycleCommand {
 
   /** `composeAppWithNetworkRecovery` for an `up` that can pull images, which records them for the uninstall; see `recordComposeUpPulls`. */
   protected async composeUpRecordingPulls(...args: Parameters<AppLifecycleCommand['composeAppWithNetworkRecovery']>): Promise<void> {
-    return recordComposeUpPulls(this.moduleRef, args[0], () => this.composeAppWithNetworkRecovery(...args), {
-      forced: args[2].includes('--pull always'),
-    });
+    return recordComposeUpPulls(this.moduleRef, args[0], () => this.composeAppWithNetworkRecovery(...args), { forced: false });
+  }
+
+  /**
+   * Fetches the images of an app with `force_pull` before a start or restart touches its containers, so a registry
+   * that is out of reach leaves the app as it was. A person can cancel until this is done, and the app page offers
+   * that while it shows this step. Returns the caveat to report when the app goes on with an image that was already
+   * here; see `fetchImagesOrUseLocal`.
+   */
+  protected async fetchImagesFirst(appUrn: AppUrn, event: 'start' | 'restart', ctx?: CommandExecutionContext): Promise<string | undefined> {
+    const showStep = (updatePhase?: 'pulling') => {
+      // A redelivered command has no context, so nothing can cancel it.
+      if (ctx) {
+        const appStatus = event === 'start' ? 'starting' : 'restarting';
+        this.moduleRef.get(SSEService, { strict: false })?.emit('app', { event: 'status_change', appUrn, appStatus, updatePhase });
+      }
+    };
+
+    ctx?.setPhase('pulling');
+    showStep('pulling');
+    try {
+      const usesLocal = await fetchImagesOrUseLocal(this.moduleRef, appUrn, ctx?.signal);
+      throwIfAborted(ctx?.signal);
+      // Whoever sent the command stops waiting soon, or already has, and would not hear how taking the app down
+      // ended. A start goes on: its app is usually stopped, and refusing would leave it so although its images are here.
+      if (event === 'restart' && ctx?.deadline?.expired) {
+        throw new Error('The download took too long, so the restart stopped before it changed anything. Try again.');
+      }
+      ctx?.setPhase('committed');
+      return usesLocal ? 'APP_STARTED_WITHOUT_IMAGE_CHECK' : undefined;
+    } finally {
+      showStep();
+    }
+  }
+
+  /**
+   * The answer to a start or restart that ended before it touched a container: the app is as it was, so it keeps the
+   * status it had (`rolledBack`). Something refused it or, which is no failure, a person cancelled it.
+   */
+  protected async endedBeforeTouching(
+    err: unknown,
+    appUrn: AppUrn,
+    event: 'start' | 'restart',
+    ctx?: CommandExecutionContext,
+  ): Promise<AppCommandFailureResult> {
+    if (ctx?.signal.aborted && isAbortError(err)) {
+      return { success: false, cancelled: true, rolledBack: true, message: `The ${event} of ${appUrn} was cancelled` };
+    }
+    return { ...(await this.handleAppError(err, appUrn, event)), rolledBack: true };
   }
 
   /** Point the app at the host port of its main allocation; see `writeMainHostPort`. */

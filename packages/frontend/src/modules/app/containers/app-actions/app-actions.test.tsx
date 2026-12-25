@@ -1,7 +1,7 @@
 import { act, render, screen, userEvent, waitFor, within } from '@/tests/test-utils';
 import { stashPendingInstallIntent } from '@/lib/deep-link-install';
 import type { AppDetails, AppInfo, AppMetadata } from '@/types/app.types';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import type { AppUrn } from '@ci-hub/common/types';
 import { setDataProgress } from '../../helpers/use-data-progress';
@@ -72,8 +72,11 @@ const hoisted = vi.hoisted(() => ({
   cancelInstallProps: undefined as undefined | { onCancelStart?: () => void },
   /** Props the cancel-update confirmation (the same dialog, `operation="update"`) was last rendered with. */
   cancelUpdateProps: undefined as undefined | { onCancelStart?: () => void },
-  /** The step of a running update, as the SSE stream left it. */
+  /** The step of a running update, start or restart, as the SSE stream left it. */
   updatePhase: null as null | string,
+  /** The request a click on a start's or restart's Cancel sends, and what is done with its answer. */
+  cancelMutate: vi.fn(),
+  cancelOpts: undefined as undefined | { onSuccess: (data: { outcome: string }) => void },
 }));
 
 vi.mock('@/modules/app/helpers/use-memory-connection', () => ({
@@ -106,11 +109,14 @@ vi.mock('@tanstack/react-query', () => ({
     if (opts?.__kind === 'ignore') {
       hoisted.skipOpts = opts as Record<string, (...args: unknown[]) => void>;
     }
+    if (opts?.__kind === 'cancel') {
+      hoisted.cancelOpts = opts as unknown as typeof hoisted.cancelOpts;
+    }
     if (!opts?.__kind && typeof opts?.mutationFn === 'function') {
       hoisted.checkOpts = opts as typeof hoisted.checkOpts;
     }
     return {
-      mutate: opts?.__kind === 'ignore' ? hoisted.skipMutate : vi.fn(),
+      mutate: (opts?.__kind === 'ignore' && hoisted.skipMutate) || (opts?.__kind === 'cancel' && hoisted.cancelMutate) || vi.fn(),
       isPending: false,
     };
   },
@@ -124,6 +130,7 @@ vi.mock('@/api-client/@tanstack/react-query.gen', () => ({
   // Tagged so the useMutation mock above can pick each one out of several.
   ignoreAppVersionMutation: () => ({ __kind: 'ignore' }),
   startAppMutation: () => ({ __kind: 'start' }),
+  cancelOperationMutation: () => ({ __kind: 'cancel' }),
   getAppOptions: ({ path }: { path: { urn: string } }) => ({ queryKey: ['getApp', path.urn] }),
 }));
 
@@ -1575,6 +1582,61 @@ describe('AppActions', () => {
         </MemoryRouter>,
       );
       expect(screen.getByText('APP_UPDATE_PHASE_ROLLING_BACK')).toBeInTheDocument();
+    });
+  });
+
+  // Such an app keeps running while its images download, which can take many minutes.
+  describe.each(['starting', 'restarting'] as const)('an app that is %s', (status) => {
+    const renderApp = () =>
+      render(
+        <MemoryRouter>
+          <AppActions app={makeApp({ status })} metadata={metadata} info={info} urlAvailability={idleAvailability} />
+        </MemoryRouter>,
+      );
+
+    beforeEach(() => {
+      hoisted.updatePhase = 'pulling';
+      hoisted.cancelMutate.mockClear();
+    });
+
+    afterEach(() => {
+      hoisted.updatePhase = null;
+    });
+
+    it('can be cancelled with one click while it downloads', async () => {
+      renderApp();
+      expect(screen.getByText('APP_ACTION_DOWNLOADING')).toBeInTheDocument();
+
+      await userEvent.click(screen.getByTestId('icon-action-common_cancel'));
+
+      expect(hoisted.cancelMutate).toHaveBeenCalledWith({ path: { urn: info.urn }, body: {} });
+    });
+
+    it('shows Cancelling once the Hub accepted the cancel', () => {
+      renderApp();
+
+      act(() => hoisted.cancelOpts?.onSuccess({ outcome: 'cancelling' }));
+
+      expect(screen.getAllByText('APP_STATUS_CANCELLING').length).toBeGreaterThan(0);
+      expect(screen.getByTestId('icon-action-common_cancel')).toBeDisabled();
+    });
+
+    it.each(['refused', 'not_found'])('says that the cancel came too late when the Hub answers %s', (outcome) => {
+      renderApp();
+
+      act(() => hoisted.cancelOpts?.onSuccess({ outcome }));
+
+      expect(hoisted.toastError).toHaveBeenCalledWith('APP_ERROR_CANNOT_CANCEL_START');
+      expect(screen.queryByText('APP_STATUS_CANCELLING')).not.toBeInTheDocument();
+    });
+
+    it('offers no Cancel when it does not download', () => {
+      hoisted.updatePhase = null;
+
+      renderApp();
+
+      expect(screen.queryByTestId('icon-action-common_cancel')).not.toBeInTheDocument();
+      expect(screen.getByText('APP_ACTION_PREPARING')).toBeInTheDocument();
     });
   });
 

@@ -112,10 +112,13 @@ const appScopedEventSchema = z.object({
     'update_cancelled',
     'start_success',
     'start_error',
+    // The person cancelled a start or restart before it touched a container, so the app is as it was.
+    'start_cancelled',
     'stop_success',
     'stop_error',
     'restart_success',
     'restart_error',
+    'restart_cancelled',
     'generate_env_success',
     'generate_env_error',
     'backup_success',
@@ -155,7 +158,8 @@ const appScopedEventSchema = z.object({
   // An install's image download so far, beside `progress`, once Docker has reported layer sizes.
   downloadedBytes: z.number().nonnegative().optional(),
   totalBytes: z.number().nonnegative().optional(),
-  // What an update is doing, on a `status_change` with `appStatus: 'updating'`.
+  // What an update is doing, on a `status_change` with `appStatus: 'updating'`. With `starting` or `restarting`:
+  // `pulling` while the app's images are fetched, which is how long such a command can be cancelled.
   updatePhase: updatePhaseSchema.optional(),
   // How far a backup or restore has got, on a `status_change` with `appStatus` `backing_up`,
   // `restoring` or `updating`. Absent means no such step is under way.

@@ -25,7 +25,7 @@ import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import './app-actions.css';
 import type { GetAppDto } from '@/api-client';
-import { getAppOptions, ignoreAppVersionMutation, startAppMutation } from '@/api-client/@tanstack/react-query.gen';
+import { cancelOperationMutation, getAppOptions, ignoreAppVersionMutation, startAppMutation } from '@/api-client/@tanstack/react-query.gen';
 import type { AppDetails, AppInfo, AppMetadata, AppStatus } from '@/types/app.types';
 import type { TranslatableError } from '@/types/error.types';
 import clsx from 'clsx';
@@ -259,6 +259,9 @@ const UPDATE_PHASE_LABEL_KEYS: Record<UpdatePhase, string> = {
   rolling_back: 'APP_UPDATE_PHASE_ROLLING_BACK',
 };
 
+// Statuses whose step the Hub reports. A start or restart has one only while it downloads.
+const STATUSES_WITH_STEPS: ReadonlySet<string> = new Set(['updating', 'starting', 'restarting']);
+
 // Steps in which the Hub refuses a cancel: the update is finishing or already rolling back.
 const UPDATE_PHASES_PAST_CANCEL = new Set<UpdatePhase>(['finalizing', 'rolling_back']);
 
@@ -306,13 +309,15 @@ export const AppActions = ({
   const [isCancellingInstall, setIsCancellingInstall] = useState(false);
   // The same for an update: the Hub stops it at its next safe point and rolls it back.
   const [isCancellingUpdate, setIsCancellingUpdate] = useState(false);
+  // And for a start or restart, which stops its download and leaves the app as it was.
+  const [isCancellingStart, setIsCancellingStart] = useState(false);
 
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const { architecture } = useAppContext();
   const { setOptimisticStatus } = useAppStatus();
   const installationProgress = useInstallationProgress(app?.status === 'installing' ? (info.urn as AppUrn) : undefined);
-  const updatePhase = useUpdatePhase(app?.status === 'updating' ? (info.urn as AppUrn) : undefined);
+  const updatePhase = useUpdatePhase(app?.status && STATUSES_WITH_STEPS.has(app.status) ? (info.urn as AppUrn) : undefined);
   const dataProgress = useDataProgress(app?.status && DATA_PROGRESS_STATUSES.has(app.status) ? (info.urn as AppUrn) : undefined);
   const location = useLocation();
   const navigate = useNavigate();
@@ -345,6 +350,7 @@ export const AppActions = ({
   useEffect(() => {
     setIsCancellingInstall(false);
     setIsCancellingUpdate(false);
+    setIsCancellingStart(false);
   }, [app?.status]);
 
   const urnParts = info.urn.split(':');
@@ -516,6 +522,21 @@ export const AppActions = ({
     },
   });
 
+  // Asks for no confirmation, unlike the other cancels: nothing of the app has been touched yet.
+  const cancelStartMutation = useMutation({
+    ...cancelOperationMutation(),
+    onSuccess: (data) => {
+      if (data?.outcome === 'cancelling' || data?.outcome === 'cancelled_queued') {
+        setIsCancellingStart(true);
+      } else {
+        toast.error(t('APP_ERROR_CANNOT_CANCEL_START'));
+      }
+    },
+    onError: (e: TranslatableError) => {
+      toast.error(t(e.message, e.intlParams ?? {}));
+    },
+  });
+
   const StartButton = (
     <ActionButton
       key="start"
@@ -533,7 +554,7 @@ export const AppActions = ({
     const progressValue = shownPercent === null ? 12 : Math.max(8, Math.min(99, shownPercent));
 
     const cancellingUpdate = isCancellingUpdate && app?.status === 'updating';
-    const cancelling = (isCancellingInstall && app?.status === 'installing') || cancellingUpdate;
+    const cancelling = (isCancellingInstall && app?.status === 'installing') || cancellingUpdate || isCancellingStart;
     const statusLabel = cancelling ? t('APP_STATUS_CANCELLING') : t((app?.status && LOADING_STATUS_LABEL_KEYS[app.status]) ?? 'COMMON_INSTALLING');
 
     let stageText = t('APP_ACTION_PREPARING');
@@ -543,8 +564,9 @@ export const AppActions = ({
       stageText = t(UPDATE_PHASE_LABEL_KEYS.rolling_back);
     } else if (cancelling) {
       stageText = t('APP_STATUS_CANCELLING');
-    } else if (app?.status === 'updating' && updatePhase) {
-      stageText = t(UPDATE_PHASE_LABEL_KEYS[updatePhase], { name: info.name });
+    } else if (updatePhase) {
+      // A start or restart may find that there is no new version, so its download does not speak of one.
+      stageText = app?.status === 'updating' ? t(UPDATE_PHASE_LABEL_KEYS[updatePhase], { name: info.name }) : t('APP_ACTION_DOWNLOADING');
     } else if (progress !== null) {
       if (progress.percent >= INSTALL_FINALIZING_PROGRESS) stageText = t('APP_ACTION_FINALIZING');
       else if (progress.percent >= 60 && (progress.totalBytes ?? 0) >= DOWNLOAD_SIZE_SHOWN_FROM_BYTES)
@@ -1176,6 +1198,18 @@ export const AppActions = ({
       // them, and the only available action (uninstall) would destroy the app + data,
       // so show just the disabled progress button until the operation completes.
       buttons.push(LoadingButton);
+      // Except a start or restart that downloads: that can take many minutes, and has touched nothing yet.
+      if (updatePhase === 'pulling') {
+        secondaryActions.push(
+          <IconActionButton
+            key="cancel"
+            icon={CircleStop}
+            label={t('COMMON_CANCEL')}
+            onClick={() => cancelStartMutation.mutate({ path: { urn: info.urn }, body: {} })}
+            disabled={cancelStartMutation.isPending || isCancellingStart}
+          />,
+        );
+      }
       secondaryActions.push(
         <IconActionButton key="stop" icon={Pause} label={t('COMMON_STOP')} disabled />,
         <IconActionButton key="restart" icon={RotateCw} label={t('COMMON_RESTART')} disabled />,

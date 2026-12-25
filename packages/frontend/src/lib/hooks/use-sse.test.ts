@@ -1,5 +1,42 @@
-import { describe, expect, it } from 'vitest';
-import { MAX_SSE_RETRY_DELAY_MS, buildSseUrl, getSseRetryDelayMs } from './use-sse';
+import { renderHook } from '@/tests/test-utils';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MAX_SSE_RETRY_DELAY_MS, buildSseUrl, getSseRetryDelayMs, useSSE } from './use-sse';
+
+/** The browser's event stream, which the test opens and breaks. */
+class StandInEventSource {
+  static last?: StandInEventSource;
+  onopen?: () => void;
+  onerror?: (error: Event) => void;
+  close = vi.fn();
+  constructor() {
+    StandInEventSource.last = this;
+  }
+}
+
+describe('useSSE', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  // The app stream forgets the steps it last heard of there, since their ends may have gone by unheard.
+  it('calls onOpen for each connection, also for one after a failure', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('EventSource', StandInEventSource);
+    const onOpen = vi.fn();
+    renderHook(() => useSSE({ topic: 'app', onEvent: vi.fn(), onOpen }));
+
+    const first = StandInEventSource.last;
+    first?.onopen?.();
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    first?.onerror?.(new Event('error'));
+    await vi.advanceTimersByTimeAsync(getSseRetryDelayMs(1));
+    expect(StandInEventSource.last).not.toBe(first);
+    StandInEventSource.last?.onopen?.();
+    expect(onOpen).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('getSseRetryDelayMs', () => {
   it('uses exponential backoff capped at one minute', () => {

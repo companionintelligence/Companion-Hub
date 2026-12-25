@@ -8313,6 +8313,7 @@ describe('AppLifecycleService', () => {
     it.each([
       ['refused before it touched a container', { success: false, message: 'device gone', rolledBack: true }],
       ['never taken by the queue', { success: false, message: 'queue down', errorCode: QUEUE_UNAVAILABLE_CODE }],
+      ['cancelled by a person', { success: false, message: 'cancelled', cancelled: true, rolledBack: true }],
     ])('restartApp %s purges and leaves the purge due, since the old container still runs', async (_label, outcome) => {
       appEventsQueue.publish.mockResolvedValue(outcome as any);
       const purge = vi.spyOn(exposureSyncService, 'purgeEdgeCache').mockResolvedValue(undefined);
@@ -9921,6 +9922,22 @@ describe('AppLifecycleService', () => {
       });
     });
 
+    it.each([
+      ['start', 'start_success', () => service.startApp({ actor: TEST_ACTOR, appUrn })],
+      ['restart', 'restart_success', () => service.restartApp({ actor: TEST_ACTOR, appUrn })],
+      ['start and wait', 'start_success', () => service.startAppAndWait({ appUrn })],
+      ['restart and wait', 'restart_success', () => service.restartAppAndWait({ appUrn })],
+    ])('%s tells the page that the app runs an image nobody could check for a newer one', async (_name, event, run) => {
+      const warningCode = 'APP_STARTED_WITHOUT_IMAGE_CHECK';
+      appEventsQueue.publish.mockResolvedValue({ success: true, message: 'OK', warningCode } as any);
+
+      await run();
+
+      await vi.waitFor(() => {
+        expect(sseService.emit).toHaveBeenCalledWith('app', expect.objectContaining({ event, appUrn, appStatus: 'running', warningCode }));
+      });
+    });
+
     // A second command no longer supersedes the first: it is refused while the first is under way.
     it('overlapping restarts: the second is refused and the first one settles the app', async () => {
       const resolvePublish = deferPublishResults({ success: true, message: 'OK' });
@@ -10737,6 +10754,96 @@ describe('AppLifecycleService', () => {
           errorCode: QUEUE_UNAVAILABLE_CODE,
         });
       });
+    });
+  });
+
+  // The worker dropped the operation and left the row to the sender, which then found nothing to settle: the app stayed on
+  // `starting` or `restarting`.
+  describe('a start or restart that a person cancels', () => {
+    const appUrn = createAppUrn('nitter', 'ci-marketplace');
+    let row: { id: number; status: string; config: object };
+    const execute = vi.fn();
+    const cancel = () => service.cancelOperation({ actor: TEST_ACTOR, appUrn });
+
+    const COMMANDS = [
+      { name: 'startApp', event: 'start_cancelled', run: () => service.startApp({ actor: TEST_ACTOR, appUrn }) },
+      { name: 'restartApp', event: 'restart_cancelled', run: () => service.restartApp({ actor: TEST_ACTOR, appUrn }) },
+      { name: 'startAppAndWait', event: 'start_cancelled', run: () => service.startAppAndWait({ appUrn }) },
+      { name: 'restartAppAndWait', event: 'restart_cancelled', run: () => service.restartAppAndWait({ appUrn }) },
+    ];
+
+    /** The worker takes what the sender publishes, once `beforeTaken` is done, and its answer goes back to the sender. */
+    const answerFromWorker = (beforeTaken: () => Promise<unknown> = async () => undefined) =>
+      appEventsQueue.publish.mockImplementation(async (event: any) => {
+        await beforeTaken();
+        return new Promise<any>((resolve) => void service.invokeCommand(event, async (result) => resolve(result)));
+      });
+
+    const expectCancelled = async (event: string, status: string) => {
+      await vi.waitFor(() => expect(sseService.emit).toHaveBeenLastCalledWith('app', { event, appUrn, appStatus: status }));
+      expect(row.status).toBe(status);
+      expect(operationRegistry.liveOperation(appUrn)).toBeUndefined();
+      expect(errorReportingService.reportAppFailure).not.toHaveBeenCalled();
+    };
+
+    beforeEach(() => {
+      row = { id: 7, status: 'running', config: {} };
+      appsRepository.getAppByUrn.mockImplementation(async () => ({ ...row }) as any);
+      appsRepository.updateAppById.mockImplementation(async (_id, data) => Object.assign(row, data) as any);
+      appsRepository.updateAppByIdIfStatus.mockImplementation(async (_id, expected, data) => row.status === expected && !!Object.assign(row, data));
+      execute.mockReset().mockImplementation(async (_urn, _form, ctx) => {
+        ctx.setPhase('pulling');
+        await cancel();
+        return { success: false, cancelled: true, rolledBack: true, message: 'cancelled' };
+      });
+      commandFactory.createCommand.mockReturnValue({ execute } as any);
+    });
+
+    it.each(COMMANDS)('$name puts a running app back on running when the cancel comes during the download', async ({ event, run }) => {
+      answerFromWorker();
+
+      await run();
+
+      await expectCancelled(event, 'running');
+    });
+
+    it.each(COMMANDS)('$name puts the app back when the cancel comes before a worker took it', async ({ event, run }) => {
+      row.status = 'stopped';
+      answerFromWorker(cancel);
+
+      await run();
+
+      await expectCancelled(event, 'stopped');
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it.each(COMMANDS.filter(({ name }) => name.endsWith('AndWait')))('$name says the app did not come up again', async ({ run }) => {
+      answerFromWorker();
+
+      await expect(run()).resolves.toBe(false);
+    });
+
+    it('leaves the purge a config save left due when the cancel comes before a worker took the restart', async () => {
+      vi.spyOn(exposureSyncService, 'purgeEdgeCache').mockResolvedValue(undefined);
+      exposureSyncService.markEdgeCachePurgeDue(appUrn);
+      answerFromWorker(cancel);
+
+      await service.restartApp({ actor: TEST_ACTOR, appUrn });
+
+      await vi.waitFor(() => expect(exposureSyncService.isEdgeCachePurgeDue(appUrn)).toBe(true));
+    });
+
+    it('says nothing about an app whose status something else has set meanwhile', async () => {
+      answerFromWorker();
+      execute.mockImplementation(async () => {
+        row.status = 'stopped';
+        return { success: false, cancelled: true, rolledBack: true, message: 'cancelled' };
+      });
+
+      await service.restartAppAndWait({ appUrn });
+
+      expect(row.status).toBe('stopped');
+      expect(sseService.emit).not.toHaveBeenCalledWith('app', expect.objectContaining({ event: 'restart_cancelled' }));
     });
   });
 

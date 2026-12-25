@@ -549,6 +549,28 @@ connected, `SSEService` keeps the move and sends it to each new `app` subscriber
 hello doesn't use it up. It is kept in memory, one entry per app, so a Hub restart loses it. The
 Hub's log keeps the move.
 
+An app with `force_pull` gets its newest images at every start and restart, except those the Hub makes
+with `skipPull`. The Hub asks for them before it touches a container (`fetchImagesOrUseLocal`), so a
+running app keeps running while they download. When the registry can't be reached or refuses:
+
+- If every image is on this computer, the app starts on those. `start_success` or `restart_success`
+  carries `APP_STARTED_WITHOUT_IMAGE_CHECK`, and the page says that the Hub couldn't check for a newer
+  version.
+- If one is missing, the Hub asks for it again on its own, because Compose ends a pull at the first
+  image it can't have. When it still can't be had, the command fails and the app stays as it was.
+
+Such a start or restart can be cancelled until the download is done, and the app page offers Cancel while
+it downloads (`updatePhase: 'pulling'`). The app then goes back to the status it had, and
+`start_cancelled` or `restart_cancelled` goes out. A restart whose download outlasts the command's time
+limit also ends before it touches a container. A start goes on, because a stopped app has nothing to lose.
+
+Tests:
+
+- `start-without-registry.test.ts`
+- `docker.service.test.ts`, the "servicesByImageHere" block
+- `app-lifecycle.service.test.ts`, the "a start or restart that a person cancels" block
+- `app-actions.test.tsx`, the "an app that is starting" and "an app that is restarting" blocks
+
 What cancelling an install (`AppLifecycleService.cancelOperation`) does depends on how far it got:
 
 - `installApp` registers the operation only after the Portal bundle download and the image

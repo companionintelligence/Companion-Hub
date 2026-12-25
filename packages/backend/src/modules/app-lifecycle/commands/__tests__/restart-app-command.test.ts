@@ -159,15 +159,14 @@ describe('RestartAppCommand — pull policy', () => {
     expect(upCmd).not.toContain('--pull');
   });
 
-  it('MUST include --pull always when force_pull is true', async () => {
+  it('MUST pull before it takes the app down when force_pull is true, and only what is missing from compose up', async () => {
     appFilesManager.getInstalledAppInfo.mockResolvedValue({
       id: 'test-app',
       force_pull: true,
     } as any);
 
     await command.execute(appUrn, {});
-    const upCmd = composeArgs.find((a) => a.includes('up'));
-    expect(upCmd).toContain('--pull always');
+    expect(composeArgs).toEqual(['pull --policy always', 'down --remove-orphans', 'up --detach --force-recreate --remove-orphans --pull missing']);
   });
 
   // Saving an edited custom app restarts it, so a new image it names arrives here rather than in a start.

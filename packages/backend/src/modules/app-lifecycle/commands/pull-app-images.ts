@@ -1,3 +1,4 @@
+import { isAbortError } from '@/common/abort';
 import type { Architecture } from '@/common/constants';
 import { createAppUrn } from '@/common/helpers/app-helpers';
 import { ConfigurationService } from '@/core/config/configuration.service';
@@ -166,6 +167,44 @@ export async function recordComposeUpPulls(
   }
 
   await pullAppImagesRecorded({ docker, files, logger }, appUrn, imageRefs, up, options);
+}
+
+/**
+ * Asks the registry for the images of an app that wants the newest ones on each start (`force_pull`), before the start
+ * or restart touches a container. Returns whether the app has to go on with an image that was already here, since the
+ * registry could not be reached or refused.
+ *
+ * Compose ends a pull at the first image it can't have, which says nothing about the others. So an image that isn't
+ * here is asked for again without the ones that are. If it can't be had, the app can't start and that error is thrown.
+ */
+export async function fetchImagesOrUseLocal(moduleRef: ModuleRef, appUrn: AppUrn, signal?: AbortSignal): Promise<boolean> {
+  const logger = moduleRef.get(LoggerService, { strict: false });
+  const docker = moduleRef.get(DockerService, { strict: false });
+  let usesLocal = false;
+
+  const fetch = async () => {
+    try {
+      await docker.composeApp(appUrn, 'pull --policy always', signal);
+    } catch (refusal) {
+      if (isAbortError(refusal)) {
+        throw refusal;
+      }
+      const { here, missing } = await inTime(docker.servicesByImageHere(appUrn, signal)).catch((error: unknown) => {
+        logger.warn(`Could not tell which images of ${appUrn} are on this computer: ${errorText(error)}`);
+        throw isAbortError(error) ? error : refusal;
+      });
+      if (missing.length > 0) {
+        await docker.composeApp(appUrn, `pull --policy always ${missing.join(' ')}`, signal);
+      }
+      usesLocal = here.length > 0;
+      if (usesLocal) {
+        logger.warn(`Could not look for newer images of ${appUrn}, so it runs the ones on this computer: ${errorText(refusal)}`);
+      }
+    }
+  };
+  await recordComposeUpPulls(moduleRef, appUrn, fetch, { forced: true });
+
+  return usesLocal;
 }
 
 /** What an uninstall does with the images on an app's record. */
