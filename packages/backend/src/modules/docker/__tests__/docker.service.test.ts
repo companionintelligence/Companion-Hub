@@ -2833,7 +2833,14 @@ describe('DockerService', () => {
       // Uptime Kuma 2.5.6's health check in the catalog: start period 180 s, interval 60 s, timeout 30 s, 5 retries.
       const uptimeKumaHealthcheck = { Test: ['CMD-SHELL', 'extra/healthcheck'], StartPeriod: ns(180), Interval: ns(60), Timeout: ns(30), Retries: 5 };
 
-      type Snapshot = { state: 'running' | 'exited'; health?: 'starting' | 'healthy' | 'unhealthy'; exitCode?: number };
+      type Snapshot = {
+        state: 'running' | 'exited' | 'restarting';
+        health?: 'starting' | 'healthy' | 'unhealthy';
+        exitCode?: number;
+        /** When this run began, in ms since the probe started. Left out: with the probe. */
+        startedAt?: number;
+        restarts?: number;
+      };
       type FakeContainer = { id: string; name: string; healthcheck?: Dockerode.HealthConfig; at: (elapsedMs: number) => Snapshot };
 
       let probeStartedAt: number;
@@ -2853,10 +2860,12 @@ describe('DockerService', () => {
               }
               const now = container.at(Date.now() - probeStartedAt);
               return {
+                RestartCount: now.restarts ?? 0,
                 State: {
                   Status: now.state,
                   Running: now.state === 'running',
                   ExitCode: now.exitCode ?? 0,
+                  StartedAt: new Date(probeStartedAt + (now.startedAt ?? 0)).toISOString(),
                   ...(now.health ? { Health: { Status: now.health, FailingStreak: 0, Log: [] } } : {}),
                 },
                 Config: { Healthcheck: container.healthcheck },
@@ -3038,14 +3047,172 @@ describe('DockerService', () => {
         );
       });
 
-      it('passes an app without a health check on the first look, as before', async () => {
-        withContainers([{ id: 'web', name: 'app-web', at: () => ({ state: 'running' }) }]);
+      // Most store apps have no health check. One look at a new version that crashes over and over finds it
+      // `running`, so the update passed and what it could have been undone with was thrown away.
+      describe('for a container without a health check', () => {
+        // Docker's restart policy: a tenth of a second before the first retry, doubled after every run under 10 s.
+        const restartedByDocker =
+          (runsForMs: (run: number, startedAt: number) => number) =>
+          (elapsed: number): Snapshot => {
+            let startedAt = 0;
+            let delay = 0;
+            for (let run = 0; ; run++) {
+              const ranForMs = runsForMs(run, startedAt);
+              const endsAt = startedAt + ranForMs;
+              if (elapsed < endsAt) {
+                return { state: 'running', startedAt, restarts: run };
+              }
+              delay = delay === 0 || ranForMs >= s(10) ? 100 : Math.min(delay * 2, s(60));
+              if (elapsed < endsAt + delay) {
+                return { state: 'restarting', startedAt, restarts: run + 1, exitCode: 1 };
+              }
+              startedAt = endsAt + delay;
+            }
+          };
+        const web = (at: FakeContainer['at']): FakeContainer => ({ id: 'web', name: 'app-web', at });
 
-        const { result, settledAfterMs } = await probe();
+        beforeEach(() => {
+          vi.spyOn(dockerReadFacade, 'tailContainerLogs').mockResolvedValue('starting\nError: DATABASE_URL is not set\n');
+        });
 
-        expect(result.healthy).toBe(true);
-        expect(settledAfterMs).toBe(0);
-        expect(dockerode.listContainers).toHaveBeenCalledTimes(1);
+        it('passes one that has kept running for 20 s', async () => {
+          withContainers([web(() => ({ state: 'running' }))]);
+
+          const { result, settledAfterMs } = await probe();
+
+          expect(result.healthy).toBe(true);
+          expect(settledAfterMs).toBe(s(20));
+        });
+
+        it('counts the time one ran before the first look', async () => {
+          withContainers([web(() => ({ state: 'running', startedAt: -s(15) }))]);
+
+          const { result, settledAfterMs } = await probe();
+
+          expect(result.healthy).toBe(true);
+          expect(settledAfterMs).toBe(s(6));
+        });
+
+        it('fails one that crashes at once, over and over, and says why', async () => {
+          withContainers([web(restartedByDocker(() => 50))]);
+
+          const { result, settledAfterMs } = await probe();
+
+          expect(result.healthy).toBe(false);
+          expect(settledAfterMs).toBe(s(120));
+          expect(result.message).toBe(`Health probe failed for ${testUrn}: app-web keeps restarting (exit 1)`);
+        });
+
+        it('keeps what the crashed one wrote in the log of the Hub, and out of the answer everyone gets', async () => {
+          withContainers([web(restartedByDocker(() => 50))]);
+
+          const { result } = await probe();
+
+          expect(result.message).not.toContain('DATABASE_URL');
+          // The way back removes the container, and its log with it.
+          expect(loggerService.warn).toHaveBeenCalledWith(
+            expect.stringMatching(
+              /did not come up: app-web keeps restarting \(exit 1\): Error: DATABASE_URL is not set\napp-web \(restarting, exit 1\): starting/,
+            ),
+          );
+        });
+
+        it.each([5, 16])('fails one that runs for %i s and then crashes, over and over', async (seconds) => {
+          withContainers([web(restartedByDocker(() => s(seconds)))]);
+
+          const { result, settledAfterMs } = await probe();
+
+          expect(result.healthy).toBe(false);
+          expect(settledAfterMs).toBeLessThanOrEqual(s(142));
+          expect(result.message).toContain('app-web keeps restarting (exit 1)');
+        });
+
+        it('passes one that crashes once and then keeps running', async () => {
+          withContainers([web(restartedByDocker((run) => (run === 0 ? s(1) : s(3600))))]);
+
+          const { result, settledAfterMs } = await probe();
+
+          expect(result.healthy).toBe(true);
+          // The second run began at 1.1 s and was first seen at 2 s.
+          expect(settledAfterMs).toBe(s(22));
+        });
+
+        it('passes one that crashes until its database is up and then keeps running', async () => {
+          withContainers([
+            web(restartedByDocker((_run, startedAt) => (startedAt < s(60) ? 200 : s(3600)))),
+            { id: 'db', name: 'app-db', at: () => ({ state: 'running' }) },
+          ]);
+
+          const { result, settledAfterMs } = await probe();
+
+          expect(result.healthy).toBe(true);
+          // Docker's first try after the database came up is at 104 s.
+          expect(settledAfterMs).toBe(s(126));
+        });
+
+        it('fails one that ends with an error and is not restarted', async () => {
+          withContainers([web((elapsed) => (elapsed < s(9) ? { state: 'running' } : { state: 'exited', exitCode: 1 }))]);
+
+          const { result, settledAfterMs } = await probe();
+
+          expect(result.healthy).toBe(false);
+          expect(settledAfterMs).toBe(s(10));
+          expect(result.message).toBe(`Health probe failed for ${testUrn}: app-web (exited)`);
+        });
+
+        it('does not wait for one that has done its work and exited 0', async () => {
+          withContainers([web(() => ({ state: 'exited', exitCode: 0 }))]);
+
+          const { result, settledAfterMs } = await probe();
+
+          expect(result.healthy).toBe(true);
+          expect(settledAfterMs).toBe(0);
+        });
+
+        it('has an answer by waitUntil', async () => {
+          withContainers([web(restartedByDocker(() => s(5)))]);
+
+          const { result, settledAfterMs } = await probe({ ...updateProbe, waitUntil: probeStartedAt + s(60) });
+
+          expect(result.healthy).toBe(false);
+          expect(settledAfterMs).toBeLessThanOrEqual(s(60));
+        });
+
+        it('stops at once when its signal is aborted', async () => {
+          withContainers([web(restartedByDocker(() => 50))]);
+          const controller = new AbortController();
+          setTimeout(() => controller.abort(), s(31));
+
+          const { result, settledAfterMs } = await probe({ ...updateProbe, signal: controller.signal });
+
+          expect(result).toMatchObject({ healthy: false, cancelled: true });
+          expect(settledAfterMs).toBe(s(31));
+        });
+
+        it('goes on after looks Docker did not answer, as long as it answers again', async () => {
+          withContainers([web(() => ({ state: 'running' }))]);
+          const list = dockerode.listContainers.getMockImplementation();
+          dockerode.listContainers.mockImplementation(async (...args) => {
+            if ([2, 6, 10, 12, 14, 16].map(s).includes(Date.now() - probeStartedAt)) {
+              throw new Error('socket hang up');
+            }
+            return list?.(...args) as any;
+          });
+
+          const { result, settledAfterMs } = await probe();
+
+          expect(result.healthy).toBe(true);
+          expect(settledAfterMs).toBe(s(20));
+        });
+
+        it('still gives up when Docker answers none of the looks', async () => {
+          dockerode.listContainers.mockRejectedValue(new Error('socket hang up'));
+
+          const { result, settledAfterMs } = await probe();
+
+          expect(result.message).toContain('No containers found');
+          expect(settledAfterMs).toBe(s(8));
+        });
       });
 
       it('still counts starting as failing after the attempts when the caller did not ask to wait', async () => {

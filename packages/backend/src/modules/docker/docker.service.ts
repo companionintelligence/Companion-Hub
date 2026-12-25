@@ -37,7 +37,14 @@ import { collectComposeOverrideViolations, composeServiceLabels, describeCompose
 import { APPLE_CONTAINER_ENGINE_NOTICE, isSocktainerVersion } from './container-engine';
 import { DOCKERODE } from './constants';
 import { DockerReadFacade, type ManagedAppContainerVerification } from './docker-read.facade';
-import { APP_CAME_UP_TIMING, AppCameUpWatch, type AppCameUpTiming } from './managed-app-containers';
+import {
+  APP_CAME_UP_TIMING,
+  APP_CAME_UP_TIMING_AFTER_UPDATE,
+  AppCameUpWatch,
+  type AppCameUpTiming,
+  type AppContainerLook,
+  describeAppServiceFailure,
+} from './managed-app-containers';
 import { appUrnLabelSets, listContainersMatchingAnyLabelSets, managedAppLabelSets } from './hub-container-query';
 import { removeComposeProjectVolumes, removeContainers } from './app-container-removal';
 import { appComposeEnvironment } from './app-compose-environment';
@@ -3604,10 +3611,14 @@ export class DockerService {
    * reports as `starting` does not count as failing until its own start period has had time to pass
    * (see {@link healthStartingWaitMs}). The probe goes on checking for as long as every container
    * that is not healthy yet is such a one. It fails as soon as one turns `unhealthy`, one exits
-   * (a one-shot that exits 0 has passed instead) or that time runs out. Apps without a health check
-   * are judged within the attempts, as before.
+   * (a one-shot that exits 0 has passed instead) or that time runs out.
    *
-   * `waitUntil` (epoch ms) ends that wait sooner when the caller has to be done by then. An aborted
+   * `waitWhileStarting` also watches a container without a health check past the attempts, until
+   * {@link AppCameUpWatch} says whether it keeps running. One look finds a container that crashes over
+   * and over `running` too. It may crash at first, as one does that starts before its database, as long
+   * as it settles (see {@link APP_CAME_UP_TIMING_AFTER_UPDATE}).
+   *
+   * `waitUntil` (epoch ms) ends either wait sooner when the caller has to be done by then. An aborted
    * `signal` stops the probe at once with `cancelled` set.
    *
    * @param appUrn App URN.
@@ -3626,6 +3637,14 @@ export class DockerService {
     // How long the caller can let a container stay `starting`, whatever its own health check allows.
     const callerWaitMs = options?.waitUntil === undefined ? Number.POSITIVE_INFINITY : Math.max(0, options.waitUntil - probeStartedAt);
     let announcedStartingWait = false;
+    // Looks in a row that Docker did not answer.
+    let unansweredLooks = 0;
+    const { settleWithinMs, upAfterCrashMs } = APP_CAME_UP_TIMING_AFTER_UPDATE;
+    const cameUpWatch = new AppCameUpWatch(probeStartedAt, {
+      ...APP_CAME_UP_TIMING_AFTER_UPDATE,
+      // A run after a crash that is under way when this time ends is still let finish, and that has to fit in too.
+      settleWithinMs: Math.max(0, Math.min(settleWithinMs, callerWaitMs - upAfterCrashMs)),
+    });
     // Read from the installed files, which during an update are already the new version's.
     const oneShotServices = await this.appFilesManager.getOneShotServiceNames(appUrn);
 
@@ -3640,8 +3659,13 @@ export class DockerService {
           all: true,
           filters: { label: [`com.docker.compose.project=${projectName}`] },
         })
+        .then((listed) => {
+          unansweredLooks = 0;
+          return listed;
+        })
         .catch((err) => {
           this.logger.warn(`Failed to list containers for health probe ${appUrn}: ${err}`);
+          unansweredLooks += 1;
           return [];
         });
 
@@ -3656,7 +3680,8 @@ export class DockerService {
           containers: [],
           message: `No containers found for app ${appUrn}`,
         };
-        if (attempt >= maxAttempts) {
+        // A look Docker did not answer says nothing about the app, so it takes several in a row to end a longer wait.
+        if (attempt >= maxAttempts && (unansweredLooks === 0 || unansweredLooks >= maxAttempts)) {
           return noContainers;
         }
         await pause(delayMs, signal);
@@ -3664,6 +3689,7 @@ export class DockerService {
       }
 
       const containerDetails: ContainerHealthProbeDetail[] = [];
+      const watchedContainers: AppContainerLook[] = [];
       const startingWaitMs = new Map<string, number>();
 
       for (const container of containers) {
@@ -3701,7 +3727,25 @@ export class DockerService {
           log,
         });
         startingWaitMs.set(container.Id, Math.min(healthStartingWaitMs(inspect?.Config?.Healthcheck), callerWaitMs));
+        if (waitWhileStarting && !hasHealthCheck && (state === 'running' || state === 'restarting')) {
+          const startedAtMs = Date.parse(inspect?.State?.StartedAt ?? '');
+          watchedContainers.push({
+            id: container.Id,
+            service: container.Labels?.['com.docker.compose.service'] ?? name,
+            containerName: name,
+            state,
+            exitCode: inspect?.State?.ExitCode ?? null,
+            restartCount: inspect?.RestartCount ?? null,
+            startedAtMs: Number.isNaN(startedAtMs) ? null : startedAtMs,
+            health: null,
+          });
+        }
       }
+
+      const cameUp = watchedContainers.length > 0 ? cameUpWatch.judge(watchedContainers, Date.now()) : undefined;
+      const isWatched = (c: ContainerHealthProbeDetail) => watchedContainers.some(({ id }) => id === c.id);
+      const keepsRestarting = (c: ContainerHealthProbeDetail) =>
+        cameUp?.outcome === 'failed' && cameUp.containers.some(({ containerName }) => containerName === c.name);
 
       // Docker has not made up its mind about a running container whose health check still says
       // `starting`; while its start period lasts, that is no reason to fail the probe.
@@ -3725,13 +3769,13 @@ export class DockerService {
         if (c.hasHealthCheck) {
           return c.healthStatus !== 'healthy';
         }
-        if (c.state === 'running') {
-          return false;
+        if (c.state === 'running' || isWatched(c)) {
+          return keepsRestarting(c);
         }
         return !(c.state === 'exited' && c.exitCode === 0);
       });
 
-      if (unhealthyContainers.length === 0 && waitingFor.length === 0) {
+      if (unhealthyContainers.length === 0 && waitingFor.length === 0 && cameUp?.outcome !== 'waiting') {
         return {
           ok: true,
           healthy: true,
@@ -3744,16 +3788,24 @@ export class DockerService {
         if (unhealthyContainers.length > 0) {
           const describe = (c: ContainerHealthProbeDetail) =>
             isStarting(c) ? `${c.name} (still starting after ${formatSeconds(elapsedMs)})` : `${c.name} (${c.healthStatus || c.state})`;
+          const reasons = unhealthyContainers.filter((c) => !keepsRestarting(c)).map(describe);
+          if (cameUp?.outcome === 'failed') {
+            const { message, errorDetail, serviceFailure } = await this.dockerReadFacade.describeAppCameUpFailure(cameUp);
+            // This answer reaches every signed-in session and the error reports, so it doesn't quote the app's log.
+            reasons.push(serviceFailure ? describeAppServiceFailure({ ...serviceFailure, logLine: undefined }) : message);
+            // Undoing the update removes these containers and their logs with them, so the Hub's log keeps the last lines.
+            this.logger.warn(`[AppDiag] ${appUrn} did not come up: ${message}\n${errorDetail ?? ''}`);
+          }
 
           return {
             ok: false,
             healthy: false,
             containers: containerDetails,
-            message: `Health probe failed for ${appUrn}: ${unhealthyContainers.map(describe).join(', ')}`,
+            message: `Health probe failed for ${appUrn}: ${reasons.join(', ')}`,
           };
         }
 
-        if (!announcedStartingWait) {
+        if (waitingFor.length > 0 && !announcedStartingWait) {
           announcedStartingWait = true;
           const waitMs = Math.max(...waitingFor.map((c) => startingWaitMs.get(c.id) ?? HEALTH_STARTING_MIN_WAIT_MS));
           this.logger.info(

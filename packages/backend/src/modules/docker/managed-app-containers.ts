@@ -59,6 +59,18 @@ export type AppCameUpTiming = typeof APP_CAME_UP_TIMING;
  */
 export const APP_CAME_UP_TIMING_BEFORE_TAKING_DOWN: AppCameUpTiming = { ...APP_CAME_UP_TIMING, settleWithinMs: 120_000 };
 
+/**
+ * The same for the new version of an app that was just updated, where the answer is final: a yes throws
+ * away what the update could be undone with, a no undoes it. So a container has to run for longer. Started
+ * without their database or a setting they need, 11 images from the store gave up after 0.1 to 16 s, two of
+ * them after more than 10 s.
+ */
+export const APP_CAME_UP_TIMING_AFTER_UPDATE: AppCameUpTiming = {
+  ...APP_CAME_UP_TIMING_BEFORE_TAKING_DOWN,
+  upAfterMs: 20_000,
+  upAfterCrashMs: 20_000,
+};
+
 interface TrackedContainer {
   firstRestartCount: number | null;
   crashed: boolean;
