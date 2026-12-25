@@ -2,14 +2,16 @@ import type { StoreCategoryFilter } from '@/stores/app-store';
 
 export type StoreBrowseParams = {
   q?: string;
+  /** Without one, the full list ("All") shows. */
   category?: StoreCategoryFilter;
   store?: string;
 };
 
+const ALL_PARAM = 'all';
 const ALTERNATIVES_PARAM = 'alternatives';
 
 export function categoryFromUrlParam(value: string | null): StoreCategoryFilter | undefined {
-  if (!value) return undefined;
+  if (!value || value === ALL_PARAM) return undefined;
   if (value === 'featured') return 'featured';
   if (value === ALTERNATIVES_PARAM) return '__alternatives__';
   return value as StoreCategoryFilter;
@@ -21,14 +23,17 @@ export function categoryToUrlParam(category: StoreCategoryFilter | undefined): s
   return category;
 }
 
+/** What an address shows. One that names neither a category nor a search opens Featured. */
 export function parseStoreBrowseParams(searchParams: URLSearchParams): StoreBrowseParams {
   const q = searchParams.get('q')?.trim();
   const categoryRaw = searchParams.get('category');
   const store = searchParams.get('store')?.trim();
+  const category = categoryRaw || q ? categoryFromUrlParam(categoryRaw) : 'featured';
 
   return {
     ...(q ? { q } : {}),
-    ...(categoryRaw ? { category: categoryFromUrlParam(categoryRaw) } : {}),
+    // Featured never runs a search, so an address carrying one opens the full catalog instead.
+    ...(category && !shouldLeaveFeaturedForSearch(category, q ?? '') ? { category } : {}),
     ...(store ? { store } : {}),
   };
 }
@@ -63,24 +68,11 @@ export function buildStoreIndexPath(params: StoreBrowseParams): string {
   return qs ? `/store?${qs}` : '/store';
 }
 
+/** The query that opens a view again. It names "All" too, since an address without a category opens Featured. */
 export function storeBrowseQueryString(params: StoreBrowseParams): string {
-  return applyStoreBrowseParams(new URLSearchParams(), params).toString();
-}
-
-/**
- * A cold link names its store before Zustand does. Keep that name until the
- * store list can confirm it. An unknown name falls back to the store already
- * selected, which is what clears a bad `?store=`.
- */
-export function storeParamToWrite(
-  urlStore: string | undefined,
-  storeId: string | undefined,
-  knownSlugs: readonly string[] | undefined,
-): string | undefined {
-  if (urlStore && (knownSlugs === undefined || knownSlugs.includes(urlStore))) {
-    return urlStore;
-  }
-  return storeId;
+  const query = applyStoreBrowseParams(new URLSearchParams(), params);
+  if (!query.has('category')) query.set('category', ALL_PARAM);
+  return query.toString();
 }
 
 // The router ignores case and extra trailing slashes when it matches a path, so this has to as well.
@@ -89,6 +81,11 @@ const STORE_INDEX_PATTERN = /^\/store\/*$/i;
 /** True on the store's browse page, the only address its `q`, `category` and `store` params belong to. */
 export function isStoreIndexPath(pathname: string): boolean {
   return STORE_INDEX_PATTERN.test(pathname);
+}
+
+/** True on the browse page and on the app pages below it, which show the same sidebar. */
+export function isStorePath(pathname: string): boolean {
+  return /^\/store(?:\/|$)/i.test(pathname);
 }
 
 /** Featured is curated; non-empty search should browse the full catalog. */

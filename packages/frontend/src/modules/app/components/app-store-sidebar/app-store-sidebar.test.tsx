@@ -1,84 +1,36 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-
-const { mockNavigate, mockStoreState } = vi.hoisted(() => ({
-  mockNavigate: vi.fn(),
-  mockStoreState: {
-    setCategory: vi.fn(),
-    category: undefined as string | undefined,
-    setSearch: vi.fn(),
-    search: '',
-    storeId: 'ci-apps',
-  },
-}));
-
-vi.mock('react-router', async () => {
-  const actual = await vi.importActual<typeof import('react-router')>('react-router');
-  return {
-    ...actual,
-    useNavigate: () => mockNavigate,
-    useLocation: () => ({ pathname: '/store' }),
-  };
-});
-
-vi.mock('@/stores/app-store', () => ({
-  useAppStoreState: () => mockStoreState,
-}));
-
+import { render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { useAppStoreState } from '@/stores/app-store';
 import { AppStoreSidebar } from './app-store-sidebar';
 
+const renderSidebar = (address = '/store') =>
+  render(
+    <MemoryRouter initialEntries={[address]}>
+      <AppStoreSidebar />
+    </MemoryRouter>,
+  );
+
+// Clicks and searches are tested with the store page, in `pages/__tests__/app-store-browsing.test.tsx`.
 describe('AppStoreSidebar', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    mockStoreState.category = undefined;
-    mockStoreState.search = '';
-    mockStoreState.storeId = 'ci-apps';
+    useAppStoreState.setState({ category: undefined, search: '', storeId: undefined });
   });
 
-  it('syncs the desktop search input from the shared store state', () => {
-    mockStoreState.search = 'from page';
+  it.each([
+    ['the view an app was opened from', '/store/ci-marketplace/notes?category=media&q=radio&store=ci-marketplace', 'Media', 'radio'],
+    ['the last view for an app opened from elsewhere', '/store/ci-marketplace/notes', 'Alternatives', 'evernote'],
+  ])("marks %s on the app's page", (_what, address, category, text) => {
+    useAppStoreState.setState({ category: '__alternatives__', search: 'evernote', storeId: 'ci-marketplace' });
 
-    const { rerender } = render(<AppStoreSidebar />);
+    renderSidebar(address);
 
-    expect(screen.getByPlaceholderText('Search apps')).toHaveValue('from page');
-
-    mockStoreState.search = 'changed externally';
-    rerender(<AppStoreSidebar />);
-
-    expect(screen.getByPlaceholderText('Search apps')).toHaveValue('changed externally');
-  });
-
-  it('updates the shared search state when typing', () => {
-    render(<AppStoreSidebar />);
-
-    fireEvent.change(screen.getByPlaceholderText('Search apps'), { target: { value: 'router' } });
-
-    expect(mockStoreState.setSearch).toHaveBeenCalledWith('router');
-    expect(screen.getByPlaceholderText('Search apps')).toHaveValue('router');
-  });
-
-  it('switches from featured to all when searching', () => {
-    mockStoreState.category = 'featured';
-    render(<AppStoreSidebar />);
-
-    fireEvent.change(screen.getByPlaceholderText('Search apps'), { target: { value: 'docs' } });
-
-    expect(mockStoreState.setCategory).toHaveBeenCalledWith(undefined);
-    expect(mockStoreState.setSearch).toHaveBeenCalledWith('docs');
-  });
-
-  it('clears the search when the trailing clear button is clicked', () => {
-    mockStoreState.search = 'router';
-    render(<AppStoreSidebar />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
-
-    expect(mockStoreState.setSearch).toHaveBeenCalledWith('');
-    expect(screen.getByPlaceholderText('Search apps')).toHaveValue('');
+    expect(screen.getByRole('button', { current: true })).toHaveTextContent(category);
+    expect(screen.getByRole('searchbox')).toHaveValue(text);
   });
 
   it('keeps the desktop sidebar elevated and sized to the store row, not the viewport', () => {
-    const { container } = render(<AppStoreSidebar />);
+    const { container } = renderSidebar();
 
     // The store pane scrolls beside the sidebar (AppStoreLayout), so the sidebar
     // stays in place without being sticky; a viewport-based max height would
@@ -87,7 +39,7 @@ describe('AppStoreSidebar', () => {
   });
 
   it('shows the scrollbar of the category list', () => {
-    const { container } = render(<AppStoreSidebar />);
+    const { container } = renderSidebar();
 
     // The list is taller than a maximised window. With its scrollbar hidden,
     // nothing showed that more categories sit below the last visible one.

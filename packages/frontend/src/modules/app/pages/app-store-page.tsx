@@ -3,14 +3,7 @@ import { CATALOG_PAGE_SIZE } from '@/lib/catalog-page-size';
 import { searchAppsInfiniteOptions } from '@/lib/marketplace-search-query';
 import { getInstalledAppUrnsOptions } from '@/lib/installed-app-urns-query';
 import { listedCatalogueApps } from '@/lib/paid-catalogue-apps';
-import {
-  applyStoreBrowseParams,
-  buildStoreIndexPath,
-  isStoreIndexPath,
-  parseStoreBrowseParams,
-  shouldLeaveFeaturedForSearch,
-  storeParamToWrite,
-} from '@/lib/store-browse-params';
+import { buildStoreIndexPath } from '@/lib/store-browse-params';
 import { invalidateStoreCatalogQueries } from '@/lib/invalidate-store-catalog-queries';
 import { pullAppStores } from '@/api-client/sdk.gen';
 import { EmptyPage } from '@/components/empty-page/empty-page';
@@ -27,14 +20,15 @@ import { AppCard } from '@/modules/app/components/app-card/app-card';
 import { getCategoryLabel } from '@/modules/app/helpers/category-label';
 import { iconForCategory } from '@/modules/app/helpers/table-helpers';
 import { useCustomAppAccess } from '@/modules/app/helpers/use-custom-app-access';
+import { useStoreBrowse } from '@/modules/app/helpers/use-store-browse';
 import { useHubAccess } from '@/lib/hooks/use-hub-access';
 import { filterAlternativesBySearch } from '@/lib/store-search';
 import { useAppStoreState } from '@/stores/app-store';
 import { keepPreviousData, useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { ArrowLeftRight, LayoutGrid, Loader2, RefreshCw, Store } from 'lucide-react';
-import { useCallback, useEffect, useState, useMemo, useRef } from 'react';
-import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
+import { useEffect, useMemo } from 'react';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 
@@ -42,7 +36,6 @@ const SKELETONS = Array.from({ length: CATALOG_PAGE_SIZE }, (_, i) => `skeleton-
 const MARKETPLACE_SEARCH_STALE_MS = 5 * 60_000;
 
 const ALTERNATIVES_VIEW = '__alternatives__';
-const DEFAULT_STORE_CATEGORY = 'featured';
 
 export const AppStorePageSuspense = () => {
   return (
@@ -63,83 +56,47 @@ export default () => {
   const customAppAccess = useCustomAppAccess();
   const { manageHub } = useHubAccess();
   const params = useParams<{ storeId: string }>();
-  const { pathname } = useLocation();
+  const [, setSearchParams] = useSearchParams();
   // The layout keeps this page mounted while it animates out, by which time the address belongs to the next
-  // page. Reading or writing the query then would put the store's filters on that page's address.
-  const ownsAddress = isStoreIndexPath(pathname);
-  const [searchParams, setSearchParams] = useSearchParams();
-  const { setCategory, category, storeId, setStoreId, search, setSearch, setSearchImmediate } = useAppStoreState();
-  const [localSearch, setLocalSearch] = useState(search);
-  const hasInitializedDefaultCategory = useRef(false);
-  const isWritingBrowseUrl = useRef(false);
+  // page. `onStoreIndex` is false then, and the store's filters must stay off that page's address.
+  const { search, category, store: storeParam, onStoreIndex, searchText, onSearch, show } = useStoreBrowse();
+  const { setLastView } = useAppStoreState();
   const { data: registrationStatus, isLoading: isCheckingRegistration } = useRegistrationStatus();
   // The catalog routes refuse a Hub that isn't operational, `starting` included, and a refused query
   // isn't retried. Hold them until the Hub has read its registration back (#2590).
   const hubStarting = Boolean(registrationStatus && isHubStarting(registrationStatus));
-
-  useEffect(() => {
-    setLocalSearch(search);
-  }, [search]);
-
-  useEffect(() => {
-    if (!ownsAddress) {
-      return;
-    }
-
-    if (isWritingBrowseUrl.current) {
-      isWritingBrowseUrl.current = false;
-      return;
-    }
-
-    const parsed = parseStoreBrowseParams(searchParams);
-    const query = parsed.q ?? '';
-
-    setSearchImmediate(query);
-
-    // With no category and no search term the address doesn't ask for a view, so once one is open it stays.
-    if (parsed.category === undefined && !query && hasInitializedDefaultCategory.current) {
-      return;
-    }
-
-    hasInitializedDefaultCategory.current = true;
-
-    // Featured never runs a search, so an address carrying one opens the full catalog instead.
-    const nextCategory = parsed.category ?? (query ? undefined : DEFAULT_STORE_CATEGORY);
-    setCategory(shouldLeaveFeaturedForSearch(nextCategory, query) ? undefined : nextCategory);
-  }, [ownsAddress, searchParams, setCategory, setSearchImmediate]);
 
   const { data: appStores } = useQuery({
     ...getEnabledAppStoresOptions(),
     staleTime: 30_000,
     enabled: !hubStarting,
   });
-  const knownStoreSlugs = useMemo(() => appStores?.appStores?.map((store) => store.slug), [appStores]);
+  const ciCloudStore = appStores?.appStores?.find((s) => s.slug === 'ci-marketplace' || s.name === 'CI Marketplace');
+  // A link's store counts until the store list says this Hub doesn't have it.
+  const isUnknownStore = Boolean(storeParam && appStores?.appStores && !appStores.appStores.some((s) => s.slug === storeParam));
+  const storeId = storeParam && !isUnknownStore ? storeParam : (ciCloudStore ?? appStores?.appStores?.[0])?.slug;
 
   useEffect(() => {
-    if (!ownsAddress) {
+    if (!onStoreIndex || !isUnknownStore) {
       return;
     }
 
+    // A pushed entry would keep the bad address in the history. Back would land on it and be sent forward again.
     setSearchParams(
       (prev) => {
-        const next = applyStoreBrowseParams(prev, {
-          q: search.trim() ? search : undefined,
-          category,
-          store: storeParamToWrite(prev.get('store')?.trim() || undefined, storeId, knownStoreSlugs),
-        });
-
-        if (next.toString() === prev.toString()) {
-          // The address isn't changing, so no read will come along to clear a flag set by an earlier write.
-          isWritingBrowseUrl.current = false;
-          return prev;
-        }
-
-        isWritingBrowseUrl.current = true;
+        const next = new URLSearchParams(prev);
+        next.delete('store');
         return next;
       },
       { replace: true },
     );
-  }, [ownsAddress, search, category, storeId, knownStoreSlugs, setSearchParams]);
+  }, [onStoreIndex, isUnknownStore, setSearchParams]);
+
+  useEffect(() => {
+    if (onStoreIndex) {
+      setLastView({ search, category, storeId });
+    }
+  }, [onStoreIndex, search, category, storeId, setLastView]);
 
   const queryClient = useQueryClient();
 
@@ -211,74 +168,7 @@ export default () => {
     return new Set(installedUrnsData.urns);
   }, [installedUrnsData]);
 
-  const ciCloudStore = appStores?.appStores?.find((s) => s.slug === 'ci-marketplace' || s.name === 'CI Marketplace');
   const marketplaceSlug = ciCloudStore?.slug ?? storeId ?? 'ci-marketplace';
-
-  // Sync ?store= query param to Zustand, or fall back to first available store
-  useEffect(() => {
-    if (!ownsAddress) {
-      return;
-    }
-
-    const storeParam = searchParams.get('store');
-    if (storeParam && appStores?.appStores?.some((s) => s.slug === storeParam)) {
-      if (storeId !== storeParam) setStoreId(storeParam);
-      return;
-    }
-    if (appStores?.appStores) {
-      let fallbackSlug: string | undefined;
-      if (ciCloudStore && storeId !== ciCloudStore.slug) {
-        fallbackSlug = ciCloudStore.slug;
-      } else if (!ciCloudStore && !storeId && appStores.appStores.length > 0) {
-        fallbackSlug = appStores.appStores[0]?.slug;
-      }
-      if (fallbackSlug) {
-        setStoreId(fallbackSlug);
-      }
-      // Clear invalid ?store= param from URL. A pushed entry would keep the bad address in the history. Back would
-      // land on it and be sent forward again.
-      if (storeParam) {
-        setSearchParams(
-          (prev) => {
-            const next = new URLSearchParams(prev);
-            next.delete('store');
-            return next;
-          },
-          { replace: true },
-        );
-      }
-    }
-  }, [ownsAddress, appStores, storeId, setStoreId, ciCloudStore, searchParams, setSearchParams]);
-
-  const handleStoreSwitch = useCallback(
-    (slug: string) => {
-      if (!ownsAddress) {
-        return;
-      }
-
-      // The address only; the `?store=` sync above then sets the store. Setting it here as well made the
-      // store-to-address effect write the address again in the same render, and React Router does not
-      // chain `setSearchParams` updaters: each starts from the address as rendered, which still named
-      // the old store, and the last write wins. With a store already in the address, every chip click
-      // went straight back to it.
-      setSearchParams((prev) => applyStoreBrowseParams(prev, { q: search.trim() ? search : undefined, category, store: slug }), {
-        replace: true,
-      });
-    },
-    [ownsAddress, setSearchParams, search, category],
-  );
-
-  const onSearch = useCallback(
-    (value: string) => {
-      setLocalSearch(value);
-      // Featured is curated; route searching users into the exhaustive "All" query.
-      if (category === 'featured' && value.trim().length > 0) {
-        setCategory(undefined);
-      }
-      setSearch(value);
-    },
-    [category, setCategory, setSearch],
-  );
 
   const { data, hasNextPage, isFetchingNextPage, isFetching, isError, fetchNextPage, refetch } = useInfiniteQuery({
     ...searchAppsInfiniteOptions({ query: catalogSearchQuery }),
@@ -334,7 +224,7 @@ export default () => {
                   variant={storeId === s.slug ? 'default' : 'outline'}
                   size="sm"
                   className="max-w-full rounded-full"
-                  onClick={() => handleStoreSwitch(s.slug)}
+                  onClick={() => show({ store: s.slug })}
                 >
                   {s.name}
                 </Button>
@@ -369,7 +259,7 @@ export default () => {
 
       {/* Mobile Search & Categories */}
       <div className="md:hidden space-y-4 mb-6">
-        <AppStoreSearchInput value={localSearch} onChange={onSearch} />
+        <AppStoreSearchInput value={searchText} onChange={onSearch} />
         <div className="flex gap-2 overflow-x-auto pb-2 no-scrollbar -mx-2 px-2 sm:-mx-4 sm:px-4 md:-mx-6 md:px-6">
           <Button
             variant="outline"
@@ -379,7 +269,7 @@ export default () => {
               category ? 'bg-background text-muted-foreground border-border' : 'bg-primary text-primary-foreground border-primary',
             )}
             aria-pressed={!category}
-            onClick={() => setCategory(undefined)}
+            onClick={() => show({ category: undefined })}
           >
             <LayoutGrid className="h-3.5 w-3.5 mr-1.5" />
             {t('COMMON_ALL')}
@@ -392,7 +282,7 @@ export default () => {
               isAlternativesView ? 'bg-primary text-primary-foreground border-primary' : 'bg-background text-muted-foreground border-border',
             )}
             aria-pressed={isAlternativesView}
-            onClick={() => setCategory(ALTERNATIVES_VIEW)}
+            onClick={() => show({ category: ALTERNATIVES_VIEW })}
           >
             <ArrowLeftRight className="h-3.5 w-3.5 mr-1.5" />
             {t('APP_STORE_ALTERNATIVES')}
@@ -410,7 +300,7 @@ export default () => {
                   isSelected ? 'bg-primary text-primary-foreground border-primary' : 'bg-background text-muted-foreground border-border',
                 )}
                 aria-pressed={isSelected}
-                onClick={() => setCategory(cat.id)}
+                onClick={() => show({ category: cat.id })}
               >
                 {Icon && <Icon className="h-3.5 w-3.5 mr-1.5" />}
                 {getCategoryLabel(t, cat.id)}
