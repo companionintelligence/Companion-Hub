@@ -21,7 +21,7 @@ import { ModelRegistryService } from '../model-registry.service';
 import { ModelResidencyService } from '../model-residency.service';
 
 /**
- * The first model on a laptop with an NVIDIA card, end to end: the real catalog, suggestions, download check, load
+ * The first model on a laptop with a graphics card, end to end: the real catalog, suggestions, download check, load
  * check, and app handout over an Ollama that puts what fits on the card and the rest in ordinary memory.
  *
  * Each of those sizes a model for itself, so they have to agree on where it goes. A suggestion made for ordinary
@@ -56,6 +56,13 @@ function laptop(cardGb: number, ramGb: number, freeMb = Math.floor((RAM_MB[ramGb
     effectiveInferenceMemoryMb: 0,
     tier: inspector.computeTier(gpu, ram),
   };
+}
+
+/** The same laptop with a card of another kind. */
+function laptopWith(card: Pick<HardwareProfile['gpu'], 'vendor' | 'model' | 'vramMb'>, ramGb: number): HardwareProfile {
+  const plain = laptop(0, ramGb);
+  const gpu = { ...plain.gpu, ...card, available: true };
+  return { ...plain, gpu, tier: inspector.computeTier(gpu, plain.ram) };
 }
 
 function hub(profile: HardwareProfile, installed: string[] = []) {
@@ -194,5 +201,42 @@ describe('the first model on a laptop with an NVIDIA card', () => {
       expect(outcome).not.toHaveProperty('systemMemory');
       await expect(router.prepareTrackedModel('qwen3.5:4b')).resolves.toBeNull();
     });
+  });
+});
+
+// The suggestions leave these cards out and go by the memory of the computer. The checks looked at the card, so the Hub
+// refused to download the model it had just suggested.
+describe.each([
+  { name: 'a 4 GB Arc', card: { vendor: 'intel', model: 'DG2 [Arc A310]', vramMb: 4_096 }, pinned: true },
+  // The Hub can't read the size of an NVIDIA card without NVIDIA's driver, and pins nothing beside a card like that.
+  { name: 'a card of unknown size', card: { vendor: 'nvidia', model: 'TU117 [GeForce GTX 1650]', vramMb: 0 }, pinned: false },
+] as const)('the first model beside $name', ({ card, pinned }) => {
+  it.each([
+    [16, 'qwen3-5-4b', 'qwen3.5:4b', 32_768],
+    [32, 'gemma4-12b', 'gemma4:12b', 65_536],
+  ])('and %i GB of memory is %s, and can be downloaded and loaded', async (ramGb, first, tag, window) => {
+    const profile = laptopWith(card, ramGb);
+    const fresh = hub(profile);
+    expect(fresh.firstModel()).toBe(first);
+    await expect(fresh.puller.evaluatePull(first)).resolves.toMatchObject({ alreadyInstalled: false, canPull: true });
+
+    const { router, loadedAt } = hub(profile, [tag]);
+    await expect(router.loadTrackedModel(first, { origin: 'operator' })).resolves.toEqual({ loaded: true });
+    expect(loadedAt(tag)).toBe(window);
+    await expect(router.pinTrackedModel(first, { origin: 'operator' })).resolves.toMatchObject({ pinned });
+  });
+
+  it('is handed to apps with the window they get without the card', async () => {
+    expect(await hub(laptopWith(card, 16), ['qwen3.5:4b']).agentApp()).toEqual({ model: 'qwen3.5:4b', window: '32768', download: undefined });
+  });
+
+  it('is still left to Ollama when the memory is short', async () => {
+    const profile = laptopWith(card, 16);
+    const { router } = hub({ ...profile, ram: { ...profile.ram, availableMb: 5_000 } }, ['qwen3.5:4b']);
+
+    const outcome = await router.loadTrackedModel('qwen3-5-4b', { origin: 'request', numCtx: null });
+
+    expect(outcome).toMatchObject({ loaded: false });
+    expect(outcome).not.toHaveProperty('systemMemory');
   });
 });

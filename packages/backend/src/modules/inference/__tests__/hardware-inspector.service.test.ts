@@ -128,8 +128,9 @@ describe('HardwareInspectorService', () => {
       expect(profile.tier).toBe('high');
     });
 
-    // lspci in the Hub's container gives an Intel processor's graphics 256 MB, their window into the computer's memory. Read as
-    // a card with 256 MB, they left models no memory, and the Hub refused to download the model it had suggested itself.
+    // lspci in the Hub's container gives an Intel processor's graphics 256 MB, their window into the computer's memory. A UHD 620
+    // laptop says 512 MB and an Iris Pro 580 mini PC 1 GB. Read as a card of that size, they left models next to no memory, and
+    // the Hub refused to download the model it had suggested itself.
     describe('graphics in an Intel processor', () => {
       const detectIntel = async (totalMb: number, vram: number | null = 256, model = 'TigerLake-LP GT2 [Iris Xe Graphics]') => {
         (si.graphics as any) = vi.fn().mockResolvedValue({ controllers: [{ vendor: 'Intel Corporation', model, vram }] });
@@ -142,7 +143,7 @@ describe('HardwareInspectorService', () => {
         return service.detect();
       };
 
-      it.each([256, 128, 0, null])('share the memory of the computer when lspci says %s MB', async (vram) => {
+      it.each([256, 128, 0, null, 512, 1_024, 2_048])('share the memory of the computer when lspci says %s MB', async (vram) => {
         const profile = await detectIntel(16_077, vram);
 
         expect(profile.gpu).toMatchObject({
@@ -164,10 +165,13 @@ describe('HardwareInspectorService', () => {
         expect((await detectIntel(totalMb)).tier).toBe(tier);
       });
 
-      it('are not taken for a card: an Arc keeps its own memory', async () => {
-        const { gpu } = await detectIntel(16_077, 16_384, 'DG2 [Arc A770]');
+      it.each([
+        ['DG2 [Arc A310]', 4_096],
+        ['DG2 [Arc A770]', 16_384],
+      ])('are not taken for a card: %s keeps its own %i MB', async (model, vramMb) => {
+        const { gpu } = await detectIntel(16_077, vramMb, model);
 
-        expect(gpu).toMatchObject({ vendor: 'intel', unifiedMemory: false, vramMb: 16_384 });
+        expect(gpu).toMatchObject({ vendor: 'intel', model, unifiedMemory: false, vramMb });
       });
 
       it('leave room to download, load, and pin the model the Hub suggests', async () => {

@@ -36,30 +36,42 @@ export function modelPoolFor(hardware: ModelHardware): 'vram' | 'ram' {
 }
 
 /**
- * An NVIDIA card under 4 GB in a computer with 16 GB of memory or more: what fits the card is far weaker than what
- * fits the memory. A 2 GB card started a laptop on DeepSeek R1 1.5B, and the same laptop without the card starts on
- * Qwen3.5 4B. A 4 GB card holds a 4B model itself and runs it faster, so its models stay on the card.
+ * The smallest card models are sized against in a computer with 16 GB of memory or more, by vendor. A vendor that isn't
+ * listed has no smallest.
+ *
+ * - NVIDIA: what fits a smaller card is far weaker than what fits the memory. A 2 GB card started a laptop on DeepSeek R1
+ *   1.5B, and the same laptop without the card starts on Qwen3.5 4B. A 4 GB card holds a 4B model itself and runs it
+ *   faster, so its models stay on the card.
+ * - Intel: the suggestions never count an Intel card, so beside 32 GB of memory they name Gemma 4 12B. A 4 GB Arc has no
+ *   room for it, and the Hub refused to download it. From 8 GB up it downloads everything it suggests.
+ */
+const SMALLEST_CARD_FOR_MODELS_MB: Partial<Record<ModelHardware['gpu']['vendor'], number>> = { nvidia: 4096, intel: 8192 };
+
+/**
+ * A card too small for models ({@link SMALLEST_CARD_FOR_MODELS_MB}) in a computer with 16 GB of memory or more.
  *
  * Ollama still puts what it can of each model on the small card. It does so whether or not Docker can use the card,
  * because it runs on the computer itself and reaches the card through the driver. So Docker is not asked here.
  */
 export function cardTooSmallForModels({ gpu, ram }: ModelHardware): boolean {
   const vramMb = gpu.poolVramMb ?? gpu.vramMb;
+  const smallestMb = SMALLEST_CARD_FOR_MODELS_MB[gpu.vendor];
   return (
     gpu.available &&
-    gpu.vendor === 'nvidia' &&
+    smallestMb !== undefined &&
     !gpu.unifiedMemory &&
     vramMb >= MIN_PLAUSIBLE_DISCRETE_VRAM_MB &&
-    vramMb < 4096 - VRAM_TIER_SLACK_MB &&
+    vramMb < smallestMb - VRAM_TIER_SLACK_MB &&
     ram.totalMb >= SIXTEEN_GB_COMPUTER_MIN_RAM_MB
   );
 }
 
 /**
  * A discrete card the Hub found but could not size: no nvidia-smi figure in the container and no host probe
- * (`nvidia.json`), which a driver update without a reboot, or any nvidia-smi failure, leaves missing. Budgeted on
- * its 0 MB it refused every load ("needs 1348 MB but only 0 MB is free") while Ollama, which places what the card
- * cannot take in RAM, could have served it. The AI tab says "VRAM Unknown", and pins are refused.
+ * (`nvidia.json`), which a missing driver, a driver update without a reboot, or any nvidia-smi failure leaves missing.
+ * Budgeted on its 0 MB it refused every load ("needs 1348 MB but only 0 MB is free") and every download, while Ollama,
+ * which places what the card cannot take in RAM, could have served the model. The AI tab says "VRAM Unknown", and pins
+ * are refused.
  */
 export function discreteVramUnknown({ gpu }: Pick<ModelHardware, 'gpu'>): boolean {
   return gpu.available && !gpu.unifiedMemory && !(gpu.vramMb > 0) && !((gpu.poolVramMb ?? 0) > 0);
