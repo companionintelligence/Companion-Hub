@@ -52,6 +52,9 @@ describe('store-browse-params', () => {
     ['q=ollama', { q: 'ollama' }],
     ['q=ollama&category=featured', { q: 'ollama' }],
     ['q=ollama&category=alternatives', { q: 'ollama', category: '__alternatives__' }],
+    ['store=ci-marketplace', { category: 'featured', store: 'ci-marketplace' }],
+    ['store=community', { store: 'community' }],
+    ['store=community&category=featured', { category: 'featured', store: 'community' }],
   ])('reads what "%s" shows', (query, view) => {
     expect(parseStoreBrowseParams(new URLSearchParams(query))).toEqual(view);
   });
