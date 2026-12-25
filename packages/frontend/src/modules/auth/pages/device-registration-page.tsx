@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { GetHelpLink } from '@/components/get-help-link/get-help-link';
 import { Button } from '@/components/ui/Button';
 import { Alert, AlertDescription, AlertIcon } from '@/components/ui/Alert/Alert';
 import { QrCode } from '@/components/ui/qr-code';
@@ -938,6 +939,7 @@ export default function DeviceRegistrationPage() {
           {!isLoading && statusError ? <p className="mt-3 text-sm text-muted-foreground">{statusError}</p> : null}
           {!isLoading && startingTooLong ? <p className="mt-3 text-sm text-muted-foreground">{t('DEVICE_REGISTRATION_HUB_STILL_STARTING')}</p> : null}
         </div>
+        {!isLoading && (statusError || startingTooLong) ? <GetHelpLink /> : null}
       </div>
     );
   }
@@ -993,6 +995,7 @@ export default function DeviceRegistrationPage() {
         <Button variant="outline" onClick={() => void handleRetryStatus()} disabled={isPairing}>
           {t('COMMON_CHECK_AGAIN')}
         </Button>
+        {statusError ? <GetHelpLink /> : null}
       </div>
     );
   }
@@ -1006,6 +1009,7 @@ export default function DeviceRegistrationPage() {
           <p className="mt-3 text-sm text-muted-foreground">{statusError}</p>
         </div>
         <Button onClick={() => void handleRetryStatus()}>{t('DEVICE_REGISTRATION_RETRY_STATUS_CHECK')}</Button>
+        <GetHelpLink />
       </div>
     );
   }
@@ -1299,6 +1303,13 @@ export default function DeviceRegistrationPage() {
             <span>{deviceInfoError}</span>
           </AlertDescription>
         </Alert>
+      )}
+
+      {/* Once, below everything, whichever of the errors above is showing. */}
+      {(setupCodeError || pairingError || statusError || deviceInfoError) && (
+        <div className="flex justify-center">
+          <GetHelpLink />
+        </div>
       )}
     </div>
   );

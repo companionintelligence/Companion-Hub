@@ -10,6 +10,7 @@ import { useDeepLinkPairCapture } from '@/hooks/use-deep-link-pair-capture';
 import { isMobileClient, isTauriMobileSync, isCloudConnectPath } from '@/lib/mobile-connection';
 import { SetupCard } from '@/components/setup/setup-card';
 import { SetupPageShell } from '@/components/setup/setup-page-shell';
+import { GetHelpLink, QUIET_ACTION_CLASS } from '@/components/get-help-link/get-help-link';
 import { Button } from '@/components/ui/Button';
 import { HintText } from '@/components/ui/field-hint/field-hint';
 import { cn } from '@/lib/utils';
@@ -1132,14 +1133,9 @@ function StatusFact({ label, value, tone }: { label: string; value: string; tone
   );
 }
 
-/** Muted, underlined, no box — with a full-size hit area. */
 function QuietAction({ children, onClick }: { children: ReactNode; onClick: () => void }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="inline-flex min-h-[44px] cursor-pointer items-center rounded-sm px-2.5 text-[13.5px] text-muted-foreground underline decoration-muted-foreground/45 underline-offset-[3px] transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
+    <button type="button" onClick={onClick} className={QUIET_ACTION_CLASS}>
       {children}
     </button>
   );
@@ -1459,11 +1455,14 @@ function StartupScreen({
           </div>
         )}
 
-        {hubUpWithoutDocker && onOpenHub && (
-          <div className="flex justify-center">
-            <Button type="button" className={ACTION_BUTTON_CLASS} onClick={onOpenHub}>
-              {t('HUB_STATUS_OPEN_HUB')}
-            </Button>
+        {view === 'docker_refused' && (
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            {hubUpWithoutDocker && onOpenHub && (
+              <Button type="button" className={ACTION_BUTTON_CLASS} onClick={onOpenHub}>
+                {t('HUB_STATUS_OPEN_HUB')}
+              </Button>
+            )}
+            <GetHelpLink />
           </div>
         )}
 
@@ -1482,6 +1481,7 @@ function StartupScreen({
               {t('HUB_STATUS_KEEP_WAITING')}
             </Button>
             <QuietAction onClick={onViewLogs}>{t('HUB_STATUS_VIEW_LOGS')}</QuietAction>
+            <GetHelpLink />
           </div>
         )}
 
@@ -1503,6 +1503,7 @@ function StartupScreen({
               <QuietAction onClick={() => void handleCopy(errorToCopy)}>{copied ? t('HUB_STATUS_COPIED') : t('HUB_STATUS_COPY_ERROR')}</QuietAction>
             )}
             <QuietAction onClick={onViewLogs}>{t('HUB_STATUS_VIEW_LOGS')}</QuietAction>
+            <GetHelpLink />
             <span role="status" className="sr-only">
               {copied ? t('HUB_STATUS_ERROR_COPIED') : ''}
             </span>
@@ -1968,12 +1969,15 @@ export function HubStatus({ children }: HubStatusProps) {
     <SetupPageShell title={gateTitle} className="bg-transparent" contentClassName="items-center" fitShortWindows>
       <div className="flex flex-col items-center gap-6 w-full max-w-3xl px-4">
         {status === 'DockerNotAvailable' && !dockerRefused ? (
-          <DockerInstallGuide
-            wslEngineStopped={wslEngineStopped}
-            onInstallStart={markDockerInstallRan}
-            wslEngineSetUp={dockerRead?.wsl_engine_set_up === true}
-            wslEngineCannotStartReason={wslEngineCannotStart(dockerRead)}
-          />
+          <>
+            <DockerInstallGuide
+              wslEngineStopped={wslEngineStopped}
+              onInstallStart={markDockerInstallRan}
+              wslEngineSetUp={dockerRead?.wsl_engine_set_up === true}
+              wslEngineCannotStartReason={wslEngineCannotStart(dockerRead)}
+            />
+            <GetHelpLink />
+          </>
         ) : (
           <StartupScreen
             status={screenStatus}

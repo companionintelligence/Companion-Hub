@@ -1,5 +1,5 @@
 import { sdkOk } from '@/tests/sdk-mock-helpers';
-import { render, screen, waitFor } from '@/tests/test-utils';
+import { render, screen, waitFor, within } from '@/tests/test-utils';
 import { TranslatableError } from '@/types/error.types';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -502,6 +502,21 @@ describe('OnboardingPage (single vertical form)', () => {
       // Still on the install phase, so Continue is there to retry with.
       expect(screen.getByRole('button', { name: 'install-complete' })).toBeInTheDocument();
       expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it('links to the help page from the failure notice, since the wizard has no menu', async () => {
+      mockCompleteOnboarding.mockRejectedValue(new Error('Service Unavailable'));
+
+      const user = await finishInstall();
+      const failure = await screen.findByTestId('onboarding-complete-failed', undefined, { timeout: 3_000 });
+      const help = within(failure).getByRole('link', { name: 'Get help' });
+      expect(help).toHaveAttribute('href', 'https://docs.ci.computer/docs/troubleshooting/getting-help');
+      // The finished install stays behind the new tab, with Continue to retry on.
+      expect(help).toHaveAttribute('target', '_blank');
+
+      mockCompleteOnboarding.mockReset().mockResolvedValue(sdkOk(undefined));
+      await user.click(screen.getByRole('button', { name: 'install-complete' }));
+      await waitFor(() => expect(screen.queryByRole('link', { name: 'Get help' })).not.toBeInTheDocument());
     });
 
     it('clears the failure notice and navigates once a retry lands', async () => {

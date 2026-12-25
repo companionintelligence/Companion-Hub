@@ -100,6 +100,12 @@ Settings → System → **Desktop app** offers the newest desktop installer for 
 
 The UI calls the app Companion Hub, the desktop app's `productName` in `tauri.conf.json`. `APP_NAME` names it in the desktop title bar (`components/titlebar/titlebar.tsx`), the document title (`root.tsx`, the browser tab) and the startup gate's heading (`components/hub-status/hub-status.tsx`). The desktop bootstrap page (`packages/desktop/bootstrap/`) and the PWA manifest (`public/icons/site.webmanifest`) spell it out themselves. `titlebar.test.tsx` fails when a translation file says "CI Hub" again. Names the backend sends, like the Hub's own row in the resource monitor, still say CI Hub.
 
+## Help links
+
+**Help** in the header, and in the phone menu, opens the docs page on getting help. Guests have it too. The screens without a menu show the same link as **Get help** (`GetHelpLink`) while they report a problem: the startup screen, the pairing page and the setup wizard's last step.
+
+Links to the docs take their address from `src/lib/docs-links.ts`. Keep `target="_blank"` on them: in the desktop and phone apps, that hands the page to the person's own browser.
+
 ## Toasts on the sign-in pages
 
 Toasts sit at the bottom centre, except on the pages that show the sign-in card (`/login`, `/register`, `/reset-password`, `/device-registration`). There the bottom of the window holds the form's last rows and the desktop app's restart notice stays until it is answered, so `toasterPlacement()` in `components/ui/Toaster/toaster-placement.ts` puts them at the top, below the title bar. `root.tsx` passes it to the Toaster for the current path, so a toast still open after signing in moves back to the bottom. `Toaster.tsx` keeps the Portal's look; its only difference is the hidden-window guard below. In a short window (the desktop app's smallest, 615x461) the page scrolls under the notice, so the rows near the card's top hide behind it until you scroll back up.

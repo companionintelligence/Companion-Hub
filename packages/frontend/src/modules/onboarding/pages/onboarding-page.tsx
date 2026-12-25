@@ -1,3 +1,4 @@
+import { GetHelpLink } from '@/components/get-help-link/get-help-link';
 import { Alert, AlertDescription } from '@/components/ui/Alert/Alert';
 import { Button } from '@/components/ui/Button';
 import { AppContextProvider, useAppContext } from '@/context/app-context';
@@ -267,7 +268,10 @@ function OnboardingWizard() {
       <Shell>
         {completionFailed && (
           <Alert variant="danger" className="mb-4" data-testid="onboarding-complete-failed">
-            <AlertDescription>{t('ONBOARDING_FINISH_SAVE_FAILED')}</AlertDescription>
+            <AlertDescription>
+              {t('ONBOARDING_FINISH_SAVE_FAILED')}
+              <GetHelpLink className="-mb-2.5 -ml-2.5 flex w-fit" />
+            </AlertDescription>
           </Alert>
         )}
         <InstallStep
