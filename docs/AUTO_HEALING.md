@@ -130,9 +130,9 @@ diagnosable after the fact.
 **Where:** `packages/backend/src/modules/app-lifecycle/app-status-sync.service.ts`,
 scheduled from `packages/backend/src/app.service.ts`
 
-On bootstrap the backend registers two repeatable jobs (production):
+On bootstrap the backend registers two repeatable jobs:
 
-- `update_all` — every **15 minutes** (pulls the marketplace app repo)
+- `update_all` — every **15 minutes**, from a random time in the quarter hour on (syncs the app stores)
 - `sync_app_statuses` — every **5 minutes** (reconciles installed-app status)
 
 After a Hub version change or nightly build (`buster !== version || version === 'nightly'`)

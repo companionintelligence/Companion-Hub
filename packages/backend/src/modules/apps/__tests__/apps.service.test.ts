@@ -809,7 +809,7 @@ describe('AppsService', () => {
     });
   });
 
-  // The page may have loaded before the hourly pull brought a newer release; the skip is for the one it showed.
+  // The page may have loaded before the regular sync brought a newer release; the skip is for the one it showed.
   it('skips the release the page showed, not a newer one the catalog has since', async () => {
     appsRepository.getAppByUrn.mockResolvedValue({ id: 3, appName: 'uptime-kuma', appStoreSlug: 'ci-marketplace' } as any);
     marketplaceService.getAppUpdateInfo.mockResolvedValue({ latestVersion: 6, latestDockerVersion: '2026.12.3' } as any);

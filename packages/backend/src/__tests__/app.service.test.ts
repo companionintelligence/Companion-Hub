@@ -9,6 +9,7 @@ import { RegistryService } from '@/utils/registry/registry.service';
 import { faker } from '@faker-js/faker';
 import { Test } from '@nestjs/testing';
 import { fromPartial } from '@total-typescript/shoehorn';
+import * as cron from 'node-cron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 import { DOCKERODE } from '@/modules/docker/docker.module';
@@ -22,6 +23,7 @@ import { AppLifecycleService } from '@/modules/app-lifecycle/app-lifecycle.servi
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { PortManagerService } from '@/modules/network/port-manager.service';
 import { APP_SESSION_KEY_PREFIX, SESSION_KEY_PREFIX } from '@/modules/auth/session.manager';
+import { RepoEventsQueue } from '@/modules/queue/entities/repo-events';
 import { SystemEventsQueue } from '@/modules/queue/entities/system-events';
 import { TranslatableError } from '@/common/error/translatable-error';
 
@@ -44,6 +46,7 @@ describe('AppService', () => {
   let appLifecycleService = mock<AppLifecycleService>();
   let appsRepository = mock<AppsRepository>();
   let portManagerService = mock<PortManagerService>();
+  let repoEventsQueue = mock<RepoEventsQueue>();
   let systemEventsQueue = mock<SystemEventsQueue>();
 
   beforeEach(async () => {
@@ -80,6 +83,7 @@ describe('AppService', () => {
     appLifecycleService = moduleRef.get(AppLifecycleService);
     appsRepository = moduleRef.get(AppsRepository);
     portManagerService = moduleRef.get(PortManagerService);
+    repoEventsQueue = moduleRef.get(RepoEventsQueue);
     systemEventsQueue = moduleRef.get(SystemEventsQueue);
 
     databaseService.waitUntilReady.mockResolvedValue(undefined);
@@ -635,6 +639,34 @@ describe('AppService', () => {
 
       expect(appStoreService.pullRepositories).toHaveBeenCalled();
       expect(marketplaceService.initialize).toHaveBeenCalledTimes(2);
+    });
+
+    // Both jobs ask Portal. On the quarter hour itself every Hub would ask it in the same second.
+    it.each([
+      ['production', true],
+      ['development', false],
+    ])('syncs the stores and writes the status report every 15 minutes, at times each %s start draws anew', async (_build, __prod__) => {
+      configurationService.getConfig.mockReturnValue(fromPartial({ ...configurationService.getConfig(), __prod__ }));
+
+      const starts = 5;
+      for (let start = 0; start < starts; start++) {
+        await appService.bootstrap();
+      }
+
+      const patterns = [...repoEventsQueue.publishRepeatable.mock.calls, ...systemEventsQueue.publishRepeatable.mock.calls]
+        .filter(([event]) => event.command === 'update_all' || event.command === 'write_status_report')
+        .map(([, pattern]) => pattern);
+      expect(patterns).toHaveLength(2 * starts);
+      for (const pattern of patterns) {
+        expect(cron.validate(pattern)).toBe(true);
+        const [second, minutes, ...hourOn] = pattern.split(' ');
+        const [first, ...others] = minutes.split(',').map(Number);
+        expect(Number(second)).toBeLessThan(60);
+        expect(first).toBeLessThan(15);
+        expect(others).toEqual([first + 15, first + 30, first + 45]);
+        expect(hourOn).toEqual(['*', '*', '*', '*']);
+      }
+      expect(new Set(patterns).size).toBeGreaterThan(1);
     });
 
     it('spares Hub and app sessions from the version-bump cache wipe', async () => {

@@ -432,7 +432,7 @@ export const AppActions = ({
   const updateState = appUpdateState(app, info, metadata);
   const { updateAvailable } = updateState;
   // Pulling the app stores is a whole-Hub action, an owner's or admin's (the App Store page's
-  // "Check for updates"). Anyone else's check reads what the Hub's hourly pull last found.
+  // "Check for updates"). Anyone else's check reads what the Hub's regular sync last found.
   // The check waits for the answer: a click before it would skip the pull and say the app is up to date.
   const { manageHub, isPending: hubAccessPending } = useHubAccess({ enabled: Boolean(app) && storeId !== '_user' });
 
@@ -469,7 +469,7 @@ export const AppActions = ({
 
   /*
    * "Check for updates": forget a skipped version, then ask the app stores for the newest one (only
-   * someone who may manage the Hub can; the Hub pulls every hour anyway), then read the app again and
+   * someone who may manage the Hub can; the Hub syncs regularly anyway), then read the app again and
    * say what it found. A skip that is cleared brings its version straight back, so the tag and the
    * Update button return even when the stores can't be reached.
    */

@@ -1,3 +1,4 @@
+import type { OnApplicationBootstrap } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { AppStoreService } from '../app-store.service';
 import { LoggerService } from '@/core/logger/logger.service';
@@ -114,6 +115,23 @@ describe('AppStoreService', () => {
     repoHelpers.pullRepo.mockResolvedValue({ success: true, message: '' });
 
     await expect(service.pullRepositories()).resolves.toEqual({ success: true });
+  });
+
+  // The job `AppService` schedules at startup is the one regular sync. A second one here only asked Portal more often.
+  it('syncs no store by itself, however long it runs', async () => {
+    vi.useFakeTimers();
+    try {
+      appStoreRepository.getEnabledAppStores.mockResolvedValue([
+        { id: 2, name: 'CI Marketplace', url: 'http://portal/api', slug: 'ci-marketplace', enabled: true, type: 'ci_cloud_api' } as any,
+      ]);
+
+      (service as Partial<OnApplicationBootstrap>).onApplicationBootstrap?.();
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+
+      expect(repoHelpers.pullRepo).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('should register cloud app store if configured', async () => {
