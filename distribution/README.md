@@ -197,8 +197,11 @@ databases close cleanly. The Hub goes first: until it is down, it can start an a
 that just went down as stopped, and a reinstall then wouldn't start it. The Hub's database, its queue
 and every app follow, all at once. Each container gets the stop time it was created with: 2 minutes
 for the Hub's database, 10 seconds where nothing is set. An app can ask for more, so an uninstall can
-take several minutes. With `-DeleteAppData` the script kills the containers instead. So does the
-Scoop uninstaller, which is a script of its own.
+take several minutes. With `-DeleteAppData` the script kills the containers instead.
+
+The Scoop uninstaller is a script of its own. It always keeps the data, so it shuts everything down in
+the same way. On `scoop update` it leaves the containers running. Both scripts go through the same
+tests in `scripts/__tests__/windows-uninstall-cleanup.test.ts`.
 
 A silent (`/S`) or passive (`/P`) uninstall skips the confirm page, so it keeps the data unless
 its command line has `/DELETEAPPDATA`; that covers Chocolatey and WinGet. The `.msi` has no such
