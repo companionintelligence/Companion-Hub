@@ -13,7 +13,6 @@ import { type AppTeardownPlan, planAppTeardown, runHubCleanup } from '../hub-cle
 import { runNetworkDoctorSection } from '../network-diagnostics-cli.js';
 import { HubUnreachableError, resolveHubApiBase } from '../public-web-cli.js';
 import {
-  getEnvFileOrExit,
   hasCloudflareTunnelToken,
   hasCloudflareTunnelTokenAtDataDir,
   hasRegisteredCloudflareTunnel,
@@ -21,7 +20,7 @@ import {
 } from './cli-compose-env.js';
 import { fetchHubClaimStatus, HubClaimNoDeviceKey, type HubClaimStatus } from './hub-claim.js';
 import { fetchRegistrationPhase, RegistrationPhaseRouteMissing, type RegistrationPhaseResponse } from './register-hub.js';
-import { run, runCapture } from './cli-proc.js';
+import { commandExists, run, runCapture } from './cli-proc.js';
 import { confirmDestructiveAction } from './cli-prompt.js';
 import { checkDockerAvailable, isHubRepoRoot, requireRepoRoot } from './cli-repo-context.js';
 import { printAppTeardownPlan } from './cli-teardown.js';
@@ -31,6 +30,7 @@ import { runDeviceIdDoctorSection } from './device-id-doctor.js';
 import { cliUpdateInstructions, gatherSkew, readStackBuild, type SkewSnapshot } from './cli-version-skew.js';
 import { inspectImagePin, type PinReport } from './cli-image-pin.js';
 import { discoverComposeIdentity, HUB_CONTAINER_NAMES } from './compose-discovery.js';
+import { hostOllamaEnv } from './host-ollama.js';
 import { composeArgsForContext, envOverridesForContext, type HubContext, requireRepoOrApplianceContext, resolveHubContext } from './hub-context.js';
 import { removeLoginStartUnit } from './login-start-unit.js';
 import { resolveRootFolderHost } from './paths.js';
@@ -478,14 +478,18 @@ export function findComposeName(keyword: string): string {
   return stdout.split('\n').find(Boolean) || '';
 }
 
+/** How long `cihub status` waits for the machine's own Ollama. Its address may be one that nothing answers at. */
+const HOST_OLLAMA_TIMEOUT_MS = 5_000;
+
 export function showStatus(env: HubEnv) {
   if (!checkDockerAvailable()) {
     printMessageBox('Hub status', ['Docker is not running or not reachable.'], 'red');
     return;
   }
 
-  const envFileName = getEnvFileOrExit(env);
-  const fileVars = parseEnvFile(envFileName);
+  // Outside a checkout this is the installed Hub, whatever folder the command runs in.
+  const ctx = resolveHubContext(env);
+  const fileVars = parseEnvFile(ctx.envFile);
   const lines: string[] = [];
 
   // -- containers --
@@ -513,15 +517,19 @@ export function showStatus(env: HubEnv) {
   // -- network / access URLs --
   lines.push('');
   lines.push(dim('Network'));
-  const localPort = fileVars.FRONTEND_PORT || fileVars.BACKEND_PORT || '5002';
+  const localPort = (ctx.appliance ? fileVars.API_PORT : fileVars.FRONTEND_PORT || fileVars.BACKEND_PORT) || '5002';
   lines.push(`  Dashboard      ${colorize(`http://localhost:${localPort}`, 'cyan')}`);
 
-  const cfDomain = process.env.CF_DOMAIN || fileVars.CF_DOMAIN || fileVars.DOMAIN || fileVars.CLOUDFLARE_DOMAIN;
+  // In an installed Hub's file DOMAIN is the zone the Hub's address is under. That is not a link to this Hub.
+  const domain = ctx.appliance ? undefined : fileVars.DOMAIN;
+  const cfDomain = process.env.CF_DOMAIN || fileVars.CF_DOMAIN || domain || fileVars.CLOUDFLARE_DOMAIN;
   const tunnelContainer = findComposeName('tunnel') || findComposeName('cloudflared');
   const tunnelUp = tunnelContainer.length > 0;
   if (cfDomain) {
     const cfStatus = tunnelUp ? cliOk('active') : cliWarn('tunnel down');
     lines.push(`  Cloudflare     ${cfStatus}  ${colorize(`https://${cfDomain}`, 'cyan')}`);
+  } else if (!tunnelUp && ctx.dataDir && hasRegisteredCloudflareTunnelAtDataDir(ctx.dataDir)) {
+    lines.push(`  Cloudflare     ${cliWarn('tunnel down')}`);
   } else {
     lines.push(`  Cloudflare     ${tunnelUp ? cliOk('active') : colorize(`${STEP_ICONS.pending} not configured`, 'dim')}`);
   }
@@ -536,19 +544,25 @@ export function showStatus(env: HubEnv) {
     lines.push(`  Tailscale VPN  ${colorize(`${STEP_ICONS.pending} inactive`, 'dim')}`);
   }
 
-  // -- ollama models --
+  // -- ollama models: the container's, or else those of the Ollama on this machine --
   const ollamaContainer = findComposeName('ollama');
-  if (ollamaContainer) {
+  const ollamaList = ollamaContainer
+    ? runCapture('docker', ['exec', ollamaContainer, 'ollama', 'list'])
+    : commandExists('ollama')
+      ? runCapture('ollama', ['list'], hostOllamaEnv(), HOST_OLLAMA_TIMEOUT_MS)
+      : undefined;
+  if (ollamaList) {
     lines.push('');
     lines.push(dim('Models (Ollama)'));
-    const { stdout: modelOut, ok } = runCapture('docker', ['exec', ollamaContainer, 'ollama', 'list']);
-    const models = ok ? modelOut.split('\n').filter(Boolean).slice(1) : [];
-    if (models.length > 0) {
+    const models = ollamaList.stdout.split('\n').filter(Boolean).slice(1);
+    if (!ollamaList.ok) {
+      lines.push(`  ${dim('Ollama does not answer')}`);
+    } else if (models.length > 0) {
       for (const m of models) lines.push(`  ${dim(m)}`);
     } else {
       lines.push(`  ${dim('None installed \u2014 run: cihub models install llama3')}`);
     }
   }
 
-  printMessageBox(`Hub status  [${env}]`, lines, 'cyan');
+  printMessageBox(`Hub status  [${ctx.env}]`, lines, 'cyan');
 }

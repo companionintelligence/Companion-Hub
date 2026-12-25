@@ -84,8 +84,8 @@ export async function runCli(rawArgs: string[]) {
   }
 
   if (first === 'register') {
-    const registerArgs = normalizeRegisterFlags(args.slice(1));
-    await registerHub(registerArgs.env, { fresh: registerArgs.fresh, code: registerArgs.code });
+    const { env, ...options } = normalizeRegisterFlags(args.slice(1));
+    await registerHub(env, options);
     return;
   }
 
