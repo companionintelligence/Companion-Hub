@@ -986,7 +986,7 @@ describe('SSEProvider: a cancelled install of a custom app', () => {
   it.each([
     {
       rolledBack: true,
-      text: "Uptime Kuma couldn't be updated. It's back on its previous version and your data is still there. See logs for more details.",
+      text: "Uptime Kuma couldn't be updated. It's back on its previous version. See logs for more details.",
     },
     {
       rolledBack: false,
