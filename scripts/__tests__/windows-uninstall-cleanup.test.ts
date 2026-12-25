@@ -928,6 +928,142 @@ describeEachShell('uninstall-cleanup.ps1 Docker cleanup that keeps the data unde
   });
 });
 
+// The cleanup found the apps through their containers only. Stopping an app removes them, and so does an uninstall
+// that keeps the data, so -DeleteAppData left the volumes of every such app behind.
+const volumeOf = (project: string): FakeResource => ({ name: `${project}_data`, labels: { 'com.docker.compose.project': project } });
+/** Apps with no container left, each recorded in a data folder below. */
+const IDLE_APPS = ['kanban_ci-marketplace', 'myapp__user', 'notes_ci-marketplace', 'wiki_ci-marketplace'];
+/** The person's own project, running under the name an app of the Hub would have. */
+const SAME_NAME = 'shared_ci-marketplace';
+const ENGINE_WITH_IDLE_APPS: FakeEngine = {
+  ...FIXTURE,
+  containers: [
+    ...FIXTURE.containers,
+    { id: 'b55000000002', name: 'shared-web-1', image: 'sha256:web', labels: { 'com.docker.compose.project': SAME_NAME }, networks: [] },
+  ],
+  volumes: [
+    ...FIXTURE.volumes,
+    ...IDLE_APPS.map(volumeOf),
+    volumeOf(SAME_NAME),
+    // Another project whose name only starts with an app's, and a volume that only its name ties to one.
+    volumeOf('kanban_ci-marketplace-staging'),
+    { name: 'kanban_ci-marketplace_backup', labels: {} },
+  ],
+};
+
+/** Makes the folders the Hub keeps for apps, apps/<store>/<app> and app-data/<store>/<app>, in a data folder. */
+function plantRecords(dataDir: string, records: string[]) {
+  for (const record of records) fs.mkdirSync(path.join(dataDir, record), { recursive: true });
+}
+
+describeEachShell('uninstall-cleanup.ps1 Docker cleanup of apps with no containers under %s', (_name, shell) => {
+  const clean = (args: string[]) => {
+    const sandbox = makeSandbox();
+    fs.writeFileSync(sandbox.state, JSON.stringify(ENGINE_WITH_IDLE_APPS));
+    const own = path.join(sandbox.root, 'me', 'companion-hub');
+    const others = path.join(sandbox.root, 'someone-else', 'companion-hub');
+    plantRecords(own, [
+      // Installed, then stopped.
+      'apps/ci-marketplace/kanban',
+      'app-data/ci-marketplace/kanban',
+      // A custom app.
+      'apps/_user/myapp',
+      // Removed from the Hub with its data kept.
+      'app-data/ci-marketplace/notes',
+      // Running, so its containers name it too.
+      'apps/ci-marketplace/wordpress',
+      'apps/ci-marketplace/shared',
+    ]);
+    plantRecords(others, ['apps/ci-marketplace/wiki']);
+    // The script sets $hubDataDirs above the Docker block, one for each profile. The last one has no Hub.
+    const dirs = [own, others, path.join(sandbox.root, 'nobody', 'companion-hub')].map((dir) => `'${dir}'`).join(', ');
+    const body = `$hubDataDirs = @(${dirs})\n${DOCKER_BLOCK()}`;
+    const output = runPowerShell(shell, sandbox, harness(body, { importFunctions: true }), args).stdout;
+    return { output, removed: removals(sandbox), left: engineAfter(sandbox) };
+  };
+
+  let purge: ReturnType<typeof clean>;
+  beforeAll(() => {
+    purge = clean(['-DeleteAppData']);
+  }, PS_TIMEOUT);
+
+  it('removes the volumes of a stopped app, a custom app, an app removed with its data kept and another profile’s app', () => {
+    for (const project of IDLE_APPS) expect(purge.removed).toContain(`volume rm ${project}_data`);
+    expect(purge.removed.filter((call) => call === 'volume rm wordpress_ci-marketplace_data-mariadb')).toHaveLength(1);
+  });
+
+  it('keeps the volumes of a project that has containers the Hub did not label, and says so', () => {
+    expect(purge.removed).not.toContain(`volume rm ${SAME_NAME}_data`);
+    expect(purge.output).toContain(`[cleanup][INFO] Keeping the volumes of ${SAME_NAME}: its containers are not the Hub's`);
+  });
+
+  it('removes no other volume', () => {
+    expect(names(purge.left.volumes)).toEqual(
+      [
+        ORPHANED_VOLUME,
+        'myproject_pgdata',
+        ...LOOKALIKE_VOLUMES,
+        `${SAME_NAME}_data`,
+        'kanban_ci-marketplace-staging_data',
+        'kanban_ci-marketplace_backup',
+      ].sort(),
+    );
+  });
+
+  it(
+    'keeps every volume without -DeleteAppData',
+    () => {
+      const kept = clean([]);
+      expect(kept.removed.filter((call) => call.startsWith('volume rm'))).toEqual([]);
+      expect(names(kept.left.volumes)).toEqual(names(ENGINE_WITH_IDLE_APPS.volumes));
+    },
+    PS_TIMEOUT,
+  );
+
+  it(
+    'with -DryRun lists them and removes none',
+    () => {
+      const dry = clean(['-DryRun', '-DeleteAppData']);
+      for (const project of IDLE_APPS) expect(dry.output).toContain(`[cleanup][DRYRUN] Would run: docker volume rm ${project}_data`);
+      expect(dry.output).not.toContain(`docker volume rm ${SAME_NAME}_data`);
+      // WordPress still has its containers here, as nothing is removed. It is the Hub's all the same.
+      expect(dry.output).not.toContain('Keeping the volumes of wordpress_ci-marketplace');
+      expect(dry.left).toEqual(ENGINE_WITH_IDLE_APPS);
+    },
+    PS_TIMEOUT,
+  );
+});
+
+// Linux only: there GetFolderPath follows HOME and the XDG variables, so the whole script stays in the sandbox. On
+// Windows it would clean this computer's own profile.
+describe.skipIf(process.platform !== 'linux').each(SHELLS)('uninstall-cleanup.ps1 run as a whole under %s', (_name, shell) => {
+  it(
+    'learns which apps were installed from the data folder before -DeleteAppData removes it',
+    () => {
+      const sandbox = makeSandbox();
+      const home = path.join(sandbox.root, 'home');
+      const config = path.join(home, '.config');
+      const data = path.join(home, '.local', 'share');
+      fs.mkdirSync(data, { recursive: true });
+      const hubData = path.join(config, 'companion-hub');
+      plantRecords(hubData, ['apps/ci-marketplace/kanban']);
+      const engine: FakeEngine = { containers: [], networks: [], volumes: [volumeOf('kanban_ci-marketplace'), volumeOf('myproject')] };
+      fs.writeFileSync(sandbox.state, JSON.stringify(engine));
+      Object.assign(sandbox.env, { HOME: home, XDG_CONFIG_HOME: config, XDG_DATA_HOME: data });
+      const body = [
+        "foreach ($kind in 'ApplicationData', 'LocalApplicationData') {",
+        '  if (-not [Environment]::GetFolderPath($kind).StartsWith($env:SANDBOX_ROOT)) { throw "$kind is outside the sandbox" }',
+        '}',
+        '& $CleanupScript -DeleteAppData',
+      ].join('\n');
+      runPowerShell(shell, sandbox, harness(body, { importFunctions: false }));
+      expect(names(engineAfter(sandbox).volumes)).toEqual(['myproject_data']);
+      expect(fs.existsSync(hubData)).toBe(false);
+    },
+    PS_TIMEOUT,
+  );
+});
+
 // The desktop app's Docker engine in WSL comes with a docker.exe in Docker Desktop's folder, which nothing puts on
 // PATH. The cleanup found no docker, skipped the Docker part and left the Hub and every app running.
 describeEachShell('uninstall-cleanup.ps1 Docker cleanup with docker only in the desktop app folder under %s', (_name, shell) => {
@@ -2017,6 +2153,13 @@ describe('Windows uninstall scripts', () => {
     expect(ps).toContain("$hubDataDir = Join-Path $appData 'companion-hub'");
     expect(ps).toContain("[IO.Path]::Combine($DataDir, 'state', 'docker-engine.json')");
     expect(ps).toContain("$DockerHost.TrimEnd('/') -eq 'tcp://127.0.0.1:2376'");
+  });
+
+  it("looks for the apps' folders in every profile's data folder, under the compose project the Hub gives an app", () => {
+    expect(ps).toContain("$hubDataDirs = @($hubDataDir) + @($profilePaths | ForEach-Object { Join-Path $_ 'AppData\\Roaming\\companion-hub' })");
+    expect(ps).toContain('Remove-MarketplaceApps $hubDataDirs\n');
+    expect(ps.indexOf('\n$hubDataDirs = ')).toBeLessThan(ps.indexOf('\n# BEGIN docker cleanup'));
+    expect(read('packages/backend/src/modules/docker/docker-read.facade.ts')).toContain("return appUrn.replace(':', '_');");
   });
 
   it('stops the WSL keepalives after the Docker cleanup, which needs the engine up, and before it deletes the app folder', () => {
