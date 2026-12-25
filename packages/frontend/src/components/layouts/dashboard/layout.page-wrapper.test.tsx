@@ -28,6 +28,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/context/user-context', () => ({ useUserContext: () => ({ isLoggedIn: true }) }));
 vi.mock('@/context/app-context', () => ({ useAppContext: () => appContext }));
 vi.mock('@/lib/hooks/use-registration-status', () => ({ useRegistrationStatus: () => registration }));
+vi.mock('@/lib/hooks/use-waiting-update', () => ({ useWaitingUpdate: () => null }));
 vi.mock('@/api-client/@tanstack/react-query.gen', () => ({
   logoutMutation: () => ({ mutationFn: vi.fn() }),
   systemLoadOptions: () => ({ queryKey: ['system-load'], queryFn: async () => null }),

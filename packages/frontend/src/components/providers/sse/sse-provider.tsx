@@ -1,4 +1,4 @@
-import { appContextQueryKey } from '@/api-client/@tanstack/react-query.gen';
+import { appContextQueryKey, getUpdateBlocksQueryKey } from '@/api-client/@tanstack/react-query.gen';
 import { useSSE } from '@/lib/hooks/use-sse';
 import { applyHubHello } from '@/lib/hub-hello';
 import { usesSameOriginHubApi } from '@/lib/hub-runtime-mode';
@@ -208,6 +208,10 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
         // Any greeting after the first means the stream dropped and came back, most often a Hub restart.
         if (greetedBefore.current) {
           invalidateAppRecords(queryClient);
+          // The Hub can be back on another version, or have found that one does not work here. The dot on
+          // Settings follows both.
+          void queryClient.invalidateQueries({ queryKey: appContextQueryKey() });
+          void queryClient.invalidateQueries({ queryKey: getUpdateBlocksQueryKey() });
         }
         greetedBefore.current = true;
         applyHubHello(

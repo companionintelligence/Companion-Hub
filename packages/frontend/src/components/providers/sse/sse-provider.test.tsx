@@ -1,4 +1,5 @@
 import { render, screen, userEvent } from '@/tests/test-utils';
+import { appContextQueryKey, getUpdateBlocksQueryKey } from '@/api-client/@tanstack/react-query.gen';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router';
@@ -893,6 +894,17 @@ describe('SSEProvider', () => {
       fire({ event: 'hub_hello', version: '0.2.72' });
 
       expect(mockInvalidateAppRecords).toHaveBeenCalledTimes(1);
+    });
+
+    // The update can have been started on another page or by the daily check, so this one waits for nothing.
+    it('asks for the Hub version and a failed update again when the Hub is back, so the dot on Settings goes', () => {
+      const { fire, invalidate } = mountWithHandler();
+      fire({ event: 'hub_hello', version: '0.2.71' });
+
+      fire({ event: 'hub_hello', version: '0.2.71', failedUpdate: '0.2.72' });
+
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: appContextQueryKey() });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: getUpdateBlocksQueryKey() });
     });
 
     it('is inert when nothing is pending', () => {

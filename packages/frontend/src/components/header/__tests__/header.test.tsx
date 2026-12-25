@@ -1,14 +1,21 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { act, render, screen, userEvent, waitFor } from '@/tests/test-utils';
-import { beforeEach, describe, it, expect, vi } from 'vitest';
+import { act, render, screen, userEvent, waitFor, within } from '@/tests/test-utils';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { Header } from '../header';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key,
+    t: (_key: string, fallback?: string | { version: string }) => (typeof fallback === 'object' ? `${_key} ${fallback.version}` : (fallback ?? _key)),
   }),
+}));
+
+const { waiting } = vi.hoisted(() => ({ waiting: { version: null as string | null } }));
+
+vi.mock('@/lib/hooks/use-waiting-update', () => ({
+  UPDATE_SETTINGS_PATH: '/settings?tab=system',
+  useWaitingUpdate: () => waiting.version,
 }));
 
 vi.mock('@/context/user-context', () => ({
@@ -240,6 +247,53 @@ describe('Header', () => {
     renderHeader(true, '/settings');
 
     expect(screen.getByRole('link', { name: /COMMON_SETTINGS|Settings/i })).toHaveClass('bg-accent', 'text-accent-foreground', 'btn-active');
+  });
+});
+
+describe('Header while an update waits', () => {
+  beforeEach(() => {
+    logoutState.isPending = false;
+    waiting.version = '0.3.27';
+  });
+
+  afterEach(() => {
+    waiting.version = null;
+  });
+
+  it('puts a dot on the settings button that says which version waits and leads to the tab that installs it', () => {
+    renderHeader(true);
+
+    const settings = screen.getByRole('link', { name: /^Settings\s*SETTINGS_ACTIONS_UPDATE_AVAILABLE 0\.3\.27$/ });
+    expect(within(settings).getByTestId('update-dot')).toBeInTheDocument();
+    expect(settings).toHaveAttribute('href', '/settings?tab=system');
+    expect(settings).toHaveAttribute('title', 'SETTINGS_ACTIONS_UPDATE_AVAILABLE 0.3.27');
+  });
+
+  it('puts it on the phone menu button and on Settings inside the menu', async () => {
+    renderHeader(true);
+
+    const menuButton = screen.getByRole('button', { name: /^HEADER_OPEN_MENU\s*SETTINGS_ACTIONS_UPDATE_AVAILABLE 0\.3\.27$/ });
+    expect(within(menuButton).getByTestId('update-dot')).toBeInTheDocument();
+
+    await userEvent.click(menuButton);
+
+    const settings = screen.getByRole('menuitem', { name: /^Settings\s*SETTINGS_ACTIONS_UPDATE_AVAILABLE 0\.3\.27$/ });
+    expect(within(settings).getByTestId('update-dot')).toBeInTheDocument();
+    expect(settings).toHaveAttribute('href', '/settings?tab=system');
+  });
+
+  it('shows no dot and opens Settings as usual once nothing waits', () => {
+    waiting.version = null;
+    renderHeader(true);
+
+    expect(screen.queryByTestId('update-dot')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
+  });
+
+  it('shows none to a signed-out visitor, who has no Settings', () => {
+    renderHeader(false);
+
+    expect(screen.queryByTestId('update-dot')).not.toBeInTheDocument();
   });
 });
 

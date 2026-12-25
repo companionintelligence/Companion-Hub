@@ -60,6 +60,8 @@ export const AppContextProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   } = useQuery({
     ...appContextOptions(),
     staleTime: 30_000, // 30 seconds — don't refetch on every navigation
+    // A page can stay open for weeks, and no event tells it that a new Hub version is out.
+    refetchInterval: 60 * 60_000,
     retry: isMobileClient() ? 0 : 3,
     retryDelay: (attempt) => Math.min(1_000 * 2 ** attempt, 5_000),
   });
