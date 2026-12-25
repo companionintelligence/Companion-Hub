@@ -173,7 +173,7 @@ afterEach(() => {
 function expectGetHelpLink() {
   const link = screen.getByRole('link', { name: 'Get help' });
   expect(link).toHaveAttribute('href', 'https://docs.ci.computer/docs/troubleshooting/getting-help');
-  // The desktop app's opener plugin hands `_blank` links, and only those, to the person's own browser.
+  // The desktop app's opener plugin hands clicks on `_blank` links to the person's own browser.
   expect(link).toHaveAttribute('target', '_blank');
 }
 
