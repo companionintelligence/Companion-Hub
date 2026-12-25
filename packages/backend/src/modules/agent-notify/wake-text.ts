@@ -143,7 +143,14 @@ export function buildWakeText(event: string, data: Record<string, unknown>, urge
         if (event.endsWith('_error')) {
           const action = event.replace(/_error$/, '').replace(/_/g, ' ');
           const cause = data.error ? `: ${truncate(String(data.error), MAX_VALUE_CHARS)}` : '';
-          return `${prefix} — "${action}" failed for ${target}${cause}. Diagnose with the ci-hub tools and report back to the user.`;
+          // Only a failed update knows this. Unsaid, the agent takes an app that is back as it was for a broken one.
+          const undone =
+            data.rolledBack === true
+              ? ' It is back on its previous version.'
+              : data.rolledBack === false
+                ? ' Its previous version could not be put back.'
+                : '';
+          return `${prefix} — "${action}" failed for ${target}${cause}.${undone} Diagnose with the ci-hub tools and report back to the user.`;
         }
         if (event.endsWith('_success')) {
           const action = event.replace(/_success$/, '').replace(/_/g, ' ');

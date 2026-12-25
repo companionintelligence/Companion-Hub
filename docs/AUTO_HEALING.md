@@ -271,10 +271,11 @@ Its answer is final, because a yes throws away the snapshot the update can be un
 container without a health check has to run for 20 s, and one seen crashing has 120 s to settle
 (`APP_CAME_UP_TIMING_AFTER_UPDATE`). A container with a health check has to turn `healthy` and gets at
 least its own start period for that. Here a one-shot that exited with an error is a failure as well.
-When the check fails, the Hub puts the previous version back. The crashed container's `docker logs`
-go with it, so the Hub's own log keeps the last lines. A new version that first crashes later than
-20 s after it starts passes this check too. See "for a container without a health check" in
-`docker.service.test.ts`.
+When the check fails, the Hub puts the previous version back, and the toast says whether that worked.
+The crashed container's `docker logs` go with it, so the Hub's own log keeps the last lines. A new
+version that first crashes later than 20 s after it starts passes this check too. See "for a container
+without a health check" in `docker.service.test.ts` and "says where a failed update left the app" in
+`sse-provider.test.tsx`.
 
 ### App status sync (every 5 minutes)
 

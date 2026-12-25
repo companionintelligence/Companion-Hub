@@ -220,6 +220,8 @@
   "APP_ERROR_APP_FAILED_TO_UNINSTALL_TOAST": "Failed to uninstall app {{id}}, <logsLink>see logs</logsLink> for more details",
   "APP_ERROR_APP_FAILED_TO_UPDATE": "Failed to update app {{id}}, see logs for more details",
   "APP_ERROR_APP_FAILED_TO_UPDATE_TOAST": "Failed to update app {{id}}, <logsLink>see logs</logsLink> for more details",
+  "APP_ERROR_APP_FAILED_TO_UPDATE_UNDONE_TOAST": "{{id}} couldn't be updated. It's back on its previous version and your data is still there. <logsLink>See logs</logsLink> for more details.",
+  "APP_ERROR_APP_FAILED_TO_UPDATE_NOT_UNDONE_TOAST": "{{id}} couldn't be updated, and its previous version couldn't be put back. Try starting the app. If it doesn't start, <logsLink>see logs</logsLink> for more details.",
   "APP_ERROR_APP_FAILED_TO_INSTALL_BECAUSE": "{{id}} did not install: {{reason}}",
   "APP_ERROR_APP_FAILED_TO_RESTART_BECAUSE": "{{id}} did not restart: {{reason}}",
   "APP_ERROR_APP_FAILED_TO_START_BECAUSE": "{{id}} did not start: {{reason}}",

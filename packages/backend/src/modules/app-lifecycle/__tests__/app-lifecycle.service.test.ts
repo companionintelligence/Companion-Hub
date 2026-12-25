@@ -9165,6 +9165,24 @@ describe('AppLifecycleService', () => {
       expect(sseService.emit).toHaveBeenCalledWith('app', expect.objectContaining({ event: 'update_error', appStatus: 'stopped' }));
     });
 
+    it.each([
+      { reply: { rolledBack: true }, rolledBack: true },
+      { reply: { rolledBack: false }, rolledBack: false },
+      // Never sent to a worker, so the app is as it was.
+      { reply: { errorCode: QUEUE_UNAVAILABLE_CODE }, rolledBack: true },
+      // Nobody knows, for instance after a reply that never came.
+      { reply: {}, rolledBack: undefined },
+    ])('updateApp failure says whether the previous version is back ($reply)', async ({ reply, rolledBack }) => {
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'fail', ...reply } as any);
+
+      await service.updateApp({ actor: TEST_ACTOR, appUrn, performBackup: false });
+      await flushMicrotasks();
+
+      const failure = sseService.emit.mock.calls.map(([, data]) => data as Record<string, unknown>).find((data) => data.event === 'update_error');
+      expect(failure?.rolledBack).toBe(rolledBack);
+      expect(agentNotifyService.notify.mock.calls.find(([event]) => event === 'update_error')?.[1]).toEqual({ appUrn, rolledBack });
+    });
+
     // The command started the new version of these too, so with no rollback they are no more running than a running one.
     it.each(['starting', 'restarting'])('updateApp failure with no rollback reports an app that was %s as stopped', async (status) => {
       appsRepository.getAppByUrn.mockResolvedValue({ ...fakeApp, status } as any);
@@ -9477,7 +9495,10 @@ describe('AppLifecycleService', () => {
       await service.invokeCommand(update, vi.fn());
 
       expect(appsRepository.updateAppByIdIfStatus).toHaveBeenCalledWith(9, 'updating', { status: 'stopped' });
-      expect(sseService.emit).toHaveBeenCalledWith('app', expect.objectContaining({ event: 'update_error', appStatus: 'stopped' }));
+      expect(sseService.emit).toHaveBeenCalledWith(
+        'app',
+        expect.objectContaining({ event: 'update_error', appStatus: 'stopped', rolledBack: false }),
+      );
       expect(errorReportingService.reportAppFailure).toHaveBeenCalledWith(expect.objectContaining({ appUrn, phase: 'update' }));
     });
 

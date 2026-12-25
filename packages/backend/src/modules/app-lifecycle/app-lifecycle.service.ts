@@ -1231,8 +1231,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     this.logger.info(`[lifecycle] update of ${appUrn} cancelled; the app is ${status}${result.message ? `: ${result.message}` : ''}`);
     if (result.rolledBack === false) {
       // The previous version could not be put back: the person has to see that as the failure it is.
-      this.sseService.emit('app', { event: 'update_error', appUrn, appStatus: status, error: result.message });
-      this.agentNotifyService?.notify('update_error', { appUrn }, 'high');
+      this.sseService.emit('app', { event: 'update_error', appUrn, appStatus: status, error: result.message, rolledBack: false });
+      this.agentNotifyService?.notify('update_error', { appUrn, rolledBack: false }, 'high');
       // Reported as a failed update's rollback is: the command skipped its own report for a cancel.
       this.reportAppFailure(
         appUrn,
@@ -3733,6 +3733,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
             errorCode,
             errorDetail,
             settingsPath,
+            rolledBack: untouched || rolledBack,
             failureOutcome: {
               status: restoredStatus,
               event: 'update_error',
@@ -4238,6 +4239,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     serviceFailure?: z.output<typeof appEventResultSchema>['serviceFailure'];
     /** The host port the command moved the app off and onto, which the person is told about. If it then failed, the row stays on the new one. */
     movedHostPort?: HostPortMove;
+    /** A failed update only: whether the app is back on the version it had. `undefined` when that isn't known, as after a reply that never came. */
+    rolledBack?: boolean;
     successOutcome?: {
       status: AppStatus;
       event: AppOutcomeSseEvent;
@@ -4304,8 +4307,13 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
         errorCode: params.errorCode,
         settingsPath: params.settingsPath,
         movedHostPort: params.movedHostPort,
+        rolledBack: params.rolledBack,
       });
-      this.agentNotifyService?.notify(params.failureOutcome.notifyEvent, { appUrn: params.appUrn }, params.failureOutcome.notifySeverity ?? 'high');
+      this.agentNotifyService?.notify(
+        params.failureOutcome.notifyEvent,
+        { appUrn: params.appUrn, rolledBack: params.rolledBack },
+        params.failureOutcome.notifySeverity ?? 'high',
+      );
       this.reportAppFailure(
         params.appUrn,
         params.failureOutcome.failurePhase,
