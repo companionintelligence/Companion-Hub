@@ -44,7 +44,7 @@ export const EditAppStoreDialog = ({ appStore }: Props) => {
     },
   });
 
-  const { register, control, handleSubmit, formState } = useForm({
+  const { register, control, handleSubmit, formState, reset } = useForm({
     resolver: zodResolver(schema),
     values: appStore,
   });
@@ -55,12 +55,18 @@ export const EditAppStoreDialog = ({ appStore }: Props) => {
 
   const formId = useId();
 
+  const onOpenChange = (open: boolean) => {
+    // The form outlives the dialog, so what was typed and not saved is cleared here.
+    if (!open) reset();
+    editAppStoreDisclosure.toggle(open);
+  };
+
   return (
     <div>
       <Button loading={editAppStore.isPending} size="sm" variant="ghost" onClick={() => editAppStoreDisclosure.open()} className="mr-2">
         {t('COMMON_EDIT')}
       </Button>
-      <Dialog open={editAppStoreDisclosure.isOpen} onOpenChange={editAppStoreDisclosure.toggle}>
+      <Dialog open={editAppStoreDisclosure.isOpen} onOpenChange={onOpenChange}>
         <DialogContent size="sm">
           <DialogHeader>
             <DialogTitle>{t('APP_STORE_EDIT_DIALOG_TITLE')}</DialogTitle>

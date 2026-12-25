@@ -83,6 +83,26 @@ describe('EditAppStoreDialog', () => {
     expect(mutationFn).toHaveBeenCalledWith({ path: { id: APP_STORE.slug }, body: { name: 'Sixteen letters1', enabled: true } }, expect.anything());
   });
 
+  it('forgets what was typed and not saved when it is closed with Escape', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EditAppStoreDialog appStore={APP_STORE} />
+      </QueryClientProvider>,
+    );
+    const name = await openDialog();
+    await userEvent.type(name, ' with a longer name');
+    await userEvent.click(screen.getByRole('switch'));
+    await userEvent.click(screen.getByRole('button', { name: 'COMMON_SAVE' }));
+    expect(await screen.findByText(/APP_STORE_NAME_ERROR_LENGTH/)).toBeInTheDocument();
+
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    expect(await openDialog()).toHaveValue('CI Marketplace');
+    expect(screen.getByRole('switch')).toBeChecked();
+    expect(screen.queryByText(/APP_STORE_NAME_ERROR_LENGTH/)).not.toBeInTheDocument();
+  });
+
   it('refreshes the store list before reporting the save', async () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(ALL_STORES_KEY, { appStores: [APP_STORE] });

@@ -1,4 +1,4 @@
-import { render, screen, userEvent, within } from '@/tests/test-utils';
+import { render, screen, userEvent, waitFor, within } from '@/tests/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChangeUsernameForm } from './change-username-form';
 
@@ -54,6 +54,28 @@ describe('ChangeUsernameForm', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'COMMON_CHANGE_USERNAME' }));
     expect(await within(dialog).findByText('SETTINGS_SECURITY_CHANGE_USERNAME_FORM_INVALID_USERNAME')).toBeInTheDocument();
     expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it('forgets the username and the password when it is closed with Escape', async () => {
+    const openDialog = async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'COMMON_CHANGE_USERNAME' }));
+      const dialog = within(await screen.findByRole('dialog'));
+      return {
+        username: dialog.getByPlaceholderText('SETTINGS_SECURITY_CHANGE_USERNAME_FORM_NEW_USERNAME'),
+        password: dialog.getByPlaceholderText('COMMON_PASSWORD'),
+      };
+    };
+    render(<ChangeUsernameForm username="old@example.com" />);
+    const typed = await openDialog();
+    await userEvent.type(typed.username, 'new@example.com');
+    await userEvent.type(typed.password, 'typed and left');
+
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    const again = await openDialog();
+    expect(again.username).toHaveValue('');
+    expect(again.password).toHaveValue('');
   });
 
   it('signs the client out after a successful change', () => {
