@@ -268,9 +268,9 @@ service waits on to finish exited with an error and left that service `Created`.
 the services that started before the one-shot would keep running behind `stopped`. The toast names the service
 and the exit code. The app page adds the log line that best says why, also after a reload, because the Hub
 keeps the reason on the lifecycle job. The page of a stopped app gives any other reason its last command
-failed the same way, such as a port in use or an image that couldn't be pulled. That read takes what
-reading the app's logs takes, so a member who may only see a custom app doesn't get it. The toast's
-event goes to every signed-in session, so it carries no log text.
+failed the same way, such as a port in use or an image that couldn't be pulled. A failed Stop or backup
+is left out. That read takes what reading the app's logs takes, so a member who may only see a custom app
+doesn't get it. The toast's event goes to every signed-in session, so it carries no log text.
 
 ### What a failed command leaves an app as
 
