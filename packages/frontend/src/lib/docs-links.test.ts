@@ -21,4 +21,11 @@ describe('the address of the help page', () => {
     expect(tray).toContain('MenuItem::with_id(app, "help", "Help", true, None::<&str>)');
     expect(tray).toMatch(/"help" => \{\s+let _ = app\.opener\(\)\.open_url\(GETTING_HELP_URL, None::<&str>\);\s+\}/);
   });
+
+  it("is what Get help on the desktop app's startup page opens", () => {
+    const page = new DOMParser().parseFromString(readFileSync(path.join(DESKTOP, 'bootstrap/index.html'), 'utf8'), 'text/html');
+    const links = [...page.querySelectorAll('a')].filter((link) => link.textContent === 'Get help');
+
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([GETTING_HELP_URL]);
+  });
 });

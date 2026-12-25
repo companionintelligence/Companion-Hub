@@ -413,6 +413,88 @@ describe('DeviceRegistrationPage', () => {
     expect(screen.queryByRole('button', { name: 'Retry status check' })).not.toBeInTheDocument();
   });
 
+  // This page has no menu to find Help in, so a problem with the setup brings one link to the help page.
+  describe('Get help', () => {
+    const getHelp = () => screen.queryByRole('link', { name: 'Get help' });
+
+    async function openPage() {
+      vi.useFakeTimers();
+      render(<DeviceRegistrationPage />);
+      await wait(0);
+    }
+
+    async function wait(ms: number) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    }
+
+    function expectGetHelp() {
+      expect(getHelp()).toHaveAttribute('href', 'https://docs.ci.computer/docs/troubleshooting/getting-help');
+      // Pairing goes on behind the new tab, and the desktop app hands the link to the person's own browser.
+      expect(getHelp()).toHaveAttribute('target', '_blank');
+    }
+
+    it('shows under the form while a pairing is refused, and goes with the error', async () => {
+      pairWithCode.mockResolvedValue({ ok: true, status: 200, data: { success: false, message: 'Unknown pairing code.' } });
+      await openPage();
+      expect(screen.getByRole('heading', { name: 'Step 2: Connect this device' })).toBeInTheDocument();
+      expect(getHelp()).not.toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText('Enter pairing code:'), { target: { value: 'ABC123' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+      await wait(0);
+      expect(screen.getByText('Unknown pairing code.')).toBeInTheDocument();
+      expectGetHelp();
+
+      fireEvent.change(screen.getByLabelText('Enter pairing code:'), { target: { value: 'XYZ789' } });
+      expect(getHelp()).not.toBeInTheDocument();
+    });
+
+    it("shows once under the form when the Hub's status and its device ID both can't be read", async () => {
+      fetchRegistrationStatusResult.mockResolvedValueOnce(statusOk('unregistered')).mockResolvedValue({ ok: false, status: 503, data: undefined });
+      fetchDeviceRegistrationInfoResult.mockResolvedValue({ ok: false, status: 503, data: undefined });
+      await openPage();
+      await wait(5_000);
+
+      expect(screen.getByText(/We couldn't confirm your Hub status right now/)).toBeInTheDocument();
+      expect(screen.getByText('Failed to get device information')).toBeInTheDocument();
+      expectGetHelp();
+    });
+
+    it('shows when the Hub says nothing about its status at all', async () => {
+      fetchRegistrationStatusResult.mockResolvedValue({ ok: false, status: 503, data: undefined });
+      await openPage();
+
+      expect(screen.getByRole('heading', { name: 'Registration status temporarily unavailable' })).toBeInTheDocument();
+      expectGetHelp();
+    });
+
+    it('shows when the Hub is lost while it is being set up, not while that goes well', async () => {
+      fetchRegistrationStatusResult
+        .mockResolvedValueOnce(statusOk('provisioning', true))
+        .mockResolvedValue({ ok: false, status: 503, data: undefined });
+      await openPage();
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument();
+      expect(getHelp()).not.toBeInTheDocument();
+
+      await wait(3_000);
+      expect(screen.getByText(/We temporarily lost contact while checking progress/)).toBeInTheDocument();
+      expectGetHelp();
+    });
+
+    it('shows once a Hub takes too long to start, not from the start', async () => {
+      fetchRegistrationStatusResult.mockResolvedValue(statusOk('starting'));
+      await openPage();
+      await wait(29_000);
+      expect(getHelp()).not.toBeInTheDocument();
+
+      await wait(1_000);
+      expect(screen.getByText(/taking longer than usual to start/)).toBeInTheDocument();
+      expectGetHelp();
+    });
+  });
+
   it('leaves a trail for a status check that fails rather than reporting each one, and keeps polling', async () => {
     vi.useFakeTimers();
     fetchRegistrationStatusResult.mockResolvedValue({ ok: false, status: 0, data: undefined });

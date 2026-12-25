@@ -161,6 +161,18 @@ describe('HubStatus when Docker refuses this user (Companion-Hub#2535)', () => {
     await vi.waitFor(() => expect(revalidate).toHaveBeenCalled());
   });
 
+  it.each([
+    ['does not answer', false],
+    ['answers', true],
+  ])('links to the help page once while the Hub %s', async (_hub, hubApiLive) => {
+    renderDockerUnavailable('permission_denied', undefined, { hubApiLive });
+
+    expect(await screen.findByRole('heading', { name: "Companion Hub can't use Docker" }, SCREEN_TIMEOUT)).toBeInTheDocument();
+    expect(await screen.findByText(hubApiLive ? 'Answering' : 'Not running')).toBeInTheDocument();
+    expect(screen.queryAllByRole('button', { name: 'Open Companion Hub' })).toHaveLength(hubApiLive ? 1 : 0);
+    expect(screen.getByRole('link', { name: 'Get help' })).toHaveAttribute('href', 'https://docs.ci.computer/docs/troubleshooting/getting-help');
+  });
+
   it('goes back to the Docker screen when the Hub opened without Docker stops answering', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

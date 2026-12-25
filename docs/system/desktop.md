@@ -56,6 +56,12 @@ minutes, not while images are still downloading), stopped, couldn't start, or Do
 Each screen shows one action that fixes it. Pressing **Start Hub** switches to the starting screen
 immediately.
 
+When the Hub couldn't start, hasn't finished starting, or has no Docker to run on, both halves also
+show **Get help**. It opens the docs page on getting help in the person's own browser, as **Help** in
+the tray menu does. The tray and the bootstrap page each hold a copy of that address, because neither
+can import the frontend's `src/lib/docs-links.ts`. `docs-links.test.ts` there fails when one differs,
+and `desktop-bootstrap-page.test.ts` runs the bootstrap page's script to check when the link shows.
+
 ### The Docker engine inside WSL
 
 On Windows the Hub can run on Docker Engine inside a WSL2 distro instead of Docker Desktop

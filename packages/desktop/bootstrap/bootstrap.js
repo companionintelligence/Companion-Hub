@@ -66,6 +66,7 @@
     startEngine: byId('start-engine'),
     copyError: byId('copy-error'),
     openLogs: byId('open-logs'),
+    getHelp: byId('get-help'),
     logsError: byId('logs-error'),
     aside: byId('aside'),
     waiting: byId('waiting'),
@@ -753,6 +754,7 @@
       startEngine: view === 'docker' && wslEngineStopped(progress) && !wslEngineCannotStart(progress),
       copyError: view === 'failed' && Boolean(errorToCopy(progress)),
       openLogs: view === 'stuck' || view === 'failed' || (view === 'starting' && elapsed > LOGS_LINK_AFTER_S),
+      getHelp: view === 'stuck' || view === 'failed' || (view === 'docker' && !restartNeeded),
     };
     for (const [key, visible] of Object.entries(shown)) el[key].hidden = !visible;
     // One install at a time: both change which Docker the Hub ends up on.

@@ -169,6 +169,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** These screens have no menu to find Help in, so each carries one link to the help page. */
+function expectGetHelpLink() {
+  const link = screen.getByRole('link', { name: 'Get help' });
+  expect(link).toHaveAttribute('href', 'https://docs.ci.computer/docs/troubleshooting/getting-help');
+  // The desktop app's opener plugin hands `_blank` links, and only those, to the person's own browser.
+  expect(link).toHaveAttribute('target', '_blank');
+}
+
 describe('getDockerDesktopGuideContent', () => {
   it('returns the Windows Docker Desktop installer guide', () => {
     expect(getDockerDesktopGuideContent('windows', false)).toEqual({
@@ -464,6 +472,17 @@ describe('HubStatus Docker guidance', () => {
     expect(screen.getByRole('link', { name: 'View Docker Install Guide' })).toHaveAttribute('href', 'https://docs.docker.com/engine/install/');
     expect(screen.queryByRole('button', { name: 'Install Docker' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Install Docker Desktop' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['Windows', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Docker Required'],
+    ['macOS', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)', 'Docker Required'],
+    ['Linux', 'Mozilla/5.0 (X11; Linux x86_64)', 'Docker Engine Required'],
+  ])('links to the help page below the %s steps', async (_system, userAgent, heading) => {
+    renderWithTauriStatus('DockerNotAvailable', userAgent);
+
+    expect(await screen.findByRole('heading', { name: heading })).toBeInTheDocument();
+    expectGetHelpLink();
   });
 
   it('auto-starts the hub on Windows once Docker becomes available while the app stays open', async () => {
@@ -1272,6 +1291,41 @@ describe('HubStatus startup screens', () => {
     await advance(5_000);
     expect(screen.getByRole('heading', { name: "Companion Hub couldn't start" })).toBeInTheDocument();
     expect(screen.getByText(/blocked this start command for the current page origin/)).toBeInTheDocument();
+  });
+
+  it('links to the help page once the Hub has not finished starting, and not while it still may', async () => {
+    vi.useFakeTimers();
+    probeMocks.probeHealthyHubApiPort.mockResolvedValue(null);
+    mountStartupScreens({ status: 'Starting', progress: startupProgress() });
+
+    await settle();
+    await advance(91_000);
+    expect(screen.getByRole('button', { name: 'View logs' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Get help' })).not.toBeInTheDocument();
+
+    await advance(90_000);
+    expect(screen.getByRole('heading', { name: "Companion Hub hasn't finished starting" })).toBeInTheDocument();
+    expectGetHelpLink();
+  });
+
+  it("links to the help page when the Hub couldn't start", async () => {
+    mountStartupScreens({
+      status: { Error: { message: 'boom' } },
+      progress: startupProgress({ services: coreServices(['not_started', 'not_started', 'not_started', 'not_started']) }),
+    });
+
+    expect(await screen.findByRole('heading', { name: "Companion Hub couldn't start" })).toBeInTheDocument();
+    expectGetHelpLink();
+  });
+
+  it('has no Get help on a Hub that is only stopped', async () => {
+    mountStartupScreens({
+      status: 'Stopped',
+      progress: startupProgress({ services: coreServices(['stopped', 'stopped', 'stopped', 'stopped']), user_stopped: true }),
+    });
+
+    expect(await screen.findByRole('button', { name: 'Start Hub' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Get help' })).not.toBeInTheDocument();
   });
 
   it('View logs shows the desktop log inline, and Hide closes it', async () => {
