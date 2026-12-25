@@ -114,3 +114,23 @@ export function searchAliasTextByAppId(alts: StoreSearchCatalog): Map<string, st
   }
   return new Map([...map.entries()].map(([slug, terms]) => [slug, [...terms].join(' ')]));
 }
+
+/**
+ * Portal's alternatives name a store app by its slug and leave out which processors it runs on. Adds what the app's
+ * catalog entry says. An app without an entry, and anything Portal does say, stays as it came.
+ */
+export function withSupportedArchitectures(
+  alternatives: unknown,
+  catalog: ReadonlyArray<{ id: string; supported_architectures?: string[] }>,
+): unknown {
+  const supportedBySlug = new Map(catalog.map((app) => [app.id, app.supported_architectures]));
+
+  const annotate = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(annotate);
+    if (value === null || typeof value !== 'object') return value;
+    const copy = Object.fromEntries(Object.entries(value).map(([key, child]) => [key, annotate(child)]));
+    const supported = typeof copy.appSlug === 'string' ? supportedBySlug.get(copy.appSlug) : undefined;
+    return supported ? { supported_architectures: supported, ...copy } : copy;
+  };
+  return annotate(alternatives);
+}

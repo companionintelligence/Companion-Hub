@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { alternativeSlugsMatchingSearch, parseAlternativesCatalog, parseReplaces, searchAliasTextByAppId, textMatchesSearch } from '../store-search';
+import {
+  alternativeSlugsMatchingSearch,
+  parseAlternativesCatalog,
+  parseReplaces,
+  searchAliasTextByAppId,
+  textMatchesSearch,
+  withSupportedArchitectures,
+} from '../store-search';
 
 const raw = {
   data: [
@@ -28,5 +35,44 @@ describe('store-search', () => {
     const aliases = searchAliasTextByAppId(parseAlternativesCatalog(raw));
     expect(aliases.get('nextcloud')).toContain('Google Drive');
     expect(aliases.get('nextcloud')).toContain('Dropbox');
+  });
+
+  it('adds the processors of each store app to the alternatives, and changes nothing else', () => {
+    const catalog = [{ id: 'comfyui', supported_architectures: ['amd64'] }, { id: 'fooocus', supported_architectures: ['amd64'] }, { id: 'quiet' }];
+    const proprietary = [{ name: 'Midjourney', icon: 'https://cdn.example.com/m.png', url: null }];
+
+    expect(
+      withSupportedArchitectures(
+        {
+          ai: [
+            {
+              proprietary,
+              alternatives: [
+                { name: 'ComfyUI', url: 'https://comfy.org', appSlug: 'comfyui', inStore: true },
+                { name: 'Fooocus', appSlug: 'fooocus', supported_architectures: ['amd64', 'arm64'] },
+                { name: 'Quiet', appSlug: 'quiet' },
+                { name: 'Unlisted', appSlug: 'unlisted' },
+                { name: 'Not in the store' },
+              ],
+            },
+          ],
+        },
+        catalog,
+      ),
+    ).toEqual({
+      ai: [
+        {
+          proprietary,
+          alternatives: [
+            { name: 'ComfyUI', url: 'https://comfy.org', appSlug: 'comfyui', inStore: true, supported_architectures: ['amd64'] },
+            // Portal's own word on it stays.
+            { name: 'Fooocus', appSlug: 'fooocus', supported_architectures: ['amd64', 'arm64'] },
+            { name: 'Quiet', appSlug: 'quiet' },
+            { name: 'Unlisted', appSlug: 'unlisted' },
+            { name: 'Not in the store' },
+          ],
+        },
+      ],
+    });
   });
 });

@@ -538,6 +538,49 @@ describe('MarketplaceService', () => {
 
       expect(urns(await fallbackService.searchApps({ pageSize: 500 }))).toEqual(['ci-memory:ci-marketplace']);
     });
+
+    describe('getStoreAlternatives', () => {
+      const alternatives = (nextcloud: Record<string, unknown> = {}) => ({
+        data: [
+          {
+            proprietary: [{ name: 'Google Drive' }],
+            alternatives: [{ name: 'Nextcloud', appSlug: 'nextcloud', ...nextcloud }, { name: 'Not in the store' }],
+          },
+        ],
+      });
+
+      beforeEach(() => {
+        appStoreService.fetchCiCloudStoreAlternatives.mockResolvedValue(alternatives());
+        files[`${REPO}/apps/nextcloud/config.json`] = row('nextcloud', { supported_architectures: ['arm64'] });
+      });
+
+      it('says which processors a store app runs on, from the Portal catalog in memory', async () => {
+        portalClient.fetchStoreCatalog.mockResolvedValue([row('nextcloud', { supported_architectures: ['amd64'] })]);
+        await start();
+        await flush();
+
+        await expect(fallbackService.getStoreAlternatives()).resolves.toEqual(alternatives({ supported_architectures: ['amd64'] }));
+      });
+
+      it('still says so after a store sync has emptied the memory, without asking Portal for the catalog again', async () => {
+        portalClient.fetchStoreCatalog.mockResolvedValue([row('nextcloud', { supported_architectures: ['amd64'] })]);
+        await start();
+        await flush();
+        marketplaceCacheBus.invalidate();
+        const callsBefore = portalClient.fetchStoreCatalog.mock.calls.length;
+
+        await expect(fallbackService.getStoreAlternatives()).resolves.toEqual(alternatives({ supported_architectures: ['arm64'] }));
+        expect(portalClient.fetchStoreCatalog).toHaveBeenCalledTimes(callsBefore);
+      });
+
+      it("passes Portal's answer on while the Hub holds no catalog at all", async () => {
+        delete files[INDEX_PATH];
+        portalClient.fetchStoreCatalog.mockRejectedValue(new Error('ECONNREFUSED'));
+        await start();
+
+        await expect(fallbackService.getStoreAlternatives()).resolves.toEqual(alternatives());
+      });
+    });
   });
 
   describe('getAppInfoFromAppStore', () => {

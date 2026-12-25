@@ -11,6 +11,7 @@ import MiniSearch from 'minisearch';
 import path from 'node:path';
 import { type CatalogSearchParams, type PortalCatalogEntry, PortalCatalogService } from '@/core/portal/portal-catalog.service';
 import { CI_MARKETPLACE_STORE_SLUG } from '@/core/portal/portal.constants';
+import { withSupportedArchitectures } from '@/core/portal/store-search';
 import { AppStoreFilesManager, type DemoVideoFile } from '../app-stores/app-store-files-manager';
 import { AppStoreService, RESERVED_APP_STORE_SLUGS } from '../app-stores/app-store.service';
 import { catalogSnapshotIndexPath, parseCatalogSnapshotIndex } from '../app-stores/catalog-snapshot-index';
@@ -415,6 +416,18 @@ export class MarketplaceService implements OnModuleInit {
     );
 
     return this.portalCatalog.mapCatalogRows(rows.filter(notEmpty));
+  }
+
+  /**
+   * Portal's alternatives, with the processors each store app runs on. Those come from the Portal catalog in memory or,
+   * because every store sync empties that, from the last synced one. The view never waits for the whole listing.
+   */
+  public async getStoreAlternatives(): Promise<unknown> {
+    const [alternatives, catalog] = await Promise.all([
+      this.appStoreService.fetchCiCloudStoreAlternatives(),
+      this.portalCatalog.hasCatalog() ? this.portalCatalog.getCatalogEntries() : this.loadCatalogSnapshot(),
+    ]);
+    return withSupportedArchitectures(alternatives, catalog);
   }
 
   public async searchApps(params: CatalogSearchParams) {
