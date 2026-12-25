@@ -473,8 +473,8 @@ export class ExposureSyncService implements OnModuleDestroy {
   /**
    * Synchronizes exposure after a save of an app's settings, which may have given it another address.
    *
-   * ONE SYNC, WHICH NAMES THE APP. Companion Portal recognizes it under its new name and keeps the old
-   * address until the new one is there. There used to be a sync without the app before this one. That
+   * ONE SYNC, WHICH NAMES THE APP, so Companion Portal can recognize it under its new name and keep the
+   * old address until the new one is there. There used to be a sync without the app before this one. That
    * reads there as an app taken offline: its address went at once, and when the new name was then
    * refused, the app had none (CI-Portal#1012).
    */
@@ -2606,9 +2606,9 @@ export class ExposureSyncService implements OnModuleDestroy {
      * CI-Cloud says, and still does so on the first pass.
      *
      * ⚠ AND ONLY THE APPS THIS ANSWER IS ABOUT COUNT. An app this payload leaves
-     * out (a failed install, say) gets nothing delivered, rightly. Counting it would start the minute on every poll while
-     * it is left out. The first bad answer after it is back would then read as
-     * already confirmed.
+     * out (a failed install, say) gets nothing delivered, rightly. Counting it
+     * would start the minute on every poll while it is left out. The first bad
+     * answer after it is back would then read as already confirmed.
      */
     const holdsDomains = params.apps.some(
       (candidate) =>

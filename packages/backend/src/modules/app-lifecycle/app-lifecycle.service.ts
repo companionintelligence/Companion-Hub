@@ -3589,9 +3589,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
   }
 
   /**
-   * When public routing identity changes, Companion Portal only deletes stale DNS when the
-   * app's previous slug disappears from the sync payload. Sync once without the
-   * reconfigured app so the old record is released, then sync the full state.
+   * Syncs once after a save, with the app under the address it has now
+   * (`ExposureSyncService.syncExposureAfterRoutingChange`).
    */
   private async syncExposureAfterRoutingChange(appUrn: AppUrn, routingChanged: boolean) {
     await this.exposureSyncService.syncExposureAfterRoutingChange(appUrn, routingChanged);
