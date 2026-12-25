@@ -482,7 +482,13 @@ class AppDataFolder {
           }
         }
         const pending = await this.pending(move);
-        await this.rename(goOnWithNewer.has(this.placeOf(move)) ? await this.asideFor(pending) : pending);
+        if (goOnWithNewer.has(this.placeOf(move))) {
+          const older = await this.asideFor(pending);
+          foundInTwo ||= older.length > 0;
+          await this.rename(older);
+        } else {
+          await this.rename(pending);
+        }
       }
     } catch (error) {
       if (!foundInTwo) {
