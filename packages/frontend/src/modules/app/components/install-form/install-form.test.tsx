@@ -2468,6 +2468,21 @@ describe('InstallForm', () => {
     });
 
     // On Private VPN the app's own port stays on 127.0.0.1 (`publishesMainPortOnNetwork`): Tailscale Serve answers on it.
+    // The label still read "Open this app's port (18878) on your network", a port the switch does not open there.
+    it("does not name the app's own port on Private VPN, which stays on this machine", async () => {
+      vi.mocked(useAppContext).mockReturnValue(exposableContext());
+      const first = renderWith(exposableInfo(), vi.fn(), { exposureMode: 'tailscale', portOnNetwork: true });
+      await waitFor(() => expect(portSwitch()).toBeChecked());
+      expect(screen.getByRole('switch', { name: /APP_INSTALL_FORM_PORT_ON_NETWORK_PRIVATE_VPN/ })).toBeInTheDocument();
+      expect(screen.queryByRole('switch', { name: /APP_INSTALL_FORM_PORT_ON_NETWORK_WITH_PORT/ })).not.toBeInTheDocument();
+      first.unmount();
+
+      renderWith(exposableInfo(), vi.fn(), { exposureMode: 'local', portOnNetwork: true });
+      await waitFor(() => expect(portSwitch()).toBeChecked());
+      expect(screen.getByRole('switch', { name: /APP_INSTALL_FORM_PORT_ON_NETWORK_WITH_PORT/ })).toBeInTheDocument();
+      expect(screen.queryByRole('switch', { name: /APP_INSTALL_FORM_PORT_ON_NETWORK_PRIVATE_VPN/ })).not.toBeInTheDocument();
+    });
+
     it("says on Private VPN that only the listing's other ports open", async () => {
       vi.mocked(useAppContext).mockReturnValue(exposableContext());
       const first = renderWith(exposableInfo(), vi.fn(), { exposureMode: 'tailscale', portOnNetwork: true });
