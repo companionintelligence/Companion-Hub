@@ -93,6 +93,8 @@ async function lstatOrNull(target: string): Promise<fs.Stats | null> {
 class AppDataFolder {
   /** The renames of this run, so that a failure can take them back. */
   private done: DataRename[] = [];
+  /** The renames of this run that a later failure leaves as they are. */
+  private readonly kept: DataRename[] = [];
   private readonly places: string[];
 
   constructor(
@@ -307,6 +309,12 @@ class AppDataFolder {
     }
   }
 
+  /** A later failure takes back only what comes after this. */
+  private keep(): void {
+    this.kept.push(...this.done);
+    this.done = [];
+  }
+
   /** Undoes this run's renames, last first. Whether everything is back where it was. */
   private async takeBack(): Promise<boolean> {
     const renames = this.done.reverse().map(([from, to]) => [to, from] as const);
@@ -380,7 +388,7 @@ class AppDataFolder {
   }
 
   /** Changes over to the data the person asked for on the app's page, and sets aside what was in use. */
-  private async changeOver(asked: SetAside): Promise<DataRename[]> {
+  private async changeOver(asked: SetAside): Promise<void> {
     try {
       for (const place of asked.places) {
         await this.refuseLinks(`${asked.name}/${place}`);
@@ -398,9 +406,7 @@ class AppDataFolder {
       throw error;
     }
     await this.tidySetAside();
-    const changed = this.done;
-    this.done = [];
-    return changed;
+    this.keep();
   }
 
   /**
@@ -442,6 +448,8 @@ class AppDataFolder {
   /** Which data the app goes on with, asked once for the whole listing: its places belong together. */
   private async decide(inTwo: Map<string, string>): Promise<DataSide> {
     await this.rename(await this.movedByARefusedStart());
+    // The app never ran with these among its newer data. Put back there, it would run on a mix of the two.
+    this.keep();
     const withNewData: PlaceWithNewData[] = [];
     for (const place of this.places) {
       if (await this.holdsFiles(place)) {
@@ -458,7 +466,9 @@ class AppDataFolder {
     await this.refuseLinks(...moves.flatMap(({ from, to }) => [from, to]));
     await this.tidySetAside();
     const asked = (await this.setAside()).find((folder) => folder.asked);
-    const changed = asked ? await this.changeOver(asked) : [];
+    if (asked) {
+      await this.changeOver(asked);
+    }
 
     // Where older data is set aside, or the person just asked for the newer, the app goes on with the newer: anything
     // still in the old place belongs to the older.
@@ -501,7 +511,7 @@ class AppDataFolder {
       const reason = error instanceof Error ? error.message : String(error);
       warn(`The data of "${appName}" is in two places, and the Hub could not set one aside. It goes on with the newer data. ${reason}`);
     }
-    return [...changed, ...this.done].map(([from, to]) => `${from} → ${to}`);
+    return [...this.kept, ...this.done].map(([from, to]) => `${from} → ${to}`);
   }
 
   /** The renames that set aside what a move still finds in its old place. */
