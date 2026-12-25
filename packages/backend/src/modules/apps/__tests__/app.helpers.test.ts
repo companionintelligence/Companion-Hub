@@ -304,7 +304,7 @@ describe('AppHelpers', () => {
       // Taking the settings away recreated the app without them.
       it.each([
         ['the engine does not answer', {}],
-        ['the engine lists no chat model yet', { ...engine, CI_CHAT_MODEL: undefined }],
+        ['the engine lists no chat model yet', { ...engine, CI_CHAT_MODEL: undefined, CI_INFERENCE_ERROR: 'No chat model is served.' }],
         [
           'a cloud provider stands in for the engine',
           { CI_INFERENCE_BACKEND: 'cloud', CI_LLM_BASE_URL: 'https://cloud.test/v1', CI_LLM_API_KEY: 'key', CI_CHAT_MODEL: 'cloud-model' },
@@ -320,6 +320,15 @@ describe('AppHelpers', () => {
         );
         expect(await start({}, { onlyRecreateChanged: true, APP_GREETING: 'good morning' })).toBe(
           installed.replace('APP_GREETING=hello', 'APP_GREETING=good morning'),
+        );
+
+        // The address the person typed is not the engine's to give, so an answer without one holds nothing back.
+        const typed = { APP_OLLAMA_URL: 'http://192.0.2.9:11434' };
+        const other = { ...engine, OLLAMA_HOST: undefined };
+        installed = await start(other, typed);
+        appFilesManager.getAppEnv.mockResolvedValue({ path: '/data/app.env', content: installed });
+        expect(await start({ ...other, CI_CHAT_MODEL: 'qwen3.5:9b' }, { ...typed, onlyRecreateChanged: true })).toBe(
+          installed.replace('APP_CHAT_MODEL=qwen3.5:4b', 'APP_CHAT_MODEL=qwen3.5:9b'),
         );
       });
     });
