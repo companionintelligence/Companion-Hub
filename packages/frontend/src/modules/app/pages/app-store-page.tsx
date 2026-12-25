@@ -50,6 +50,18 @@ export const AppStorePageSuspense = () => {
   );
 };
 
+const LoadError = ({ message, onRetry }: { message: string; onRetry: () => void }) => {
+  const { t } = useTranslation();
+  return (
+    <div className="rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+      {message}{' '}
+      <button type="button" className="font-medium underline" onClick={onRetry}>
+        {t('COMMON_RETRY')}
+      </button>
+    </div>
+  );
+};
+
 export default () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -170,7 +182,7 @@ export default () => {
 
   const marketplaceSlug = ciCloudStore?.slug ?? storeId ?? 'ci-marketplace';
 
-  const { data, hasNextPage, isFetchingNextPage, isFetching, isError, fetchNextPage, refetch } = useInfiniteQuery({
+  const { data, hasNextPage, isFetchingNextPage, isFetching, isError, isFetchNextPageError, fetchNextPage, refetch } = useInfiniteQuery({
     ...searchAppsInfiniteOptions({ query: catalogSearchQuery }),
     getNextPageParam: (lastPage) => lastPage.nextCursor,
     placeholderData: keepPreviousData,
@@ -178,21 +190,25 @@ export default () => {
     enabled: catalogSearchEnabled && !hubStarting,
   });
 
-  const catalogFailed = catalogSearchEnabled && isError;
   const isLoading = catalogSearchEnabled && !data && !isError;
   const apps = listedCatalogueApps(data?.pages.flatMap((page) => page.data) ?? []);
+  // Apps that are on the page stay there when a refresh or the next page fails.
+  const catalogFailed = catalogSearchEnabled && isError && !apps.length;
+
+  // A next page that failed is asked for again with Retry. By itself the page would ask without a pause.
+  const mayFetchNextPage = Boolean(hasNextPage) && !isFetchNextPageError;
 
   useEffect(() => {
-    if (!catalogSearchEnabled || !hasNextPage || isFetchingNextPage || !data || data.pages.length !== 1) {
+    if (!catalogSearchEnabled || !mayFetchNextPage || isFetchingNextPage || !data || data.pages.length !== 1) {
       return;
     }
 
     void fetchNextPage();
-  }, [catalogSearchEnabled, data, fetchNextPage, hasNextPage, isFetchingNextPage]);
+  }, [catalogSearchEnabled, data, fetchNextPage, mayFetchNextPage, isFetchingNextPage]);
 
   const { lastElementRef } = useInfiniteScroll({
     fetchNextPage,
-    hasNextPage: Boolean(hasNextPage),
+    hasNextPage: mayFetchNextPage,
     isFetching: isFetchingNextPage || isFetching,
   });
 
@@ -339,12 +355,7 @@ export default () => {
           ) : null}
         </div>
       ) : catalogFailed ? (
-        <div className="rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {t('APP_STORE_COULD_NOT_LOAD_CATALOG')}{' '}
-          <button type="button" className="font-medium underline" onClick={() => void refetch()}>
-            {t('COMMON_RETRY')}
-          </button>
-        </div>
+        <LoadError message={t('APP_STORE_COULD_NOT_LOAD_CATALOG')} onRetry={() => void refetch()} />
       ) : !apps?.length && !isLoading && !showSearchAlternatives ? (
         <EmptyPage title="APP_STORE_NO_RESULTS" subtitle="APP_STORE_NO_RESULTS_SUBTITLE" />
       ) : (
@@ -382,6 +393,9 @@ export default () => {
                 </div>
               )}
             </div>
+          ) : null}
+          {isFetchNextPageError && !isFetchingNextPage ? (
+            <LoadError message={t('APP_STORE_COULD_NOT_LOAD_MORE')} onRetry={() => void fetchNextPage()} />
           ) : null}
         </div>
       )}

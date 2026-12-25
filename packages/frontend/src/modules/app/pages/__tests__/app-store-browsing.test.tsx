@@ -1,11 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Outlet, RouterProvider, createMemoryRouter, useParams } from 'react-router';
 import { GuestAppContextProvider } from '@/context/app-context';
 import { useAppStoreState } from '@/stores/app-store';
-import { sdkOk } from '@/tests/sdk-mock-helpers';
+import { sdkFail, sdkOk } from '@/tests/sdk-mock-helpers';
 import AppStoreLayout from '../../layouts/app-store-layout';
 import AppStorePage from '../app-store-page';
 
@@ -13,6 +13,8 @@ import AppStorePage from '../app-store-page';
  * Browsing the store with the real router, sidebar and page on a Hub with two app stores. Only the Hub's answers
  * are made up.
  */
+const hub = vi.hoisted(() => ({ failsToList: false, secondPage: 'none' as 'none' | 'fails' | 'loads', searches: 0 }));
+
 vi.mock('@/lib/hooks/use-infinite-scroll', () => ({ useInfiniteScroll: () => ({ lastElementRef: vi.fn() }) }));
 
 vi.mock('@/lib/api-fetch', async (importOriginal) => ({
@@ -42,17 +44,22 @@ vi.mock('@/api-client/sdk.gen', async (importOriginal) => {
         ],
       }),
     getInstalledAppUrns: async () => sdkOk({ urns: [] }),
-    getStoreListings: async () => sdkOk([{ id: 'handpicked', name: 'Handpicked' }]),
+    getStoreListings: async () => (hub.failsToList ? sdkFail(503) : sdkOk([{ id: 'handpicked', name: 'Handpicked' }])),
     getStoreAlternatives: async () =>
-      sdkOk({ utilities: [{ proprietary: [{ name: 'Evernote' }], alternatives: [{ name: 'Notes', appSlug: 'notes' }] }] }),
-    searchApps: async ({ query }: { query: { search?: string; category?: string; storeId?: string } }) => {
+      hub.failsToList
+        ? sdkFail(503)
+        : sdkOk({ utilities: [{ proprietary: [{ name: 'Evernote' }], alternatives: [{ name: 'Notes', appSlug: 'notes' }] }] }),
+    searchApps: async ({ query }: { query: { search?: string; category?: string; storeId?: string; cursor?: string } }) => {
+      hub.searches += 1;
+      if (hub.failsToList || (query.cursor && hub.secondPage === 'fails')) throw sdkFail(503).error;
+      if (query.cursor) return sdkOk({ data: [app('ci-marketplace', 'Weather', 'utilities')], total: 3, nextCursor: null });
       const data = apps.filter(
         ({ urn, name, categories }) =>
           (!query.storeId || urn.endsWith(`:${query.storeId}`)) &&
           (!query.category || categories.includes(query.category)) &&
           name.toLowerCase().includes((query.search ?? '').toLowerCase()),
       );
-      return sdkOk({ data, total: data.length, nextCursor: null });
+      return sdkOk({ data, total: data.length, nextCursor: hub.secondPage === 'none' ? null : 'second' });
     },
   };
 });
@@ -82,8 +89,9 @@ function load(address: string, { loader }: { loader?: () => Promise<null> } = {}
     ],
     { initialEntries: ['/home', address], initialIndex: 1 },
   );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const { unmount } = render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={queryClient}>
       {/* The store's route sits inside an app context. This one asks the Hub for nothing. */}
       <GuestAppContextProvider>
         <RouterProvider router={router} />
@@ -93,6 +101,13 @@ function load(address: string, { loader }: { loader?: () => Promise<null> } = {}
   return {
     router,
     address: () => `${router.state.location.pathname}${router.state.location.search}`,
+    /** Asks the Hub for everything on the page again, as coming back to the tab does. */
+    refresh: () =>
+      act(async () => {
+        await queryClient.invalidateQueries();
+        // The page hears of the answers one task later.
+        await new Promise((resolve) => setTimeout(resolve));
+      }),
     reload: () => {
       unmount();
       return load(`${router.state.location.pathname}${router.state.location.search}`);
@@ -120,6 +135,11 @@ const VIEWS: Array<[string, () => void]> = [
 ];
 
 describe('Browsing the App Store', () => {
+  beforeEach(() => {
+    hub.failsToList = false;
+    hub.secondPage = 'none';
+  });
+
   it.each(VIEWS)('opens %s from the sidebar of an app page, and Back returns to the app', async (name, showsIt) => {
     const { router } = load(APP_PAGE);
 
@@ -144,6 +164,50 @@ describe('Browsing the App Store', () => {
 
     await waitFor(showsIt);
     expect(marked()).toBe(name);
+  });
+
+  it.each(VIEWS)('keeps %s on the page when a refresh fails', async (name, showsIt) => {
+    const { refresh } = load('/store');
+    await userEvent.click(sidebar().getByRole('button', { name }));
+    await waitFor(showsIt);
+
+    hub.failsToList = true;
+    await refresh();
+
+    showsIt();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the apps it has when the next page fails, and asks for it again only after Retry', async () => {
+    hub.secondPage = 'fails';
+    load('/store?category=all');
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(retry.parentElement).toHaveTextContent("The rest of the apps didn't load.");
+    expect(cards()).toEqual(['Notes', 'Radio']);
+    const { searches } = hub;
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(hub.searches).toBe(searches);
+
+    hub.secondPage = 'loads';
+    await userEvent.click(retry);
+
+    await waitFor(() => expect(cards()).toEqual(['Notes', 'Radio', 'Weather']));
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['All', '/store?category=all', () => expect(cards()).toEqual(['Notes', 'Radio'])],
+    ['Alternatives', '/store?category=alternatives', () => expect(screen.getByText('Evernote')).toBeInTheDocument()],
+  ])('offers Retry when %s did not load at all', async (_name, link, showsIt) => {
+    hub.failsToList = true;
+    load(link);
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+
+    hub.failsToList = false;
+    await userEvent.click(retry);
+
+    await waitFor(showsIt);
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   });
 
   it('searches for a text pasted into the search box of an app page', async () => {

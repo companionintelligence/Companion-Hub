@@ -124,7 +124,8 @@ function FeaturedStoreSection({
   subtitle: string;
   installedAppUrns: Set<string>;
 }) {
-  const { data, isLoading, isError, refetch } = useQuery({
+  // `isLoadingError`, not `isError`: a refresh that failed keeps the apps that are already there.
+  const { data, isLoading, isLoadingError, refetch } = useQuery({
     ...getFeaturedStoreSectionOptions(sectionId, storeId),
   });
 
@@ -134,7 +135,7 @@ function FeaturedStoreSection({
       subtitle={subtitle}
       apps={data}
       isLoading={isLoading}
-      isError={isError}
+      isError={isLoadingError}
       onRetry={() => {
         void refetch();
       }}
