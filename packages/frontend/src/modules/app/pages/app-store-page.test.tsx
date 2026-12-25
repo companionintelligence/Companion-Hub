@@ -6,15 +6,12 @@ import enUS from '@ci-hub/common/i18n/translations/en-US.json';
 import es from '@ci-hub/common/i18n/translations/es-ES.json';
 
 const { mockStoreState, mockSearchAppsInfiniteOptions } = vi.hoisted(() => ({
+  /** The last view the page showed. On the store's own address it steers nothing. */
   mockStoreState: {
-    setCategory: vi.fn(),
     category: undefined as string | undefined,
-    storeId: 'ci-apps' as string | undefined,
-    setStoreId: vi.fn(),
+    storeId: undefined as string | undefined,
     search: '',
-    setSearch: vi.fn(),
-    setSearchImmediate: vi.fn(),
-    resetBrowseToFeatured: vi.fn(),
+    setLastView: vi.fn(),
   },
   mockSearchAppsInfiniteOptions: vi.fn(() => ({ queryKey: ['searchApps'] })),
 }));
@@ -191,10 +188,11 @@ describe('AppStorePage — multi-store UX', () => {
     manageHub = true;
     registration.data = { registered: true };
     mockUseParams.mockReturnValue({});
-    capturedSearchParams = new URLSearchParams();
+    // The full list, unless a test opens another view.
+    capturedSearchParams = new URLSearchParams('category=all');
     capturedPathname = '/store';
     mockStoreState.category = undefined;
-    mockStoreState.storeId = 'ci-apps';
+    mockStoreState.storeId = undefined;
     mockStoreState.search = '';
     mockUsePortalCatalog.mockReturnValue({
       alternatives: {},
@@ -437,9 +435,7 @@ describe('AppStorePage — multi-store UX', () => {
     });
 
     setupQueries([{ slug: 'ci-marketplace', name: 'CI Marketplace', enabled: true, url: '', hash: '', branch: 'main' }]);
-    mockStoreState.category = undefined;
-    mockStoreState.search = 'google drive';
-    mockStoreState.storeId = 'ci-marketplace';
+    capturedSearchParams = new URLSearchParams('q=google drive');
 
     render(
       <MemoryRouter>
@@ -468,8 +464,7 @@ describe('AppStorePage — multi-store UX', () => {
     });
 
     setupQueries([{ slug: 'ci-marketplace', name: 'CI Marketplace', enabled: true, url: '', hash: '', branch: 'main' }]);
-    mockStoreState.category = '__alternatives__';
-    mockStoreState.storeId = 'ci-marketplace';
+    capturedSearchParams = new URLSearchParams('category=alternatives');
 
     render(
       <MemoryRouter>
@@ -480,43 +475,6 @@ describe('AppStorePage — multi-store UX', () => {
     const link = screen.getByRole('link', { name: /OnlyOffice/i });
     expect(link).toHaveAttribute('href', '/store/ci-marketplace/onlyoffice');
     expect(screen.queryByText('ONBOARDING_SOON')).not.toBeInTheDocument();
-  });
-
-  it('syncs URL ?store= param to Zustand on mount', () => {
-    capturedSearchParams = new URLSearchParams('store=community');
-    setupQueries();
-
-    render(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-
-    expect(mockStoreState.setStoreId).toHaveBeenCalledWith('community');
-  });
-
-  // The chip writes the address and nothing else; the `?store=` sync sets the store from it. Setting the
-  // store as well started a second address write from the address as rendered, and React Router does not
-  // chain updaters, so with a store already in the address that write put the old store back.
-  it('switches stores through the address alone, even with a store already in it', () => {
-    capturedSearchParams = new URLSearchParams('store=ci-apps');
-    setupQueries();
-
-    render(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-    mockStoreState.setStoreId.mockClear();
-    mockSetSearchParams.mockClear();
-
-    fireEvent.click(screen.getByText('Community'));
-
-    expect(mockStoreState.setStoreId).not.toHaveBeenCalled();
-    expect(mockSetSearchParams).toHaveBeenCalledTimes(1);
-    const [updater, options] = mockSetSearchParams.mock.calls[0] ?? [];
-    expect(updater(new URLSearchParams('store=ci-apps')).get('store')).toBe('community');
-    expect(options).toEqual({ replace: true });
   });
 
   it('clears invalid ?store= param from URL', () => {
@@ -536,9 +494,9 @@ describe('AppStorePage — multi-store UX', () => {
     expect(clearing?.[1]).toEqual({ replace: true });
   });
 
-  it('uses the shared store search value for the app query and syncs the mobile input from it', () => {
+  it('takes the search from the address, also in the search box shown on a phone', () => {
     setupQueries();
-    mockStoreState.search = 'sidebar term';
+    capturedSearchParams = new URLSearchParams('q=sidebar term');
 
     const { rerender } = render(
       <MemoryRouter>
@@ -551,7 +509,7 @@ describe('AppStorePage — multi-store UX', () => {
     });
     expect(screen.getByPlaceholderText('APP_STORE_SEARCH_APPS')).toHaveValue('sidebar term');
 
-    mockStoreState.search = 'updated elsewhere';
+    capturedSearchParams = new URLSearchParams('q=updated elsewhere');
 
     rerender(
       <MemoryRouter>
@@ -667,7 +625,7 @@ describe('AppStorePage — multi-store UX', () => {
 
   it('renders featured view instead of category search when featured is selected', () => {
     setupQueries();
-    mockStoreState.category = 'featured';
+    capturedSearchParams = new URLSearchParams('category=featured');
 
     render(
       <MemoryRouter>
@@ -681,39 +639,9 @@ describe('AppStorePage — multi-store UX', () => {
     });
   });
 
-  it('switches to all when searching from featured view', () => {
-    setupQueries();
-    mockStoreState.category = 'featured';
-
-    render(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-
-    fireEvent.change(screen.getByPlaceholderText('APP_STORE_SEARCH_APPS'), { target: { value: 'companion' } });
-
-    expect(mockStoreState.setCategory).toHaveBeenCalledWith(undefined);
-    expect(mockStoreState.setSearch).toHaveBeenCalledWith('companion');
-  });
-
-  it('hydrates search and category from URL query params', () => {
-    capturedSearchParams = new URLSearchParams('q=ollama&category=ai&store=ci-apps');
-    setupQueries();
-
-    render(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-
-    expect(mockStoreState.setSearchImmediate).toHaveBeenCalledWith('ollama');
-    expect(mockStoreState.setCategory).toHaveBeenCalledWith('ai');
-  });
-
   it('shows only the sentence and Retry when the alternatives fail to load', () => {
     setupQueries();
-    mockStoreState.category = '__alternatives__';
+    capturedSearchParams = new URLSearchParams('category=alternatives');
     mockUsePortalCatalog.mockReturnValue({
       alternatives: {},
       isLoading: false,
@@ -740,9 +668,9 @@ describe('AppStorePage — multi-store UX', () => {
   });
 
   // The dashboard layout keeps the old page mounted through its exit animation, so it sees the next page's address.
-  it("leaves the next page's address alone while it animates out", () => {
+  it("keeps its view and leaves the next page's address alone while it animates out", () => {
     capturedPathname = '/home';
-    // With no ?store= on the address and the marketplace listed, the store sync would fall back to the marketplace.
+    // That address names no store, which on the store's own address would mean the marketplace.
     setupQueries([STORE_MARKETPLACE, STORE_B]);
     mockStoreState.category = 'featured';
     mockStoreState.storeId = 'community';
@@ -753,10 +681,11 @@ describe('AppStorePage — multi-store UX', () => {
       </MemoryRouter>,
     );
 
+    expect(screen.getByTestId('featured-store-view')).toBeInTheDocument();
+    expect(mockSearchAppsInfiniteOptions).toHaveBeenLastCalledWith({ query: expect.objectContaining({ storeId: 'community' }) });
     expect(mockSetSearchParams).not.toHaveBeenCalled();
-    expect(mockStoreState.setSearchImmediate).not.toHaveBeenCalled();
-    expect(mockStoreState.setCategory).not.toHaveBeenCalled();
-    expect(mockStoreState.setStoreId).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(mockStoreState.setLastView).not.toHaveBeenCalled();
   });
 
   it('ignores a store switch clicked while it animates out', () => {
@@ -771,173 +700,7 @@ describe('AppStorePage — multi-store UX', () => {
 
     fireEvent.click(screen.getByText('Community'));
 
-    expect(mockStoreState.setStoreId).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
     expect(mockSetSearchParams).not.toHaveBeenCalled();
-  });
-
-  it('opens the full catalog for a link with a search term and no category', () => {
-    capturedSearchParams = new URLSearchParams('store=ci-apps&q=uptime');
-    setupQueries();
-
-    render(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-
-    expect(mockStoreState.setSearchImmediate).toHaveBeenCalledWith('uptime');
-    expect(mockStoreState.setCategory).toHaveBeenCalledWith(undefined);
-    expect(mockStoreState.setCategory).not.toHaveBeenCalledWith('featured');
-  });
-
-  it('leaves Featured for a link that names it alongside a search term', () => {
-    capturedSearchParams = new URLSearchParams('store=ci-apps&q=uptime&category=featured');
-    setupQueries();
-
-    render(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-
-    expect(mockStoreState.setSearchImmediate).toHaveBeenCalledWith('uptime');
-    expect(mockStoreState.setCategory).toHaveBeenCalledWith(undefined);
-    expect(mockStoreState.setCategory).not.toHaveBeenCalledWith('featured');
-  });
-
-  it('still opens Featured for a link with no search term', () => {
-    capturedSearchParams = new URLSearchParams('store=ci-apps');
-    setupQueries();
-
-    render(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-
-    expect(mockStoreState.setCategory).toHaveBeenCalledWith('featured');
-  });
-
-  it('leaves Featured when the address gains a search term while the page is open', () => {
-    capturedSearchParams = new URLSearchParams('store=ci-apps');
-    setupQueries();
-
-    const { rerender } = render(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-    expect(mockStoreState.setCategory).toHaveBeenCalledWith('featured');
-    mockStoreState.setCategory.mockClear();
-
-    capturedSearchParams = new URLSearchParams('store=ci-apps&q=uptime');
-    rerender(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-
-    expect(mockStoreState.setSearchImmediate).toHaveBeenCalledWith('uptime');
-    expect(mockStoreState.setCategory).toHaveBeenCalledWith(undefined);
-  });
-
-  it('keeps the open view when the address has neither a category nor a search term', () => {
-    capturedSearchParams = new URLSearchParams('store=ci-apps');
-    setupQueries();
-
-    const { rerender } = render(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-    mockStoreState.setCategory.mockClear();
-
-    capturedSearchParams = new URLSearchParams('store=community');
-    rerender(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-
-    expect(mockStoreState.setCategory).not.toHaveBeenCalled();
-  });
-
-  it('still follows the next address after its own write turns out to change nothing', () => {
-    capturedSearchParams = new URLSearchParams('store=ci-apps&q=uptime');
-    setupQueries();
-    mockSetSearchParams.mockImplementation((updater: (prev: URLSearchParams) => URLSearchParams) => updater(capturedSearchParams));
-
-    // First pass: the store hasn't taken the search term yet, so the page writes an address without it.
-    const { rerender } = render(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-
-    // Second pass: the term has landed, the write matches the address and the URL never moves.
-    mockStoreState.search = 'uptime';
-    rerender(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-    mockStoreState.setCategory.mockClear();
-
-    capturedSearchParams = new URLSearchParams('store=ci-apps&category=development');
-    rerender(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-
-    expect(mockStoreState.setCategory).toHaveBeenCalledWith('development');
-  });
-
-  it('writes browse params to the URL when search and category are set', () => {
-    setupQueries();
-    mockStoreState.search = 'docs';
-    mockStoreState.category = 'development';
-    mockStoreState.storeId = 'ci-apps';
-
-    render(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-
-    const updater = mockSetSearchParams.mock.calls.find((call) => typeof call[0] === 'function')?.[0] as
-      | ((prev: URLSearchParams) => URLSearchParams)
-      | undefined;
-
-    expect(updater).toBeTypeOf('function');
-    if (typeof updater !== 'function') {
-      throw new Error('expected setSearchParams updater');
-    }
-    const next = updater(new URLSearchParams('store=ci-apps'));
-    expect(next.get('q')).toBe('docs');
-    expect(next.get('category')).toBe('development');
-    expect(next.get('store')).toBe('ci-apps');
-  });
-
-  it('does not replace a linked store with the store id still in memory', () => {
-    capturedSearchParams = new URLSearchParams('store=community');
-    setupQueries();
-    mockStoreState.storeId = undefined;
-
-    render(
-      <MemoryRouter>
-        <AppStorePage />
-      </MemoryRouter>,
-    );
-
-    const updater = mockSetSearchParams.mock.calls.find((call) => typeof call[0] === 'function')?.[0] as
-      | ((prev: URLSearchParams) => URLSearchParams)
-      | undefined;
-
-    expect(updater).toBeTypeOf('function');
-    if (typeof updater !== 'function') {
-      throw new Error('expected setSearchParams updater');
-    }
-    expect(updater(new URLSearchParams('store=community')).get('store')).toBe('community');
   });
 });

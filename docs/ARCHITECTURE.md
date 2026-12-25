@@ -405,7 +405,7 @@ Route guards check authentication state and redirect to `/login` or `/onboarding
 **Server state** is handled entirely by TanStack React Query. The auto-generated hooks handle caching, refetching, and optimistic updates. Cache is invalidated on mutations automatically.
 
 **Client state** uses Zustand stores:
-- `app-store.ts` — Search query, category filter, sort order for the app catalog. Debounced search (300ms).
+- `app-store.ts` — The last view the App Store showed: search, category and store. The page itself follows its address (`docs/system/frontend.md`, "App Store addresses").
 - `ui-store.ts` — Sidebar open/closed, modal visibility, theme toggles.
 - `multiServiceStore.ts` — Multi-service form coordination state.
 

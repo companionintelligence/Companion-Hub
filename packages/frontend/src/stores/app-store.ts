@@ -3,34 +3,25 @@ import { create } from 'zustand';
 
 export type StoreCategoryFilter = AppCategory | '__alternatives__';
 
-type Store = {
+type StoreView = {
   search: string;
-  setSearch: (textSearch: string) => void;
-  setSearchImmediate: (textSearch: string) => void;
   category?: StoreCategoryFilter;
-  setCategory: (selectedCategory?: StoreCategoryFilter) => void;
   storeId?: string;
-  setStoreId: (storeId?: string) => void;
+};
+
+type Store = StoreView & {
+  setLastView: (view: StoreView) => void;
   resetBrowseToFeatured: () => void;
 };
 
-const debouncedSearch = (fn: (search: string) => void, delay: number) => {
-  let timeoutId: NodeJS.Timeout;
-  return (search: string) => {
-    clearTimeout(timeoutId);
-    timeoutId = setTimeout(() => {
-      fn(search);
-    }, delay);
-  };
-};
-
+/**
+ * The last view the App Store page showed, for the app cards and for pages whose address names no view.
+ * It follows the store page and never steers it: there the address decides (`use-store-browse.ts`).
+ */
 export const useAppStoreState = create<Store>((set) => ({
-  category: undefined,
   search: '',
-  setSearch: debouncedSearch((search) => set({ search }), 300),
-  setSearchImmediate: (search) => set({ search }),
-  setCategory: (category) => set({ category }),
+  category: undefined,
   storeId: undefined,
-  setStoreId: (storeId) => set({ storeId }),
+  setLastView: ({ search, category, storeId }) => set({ search, category, storeId }),
   resetBrowseToFeatured: () => set({ search: '', category: 'featured' }),
 }));

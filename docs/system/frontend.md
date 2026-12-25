@@ -42,6 +42,16 @@ Offsets are in memory, so a reload starts at the top.
 
 Scrollbars use the tokens package's `::-webkit-scrollbar` styling: an `--accent` thumb on a `--muted` track, with no arrow buttons. `src/styles/globals.css` resets the tokens' `scrollbar-width` / `scrollbar-color` where the webkit pseudo-elements exist. Otherwise Chromium draws a thin native scrollbar with arrows, and WebKitGTK (the Linux desktop app) draws a GTK overlay scrollbar. `src/lib/scrollbar-hover.ts` marks the scroller whose scrollbar is under the pointer (`data-scrollbar-hover`), so the thumb shows faded while the pointer is anywhere on the track. The same rule sets a custom property on the element, because WebKit only repaints a custom scrollbar when the element's own style changes.
 
+## App Store addresses
+
+The address decides what the App Store shows: `category`, `store` and `q`, the search. `useStoreBrowse` (`src/modules/app/helpers/use-store-browse.ts`) reads them for the store page and its sidebar, and its `show()` opens the next address for every click and search. Don't keep a second copy of the view that writes back to the address: with two copies, a click on an app's page went back to Featured.
+
+- An address with neither a category nor a search opens Featured. The full list is `category=all`, so a reload or a link keeps it.
+- Featured runs no search. Searching there opens the full list, and choosing Featured empties the search box.
+- A store card's link carries the view to the app's page, where the sidebar starts from it.
+- `useAppStoreState` only remembers the last view the store page showed. The cards use it, and so do an app page whose address names no view and the store page while it animates out, when the next page's address is already in place.
+- `src/modules/app/pages/__tests__/app-store-browsing.test.tsx` walks through this with the real router.
+
 ## Marketplace compatibility disclosure
 
 The app-details information panel renders the optional `gpu_requirements` block

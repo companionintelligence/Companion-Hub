@@ -6,9 +6,10 @@ import {
   categoryFromUrlParam,
   categoryToUrlParam,
   isStoreIndexPath,
+  isStorePath,
   parseStoreBrowseParams,
   shouldLeaveFeaturedForSearch,
-  storeParamToWrite,
+  storeBrowseQueryString,
 } from './store-browse-params';
 
 describe('store-browse-params', () => {
@@ -20,6 +21,13 @@ describe('store-browse-params', () => {
     expect(isStoreIndexPath('/store/ci-marketplace')).toBe(false);
     expect(isStoreIndexPath('/store/ci-marketplace/notes')).toBe(false);
     expect(isStoreIndexPath('/home')).toBe(false);
+  });
+
+  it('counts app pages as part of the store, and nothing that only starts like it', () => {
+    expect(isStorePath('/store')).toBe(true);
+    expect(isStorePath('/Store/ci-marketplace/notes')).toBe(true);
+    expect(isStorePath('/storefront')).toBe(false);
+    expect(isStorePath('/home')).toBe(false);
   });
 
   it('round-trips category slugs', () => {
@@ -36,6 +44,23 @@ describe('store-browse-params', () => {
       category: 'ai',
       store: 'ci-marketplace',
     });
+  });
+
+  it.each([
+    ['', { category: 'featured' }],
+    ['category=all', {}],
+    ['q=ollama', { q: 'ollama' }],
+    ['q=ollama&category=featured', { q: 'ollama' }],
+    ['q=ollama&category=alternatives', { q: 'ollama', category: '__alternatives__' }],
+  ])('reads what "%s" shows', (query, view) => {
+    expect(parseStoreBrowseParams(new URLSearchParams(query))).toEqual(view);
+  });
+
+  it('names the full list, which an address without a category would not open', () => {
+    const query = storeBrowseQueryString({ store: 'ci-marketplace' });
+
+    expect(query).toBe('store=ci-marketplace&category=all');
+    expect(parseStoreBrowseParams(new URLSearchParams(query))).toEqual({ store: 'ci-marketplace' });
   });
 
   it('writes browse params to URLSearchParams', () => {
@@ -55,13 +80,6 @@ describe('store-browse-params', () => {
   it('detects featured search handoff', () => {
     expect(shouldLeaveFeaturedForSearch('featured', 'ollama')).toBe(true);
     expect(shouldLeaveFeaturedForSearch('ai', 'ollama')).toBe(false);
-  });
-
-  it('keeps a linked store until the store list can confirm it', () => {
-    expect(storeParamToWrite('community', undefined, undefined)).toBe('community');
-    expect(storeParamToWrite('community', 'ci-marketplace', ['ci-marketplace', 'community'])).toBe('community');
-    expect(storeParamToWrite('missing', 'ci-marketplace', ['ci-marketplace'])).toBe('ci-marketplace');
-    expect(storeParamToWrite(undefined, 'ci-marketplace', ['ci-marketplace'])).toBe('ci-marketplace');
   });
 
   it('builds detail query strings without empty params', () => {
