@@ -18,6 +18,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import i18next from 'i18next';
 import { deepClean } from '@/utils/objects';
+import { DOCS_URL } from '@/lib/docs-links';
 
 type Props = {
   /** Saves the app. While the promise it returns is pending, Save all and Save JSON stay disabled. */
@@ -348,7 +349,7 @@ export const MultiServiceForm = ({ onSubmit, submitLabel, onCancel }: Props) => 
               <span className="flex items-center">{jsonEditorOpen ? t('MULTI_SERVICE_BACK_TO_FORM') : t('MULTI_SERVICE_JSON_EDITOR')}</span>
             </Button>
             <a
-              href="https://docs.ci.computer"
+              href={DOCS_URL}
               target="_blank"
               rel="noopener noreferrer"
               className={clsx('text-sm text-muted-foreground underline-offset-2 hover:underline', { hidden: !jsonEditorOpen })}

@@ -247,6 +247,41 @@ describe('Header', () => {
 
     expect(screen.getByRole('link', { name: /COMMON_SETTINGS|Settings/i })).toHaveClass('bg-accent', 'text-accent-foreground', 'btn-active');
   });
+
+  // Guests see this header too, on the guest dashboard, before they sign in.
+  describe.each([
+    ['someone signed in', true],
+    ['a guest', false],
+  ])('Help for %s', (_who, isLoggedIn) => {
+    const HELP_PAGE = 'https://docs.ci.computer/docs/troubleshooting/getting-help';
+
+    it('links to the help page from the wide header', () => {
+      renderHeader(isLoggedIn);
+
+      const help = screen.getByRole('link', { name: 'HEADER_HELP' });
+      expect(help).toHaveAttribute('href', HELP_PAGE);
+      expect(help).toHaveAttribute('target', '_blank');
+      expect(help).toHaveAttribute('rel', 'noopener noreferrer');
+      // The icon says nothing by itself: the name shows on hover, as on the other icons.
+      expect(help).toHaveAttribute('title', 'HEADER_HELP');
+    });
+
+    it('links to it from the phone menu, which closes and leaves the focus on its button', async () => {
+      renderHeader(isLoggedIn);
+      await userEvent.click(screen.getByTestId('mobile-app-menu-btn'));
+
+      const help = screen.getByRole('menuitem', { name: 'HEADER_HELP' });
+      expect(help).toHaveAttribute('href', HELP_PAGE);
+      expect(help).toHaveAttribute('target', '_blank');
+      expect(help).toHaveAttribute('rel', 'noopener noreferrer');
+
+      await userEvent.click(help);
+      expect(screen.queryByTestId('mobile-app-menu')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('mobile-app-menu-scrim')).not.toBeInTheDocument();
+      // The help page opens beside this one, so whoever comes back is still here.
+      expect(screen.getByTestId('mobile-app-menu-btn')).toHaveFocus();
+    });
+  });
 });
 
 describe('Header while an update waits', () => {

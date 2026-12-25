@@ -1,5 +1,5 @@
 import { Link, NavLink, useLocation, useNavigate } from 'react-router';
-import { LogOut, Home, Settings, Store, Menu, LogIn, Sun, Moon, Monitor, Activity, Loader2 } from 'lucide-react';
+import { LogOut, Home, Settings, Store, Menu, LogIn, Sun, Moon, Monitor, Activity, HelpCircle, Loader2 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useTranslation } from 'react-i18next';
 import { Button, buttonVariants } from '@/components/ui/Button';
@@ -17,6 +17,7 @@ import { UpdateDot } from '@/components/update-dot/update-dot';
 import { useWaitingUpdate } from '@/lib/hooks/use-waiting-update';
 import { UPDATE_SETTINGS_PATH } from '@/lib/update-service';
 import { isMobileClient } from '@/lib/mobile-connection';
+import { GETTING_HELP_URL } from '@/lib/docs-links';
 
 type HeaderProps = {
   isLoggedIn?: boolean;
@@ -128,6 +129,18 @@ export const Header = (props: HeaderProps) => {
       {/* User Actions (Right) - Desktop */}
       <div className="hidden lg:flex items-center justify-end gap-2 ml-auto">
         <ModeToggle />
+
+        {/* Outside the signed-in part, so guests have it too. */}
+        <a
+          href={GETTING_HELP_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={t('HEADER_HELP')}
+          className={clsx(buttonVariants({ variant: 'ghost', size: 'icon' }), navButtonBase)}
+        >
+          <HelpCircle className="size-4" />
+          <span className="sr-only">{t('HEADER_HELP')}</span>
+        </a>
 
         {!isLoggedIn && (
           <Button variant="ghost" size="sm" onClick={() => navigate('/login')}>
@@ -244,6 +257,14 @@ function MobileAppMenu({
     return () => fullHeader.removeEventListener('change', onChange);
   }, [open]);
 
+  // The page stays where it is, so the focus goes back to the menu button, as with Escape.
+  const helpItem = (
+    <a role="menuitem" href={GETTING_HELP_URL} target="_blank" rel="noopener noreferrer" className={menuItemClass} onClick={closeAndRefocus}>
+      <HelpCircle className="mr-2 size-4" />
+      {t('HEADER_HELP')}
+    </a>
+  );
+
   return (
     <div className="relative ml-auto flex justify-end lg:hidden">
       <Button
@@ -320,6 +341,7 @@ function MobileAppMenu({
                   {t('COMMON_SETTINGS', 'Settings')}
                   {waitingUpdate && <UpdateDot version={waitingUpdate} className="right-3" />}
                 </Link>
+                {helpItem}
                 <div className="my-1 h-px bg-muted" />
                 <p className="px-2 py-1 text-xs text-muted-foreground">{t('HEADER_THEME')}</p>
                 <button type="button" role="menuitem" className={menuItemClass} onClick={() => setTheme('light')}>
@@ -351,18 +373,21 @@ function MobileAppMenu({
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                role="menuitem"
-                className={menuItemClass}
-                onClick={() => {
-                  setOpen(false);
-                  onLogin();
-                }}
-              >
-                <LogIn className="mr-2 size-4" />
-                {t('COMMON_LOGIN')}
-              </button>
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={menuItemClass}
+                  onClick={() => {
+                    setOpen(false);
+                    onLogin();
+                  }}
+                >
+                  <LogIn className="mr-2 size-4" />
+                  {t('COMMON_LOGIN')}
+                </button>
+                {helpItem}
+              </>
             )}
           </div>
         </>
