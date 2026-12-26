@@ -142,6 +142,11 @@ describe('McpBridgeService', () => {
       await expect(resolveAuthToken(TEST_URN, 'MIRO_ACCESS_TOKEN')).resolves.toBe('app-token');
     });
 
+    it('is the value the app gets, not the quoted text in app.env', async () => {
+      appFilesManager.getAppEnv.mockResolvedValue({ path: 'app.env', content: "MIRO_ACCESS_TOKEN='app$token #1'" });
+      await expect(resolveAuthToken(TEST_URN, 'MIRO_ACCESS_TOKEN')).resolves.toBe('app$token #1');
+    });
+
     it('is never taken from the Hub’s own environment', async () => {
       process.env.JWT_SECRET = 'hub-signing-key';
       try {
@@ -251,6 +256,14 @@ describe('McpBridgeService', () => {
         content: [{ text: 'first-token' }],
       });
       expect(server.pids()).toHaveLength(1);
+    });
+
+    it('gets the value the app gets, not the quoted text in app.env', async () => {
+      setAppEnv("FAKE_TOKEN='first$token #1'");
+
+      await expect(service.callTool(STDIO_URN, stdioConfig(), 'echo_token', {})).resolves.toMatchObject({
+        content: [{ text: 'first$token #1' }],
+      });
     });
 
     it('restarts the server when app.env changes, so a new token takes effect', async () => {

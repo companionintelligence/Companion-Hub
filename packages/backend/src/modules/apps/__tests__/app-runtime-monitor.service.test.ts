@@ -1357,6 +1357,14 @@ describe('AppRuntimeMonitorService', () => {
       expect(result.readiness).toMatchObject({ status: 'ok', checks: {} });
     });
 
+    it('sends the bearer the app gets, not the quoted text in app.env', async () => {
+      appFilesManager.getAppEnv.mockResolvedValue({ path: '/data/app.env', content: "APP_SEED='s3cr3t$seed #1'\n" });
+
+      await service.getAppRuntimeHealth('ci-hermes:ci-marketplace' as any);
+
+      expect(vi.mocked(fetch).mock.calls[0]?.[1]).toMatchObject({ headers: { Authorization: 'Bearer s3cr3t$seed #1' } });
+    });
+
     it("never dials a service the app's own compose does not declare: unknown, no fetch, one warning", async () => {
       // A third-party manifest could otherwise point `bearer_env` at another app on the shared
       // network, the host, or the internet, and the Hub would hand it this app's key.

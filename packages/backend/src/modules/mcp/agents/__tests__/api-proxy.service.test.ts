@@ -121,6 +121,15 @@ describe('ApiProxyService', () => {
       );
     });
 
+    it('sends the token the app gets, not the quoted text in app.env', async () => {
+      setAppEnv("TEST_TOKEN='sec$ret #1'");
+      mockFetch.mockResolvedValue(new Response('ok', { status: 200 }));
+
+      await service.proxyOpenApiCall(TEST_URN, { method: 'get', path: '/api/test' }, {}, GRANTED_ACTOR, { type: 'bearer', token_env: 'TEST_TOKEN' });
+
+      expect(mockFetch.mock.calls[0]?.[1]).toMatchObject({ headers: { Authorization: 'Bearer sec$ret #1' } });
+    });
+
     it('never sends a Hub secret a manifest names as its token_env', async () => {
       process.env.JWT_SECRET = 'hub-signing-key';
       mockFetch.mockResolvedValue(new Response('ok', { status: 200 }));

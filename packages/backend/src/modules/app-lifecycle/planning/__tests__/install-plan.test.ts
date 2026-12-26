@@ -3,7 +3,7 @@ import { mock, type MockProxy } from 'vitest-mock-extended';
 import type { FormField } from '@ci-hub/common/schemas';
 import type { AppFilesManager } from '../../../apps/app-files-manager';
 import type { DockerService } from '../../../docker/docker.service';
-import type { EnvUtils } from '../../../env/env.utils';
+import { EnvUtils } from '../../../env/env.utils';
 import type { PortManagerService } from '../../../network/port-manager.service';
 import { toCheckResult, planImages, planPorts, planFormFields } from '../install-plan';
 import type { PortRequestInput } from '../port-requests';
@@ -110,6 +110,15 @@ describe('planFormFields', () => {
       { key: 'ADMIN_EMAIL', label: 'Admin email', currentValue: undefined, proposedValue: 'ops@example.com', status: 'added' },
       { key: 'DEBUG', label: 'Debug mode', currentValue: undefined, proposedValue: 'false', status: 'added' },
     ]);
+  });
+
+  it('compares with the value the app gets, not with its quoted text in app.env', async () => {
+    const appFilesManager = mock<AppFilesManager>() as MockProxy<AppFilesManager>;
+    appFilesManager.getAppEnv.mockResolvedValue({ path: '/x/app.env', content: "ADMIN_EMAIL='Tom #1 <tom@example.com>'\nDEBUG=false" });
+
+    const result = await planFormFields(appFilesManager, new EnvUtils(), 'app:store' as any, fields, { ADMIN_EMAIL: 'Tom #1 <tom@example.com>' });
+
+    expect(result[0]).toMatchObject({ currentValue: 'Tom #1 <tom@example.com>', status: 'unchanged' });
   });
 
   it('distinguishes unchanged from changed against the currently persisted app.env', async () => {

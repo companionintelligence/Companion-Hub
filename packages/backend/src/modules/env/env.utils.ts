@@ -122,14 +122,15 @@ export class EnvUtils {
    * recoverable, a crashed bootstrap is not. Note `?? ''` alone is NOT enough — it
    * rescues null/undefined but a number or boolean still has no `.replace`.
    */
-  private sanitizeEnvValue = (value: string | undefined) => String(value ?? '').replace(/[\r\n]+/g, ' ');
+  public sanitizeEnvValue = (value: string | undefined) => String(value ?? '').replace(/[\r\n]+/g, ' ');
 
   /**
    * Convert a string of environment variables to a Map
    *
    * @param {string} envString - String of environment variables
+   * @param {boolean} options.keepEmpty - Also keep the lines without a value, which Docker Compose counts as set
    */
-  public envStringToMap = (envString: string) => {
+  public envStringToMap = (envString: string, { keepEmpty = false } = {}) => {
     const envMap = new Map<string, string>();
     const envArray = envString.split('\n');
 
@@ -145,7 +146,7 @@ export class EnvUtils {
       if (key && rest.length) {
         const trimmedKey = key.trim();
         const value = rest.join('=').trim();
-        if (trimmedKey && value) {
+        if (trimmedKey && (value || keepEmpty)) {
           envMap.set(trimmedKey, value);
         }
       }

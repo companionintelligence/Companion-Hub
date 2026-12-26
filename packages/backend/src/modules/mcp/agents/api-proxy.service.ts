@@ -6,6 +6,7 @@ import { AppLifecycleService } from '@/modules/app-lifecycle/app-lifecycle.servi
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { mainServiceAddressOf } from '@/modules/apps/app-service-address';
 import { DockerService } from '@/modules/docker/docker.service';
+import { valuesOfAppEnv } from '@/modules/env/compose-env-text';
 import { EnvUtils } from '@/modules/env/env.utils';
 import type { AppUrn } from '@ci-hub/common/types';
 import type { AgentOpenApiAuth } from '@ci-hub/common/schemas';
@@ -222,7 +223,7 @@ export class ApiProxyService {
   private async readAppEnvToken(appUrn: AppUrn, name: string): Promise<string | undefined> {
     try {
       const appEnv = await this.appFilesManager.getAppEnv(appUrn);
-      return this.envUtils.envStringToMap(appEnv.content ?? '').get(name) || undefined;
+      return valuesOfAppEnv(this.envUtils.envStringToMap(appEnv.content ?? '')).get(name) || undefined;
     } catch {
       return undefined;
     }

@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { LoggerService } from '@/core/logger/logger.service';
 import { FilesystemService } from '@/core/filesystem/filesystem.service';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
+import { valuesOfAppEnv } from '@/modules/env/compose-env-text';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { resolveMcpCommandParts, inferMcpLaunchMode } from '@ci-hub/common/validation';
 import type { AppUrn } from '@ci-hub/common/types';
@@ -116,8 +117,7 @@ export class AgentConfigService {
   private async loadAppEnvRecord(appUrn: AppUrn): Promise<Record<string, string>> {
     try {
       const appEnv = await this.appFilesManager.getAppEnv(appUrn);
-      const map = this.envUtils.envStringToMap(appEnv.content ?? '');
-      return Object.fromEntries(map);
+      return Object.fromEntries(valuesOfAppEnv(this.envUtils.envStringToMap(appEnv.content ?? '')));
     } catch {
       return {};
     }

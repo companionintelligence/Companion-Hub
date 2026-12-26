@@ -176,6 +176,22 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
     expect((await fs.promises.readFile(path.join(appDataDir, 'data', 'secrets.env'), 'utf8')).trim()).toBe('API_KEY=s3cret');
   });
 
+  it('renders a template with the secret the app gets, not with its quoted text in app.env', async () => {
+    services.set(AppHelpers, {
+      generateEnvFile: async () => {
+        await fs.promises.mkdir(appDataDir, { recursive: true });
+        await fs.promises.writeFile(path.join(appDataDir, 'app.env'), `APP_DATA_DIR=${appDataDir}\nBLOCKY_API_KEY='s3$cret #1'\n`);
+      },
+    });
+    const docker = { pruneContainers: vi.fn().mockResolvedValue({ ContainersDeleted: [], SpaceReclaimed: 0 }) } as unknown as Dockerode;
+
+    const form = { openPort: true, exposureMode: 'local', skipRun: true } as unknown as AppEventFormInput;
+    const result = await new InstallAppCommand(moduleRef, docker).execute(appUrn, form);
+
+    expect(result.success).toBe(true);
+    expect((await fs.promises.readFile(path.join(appDataDir, 'data', 'secrets.env'), 'utf8')).trim()).toBe('API_KEY=s3$cret #1');
+  });
+
   it('installs, rejects a running bad update and restores the previous app and user data', async () => {
     const useDocker = process.env.HUB_CRITICAL_DOCKER === '1';
     if (useDocker && process.env.CI !== 'true') throw new Error('The Docker fixture requires an isolated CI runner');

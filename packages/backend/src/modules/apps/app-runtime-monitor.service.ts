@@ -11,6 +11,7 @@ import { type AppReadiness, normalizeReadinessBody, unknownReadiness } from './a
 import { type AppPortProbeResult, probeAppPort } from './app-port-probe';
 import { AppsRepository } from './apps.repository';
 import { AppsService } from './apps.service';
+import { valuesOfAppEnv } from '../env/compose-env-text';
 import { EnvUtils } from '../env/env.utils';
 import { DockerReadFacade, type AppContainerRuntimeStats } from '../docker/docker-read.facade';
 import { HostTelemetryService } from '../system/host-telemetry.service';
@@ -891,7 +892,7 @@ export class AppRuntimeMonitorService implements OnModuleInit, OnModuleDestroy, 
       const headers: Record<string, string> = { Accept: 'application/json' };
       if (descriptor.bearer_env) {
         const appEnv = await this.appFilesManager.getAppEnv(appUrn);
-        const bearer = this.envUtils.envStringToMap(appEnv.content).get(descriptor.bearer_env);
+        const bearer = valuesOfAppEnv(this.envUtils.envStringToMap(appEnv.content)).get(descriptor.bearer_env);
         if (bearer) {
           headers.Authorization = `Bearer ${bearer}`;
         } else {

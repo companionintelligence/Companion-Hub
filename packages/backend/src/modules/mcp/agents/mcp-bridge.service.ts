@@ -6,6 +6,7 @@ import { repairHubDockerConfig } from '@/modules/docker/docker-credential-helper
 import { AppsService } from '@/modules/apps/apps.service';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { mainServiceAddressOf } from '@/modules/apps/app-service-address';
+import { valuesOfAppEnv } from '@/modules/env/compose-env-text';
 import { EnvUtils } from '@/modules/env/env.utils';
 import type { AppUrn } from '@ci-hub/common/types';
 import type { ResolvedAgentConfig } from './agent-config.service';
@@ -387,7 +388,7 @@ export class McpBridgeService implements OnModuleDestroy {
   private async loadAppEnvRecord(appUrn: AppUrn): Promise<Record<string, string>> {
     try {
       const appEnv = await this.appFilesManager.getAppEnv(appUrn);
-      return Object.fromEntries(this.envUtils.envStringToMap(appEnv.content ?? ''));
+      return Object.fromEntries(valuesOfAppEnv(this.envUtils.envStringToMap(appEnv.content ?? '')));
     } catch {
       return {};
     }
@@ -539,7 +540,7 @@ export class McpBridgeService implements OnModuleDestroy {
   private async resolveAuthToken(appUrn: AppUrn, tokenEnv: string): Promise<string | undefined> {
     try {
       const appEnv = await this.appFilesManager.getAppEnv(appUrn);
-      return this.envUtils.envStringToMap(appEnv.content ?? '').get(tokenEnv) || undefined;
+      return valuesOfAppEnv(this.envUtils.envStringToMap(appEnv.content ?? '')).get(tokenEnv) || undefined;
     } catch {
       return undefined;
     }

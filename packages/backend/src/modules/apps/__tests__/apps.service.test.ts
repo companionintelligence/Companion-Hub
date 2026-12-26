@@ -162,6 +162,20 @@ describe('AppsService', () => {
       });
     });
 
+    // The settings dialog opens with this list, before `getApp` answers.
+    it('shows each setting as the app gets it, not its quoted text in app.env', async () => {
+      const config = { ADMIN_PASSWORD: "'pa$word #1'", openPort: true };
+      appsRepository.getApps.mockResolvedValue([{ id: 1, appName: 'test-app', appStoreSlug: 'test-store', config }] as any);
+      appFilesManager.getInstalledAppInfo.mockResolvedValue({ form_fields: [{ type: 'password', env_variable: 'ADMIN_PASSWORD' }] } as any);
+      appFilesManager.getAppEnv.mockResolvedValue({ path: 'app.env', content: "ADMIN_PASSWORD='pa$word #1'\n" });
+      appFilesManager.getDockerComposeJson.mockResolvedValue({ content: null } as any);
+      marketplaceService.getAppUpdateInfo.mockResolvedValue({ latestVersion: 1, latestDockerVersion: '1' } as any);
+
+      const result = await service.getInstalledApps();
+
+      expect(result[0]?.app.config).toEqual({ ADMIN_PASSWORD: 'pa$word #1', openPort: true });
+    });
+
     it('falls back to marketplace info while app files are not on disk yet', async () => {
       const mockApp = {
         id: 2,

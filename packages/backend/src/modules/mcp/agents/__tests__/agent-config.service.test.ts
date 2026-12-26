@@ -194,8 +194,8 @@ describe('AgentConfigService', () => {
         path: '/x/docker-compose.json',
         content: { schemaVersion: 2, services: [{ name: 'filesystem-mcp', isMain: true, image: 'x' }] },
       });
-      appFilesManager.getAppEnv.mockResolvedValue({ path: '/data/.env', content: 'ALLOWED_PATH=/data\n' });
-      envUtils.envStringToMap.mockReturnValue(new Map([['ALLOWED_PATH', '/data']]));
+      appFilesManager.getAppEnv.mockResolvedValue({ path: '/data/.env', content: "ALLOWED_PATH='/data/Tom #1'\n" });
+      envUtils.envStringToMap.mockReturnValue(new Map([['ALLOWED_PATH', "'/data/Tom #1'"]]));
 
       const result = await service.getAgentConfig(
         MCP_URN,
@@ -206,7 +206,8 @@ describe('AgentConfigService', () => {
         }),
       );
 
-      expect(result?.mcp.config?.command).toEqual(['npx', '-y', '@modelcontextprotocol/server-filesystem', '/data']);
+      // The value the app gets, not the quoted text in app.env.
+      expect(result?.mcp.config?.command).toEqual(['npx', '-y', '@modelcontextprotocol/server-filesystem', '/data/Tom #1']);
     });
 
     it('prefers explicit mcp.auth over inferred secret env', async () => {

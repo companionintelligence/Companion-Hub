@@ -1367,9 +1367,14 @@ export const InstallForm: React.FC<IProps> = ({
 
   const validate = async (values: FormValues) => {
     const exposureMode = savedExposureMode ? (values.exposureMode ?? savedExposureMode) : offeredExposureMode(values.exposureMode);
+    // A setting left as it was is neither filled in nor checked again: the app already runs on it. A Hub that
+    // shortened what was entered can have left it empty or below the field's minimum, and another password
+    // would lock the app out of its data.
+    const keepsItsValue = ({ env_variable: key }: FormField) =>
+      isEdit && initialValues?.[key] !== undefined && initialValues[key] !== null && isSameFormValue(values[key], initialValues[key]);
     const withFieldDefaults: FormValues = { ...values };
     for (const field of formFields) {
-      if (isHiddenFieldType(field.type)) continue;
+      if (isHiddenFieldType(field.type) || keepsItsValue(field)) continue;
       if (field.default === undefined || field.default === null || String(field.default) === '') continue;
       const current = withFieldDefaults[field.env_variable];
       if (current === undefined || current === null || current === '') {
@@ -1400,7 +1405,8 @@ export const InstallForm: React.FC<IProps> = ({
       formValues.publicDomain = publicDomain;
     }
 
-    const validationErrors = validateAppConfig(formValues, formFields, { requirePortWhenExposedLocal: isProduction });
+    const fieldsToCheck = formFields.filter((field) => !keepsItsValue(field));
+    const validationErrors = validateAppConfig(formValues, fieldsToCheck, { requirePortWhenExposedLocal: isProduction });
 
     // In production, require port when publishing to internet (legacy path when exposedLocal set without port)
     if (isProduction && info.exposable && formValues.exposedLocal && info.dynamic_config && !formValues.port) {
