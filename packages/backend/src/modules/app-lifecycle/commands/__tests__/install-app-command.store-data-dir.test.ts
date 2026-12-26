@@ -25,14 +25,17 @@ import type { AppUrn } from '@ci-hub/common/types';
 vi.unmock('node:fs');
 vi.unmock('fs');
 
-// The builder is tested on its own; here only the files on disk matter.
-vi.mock('@/modules/docker/builders/compose.builder', () => ({
-  DockerComposeBuilder: class {
-    async getDockerCompose() {
-      return 'services: {}\n';
-    }
-  },
-}));
+// The filesystem regressions use an empty compose. The connected Compose lane uses the real builder.
+vi.mock('@/modules/docker/builders/compose.builder', async (importOriginal) => {
+  if (process.env.HUB_CRITICAL_COMPOSE === '1') return importOriginal();
+  return {
+    DockerComposeBuilder: class {
+      async getDockerCompose() {
+        return 'services: {}\n';
+      }
+    },
+  };
+});
 
 const fs = (await import('node:fs')).default;
 const { FilesystemService } = await import('@/core/filesystem/filesystem.service');
@@ -93,7 +96,13 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
     const logger = mock<LoggerService>();
     const configuration = mock<ConfigurationService>();
     const directories = { dataDir, appDataDir: appDataRoot };
-    configuration.getConfig.mockReturnValue({ directories, domain: 'hub.example', localDomain: 'hub.lan', userSettings: {} } as never);
+    configuration.getConfig.mockReturnValue({
+      directories,
+      rootFolderHost: scratch,
+      domain: 'hub.example',
+      localDomain: 'hub.lan',
+      userSettings: {},
+    } as never);
     configuration.get.mockImplementation(((key: string) => {
       if (key === 'architecture') return 'amd64';
       if (key === 'directories') return directories;
@@ -172,6 +181,11 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
     if (useDocker && process.env.CI !== 'true') throw new Error('The Docker fixture requires an isolated CI runner');
     const connectedPortal = process.env.HUB_CRITICAL_PORTAL_URL;
     const publisher = process.env.HUB_CRITICAL_PUBLISH_SCRIPT;
+    const fullCompose = process.env.HUB_CRITICAL_COMPOSE === '1';
+    const containerSocket = process.env.HUB_CRITICAL_CONTAINER_SOCKET;
+    if (fullCompose && (!useDocker || !connectedPortal || !containerSocket || process.env.DOCKER_HOST !== `unix://${containerSocket}`)) {
+      throw new Error('Full Compose requires the connected fixture and an explicit isolated container socket');
+    }
     if (connectedPortal && (!publisher || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(connectedPortal)))
       throw new Error('Connected fixture requires a loopback Portal and Marketplace publisher');
     const containerCli = process.env.HUB_CRITICAL_CONTAINER_CLI || 'docker';
@@ -223,7 +237,9 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
         services: [
           {
             ...compose.services[0],
-            command: ['sh', '-c', version === '2.0.0' ? 'printf migrated > /payload/config.yml; exit 42' : 'sleep 300'],
+            command: ['sh', '-c', version === '2.0.0' ? 'printf migrated > /payload/config.yml; exit 42' : 'exec sleep 300'],
+            restart: 'no',
+            networkMode: 'none',
             volumes: [{ hostPath: '${APP_DATA_DIR}/data', containerPath: '/payload' }],
             ...(invalid ? { privileged: true } : {}),
           },
@@ -257,7 +273,7 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
       marketplace.copyAppFromRepoToInstalled.mockImplementation(() => storeFiles.copyAppFromRepoToInstalled(appUrn));
       await publishAndDownload('1.0.0');
     }
-    const docker = useDocker ? new Dockerode({ socketPath: process.env.HUB_CRITICAL_CONTAINER_SOCKET || '/var/run/docker.sock' }) : mock<Dockerode>();
+    const docker = useDocker ? new Dockerode({ socketPath: containerSocket || '/var/run/docker.sock' }) : mock<Dockerode>();
     if (!useDocker) {
       const stub = docker as ReturnType<typeof mock<Dockerode>>;
       stub.listContainers.mockResolvedValue([]);
@@ -280,6 +296,7 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
     runtime.waitForManagedAppContainersReady.mockResolvedValue({ ok: true, message: 'fixture ready' });
     let healthy = false;
     let candidateStarted = false;
+    const projectContainers = () => docker.listContainers({ all: true, filters: { label: ['com.docker.compose.project=blocky_ci'] } });
     const removeContainer = () => {
       if (useDocker) {
         const id = execFileSync(containerCli, ['ps', '-aq', '--filter', `name=^/${name}$`], { encoding: 'utf8' }).trim();
@@ -333,13 +350,32 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
         ? snapshots.verifyContainerHealthProbe(urn, options)
         : { ok: healthy, healthy, containers: [], message: healthy ? 'running' : 'fixture exited' },
     );
-    services.set(DockerService, runtime);
-    services.set(FilesystemService, new FilesystemService(logger));
-    const form = { openPort: true, exposureMode: 'local' } as unknown as AppEventFormInput;
+    if (fullCompose) {
+      const probe = snapshots.verifyContainerHealthProbe.bind(snapshots);
+      vi.spyOn(snapshots, 'verifyContainerHealthProbe').mockImplementation(async (urn, options) => {
+        if ((await files.getInstalledAppInfo(urn))?.version === '2.0.0') {
+          const containers = await projectContainers();
+          expect(containers).toHaveLength(1);
+          const exited = await docker.getContainer(containers[0].Id).wait({ condition: 'not-running' });
+          expect(exited.StatusCode).toBe(42);
+          expect(await fs.promises.readFile(appData, 'utf8')).toBe('migrated');
+          candidateStarted = true;
+        }
+        return probe(urn, options);
+      });
+    }
+    services.set(DockerService, fullCompose ? snapshots : runtime);
+    services.set(FilesystemService, filesystem);
+    const form = { openPort: !fullCompose, exposureMode: 'local' } as unknown as AppEventFormInput;
     try {
       const first = await new InstallAppCommand(moduleRef, docker).execute(appUrn, form);
-      expect(first).toMatchObject({ success: true });
-      expect(healthy).toBe(true);
+      expect(first, first.message).toMatchObject({ success: true });
+      if (!fullCompose) expect(healthy).toBe(true);
+      const previousYaml = fullCompose ? (await files.getDockerComposeYaml(appUrn)).content : null;
+      if (fullCompose) {
+        expect(previousYaml).toContain('exec sleep 300');
+        expect(previousYaml).toContain('network_mode: none');
+      }
       if (useDocker) expect((await snapshots.verifyContainerHealthProbe(appUrn)).healthy).toBe(true);
       if (connectedPortal) expect(await fs.promises.readFile(appData, 'utf8')).toBe('seeded by Marketplace');
       await fs.promises.writeFile(appData, 'user data before update');
@@ -354,19 +390,33 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
       }
       const update = new UpdateAppCommand(moduleRef, docker, false, true);
       const failed = await update.execute(appUrn, form);
-      expect(candidateStarted).toBe(true);
-      expect(failed).toMatchObject({ success: false, rolledBack: true });
+      expect(candidateStarted, failed.message).toBe(true);
+      expect(failed, failed.message).toMatchObject({ success: false, rolledBack: true });
       expect(failed.message).toContain('health probe');
       expect((await files.getInstalledAppInfo(appUrn))?.version).toBe('1.0.0');
       expect(await fs.promises.readFile(appData, 'utf8')).toBe('user data before update');
-      expect(healthy).toBe(true);
+      if (!fullCompose) expect(healthy).toBe(true);
       if (useDocker) expect((await snapshots.verifyContainerHealthProbe(appUrn)).healthy).toBe(true);
+      if (fullCompose) {
+        expect((await files.getDockerComposeYaml(appUrn)).content).toBe(previousYaml);
+        const containers = await projectContainers();
+        expect(containers).toHaveLength(1);
+        const restored = await docker.getContainer(containers[0].Id).inspect();
+        expect(restored.Config.Cmd).toEqual(['sh', '-c', 'exec sleep 300']);
+        expect(restored.HostConfig.NetworkMode).toBe('none');
+      }
       await update.afterReply();
-      if (connectedPortal) console.info(`CONNECTED_INSTALL_OK ${useDocker ? 'container' : 'simulated'}`);
+      if (connectedPortal) console.info(`CONNECTED_INSTALL_OK ${fullCompose ? 'compose' : useDocker ? 'container' : 'simulated'}`);
     } finally {
-      removeContainer();
+      if (fullCompose) {
+        // Clean only the fixture's Compose project, including after a partial install.
+        await snapshots.composeApp(appUrn, 'down --volumes --remove-orphans');
+        expect(await projectContainers()).toHaveLength(0);
+      } else {
+        removeContainer();
+      }
     }
-  }, 120_000);
+  }, 180_000);
 
   // A failed install leaves the app's files behind with its data folder not yet copied. The Settings
   // save, memory-connect and a stop can then run generate-env or stop before any retry copies the data.
