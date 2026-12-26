@@ -88,4 +88,34 @@ describe('CustomAppDetailsPage', () => {
 
     expect(screen.getByTestId('empty-page')).toHaveTextContent('CUSTOM_APP_LOAD_FAILED_TITLE CUSTOM_APP_LOAD_FAILED_SUBTITLE');
   });
+
+  // A 502 from the proxy while the Hub restarts took a running app off its own page (#2376).
+  it('keeps the app it has when a later read fails', () => {
+    Object.assign(appQuery, {
+      isLoading: false,
+      isError: true,
+      data: { info: {}, app: { status: 'running' } },
+      error: new TranslatableError('Bad Gateway', {}, { status: 502, url: '/api/apps/whoami-check%3A_user' }),
+    });
+
+    render(<CustomAppDetailsPage />);
+
+    expect(screen.getByTestId('custom-app-content')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['APP_ERROR_APP_NOT_FOUND', 404, 'CUSTOM_APP_NOT_FOUND_TITLE'],
+    ['APP_ACTION_GRANT_DENIED', 403, 'CUSTOM_APP_LOAD_FAILED_TITLE'],
+  ])('drops the app it has when the Hub answers %s', (message, status, title) => {
+    Object.assign(appQuery, {
+      isLoading: false,
+      isError: true,
+      data: { info: {}, app: { status: 'running' } },
+      error: new TranslatableError(message, {}, { status, url: '/api/apps/whoami-check%3A_user' }),
+    });
+
+    render(<CustomAppDetailsPage />);
+
+    expect(screen.getByTestId('empty-page')).toHaveTextContent(title);
+  });
 });

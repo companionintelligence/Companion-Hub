@@ -8,6 +8,7 @@ import { AppEventsQueue } from '@/modules/queue/entities/app-events';
 import { QUEUE_UNAVAILABLE_CODE } from '@/modules/queue/queue.constants';
 import { AppLifecycleService } from '@/modules/app-lifecycle/app-lifecycle.service';
 import { AppOperationRegistry } from '@/modules/app-lifecycle/app-operation-registry';
+import { AppStatusSyncService } from '@/modules/app-lifecycle/app-status-sync.service';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { BackupManager } from '../backup.manager';
 import { SSEService } from '@/core/sse/sse.service';
@@ -36,6 +37,7 @@ describe('BackupsService', () => {
   let backupManager: MockProxy<BackupManager>;
   let sseService: MockProxy<SSEService>;
   let operationRegistry: MockProxy<AppOperationRegistry>;
+  let appStatusSync: MockProxy<AppStatusSyncService>;
 
   beforeEach(async () => {
     appsRepository = mock<AppsRepository>();
@@ -50,6 +52,9 @@ describe('BackupsService', () => {
     sseService = mock<SSEService>();
     operationRegistry = mock<AppOperationRegistry>();
     operationRegistry.claimCompletion.mockReturnValue(true);
+    appStatusSync = mock<AppStatusSyncService>();
+    // Docker has no answer unless a test gives one, so a failure settles on the status it implies.
+    appStatusSync.statusAfterFailure.mockImplementation(async (_appUrn, implied) => implied);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -63,6 +68,7 @@ describe('BackupsService', () => {
         { provide: BackupManager, useValue: backupManager },
         { provide: SSEService, useValue: sseService },
         { provide: AppOperationRegistry, useValue: operationRegistry },
+        { provide: AppStatusSyncService, useValue: appStatusSync },
       ],
     }).compile();
 
@@ -196,6 +202,24 @@ describe('BackupsService', () => {
       expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(1, { status: 'running' });
     });
 
+    // CI-Hub#2376: `compose stop` failed too, so the app ran on while its page said Stopped.
+    it.each([
+      ['backup', 'backup_error', () => service.backupApp({ appUrn: 'test-app' as any, actor: GRANTED_ACTOR })],
+      ['restore', 'restore_error', () => service.restoreApp({ appUrn: 'test-app' as any, filename: 'b.tar.gz', actor: GRANTED_ACTOR })],
+    ])('records what Docker says after a failed %s, asked while it still holds the app', async (_operation, event, run) => {
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1, name: 'test-app', status: 'running', config: {} } as any);
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'no space left on device' } as any);
+      appStatusSync.statusAfterFailure.mockResolvedValue('running');
+      configService.get.mockReturnValue(false);
+
+      await run();
+      await vi.waitFor(() => expect(sseService.emit).toHaveBeenCalledWith('app', { event, appUrn: 'test-app', appStatus: 'running' }));
+
+      expect(appStatusSync.statusAfterFailure).toHaveBeenCalledWith('test-app', 'stopped');
+      expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(1, { status: 'running' });
+      expect(appStatusSync.statusAfterFailure).toHaveBeenCalledBefore(operationRegistry.claimCompletion);
+    });
+
     it('should throw if demo mode', async () => {
       configService.get.mockReturnValue(true);
       await expect(service.backupApp({ appUrn: 'test' as any, actor: GRANTED_ACTOR })).rejects.toThrow('SERVER_ERROR_NOT_ALLOWED_IN_DEMO');
@@ -275,6 +299,21 @@ describe('BackupsService', () => {
       await vi.waitFor(() => expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(1, { status: 'stopped' }));
       expect(sseService.emit).toHaveBeenLastCalledWith('app', { event: 'status_change', appUrn, appStatus: 'stopped' });
       expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Could not start test-app again'), refusal);
+    });
+
+    // A backup goes on when `compose stop` failed, so the app can still be up (CI-Hub#2376).
+    it('settles the app on running when Docker still has it up', async () => {
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1, name: 'test-app', status: 'running', config: {} } as any);
+      appEventsQueue.publish.mockResolvedValue({ success: true, message: 'OK' } as any);
+      configService.get.mockReturnValue(false);
+      appLifecycle.startApp.mockRejectedValue(refusal);
+      appStatusSync.statusAfterFailure.mockResolvedValue('running');
+
+      await service.backupApp({ appUrn, actor: GRANTED_ACTOR });
+
+      await vi.waitFor(() => expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(1, { status: 'running' }));
+      expect(appStatusSync.statusAfterFailure).toHaveBeenCalledExactlyOnceWith(appUrn, 'stopped');
+      expect(sseService.emit).toHaveBeenLastCalledWith('app', { event: 'status_change', appUrn, appStatus: 'running' });
     });
   });
 

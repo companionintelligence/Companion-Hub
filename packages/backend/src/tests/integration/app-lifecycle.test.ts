@@ -27,6 +27,7 @@ import { AppsService } from '@/modules/apps/apps.service';
 import { AppRuntimeMonitorService } from '@/modules/apps/app-runtime-monitor.service';
 import { InstallPipelineTracker } from '@/modules/apps/install-pipeline.tracker';
 import { AppOperationRegistry } from '@/modules/app-lifecycle/app-operation-registry';
+import { AppStatusSyncService } from '@/modules/app-lifecycle/app-status-sync.service';
 import { PortAllocationRepository } from '@/modules/network/port-allocation.repository';
 import { DOCKERODE } from '@/modules/docker/constants';
 import { DockerReadFacade } from '@/modules/docker/docker-read.facade';
@@ -270,6 +271,10 @@ describe('App lifecycle', () => {
         },
         InstallPipelineTracker,
         AppOperationRegistry,
+        {
+          provide: AppStatusSyncService,
+          useValue: mock<AppStatusSyncService>({ statusAfterFailure: vi.fn(async (_appUrn, implied) => implied) }),
+        },
         {
           provide: SubnetManagerService,
           useFactory: (appsRepository: AppsRepository, loggerService: LoggerService, docker: typeof DOCKERODE) =>

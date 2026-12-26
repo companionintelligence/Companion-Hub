@@ -148,8 +148,8 @@ const getAppSchema = z.object({
    */
   operation: z.object({ command: lifecycleOperationSchema }).nullable().optional(),
   /**
-   * Why the app is down, as its last lifecycle command reported it: for a failed install and for a
-   * start or restart whose containers did not come up. `null` for anything else.
+   * Why the app is down, as its last lifecycle command reported it: for a failed install and for an
+   * app its last command left stopped. `null` for anything else.
    */
   failure: z
     .object({

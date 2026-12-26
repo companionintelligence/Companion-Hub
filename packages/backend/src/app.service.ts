@@ -17,7 +17,9 @@ import { ConfigurationService, newHubLocalKey } from './core/config/configuratio
 import { DatabaseService } from './core/database/database.service';
 import { FilesystemService } from './core/filesystem/filesystem.service';
 import { LoggerService } from './core/logger/logger.service';
+import { SSEService } from './core/sse/sse.service';
 import { AppLifecycleService, STATUSES_A_HUB_RESTART_INTERRUPTS } from './modules/app-lifecycle/app-lifecycle.service';
+import { AppStatusSyncService } from './modules/app-lifecycle/app-status-sync.service';
 import { AppStoreService } from './modules/app-stores/app-store.service';
 import { MarketplaceService } from './modules/marketplace/marketplace.service';
 import { RepoEventsQueue } from './modules/queue/entities/repo-events';
@@ -102,6 +104,8 @@ export class AppService implements OnApplicationShutdown {
     private readonly marketplaceService: MarketplaceService,
     private readonly databaseService: DatabaseService,
     private readonly appLifecycleService: AppLifecycleService,
+    private readonly appStatusSync: AppStatusSyncService,
+    private readonly sseService: SSEService,
     private readonly registryService: RegistryService,
     private readonly portManager: PortManagerService,
     private readonly appsRepository: AppsRepository,
@@ -736,7 +740,7 @@ export class AppService implements OnApplicationShutdown {
    * does not list the containers in time, no running app is started, but an app left `starting` or
    * `restarting` still is: it needs no listing. A start the queue refuses because it is not up yet is
    * tried once more when it is. A start that fails otherwise, or again, settles the app as `stopped`,
-   * so the next boot does not try it again.
+   * or as `running` if Docker still has all of it up, so the next boot does not try it again.
    */
   private async startAppsLeftDownAtBoot() {
     let candidates: Awaited<ReturnType<AppsRepository['getApps']>>;
@@ -827,11 +831,16 @@ export class AppService implements OnApplicationShutdown {
     });
   }
 
+  /** Settles the app as a failed start does. The Hub may have gone down before the command it was in touched a container. */
   private async markBootStartFailed(appId: number, appUrn: AppUrn, error: unknown) {
-    this.logger.error(`Could not start ${appUrn}; it stays stopped: ${error instanceof Error ? error.message : String(error)}`);
-    await this.appsRepository.updateAppByIdIfStatus(appId, 'starting', { status: 'stopped' }).catch((updateError: unknown) => {
-      this.logger.warn(`Could not mark ${appUrn} stopped: ${updateError instanceof Error ? updateError.message : String(updateError)}`);
+    const status = await this.appStatusSync.statusAfterFailure(appUrn, 'stopped');
+    this.logger.error(`Could not start ${appUrn}; it is ${status}: ${error instanceof Error ? error.message : String(error)}`);
+    const settled = await this.appsRepository.updateAppByIdIfStatus(appId, 'starting', { status }).catch((updateError: unknown) => {
+      this.logger.warn(`Could not mark ${appUrn} ${status}: ${updateError instanceof Error ? updateError.message : String(updateError)}`);
       return false;
     });
+    if (settled) {
+      this.sseService.emit('app', { event: 'status_change', appUrn, appStatus: status });
+    }
   }
 }

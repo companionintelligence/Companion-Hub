@@ -174,7 +174,8 @@ with any container left, running or not, is left to the status sync. The row is 
 `starting` first, so a start that fails never leaves a `running` row with no containers for
 the sync to report as a crash. If the queue refuses the start because it isn't up yet, the
 Hub tries once more as soon as it is, waiting up to 10 minutes. A start that fails otherwise,
-or again, marks the app `stopped`, so the next boot doesn't try it again.
+or again, marks the app `stopped`, or `running` if Docker still has all of it up, so the next
+boot doesn't try it again.
 
 ### Tunnel sidecar (`cloudflared`)
 
@@ -239,8 +240,10 @@ failed install, start and restart then look at them about once a second
 - a container seen crashing (`restarting`, or a restart count that climbs) hasn't run for 10 s in
   a row. It has 30 s from the first look. A run under way when that ends gets to finish, so
   40 s at most. Docker's retries back off, to one at about 13 s and the next at about 25 s, so a
-  service whose database takes longer than that fails the check. The status sync still moves it
-  to `running` once it settles. A Start or Restart a person or a key asked for has 120 s instead
+  service whose database takes longer than that fails the check. The Hub keeps looking and moves
+  it to `running` once it settles (see
+  [What a failed command leaves an app as](#what-a-failed-command-leaves-an-app-as)). A Start or
+  Restart a person or a key asked for has 120 s instead
   of 30 s, because a failure there removes the containers and nothing retries after that;
 - a container exited with an error, or is `dead`;
 - no container is running after 10 s.
@@ -261,7 +264,9 @@ A container whose health check says `starting` counts as up after 5 s of running
 many apps take minutes to answer and the app page shows that as Initializing. A service that
 first crashes later than 5 s after it starts passes this check. The status sync reports it.
 
-A failed install ends `install_failed` and a failed start or restart ends `stopped`. After an
+A failed install ends `install_failed` and a failed start or restart ends `stopped`, unless Docker
+still has all of the app up (see
+[What a failed command leaves an app as](#what-a-failed-command-leaves-an-app-as)). After an
 install or one of the Hub's own starts and restarts (a boot, Start all, a saved config, the start
 after an update) the containers stay up, since the others may be useful and Docker's retries can
 still bring the app back. A Start or Restart a person or a key asked for runs
@@ -273,9 +278,32 @@ restarting or unhealthy, as a dependency that never gets healthy does, or a one-
 service waits on to finish exited with an error and left that service `Created`. Without that,
 the services that started before the one-shot would keep running behind `stopped`. The toast names the service
 and the exit code. The app page adds the log line that best says why, also after a reload, because the Hub
-keeps the reason on the lifecycle job. That read takes what reading the app's logs takes, so a
-member who may only see a custom app doesn't get it. The toast's event goes to every signed-in
-session, so it carries no log text.
+keeps the reason on the lifecycle job. The page of a stopped app gives any other reason its last command
+failed the same way, such as a port in use or an image that couldn't be pulled. A failed Stop or backup
+is left out. That read takes what reading the app's logs takes, so a member who may only see a custom app
+doesn't get it. The toast's event goes to every signed-in session, so it carries no log text.
+
+### What a failed command leaves an app as
+
+A failure alone doesn't say what the app is. It can come before the command touched a container,
+such as a refused start or an `up` whose image pull failed, from a `down` that didn't work, or from
+a wait that ended while the command ran on. So the Hub asks Docker about that one app before it
+records a status (`AppStatusSyncService.statusAfterFailure`) and reads the answer as the status sync
+does:
+
+- `running` when all of the app is up;
+- `stopped` when no container of it is.
+
+The status the failure points to stands when Docker can't settle it: no answer within 5 s, only some
+containers up, or one that started under a minute ago. A failed install stays `install_failed`. The
+row and the event the page gets carry the same status. Start, stop, force stop, restart, update,
+reset, uninstall, backup and restore all settle this way.
+
+An app left `stopped` or `install_failed` with a container still up or restarting is looked at again
+once a minute (`watchForRecovery`), since Docker's restarts can bring it back, and moves to `running`
+by the status sync's own rule. The looks end after ten, when nothing of the app is up any more or when
+another command sets its status. A look Docker doesn't answer is one of the ten. After that, and after a
+Hub restart, it's left to the status sync.
 
 An update checks the new version with the same watch (`DockerService.verifyContainerHealthProbe`).
 Its answer is final, because a yes throws away the snapshot the update can be undone with. So a
@@ -342,11 +370,11 @@ Guards prevent false alarms:
   registry doesn't list is skipped for `eventsTimeout` after its last update, or
   for that same queue timeout in the long-running `installing` / `updating` states
   so big image pulls aren't mistaken for failures. The registry lives in memory,
-  so after a backend restart every row is in this case. Apart from an install, a
-  command RabbitMQ hands to the new process writes no status when it finishes,
-  so the sync is what settles the row, and a longer window would only keep it
-  spinning. Apps stuck
-  past their window are logged as stuck.
+  so after a backend restart every row is in this case. Apart from an install and
+  an uninstall that goes through, a command RabbitMQ hands to the new process
+  writes no status when it finishes, so the sync is what settles the row, and a
+  longer window would only keep it spinning. Apps stuck past their window are
+  logged as stuck.
 - **Mid-install protection.** An `installing` / `install_failed` app with no
   containers is **not** marked `missing` (the pull may simply be slow).
 - **A failed install stays failed.** An `install_failed` app stays that way
@@ -356,7 +384,8 @@ Guards prevent false alarms:
   `running` by itself.
 - **One look can land between two crashes.** A `stopped` or `install_failed` app
   moves to `running` only when no container started under a minute ago. A
-  service that crashes every few seconds always has.
+  service that crashes every few seconds always has. An app passed over for
+  this gets one more look a minute later instead of waiting for the next sync.
 
 When a status actually changes, it is written to the DB and broadcast over SSE
 (`status_change`). **Crash detection:** a `running → stopped` or

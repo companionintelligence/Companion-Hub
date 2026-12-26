@@ -353,6 +353,20 @@ describe('AppDetailsPage', () => {
       expect(screen.getByTestId('app-actions')).toHaveAttribute('data-status', 'installing');
     });
 
+    // The same with no record to keep, as when the page is opened during the restart (#2376).
+    it('offers Retry instead of Install and the catalog version when the first read fails', () => {
+      const refetch = vi.fn();
+      withRecord({ data: undefined, isLoading: false, isError: true, error: { message: 'Bad Gateway' }, refetch });
+
+      render(<AppDetailsPage />);
+
+      expect(screen.queryByTestId('app-actions')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('app-version')).not.toBeInTheDocument();
+      expect(screen.getByTestId('app-record-unread')).toHaveTextContent('CUSTOM_APP_LOAD_FAILED_SUBTITLE');
+      fireEvent.click(screen.getByRole('button', { name: 'COMMON_RETRY' }));
+      expect(refetch).toHaveBeenCalledOnce();
+    });
+
     it.each(['APP_ERROR_APP_NOT_FOUND', 'APP_ACTION_GRANT_DENIED'])('drops the record when the Hub answers %s', (message) => {
       withRecord({ data: { info: LISTING, app: { status: 'running' }, metadata: {} }, isLoading: false, isError: true, error: { message } });
 

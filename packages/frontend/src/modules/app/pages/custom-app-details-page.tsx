@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { EmptyPage } from '@/components/empty-page/empty-page';
 import type { TranslatableError } from '@/types/error.types';
 import { PortExposeDetailsView } from '../components/port-expose-details-view/port-expose-details-view';
+import { saysNoRecord } from '../helpers/app-read-error';
 import { useCustomAppAccess } from '../helpers/use-custom-app-access';
 import { CustomAppDetailsPageContent } from './custom-app-details-page-content';
 
@@ -29,7 +30,7 @@ export const CustomAppDetailsPage = () => {
     return <PageLoadingSpinner />;
   }
 
-  if (getApp.isError || !getApp.data) {
+  if (!getApp.data || saysNoRecord(getApp.error)) {
     // A custom app never came from a store, and the URN means nothing to the person reading it.
     const error = getApp.error as TranslatableError | null;
     const missing = !getApp.isError || error?.http?.status === 404 || error?.message === 'APP_ERROR_APP_NOT_FOUND';

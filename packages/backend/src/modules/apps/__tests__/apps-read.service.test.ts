@@ -255,8 +255,19 @@ describe('AppsReadService.getApp', () => {
     await expect(service.getApp(appUrn)).resolves.toMatchObject({ failure: { serviceFailure } });
   });
 
-  it('gives a stopped app no reason for any other failed start, which its toast told', async () => {
-    const service = build('stopped', [failedJob({ errorCode: undefined }, 'address already in use')]);
+  // CI-Hub#2376: its toast told this once, and after a reload the app was just Stopped.
+  it.each([
+    ['start', 'Bind for 0.0.0.0:8080 failed: port is already allocated', undefined],
+    ['restart', 'This app needs hardware virtualization (KVM). It is not available on this machine.', 'kvm_missing'],
+    ['update', 'Failed to pull image ghcr.io/example/app:2: timeout', undefined],
+  ])('gives a stopped app the reason its %s failed before any container was up', async (operation, error, errorCode) => {
+    const service = build('stopped', [{ operation, ...failedJob({ errorCode }, error) }]);
+
+    await expect(service.getApp(appUrn)).resolves.toMatchObject({ failure: { message: error, errorCode } });
+  });
+
+  it('gives a stopped app no reason from a Stop that failed: it is stopped', async () => {
+    const service = build('stopped', [{ operation: 'stop', ...failedJob({}, 'docker compose stop timed out') }]);
 
     await expect(service.getApp(appUrn)).resolves.toMatchObject({ failure: null });
   });

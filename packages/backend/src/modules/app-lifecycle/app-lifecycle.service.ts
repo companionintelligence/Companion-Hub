@@ -44,6 +44,7 @@ import {
   type OperationCommand,
   type PreparingInstall,
 } from './app-operation-registry';
+import { AppStatusSyncService } from './app-status-sync.service';
 import type { AppStatus, LifecycleJob } from '@/core/database/drizzle/types';
 import { LifecycleJobService } from './lifecycle-job.service';
 import { toAppCommandFailureResult } from './commands/app-lifecycle-errors';
@@ -88,6 +89,7 @@ import { DockerService } from '../docker/docker.service';
 import { describeAppServiceFailure } from '../docker/managed-app-containers';
 import { AppIntentSyncService } from '../apps/app-intent-sync.service';
 import { isMemoryProviderApp } from '../memory-connect/memory-provider.predicate';
+import type { PortExposeService } from '../custom-apps/port-expose.service';
 import type { MemoryConnectService } from '../memory-connect/memory-connect.service';
 import { validateAppFormFields } from '@ci-hub/common/validation';
 
@@ -676,6 +678,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     @Inject(APP_ASYNC_MUTEX) private mutex: AsyncMutex,
     private readonly installPipelineTracker: InstallPipelineTracker,
     private readonly operationRegistry: AppOperationRegistry,
+    private readonly appStatusSync: AppStatusSyncService,
     @Optional() private readonly appIntentSyncService?: AppIntentSyncService,
     @Optional() private readonly agentNotifyService?: AgentNotifyService,
     @Optional() private readonly errorReportingService?: ErrorReportingService,
@@ -940,6 +943,17 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     void action().catch((err) => this.logLifecycleHandlerError(command, appUrn, err));
   }
 
+  /**
+   * Tells CI-Server what a newly installed app can do. The worker does it: it ends the install itself, so the
+   * publisher, which used to, finds nothing left to complete and never did it (CI-Hub#2376).
+   */
+  private async registerIntentsOfInstalled(appUrn: AppUrn): Promise<void> {
+    const info = this.appIntentSyncService && (await this.appFilesManager.getInstalledAppInfo(appUrn));
+    if (info) {
+      await this.appIntentSyncService?.registerAppIntents(appUrn, info);
+    }
+  }
+
   /** Answers a command that will not run because its app was already settled. A failed reply is only logged. */
   private async endSettledCommand(
     data: z.infer<typeof appEventSchema>,
@@ -1111,6 +1125,10 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
         // sent to it as "already being installed", the sync's own custom-domain restart included.
         if (isInstall) {
           this.operationRegistry.clear(data.appUrn, data.requestId);
+          this.fireAndForgetLifecycle('register-intents', data.appUrn, () => this.registerIntentsOfInstalled(data.appUrn));
+        }
+        if (data.command === 'uninstall') {
+          await this.finishUninstallNobodyWaitsFor(data.appUrn, data.deleteAllData, result);
         }
         this.logger.debug('Command executed successfully, triggering Cloudflare sync...');
         // Trigger sync to ensure cloud state matches local state (exposed apps)
@@ -1255,7 +1273,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     // stopped when the previous version could not be put back after running.
     const wasRunning = message?.wasRunning ?? true;
     const before = (message?.statusBeforeUpdate as AppStatus | undefined) ?? (wasRunning ? 'running' : 'stopped');
-    const status: AppStatus = result.rolledBack === false && wasRunning ? 'stopped' : before;
+    const status: AppStatus =
+      result.rolledBack === false ? await this.appStatusSync.statusAfterFailure(appUrn, wasRunning ? 'stopped' : before) : before;
     if (!(await this.appRepository.updateAppByIdIfStatus(app.id, 'updating', { status }))) {
       return;
     }
@@ -1379,6 +1398,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     }
     this.agentNotifyService?.notify('install_error', { appUrn }, 'high');
     this.reportAppFailure(appUrn, 'install', result.message, result.errorCode, result.serviceFailure);
+    this.appStatusSync.watchForRecovery(appUrn);
   }
 
   /**
@@ -2408,11 +2428,6 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
             await this.appRepository.updateAppById(appId, { status: 'running' });
             this.sseService.emit('app', { event: 'install_success', appUrn, appStatus: 'running', movedHostPort });
 
-            const appIntentSyncService = this.appIntentSyncService;
-            if (appIntentSyncService) {
-              this.fireAndForgetLifecycle('register-intents', appUrn, () => appIntentSyncService.registerAppIntents(appUrn, appInfo));
-            }
-
             if (recordExposedLocal || (appInfo.exposable && !exposedLocal)) {
               await this.syncExposure();
             }
@@ -3049,90 +3064,23 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     const installedInfo = await this.appFilesManager.getInstalledAppInfo(appUrn);
     const isPortExpose = isPortExposeApp(installedInfo) || isPortExposeApp(app.config);
 
-    let portExposeService: { beforePortExposeUninstall: (urn: AppUrn) => Promise<void>; afterPortExposeUninstall: () => Promise<void> } | undefined;
-    if (isPortExpose) {
-      try {
-        const { PortExposeService } = await import('../custom-apps/port-expose.service');
-        portExposeService = this.moduleRef.get(PortExposeService, { strict: false }) ?? undefined;
-        if (portExposeService) {
-          await portExposeService.beforePortExposeUninstall(appUrn).catch((err) => {
-            this.logger.warn(`Port-expose registry cleanup failed for ${appUrn}: ${err instanceof Error ? err.message : String(err)}`);
-          });
-        }
-      } catch (err) {
-        this.logger.warn(`Port-expose cleanup unavailable for ${appUrn}: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
+    const portExposeService = isPortExpose ? await this.portExposeServiceFor(appUrn) : undefined;
+    await portExposeService?.beforePortExposeUninstall(appUrn).catch((err) => {
+      this.logger.warn(`Port-expose registry cleanup failed for ${appUrn}: ${err instanceof Error ? err.message : String(err)}`);
+    });
 
     const requestId = crypto.randomUUID();
     this.registerDispatchedCommand(appUrn, requestId, 'uninstall');
     this.publishRegistered(appUrn, requestId, { command: 'uninstall', appUrn, requestId, form: app.config, deleteAllData })
-      .then(async (result) => {
-        const { success, message, errorCode, errorDetail, settingsPath } = result as z.output<typeof appEventResultSchema>;
+      .then(async (raw) => {
+        const result = raw as z.output<typeof appEventResultSchema>;
+        const { success, message, errorCode, errorDetail, settingsPath } = result;
         if (success) {
           if (!this.operationRegistry.claimCompletion(appUrn, requestId)) {
             return;
           }
 
-          this.logger.info(`App ${appUrn} uninstalled successfully`);
-
-          await this.appRepository.deleteAppById(app.id);
-
-          // Carry a non-fatal caveat (e.g. a disk remnant the delete could not
-          // remove, #907) so the client can warn instead of a plain success toast.
-          // warningDetail carries the host path so the client can show a manual
-          // cleanup command. The infra-failure arm of the publish result has neither.
-          let warningCode = 'warningCode' in result ? result.warningCode : undefined;
-          let warningDetail = 'warningDetail' in result ? result.warningDetail : undefined;
-          // A remnant keeps the backups only when the app folder or its data is in it. Without the flag, any
-          // remnant does. A user config left on its own doesn't: the data the backups hold is gone (#2628).
-          const appDataLeft =
-            'appDataLeft' in result && typeof result.appDataLeft === 'boolean' ? result.appDataLeft : warningCode === 'APP_UNINSTALL_PARTIAL_REMNANT';
-
-          // Backups follow the user's data choice, and are discarded only now that the
-          // app is definitively gone. THREE conditions must hold: the user asked for the
-          // live data to go (`deleteAllData`), the uninstall succeeded, and the data wipe
-          // was not itself partial. Deleting them before the worker ran destroyed the only
-          // means of recovery even when the uninstall then failed (#908) — and discarding
-          // them when the wipe demonstrably left data behind would be the same inversion
-          // at the other end: the app's data survives on disk while its backups do not.
-          if (deleteAllData && !appDataLeft) {
-            try {
-              await this.backupManager.deleteAppBackupsByUrn(appUrn);
-            } catch (err) {
-              // Never report a clean removal we did not achieve: the user asked for every
-              // trace of this app to go, so surface the leftover archives through the same
-              // channel #907 uses for disk remnants rather than a warn-level log they will
-              // never see. Non-fatal — the app itself IS uninstalled.
-              this.logger.warn(`Failed to delete backups for ${appUrn}: ${err instanceof Error ? err.message : String(err)}`);
-              warningCode = 'APP_UNINSTALL_PARTIAL_REMNANT';
-              // Point the manual-cleanup command at the BACKUP directory, not the app-data
-              // one: this arm fires only when the data wipe already succeeded. A user config
-              // the uninstall left keeps its own line, one path per line. Without a detail the
-              // client falls back to a generic "some files remain" toast with no path, which is
-              // the one thing the user needs.
-              warningDetail = [warningDetail, this.backupManager.getAppBackupsHostDir(appUrn)].filter(Boolean).join('\n') || undefined;
-            }
-          }
-
-          if (portExposeService) {
-            await portExposeService.afterPortExposeUninstall().catch((err) => {
-              this.logger.warn(`Port-expose route cleanup failed for ${appUrn}: ${err instanceof Error ? err.message : String(err)}`);
-            });
-          }
-
-          const appIntentSyncService = this.appIntentSyncService;
-          if (appIntentSyncService) {
-            this.fireAndForgetLifecycle('unregister-intents', appUrn, () => appIntentSyncService.unregisterAppIntents(appUrn));
-          }
-
-          await this.syncExposure().catch((err) => {
-            this.logger.warn(`Post-uninstall Portal sync failed for ${appUrn}: ${err instanceof Error ? err.message : String(err)}`);
-          });
-
-          // warningCode/warningDetail were resolved above, before the backup cleanup, so
-          // a failed backup delete can escalate the code it carries.
-          this.sseService.emit('app', { event: 'uninstall_success', appUrn, appStatus: 'missing', warningCode, warningDetail });
+          await this.finishUninstall({ appId: app.id, appUrn, result, deleteAllData, portExposeService });
         } else {
           this.logger.error(`Failed to uninstall app ${appUrn}: ${message}`);
           await this.settleCommandOutcome({
@@ -3158,6 +3106,120 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
       .catch((err) => this.logLifecycleHandlerError('uninstall', appUrn, err));
 
     return { requestId };
+  }
+
+  private async portExposeServiceFor(appUrn: AppUrn): Promise<PortExposeService | undefined> {
+    try {
+      const { PortExposeService } = await import('../custom-apps/port-expose.service');
+      return this.moduleRef.get(PortExposeService, { strict: false }) ?? undefined;
+    } catch (err) {
+      this.logger.warn(`Port-expose cleanup unavailable for ${appUrn}: ${err instanceof Error ? err.message : String(err)}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * Drops the record of an app whose uninstall went through and tells the pages. The publisher does it when
+   * the reply comes, the worker when nobody waits for one any more ({@link finishUninstallNobodyWaitsFor}).
+   */
+  private async finishUninstall(params: {
+    appId: number;
+    appUrn: AppUrn;
+    result: Pick<z.output<typeof appEventResultSchema>, 'warningCode' | 'warningDetail' | 'appDataLeft'>;
+    deleteAllData: boolean;
+    portExposeService?: PortExposeService;
+    /** Leave the backups where they are and name their folder instead of deleting them. */
+    keepBackups?: boolean;
+  }): Promise<void> {
+    const { appId, appUrn, result, deleteAllData, portExposeService, keepBackups } = params;
+    this.logger.info(`App ${appUrn} uninstalled successfully`);
+
+    await this.appRepository.deleteAppById(appId);
+
+    // Carry a non-fatal caveat (e.g. a disk remnant the delete could not
+    // remove, #907) so the client can warn instead of a plain success toast.
+    // warningDetail carries the host path so the client can show a manual
+    // cleanup command. The infra-failure arm of the publish result has neither.
+    let { warningCode, warningDetail } = result;
+    // A remnant keeps the backups only when the app folder or its data is in it. Without the flag, any
+    // remnant does. A user config left on its own doesn't: the data the backups hold is gone (#2628).
+    const appDataLeft = result.appDataLeft ?? warningCode === 'APP_UNINSTALL_PARTIAL_REMNANT';
+
+    // Backups follow the user's data choice, and are discarded only now that the
+    // app is definitively gone. THREE conditions must hold: the user asked for the
+    // live data to go (`deleteAllData`), the uninstall succeeded, and the data wipe
+    // was not itself partial. Deleting them before the worker ran destroyed the only
+    // means of recovery even when the uninstall then failed (#908) — and discarding
+    // them when the wipe demonstrably left data behind would be the same inversion
+    // at the other end: the app's data survives on disk while its backups do not.
+    if (deleteAllData && !appDataLeft && (await this.backupsLeftBehind(appUrn, keepBackups))) {
+      // Never report a clean removal we did not achieve: the user asked for every
+      // trace of this app to go, so surface the leftover archives through the same
+      // channel #907 uses for disk remnants rather than a warn-level log they will
+      // never see. Non-fatal — the app itself IS uninstalled.
+      warningCode = 'APP_UNINSTALL_PARTIAL_REMNANT';
+      // Point the manual-cleanup command at the BACKUP directory, not the app-data
+      // one: this arm fires only when the data wipe already succeeded. A user config
+      // the uninstall left keeps its own line, one path per line. Without a detail the
+      // client falls back to a generic "some files remain" toast with no path, which is
+      // the one thing the user needs.
+      warningDetail = [warningDetail, this.backupManager.getAppBackupsHostDir(appUrn)].filter(Boolean).join('\n') || undefined;
+    }
+
+    await portExposeService?.afterPortExposeUninstall().catch((err) => {
+      this.logger.warn(`Port-expose route cleanup failed for ${appUrn}: ${err instanceof Error ? err.message : String(err)}`);
+    });
+
+    const appIntentSyncService = this.appIntentSyncService;
+    if (appIntentSyncService) {
+      this.fireAndForgetLifecycle('unregister-intents', appUrn, () => appIntentSyncService.unregisterAppIntents(appUrn));
+    }
+
+    await this.syncExposure().catch((err) => {
+      this.logger.warn(`Post-uninstall Portal sync failed for ${appUrn}: ${err instanceof Error ? err.message : String(err)}`);
+    });
+
+    // warningCode/warningDetail were resolved above, before the backup cleanup, so
+    // a failed backup delete can escalate the code it carries.
+    this.sseService.emit('app', { event: 'uninstall_success', appUrn, appStatus: 'missing', warningCode, warningDetail });
+  }
+
+  /** Deletes an uninstalled app's backups, unless they are to be kept, and answers whether any are still there. */
+  private async backupsLeftBehind(appUrn: AppUrn, keep = false): Promise<boolean> {
+    if (keep) {
+      return (await this.backupManager.listBackupsByAppId(appUrn)).length > 0;
+    }
+    try {
+      await this.backupManager.deleteAppBackupsByUrn(appUrn);
+      return false;
+    } catch (err) {
+      this.logger.warn(`Failed to delete backups for ${appUrn}: ${err instanceof Error ? err.message : String(err)}`);
+      return true;
+    }
+  }
+
+  /**
+   * Finishes an uninstall in the worker when its publisher is gone, after a Hub restart that cut the command
+   * off, or when its wait for the reply ran out. The app stayed listed as installed with nothing behind it
+   * (CI-Hub#2376). The claim is refused while the publisher still waits, and while a newer command holds the
+   * app. Backups stay, as they always did here, and the notice names their folder.
+   */
+  private async finishUninstallNobodyWaitsFor(appUrn: AppUrn, deleteAllData: boolean, result: z.output<typeof appEventResultSchema>): Promise<void> {
+    const claim = this.operationRegistry.claim(appUrn, 'uninstall');
+    if (!claim.claimed) {
+      return;
+    }
+    try {
+      const app = await this.appRepository.getAppByUrn(appUrn);
+      if (app) {
+        const portExposeService = isPortExposeApp(app.config) ? await this.portExposeServiceFor(appUrn) : undefined;
+        await this.finishUninstall({ appId: app.id, appUrn, result, deleteAllData, portExposeService, keepBackups: true });
+      }
+    } catch (err) {
+      this.logLifecycleHandlerError('uninstall', appUrn, err);
+    } finally {
+      this.operationRegistry.releaseClaim(appUrn, claim.token);
+    }
   }
 
   /**
@@ -4060,7 +4122,8 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
   }
 
   /**
-   * The status a failed start, stop, or restart settles on. A command the queue
+   * The status a failed start, stop, or restart implies, which it settles on when Docker cannot
+   * say what the app is (`AppStatusSyncService.statusAfterFailure`). A command the queue
    * never took ran no docker action, so the app is still in the status it had
    * before, as is one the command refused before it touched a container (`rolledBack`:
    * a host-device check, CI-Hub#2376). Any other failure keeps the status that failure
@@ -4400,15 +4463,18 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
     }
 
     if (!params.success && params.failureOutcome) {
+      let status = params.failureOutcome.status;
       try {
-        await this.appRepository.updateAppById(params.appId, { status: params.failureOutcome.status });
+        // How far the command got is only a guess. Docker knows what it left running.
+        status = await this.appStatusSync.statusAfterFailure(params.appUrn, status);
+        await this.appRepository.updateAppById(params.appId, { status });
       } finally {
         this.operationRegistry.releaseClaim(params.appUrn, settling);
       }
       this.sseService.emit('app', {
         event: params.failureOutcome.event,
         appUrn: params.appUrn,
-        appStatus: params.failureOutcome.status,
+        appStatus: status,
         ...failureForEveryone(params),
         errorCode: params.errorCode,
         settingsPath: params.settingsPath,

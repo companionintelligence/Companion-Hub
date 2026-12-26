@@ -16,10 +16,12 @@ import { DOCKERODE } from '@/modules/docker/docker.module';
 import Dockerode from 'dockerode';
 import { DatabaseService } from '@/core/database/database.service';
 import { LoggerService } from '@/core/logger/logger.service';
+import { SSEService } from '@/core/sse/sse.service';
 import { CacheService } from '@/core/cache/cache.service';
 import { AppStoreService } from '@/modules/app-stores/app-store.service';
 import { MarketplaceService } from '@/modules/marketplace/marketplace.service';
 import { AppLifecycleService } from '@/modules/app-lifecycle/app-lifecycle.service';
+import { AppStatusSyncService } from '@/modules/app-lifecycle/app-status-sync.service';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { PortManagerService } from '@/modules/network/port-manager.service';
 import { APP_SESSION_KEY_PREFIX, SESSION_KEY_PREFIX } from '@/modules/auth/session.manager';
@@ -44,6 +46,8 @@ describe('AppService', () => {
   let appStoreService = mock<AppStoreService>();
   let marketplaceService = mock<MarketplaceService>();
   let appLifecycleService = mock<AppLifecycleService>();
+  let appStatusSync = mock<AppStatusSyncService>();
+  let sseService = mock<SSEService>();
   let appsRepository = mock<AppsRepository>();
   let portManagerService = mock<PortManagerService>();
   let repoEventsQueue = mock<RepoEventsQueue>();
@@ -51,6 +55,8 @@ describe('AppService', () => {
 
   beforeEach(async () => {
     dockerode = mock<Dockerode>();
+    appStatusSync = mock<AppStatusSyncService>();
+    sseService = mock<SSEService>();
     detectHubContainer.mockReturnValue(true);
     // One fresh mock per token. `useMocker(mock)` hands the class itself to `mock()` as the mock's
     // implementation, so the mock functions were stored on the class and every test wrapped the last
@@ -64,6 +70,8 @@ describe('AppService', () => {
           provide: DOCKERODE,
           useValue: dockerode,
         },
+        { provide: AppStatusSyncService, useValue: appStatusSync },
+        { provide: SSEService, useValue: sseService },
       ],
     })
       .useMocker((token) => {
@@ -811,6 +819,7 @@ describe('AppService', () => {
       dockerode.listContainers.mockResolvedValue([]);
       appsRepository.updateAppByIdIfStatus.mockResolvedValue(true);
       appLifecycleService.startApp.mockResolvedValue({ requestId: 'req-1' });
+      appStatusSync.statusAfterFailure.mockImplementation(async (_appUrn, implied) => implied);
     });
 
     it('starts a running app that has no containers before it schedules the status sync', async () => {
@@ -935,6 +944,27 @@ describe('AppService', () => {
 
         await vi.waitFor(() => expect(appsRepository.updateAppByIdIfStatus).toHaveBeenCalledWith(1, 'starting', { status: 'stopped' }));
         expect(appLifecycleService.startApp).toHaveBeenCalledTimes(2);
+      });
+
+      // The Hub went down before the restart touched a container, so the app ran on while its page said Stopped (CI-Hub#2376).
+      it('leaves an app whose containers run on running when the queue refuses it again, and tells the pages', async () => {
+        appsRepository.getApps.mockResolvedValue([
+          { id: 5, appName: 'openclaw', appStoreSlug: 'ci-marketplace', status: 'restarting', config: {} },
+        ] as never);
+        appLifecycleService.startApp.mockRejectedValue(refusal());
+        systemEventsQueue.unavailableReason.mockReturnValue("Queue 'system-events-queue' is unavailable while RabbitMQ is connecting.");
+        appStatusSync.statusAfterFailure.mockResolvedValue('running');
+
+        await appService.bootstrap();
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+        await vi.waitFor(() => expect(appsRepository.updateAppByIdIfStatus).toHaveBeenLastCalledWith(5, 'starting', { status: 'running' }));
+        expect(appStatusSync.statusAfterFailure).toHaveBeenCalledExactlyOnceWith('openclaw:ci-marketplace', 'stopped');
+        expect(sseService.emit).toHaveBeenCalledExactlyOnceWith('app', {
+          event: 'status_change',
+          appUrn: 'openclaw:ci-marketplace',
+          appStatus: 'running',
+        });
       });
     });
 

@@ -31,6 +31,7 @@ import { ReposHelpers } from '@/modules/app-stores/repos.helpers';
 import { AppStoreService } from '@/modules/app-stores/app-store.service';
 import { InstallPipelineTracker } from '@/modules/apps/install-pipeline.tracker';
 import { AppOperationRegistry } from '../app-operation-registry';
+import { AppStatusSyncService } from '../app-status-sync.service';
 import { DockerReadFacade } from '@/modules/docker/docker-read.facade';
 import { DockerService } from '@/modules/docker/docker.service';
 import { APP_ASYNC_MUTEX } from '@/utils/mutex/mutex.module';
@@ -51,6 +52,8 @@ import { PortManagerService } from '@/modules/network/port-manager.service';
 import { EnvUtils } from '@/modules/env/env.utils';
 import type { Request } from 'express';
 import type { ApiKeyContext, ApiKeyService } from '@/modules/api-keys/api-key.service';
+import type { SystemEventsQueue } from '@/modules/queue/entities/system-events';
+import type Dockerode from 'dockerode';
 import { mcpCallContext } from '@/modules/mcp/mcp-call-context';
 import { McpToolRegistry } from '@/modules/mcp/mcp-tool-registry.service';
 import { AppLifecycleTools } from '@/modules/mcp/tools/app-lifecycle.tools';
@@ -106,6 +109,7 @@ describe('AppLifecycleService', () => {
   let mutex: any;
   let installPipelineTracker: InstallPipelineTracker;
   let operationRegistry: AppOperationRegistry;
+  let appStatusSync: MockProxy<AppStatusSyncService>;
   let agentNotifyService: MockProxy<AgentNotifyService>;
   let errorReportingService: MockProxy<ErrorReportingService>;
 
@@ -149,6 +153,9 @@ describe('AppLifecycleService', () => {
     };
     installPipelineTracker = new InstallPipelineTracker();
     operationRegistry = new AppOperationRegistry(logger);
+    appStatusSync = mock<AppStatusSyncService>();
+    // Docker has no answer unless a test gives one, so a failure settles on the status it implies.
+    appStatusSync.statusAfterFailure.mockImplementation(async (_appUrn, implied) => implied);
     agentNotifyService = mock<AgentNotifyService>();
     errorReportingService = mock<ErrorReportingService>();
     appsService.getInstallQueueState.mockResolvedValue({ active: null, queued: [] });
@@ -179,6 +186,7 @@ describe('AppLifecycleService', () => {
         { provide: APP_ASYNC_MUTEX, useValue: mutex },
         { provide: InstallPipelineTracker, useValue: installPipelineTracker },
         { provide: AppOperationRegistry, useValue: operationRegistry },
+        { provide: AppStatusSyncService, useValue: appStatusSync },
         { provide: AgentNotifyService, useValue: agentNotifyService },
         { provide: ErrorReportingService, useValue: errorReportingService },
         { provide: ModuleRef, useValue: { get: vi.fn() } },
@@ -950,6 +958,8 @@ describe('AppLifecycleService', () => {
       await service.invokeCommand(data, reply);
       expect(reply).toHaveBeenCalledWith({ success: false, message: 'Exec failed' });
       expect(appsRepository.updateAppById).toHaveBeenCalledWith(99, expect.objectContaining({ status: 'install_failed' }));
+      // Docker's restarts can still bring up what it left.
+      expect(appStatusSync.watchForRecovery).toHaveBeenCalledExactlyOnceWith('test-app:ci-marketplace');
     });
   });
 
@@ -2864,6 +2874,52 @@ describe('AppLifecycleService', () => {
      * the registry, so a second install restarted the new app right after it installed, and an
      * uninstall never finished and left a row that "started" with no containers.
      */
+    // The worker ends an install itself, so the publisher skipped its own last step and an app's intents were
+    // never registered (CI-Hub#2376). Both halves run here, as in the Hub.
+    describe('the intents an installed app declares', () => {
+      const installedInfo = { ...baseAppInfo, agents: { intents: [{ name: 'notes.create' }] } };
+      const execute = vi.fn();
+      let registerAppIntents: ReturnType<typeof vi.fn>;
+
+      beforeEach(() => {
+        registerAppIntents = vi.fn().mockResolvedValue(undefined);
+        (service as any).appIntentSyncService = { registerAppIntents };
+        appFilesManager.getInstalledAppInfo.mockResolvedValue(installedInfo as any);
+        commandFactory.createCommand.mockReturnValue({ execute } as any);
+        execute.mockResolvedValue({ success: true, message: 'installed' });
+        appEventsQueue.publish.mockImplementation(
+          (message) => new Promise((resolve) => void service.invokeCommand(message as any, async (result) => resolve(result as any))),
+        );
+      });
+
+      it('are registered once its install went through', async () => {
+        await service.installApp({ actor: TEST_ACTOR, appUrn, form: {} });
+
+        await vi.waitFor(() => expect(registerAppIntents).toHaveBeenCalledExactlyOnceWith(appUrn, installedInfo));
+        expect(execute).toHaveBeenCalledOnce();
+      });
+
+      it('are registered for an install that resumed after a Hub restart', async () => {
+        appsRepository.getAppByUrn.mockResolvedValue({ id: 1, status: 'installing' } as any);
+
+        await service.invokeCommand(
+          { appUrn, command: 'install', requestId: '00000000-0000-4000-8000-000000000030', form: {} } as any,
+          vi.fn().mockResolvedValue(undefined),
+        );
+
+        await vi.waitFor(() => expect(registerAppIntents).toHaveBeenCalledExactlyOnceWith(appUrn, installedInfo));
+      });
+
+      it('are not registered when its install failed', async () => {
+        execute.mockResolvedValue({ success: false, message: 'no such image' });
+
+        await service.installApp({ actor: TEST_ACTOR, appUrn, form: {} });
+        await vi.waitFor(() => expect(operationRegistry.get(appUrn)).toBeUndefined());
+
+        expect(registerAppIntents).not.toHaveBeenCalled();
+      });
+    });
+
     describe('while the same app is still installing or uninstalling', () => {
       const held = <T>() => {
         let release!: (value: T) => void;
@@ -9537,6 +9593,20 @@ describe('AppLifecycleService', () => {
       expect(errorReportingService.reportAppFailure).toHaveBeenCalledWith(expect.objectContaining({ appUrn, phase: 'update' }));
     });
 
+    // CI-Hub#2376: the rollback can fail with the previous version still up.
+    it('says the app runs when Docker still has it up after a failed rollback', async () => {
+      operationRegistry.register(appUrn, { requestId, command: 'update', tier: 'before_ponr' });
+      appStatusSync.statusAfterFailure.mockResolvedValue('running');
+      const execute = vi.fn().mockResolvedValue({ success: false, cancelled: true, rolledBack: false, message: 'could not be put back' });
+      commandFactory.createCommand.mockReturnValue({ execute } as any);
+
+      await service.invokeCommand(update, vi.fn());
+
+      expect(appStatusSync.statusAfterFailure).toHaveBeenCalledWith(appUrn, 'stopped');
+      expect(appsRepository.updateAppByIdIfStatus).toHaveBeenCalledWith(9, 'updating', { status: 'running' });
+      expect(sseService.emit).toHaveBeenCalledWith('app', expect.objectContaining({ event: 'update_error', appStatus: 'running' }));
+    });
+
     // A cancel whose row had already left `updating` sends no event for the app, so the step the
     // update last reported would be replayed to every new tab as if it were still running.
     it('drops the replayed step however the update ended', async () => {
@@ -10941,6 +11011,207 @@ describe('AppLifecycleService', () => {
       await flushMicrotasks();
 
       expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(7, { status: 'stopped' });
+    });
+  });
+
+  // CI-Hub#2376: how far a command got before it failed was a guess, and apps that ran on read Stopped.
+  describe('a command that failed, with Docker able to say what it left behind', () => {
+    const appUrn = createAppUrn('ci-hermes', 'ci-marketplace');
+    const flushMicrotasks = () => new Promise<void>((r) => setTimeout(r, 0));
+    const upForHours = [
+      ['running', 'Up 3 hours'],
+      ['running', 'Up 3 hours (healthy)'],
+    ];
+    const nothing: string[][] = [];
+
+    /** The app's row, and its containers as Docker lists them. */
+    const givenApp = (status: string, containers: string[][]) => {
+      const docker = mock<Dockerode>();
+      docker.listContainers.mockResolvedValue(
+        containers.map(([State, Status], i) => ({
+          Id: `c${i}`,
+          State,
+          Status,
+          Labels: { 'ci-hub.managed': 'true', 'ci-hub.appurn': appUrn, 'com.docker.compose.service': `service-${i}` },
+        })) as any,
+      );
+      const config = mock<ConfigurationService>();
+      config.get.mockReturnValue({ eventsTimeout: 5 } as any);
+      const statusSync = new AppStatusSyncService(
+        logger,
+        appsRepository,
+        sseService,
+        mock<SystemEventsQueue>(),
+        config,
+        docker,
+        installPipelineTracker,
+        operationRegistry,
+      );
+      appStatusSync.statusAfterFailure.mockImplementation((urn, implied) => statusSync.statusAfterFailure(urn, implied));
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 7, name: 'ci-hermes', status, config: {} } as any);
+    };
+
+    const commands = {
+      start: () => service.startApp({ actor: TEST_ACTOR, appUrn }),
+      stop: () => service.stopApp({ actor: TEST_ACTOR, appUrn }),
+      restart: () => service.restartApp({ actor: TEST_ACTOR, appUrn }),
+      update: () => service.updateApp({ actor: TEST_ACTOR, appUrn, performBackup: false }),
+      reset: () => service.resetApp({ actor: TEST_ACTOR, appUrn }),
+      uninstall: () => service.uninstallApp({ actor: TEST_ACTOR, appUrn, deleteAllData: false }),
+      startAndWait: () => service.startAppAndWait({ appUrn }),
+      restartAndWait: () => service.restartAppAndWait({ appUrn }),
+    };
+
+    const settledOn = (status: string, event: string) => {
+      expect(appsRepository.updateAppById).toHaveBeenLastCalledWith(7, { status });
+      expect(sseService.emit).toHaveBeenLastCalledWith('app', expect.objectContaining({ event, appStatus: status }));
+    };
+
+    // No `rolledBack` and no error code on any of these: a pull that failed, a `down` Docker refused, a reply that never came.
+    it.each([
+      ['start', 'start_error'],
+      ['restart', 'restart_error'],
+      ['update', 'update_error'],
+      ['uninstall', 'uninstall_error'],
+      ['startAndWait', 'start_error'],
+      ['restartAndWait', 'restart_error'],
+    ] as const)('a failed %s leaves an app whose containers run on running', async (command, event) => {
+      givenApp('running', upForHours);
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'Head "https://ghcr.io/v2/": no such host' } as any);
+
+      await commands[command]();
+      await flushMicrotasks();
+
+      settledOn('running', event);
+    });
+
+    it.each([
+      ['stop', 'stop_error'],
+      ['reset', 'reset_error'],
+    ] as const)('a failed %s that took the containers down all the same leaves the app stopped', async (command, event) => {
+      givenApp('running', nothing);
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'timed out' } as any);
+
+      await commands[command]();
+      await flushMicrotasks();
+
+      settledOn('stopped', event);
+    });
+
+    it('a failed restart that took the containers down leaves the app stopped', async () => {
+      givenApp('running', nothing);
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'compose up failed' } as any);
+
+      await commands.restart();
+      await flushMicrotasks();
+
+      settledOn('stopped', 'restart_error');
+    });
+
+    it('a failed install stays one when a start sent to it fails, whatever Docker lists', async () => {
+      givenApp('install_failed', upForHours);
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'summary-service keeps restarting' } as any);
+
+      await commands.start();
+      await flushMicrotasks();
+
+      settledOn('install_failed', 'start_error');
+    });
+  });
+
+  // RabbitMQ hands an uninstall a Hub restart cut off to the new process, whose worker finished it with nobody
+  // waiting for the reply. The app stayed listed as installed with nothing behind it (CI-Hub#2376).
+  describe('an uninstall whose publisher no longer waits', () => {
+    const appUrn = 'demo-app:ci-marketplace' as AppUrn;
+    const requestId = '00000000-0000-4000-8000-000000000020';
+    const message = { appUrn, command: 'uninstall', requestId, form: {}, deleteAllData: true } as any;
+    const flushMicrotasks = () => new Promise<void>((r) => setTimeout(r, 0));
+    let execute: ReturnType<typeof vi.fn>;
+
+    const uninstallEvents = () => sseService.emit.mock.calls.filter(([, event]) => (event as any).event === 'uninstall_success');
+
+    beforeEach(() => {
+      execute = vi.fn().mockResolvedValue({ success: true, message: 'uninstalled' });
+      commandFactory.createCommand.mockReturnValue({ execute } as any);
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 7, status: 'running', config: {} } as any);
+      backupManager.listBackupsByAppId.mockResolvedValue([]);
+    });
+
+    it('is finished by the worker after a Hub restart', async () => {
+      await service.invokeCommand(message, vi.fn());
+
+      expect(appsRepository.deleteAppById).toHaveBeenCalledExactlyOnceWith(7);
+      expect(uninstallEvents()).toEqual([['app', expect.objectContaining({ appUrn, appStatus: 'missing', warningCode: undefined })]]);
+      expect(operationRegistry.liveOperation(appUrn)).toBeUndefined();
+    });
+
+    it('is finished by the worker when the wait for its reply ran out first', async () => {
+      appEventsQueue.publish.mockResolvedValue({ success: false, message: 'timed out' } as any);
+      await service.uninstallApp({ actor: TEST_ACTOR, appUrn, deleteAllData: true });
+      await flushMicrotasks();
+      expect(appsRepository.deleteAppById).not.toHaveBeenCalled();
+      const [published] = appEventsQueue.publish.mock.calls[0];
+
+      await service.invokeCommand(published as any, vi.fn());
+
+      expect(appsRepository.deleteAppById).toHaveBeenCalledExactlyOnceWith(7);
+      expect(uninstallEvents()).toHaveLength(1);
+    });
+
+    it('leaves the backups and says where they are', async () => {
+      backupManager.listBackupsByAppId.mockResolvedValue([{ id: 'demo-app-1.tar.gz', size: 1, date: 1 }]);
+      backupManager.getAppBackupsHostDir.mockReturnValue('/srv/hub/backups/ci-marketplace/demo-app');
+
+      await service.invokeCommand(message, vi.fn());
+
+      expect(backupManager.deleteAppBackupsByUrn).not.toHaveBeenCalled();
+      expect(uninstallEvents()).toEqual([
+        [
+          'app',
+          expect.objectContaining({
+            warningCode: 'APP_UNINSTALL_PARTIAL_REMNANT',
+            warningDetail: '/srv/hub/backups/ci-marketplace/demo-app',
+          }),
+        ],
+      ]);
+    });
+
+    it('says nothing of backups the person chose to keep', async () => {
+      backupManager.listBackupsByAppId.mockResolvedValue([{ id: 'demo-app-1.tar.gz', size: 1, date: 1 }]);
+
+      await service.invokeCommand({ ...message, deleteAllData: false }, vi.fn());
+
+      expect(uninstallEvents()).toEqual([['app', expect.objectContaining({ warningCode: undefined })]]);
+    });
+
+    it.each([
+      ['its publisher, which still waits', requestId, 'uninstall'],
+      ['a newer command that holds the app', '00000000-0000-4000-8000-000000000021', 'start'],
+    ] as const)('leaves the record to %s', async (_case, holder, command) => {
+      operationRegistry.register(appUrn, { requestId: holder, command, tier: 'non_cancellable' });
+
+      await service.invokeCommand(message, vi.fn());
+
+      expect(execute).toHaveBeenCalledOnce();
+      expect(appsRepository.deleteAppById).not.toHaveBeenCalled();
+      expect(uninstallEvents()).toEqual([]);
+    });
+
+    it('keeps the app when it failed', async () => {
+      execute.mockResolvedValue({ success: false, message: 'Docker kept a container' });
+
+      await service.invokeCommand(message, vi.fn());
+
+      expect(appsRepository.deleteAppById).not.toHaveBeenCalled();
+    });
+
+    it('does nothing more for an app whose record is gone', async () => {
+      appsRepository.getAppByUrn.mockResolvedValue(undefined);
+
+      await service.invokeCommand(message, vi.fn());
+
+      expect(appsRepository.deleteAppById).not.toHaveBeenCalled();
+      expect(uninstallEvents()).toEqual([]);
     });
   });
 });
