@@ -22,6 +22,7 @@ import { assertAppIdFree, assertAppNameNotHubHost } from '../apps/app-id.helpers
 import { AppRuntimeMonitorService } from '../apps/app-runtime-monitor.service';
 import { AppsRepository } from '../apps/apps.repository';
 import { AppsService } from '../apps/apps.service';
+import { describeComposeOverrideViolations } from '../apps/compose-override-sandbox';
 import { InstallPipelineTracker } from '../apps/install-pipeline.tracker';
 import { BackupManager } from '../backups/backup.manager';
 import { TailscaleService } from '../tailscale/tailscale.service';
@@ -3107,6 +3108,26 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
   }
 
   /**
+   * Refuses to take a running app down for a backup, a restore or a reset when the start afterwards would fail, because
+   * the app sandbox doesn't allow its user config. Nothing starts a stopped app, so for one they go ahead.
+   */
+  public async assertCanStartAgain(appUrn: AppUrn, status: AppStatus): Promise<void> {
+    if (status !== 'running') {
+      return;
+    }
+
+    const violations = await this.dockerService.userConfigViolations(appUrn);
+
+    if (violations.length > 0) {
+      throw new TranslatableError(
+        'APP_ERROR_USER_CONFIG_NOT_ALLOWED',
+        { id: appUrn, details: describeComposeOverrideViolations(violations) },
+        HttpStatus.CONFLICT,
+      );
+    }
+  }
+
+  /**
    * Reset an app by its ID
    */
   public async resetApp(params: { appUrn: AppUrn; force?: boolean; actor: LifecycleActor }) {
@@ -3124,6 +3145,7 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
 
     // Reset wipes volumes + app-data — guard the shared memory provider before it runs.
     await this.assertMemoryProviderNotInUse(appUrn, force);
+    await this.assertCanStartAgain(appUrn, app.status);
 
     const appStatusBeforeReset = app?.status;
     await this.appRepository.updateAppById(app.id, { status: 'resetting' });

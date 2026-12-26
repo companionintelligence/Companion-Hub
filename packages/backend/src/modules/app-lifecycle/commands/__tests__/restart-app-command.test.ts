@@ -71,6 +71,7 @@ describe('RestartAppCommand — pull policy', () => {
       composeApp: vi.fn(async (_urn: string, args: string) => {
         composeArgs.push(args);
       }),
+      assertUserConfigInSandbox: vi.fn().mockResolvedValue(undefined),
       removeAppNetworks: vi.fn().mockResolvedValue(undefined),
       waitForManagedAppContainersReady: vi.fn().mockResolvedValue({ ok: true, message: 'All containers came up' }),
     };
@@ -228,6 +229,19 @@ describe('RestartAppCommand — pull policy', () => {
 
     expect(result).toMatchObject({ success: false, errorCode: 'rocm_kfd_missing', rolledBack: true });
     expect(composeArgs).not.toContain('down --remove-orphans');
+  });
+
+  // `up` refuses such a config too, but by then `down` has removed the running app.
+  it('refuses a user config the sandbox does not allow before it takes the app down', async () => {
+    const ensured = vi.spyOn(command as any, 'ensureAppDir');
+    dockerService.assertUserConfigInSandbox.mockRejectedValue(new Error(`App "test-app" has a user config the app sandbox doesn't allow`));
+
+    const result = await command.execute(appUrn, {});
+
+    expect(result).toMatchObject({ success: false, rolledBack: true, message: expect.stringContaining('user config the app sandbox') });
+    // The sandbox compares the user config with the compose file, so that has to be the new one.
+    expect(ensured.mock.invocationCallOrder[0]).toBeLessThan(dockerService.assertUserConfigInSandbox.mock.invocationCallOrder[0]);
+    expect(dockerService.composeApp).not.toHaveBeenCalled();
   });
 
   // An app whose folder an update deleted while its containers went on running. Nothing can bring it

@@ -46,6 +46,14 @@ export class RestartAppCommand extends AppLifecycleCommand {
         return { ...(await this.handleAppError(err, appUrn, 'restart')), rolledBack: true };
       }
 
+      // `up` refuses a user config the sandbox doesn't allow too, but by then `down` has removed the running app. The
+      // sandbox compares it with the compose file, so this comes after `ensureAppDir`.
+      try {
+        await dockerService.assertUserConfigInSandbox(appUrn);
+      } catch (err) {
+        return { ...(await this.handleAppError(err, appUrn, 'restart')), rolledBack: true };
+      }
+
       // Not `form.exposedLocal`, which a Private VPN app leaves off: its routes go through Traefik too.
       const exposedThroughTraefik = getEffectiveExposureMode(form) !== 'local';
 

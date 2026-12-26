@@ -7,6 +7,7 @@ import { AppHelpers } from '@/modules/apps/app.helpers';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { customAppMainPortAvoids, ensureCustomAppHostPort, hubHostPorts, mappedHostPorts } from '@/modules/custom-apps/custom-app-host-port';
 import { appUrnLabelSets, listContainersMatchingAnyLabelSets } from '@/modules/docker/hub-container-query';
+import { DockerService } from '@/modules/docker/docker.service';
 import { TraefikConfigService } from '@/modules/docker/traefik-config.service';
 import { PortManagerService } from '@/modules/network/port-manager.service';
 import type { AppEventFormInput } from '@/modules/queue/entities/app-events';
@@ -116,6 +117,20 @@ export class StartAppCommand extends AppLifecycleCommand {
         await this.ensureAppDir(appUrn, form);
       } catch (err) {
         return refused(err);
+      }
+
+      // `up` refuses a user config the sandbox doesn't allow too, but by then the Hub, Traefik and the VPN sidecar have
+      // left the app's network (`removeStaleAppNetworks`), and the public and VPN addresses of an app that was up fail.
+      // The sandbox compares it with the compose file, so this comes after `ensureAppDir`.
+      try {
+        await this.moduleRef.get(DockerService, { strict: false }).assertUserConfigInSandbox(appUrn);
+      } catch (err) {
+        // An app none of whose containers is up has stopped, whatever its row says: `ensureAppDir` has pruned them. It
+        // keeps the status it had when Docker can't say.
+        const up = await listContainersMatchingAnyLabelSets(this.docker, appUrnLabelSets(appUrn), true, {
+          status: ['running', 'restarting', 'paused'],
+        }).catch(() => undefined);
+        return { ...(await refused(err)), rolledBack: up?.length !== 0 };
       }
 
       if (form.onlyRecreateChanged) {
