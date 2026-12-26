@@ -285,6 +285,14 @@ It must work under Windows PowerShell 5.1, which the installers use: keep double
 of any `--format` template it passes to docker, because 5.1 drops them, and name a label
 with a Go raw string in backticks instead.
 
+Stopping an app removes its containers, and so does an uninstall that keeps the data, so
+`-DeleteAppData` doesn't rely on containers alone to find the apps. As `apt purge` does, it also
+takes the volumes of every app with a folder in the data folder (`apps/<store>/<app>` or
+`app-data/<store>/<app>`), which gives the app's compose project. A project of that name with
+containers that the Hub didn't label keeps its volumes. Two things can stay: a volume without a
+name, if its app had no containers then, as Docker records nothing that ties it to the app, and,
+with a custom App data path, the volumes of an app that was removed from the Hub with its data kept.
+
 Where the desktop app set up the Docker engine in WSL, `docker.exe` is in
 `%ProgramW6432%\Docker\Docker\resources\bin` and not on PATH. The script and the Scoop
 uninstaller look there when PATH has no `docker`. That engine answers only while its WSL distro
@@ -345,9 +353,8 @@ Scoop runs its uninstaller on `scoop update` too, and that one returns at once t
 `scoop uninstall` keeps the data, with `--purge` too, which only clears what Scoop itself persists.
 To delete the data as well, first uninstall Companion Hub in Windows Settings with "Delete the
 application data" ticked, then run `scoop uninstall companion-hub`. After a `scoop uninstall`, run
-`uninstall-cleanup.ps1 -DeleteAppData` from this repository: it deletes the Hub's data folder, tunnel
-token and volumes, but not the apps' Docker volumes, as it finds those through the apps' containers,
-which are gone by then.
+`uninstall-cleanup.ps1 -DeleteAppData` from this repository: it deletes the Hub's data folder, the
+tunnel token, and the Docker volumes of the Hub and its apps.
 
 ### Nix
 

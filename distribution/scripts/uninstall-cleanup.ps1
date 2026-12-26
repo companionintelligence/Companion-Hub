@@ -273,6 +273,25 @@ $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
 # Where the desktop app keeps the Hub's data. The Docker cleanup reads the Hub's engine from it.
 $hubDataDir = Join-Path $appData 'companion-hub'
 
+# Every user profile. The paths come from the registry (authoritative even when a profile is relocated).
+# Other users' profiles are only reachable when the uninstaller runs elevated (per-machine installs), so
+# this is best-effort.
+$profilePaths = @()
+try {
+    $profilePaths = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction Stop |
+        ForEach-Object { (Get-ItemProperty $_.PSPath -Name ProfileImagePath -ErrorAction SilentlyContinue).ProfileImagePath } |
+        # ProfileImagePath is REG_EXPAND_SZ and may hold unexpanded vars (e.g. %SystemDrive%);
+        # expand before Test-Path so those profiles aren't silently skipped. No-op if already literal.
+        ForEach-Object { if ($_) { [Environment]::ExpandEnvironmentVariables($_) } } |
+        Where-Object { $_ -and (Test-Path $_ -ErrorAction SilentlyContinue) }
+}
+catch {
+    Write-CleanupLog 'WARN' 'Unable to enumerate user profiles; cleaning the current user only'
+}
+# The Hub's data folder in each of them. It records which apps were installed, which -DeleteAppData needs
+# for their Docker volumes before it deletes the folder.
+$hubDataDirs = @($hubDataDir) + @($profilePaths | ForEach-Object { Join-Path $_ 'AppData\Roaming\companion-hub' })
+
 if ($CheckEngine) {
     Write-CleanupLog 'INFO' 'Checking the Docker engine only; nothing is removed'
 }
@@ -503,11 +522,47 @@ function Stop-HubAndApps {
     Stop-Containers 'its database and apps, which can take a few minutes' ($running | Where-Object { $_ -notin $hub })
 }
 
+# Each app's compose project, <app>_<store>, by the folders the Hub keeps for it: apps\<store>\<app> while
+# it is installed, and app-data\<store>\<app> also once it was removed with its data kept. The same folders
+# that list_app_projects reads in the deb and rpm scripts.
+function Get-RecordedAppProjects {
+    param([string[]]$DataDirs)
+    $projects = foreach ($dataDir in ($DataDirs | Where-Object { $_ })) {
+        foreach ($folder in @('apps', 'app-data')) {
+            $root = [IO.Path]::Combine($dataDir, $folder)
+            foreach ($store in (Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+                foreach ($app in (Get-ChildItem -LiteralPath $store.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+                    "$($app.Name)_$($store.Name)"
+                }
+            }
+        }
+    }
+    $projects | Where-Object { $_ -match '^[A-Za-z0-9][A-Za-z0-9_.-]*$' } | Select-Object -Unique
+}
+
+# Stopping an app removes its containers, and so does an uninstall that keeps the data. Its volumes stay,
+# with no container left to say that they are a Hub app's. So -DeleteAppData also takes the volumes compose
+# labelled for each project in $Projects. None of those had a container with the Hub's label, so one that
+# has containers all the same is another project of that name, and keeps its volumes.
+function Remove-RecordedAppVolumes {
+    param([string[]]$Projects)
+    foreach ($project in $Projects) {
+        $volumes = @(docker volume ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}' 2>$null | Where-Object { $_ })
+        if (-not $volumes) { continue }
+        if (docker ps -a -q --filter "label=com.docker.compose.project=$project" 2>$null) {
+            Write-CleanupLog 'INFO' "Keeping the volumes of ${project}: its containers are not the Hub's"
+            continue
+        }
+        foreach ($volume in $volumes) { $null = Invoke-CleanupCommand @('volume', 'rm', $volume) }
+    }
+}
+
 # Marketplace apps run as their own compose projects (<app>_<store>), separate from
 # the Hub stack. New apps carry `ci-hub.managed=true`; pre-rename apps carry
 # `ci-os-hub.managed=true`. Discover the union, then remove each project's
 # containers, networks (except the shared Hub networks), volumes, and images.
 function Remove-MarketplaceApps {
+    param([string[]]$DataDirs)
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { return }
 
     $managedProjects = @()
@@ -560,12 +615,16 @@ function Remove-MarketplaceApps {
 
         foreach ($img in $projectImages) { if ($img) { Invoke-CleanupCommand @('image', 'rm', '-f', $img) } }
     }
+
+    if ($DeleteAppData) {
+        Remove-RecordedAppVolumes (Get-RecordedAppProjects $DataDirs | Where-Object { $_ -notin $managedProjects })
+    }
 }
 
 if (Get-Command docker -ErrorAction SilentlyContinue) {
     $engineAnswers = Test-DockerEngine
     if ($engineAnswers -and -not $DeleteAppData) { Stop-HubAndApps }
-    Remove-MarketplaceApps
+    Remove-MarketplaceApps $hubDataDirs
 
     $hubImages = @(Get-ProjectImageIds 'ci-os-hub') + @(Get-ProjectImageIds 'ci-hub') |
         Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
@@ -700,23 +759,8 @@ if (Remove-UserPathEntry (Join-Path $localAppData 'Companion Hub\bin')) {
 }
 
 # All user profiles — parity with the Debian postrm, which cleans every user's home
-# (root + uid>=1000), not just the one running the uninstall. Profile paths come from
-# the registry (authoritative even when a profile is relocated). Other users' profiles
-# are only reachable when the uninstaller runs elevated (per-machine installs), so this
-# is best-effort; Remove-IfExists is idempotent, so re-touching the current user is a no-op.
-$profilePaths = @()
-try {
-    $profilePaths = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction Stop |
-        ForEach-Object { (Get-ItemProperty $_.PSPath -Name ProfileImagePath -ErrorAction SilentlyContinue).ProfileImagePath } |
-        # ProfileImagePath is REG_EXPAND_SZ and may hold unexpanded vars (e.g. %SystemDrive%);
-        # expand before Test-Path so those profiles aren't silently skipped. No-op if already literal.
-        ForEach-Object { if ($_) { [Environment]::ExpandEnvironmentVariables($_) } } |
-        Where-Object { $_ -and (Test-Path $_ -ErrorAction SilentlyContinue) }
-}
-catch {
-    Write-CleanupLog 'WARN' 'Unable to enumerate user profiles; cleaned current user only'
-}
-
+# (root + uid>=1000), not just the one running the uninstall. Remove-IfExists is idempotent,
+# so re-touching the current user is a no-op.
 foreach ($profilePath in $profilePaths) {
     Remove-HubUserFiles (Join-Path $profilePath 'AppData\Roaming') (Join-Path $profilePath 'AppData\Local') (Join-Path $profilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup')
 }
