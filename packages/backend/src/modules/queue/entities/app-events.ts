@@ -72,6 +72,8 @@ const commonAppCommandSchema = z.object({
   ]),
   appUrn: zodAppUrn,
   form: queueAppFormSchema,
+  // Set for a start or restart: the app's status when it was requested, where a cancelled one puts it back.
+  statusBefore: z.string().optional(),
   requestId: z.uuid(),
 });
 
@@ -133,8 +135,8 @@ export const appEventResultSchema = z.object({
   // the record); reserved so Phase 2-4 ops can report where they landed.
   cancelledStatus: z.string().optional(),
   // Set by a failed update: the previous version is back in place (and running again, if it was running).
-  // Set by a backup refused before it stopped the app, or a start or restart refused before it touched a
-  // container: the app is as it was.
+  // Set by a backup refused before it stopped the app, or a start or restart refused or cancelled before it
+  // touched a container: the app is as it was.
   rolledBack: z.boolean().optional(),
 });
 

@@ -324,6 +324,22 @@ describe('SSEService app stream', () => {
       expect(JSON.parse(second.data as string)).toEqual(step('verifying'));
     });
 
+    // The page offers Cancel only while it knows of the download.
+    it("gets a restart's download right after the hello, until the restart goes on", async () => {
+      const restarting = { event: 'status_change', appUrn, appStatus: 'restarting' } as const;
+      service.emit('app', { ...restarting, updatePhase: 'pulling' });
+
+      const during = collect(2);
+      service.emit('app', { event: 'install_queue', active: null, queued: [] });
+      expect(JSON.parse((await during)[1].data as string)).toEqual({ ...restarting, updatePhase: 'pulling' });
+
+      service.emit('app', restarting);
+
+      const after = collect(2);
+      service.emit('app', { event: 'install_queue', active: null, queued: [] });
+      expect(JSON.parse((await after)[1].data as string).event).toBe('install_queue');
+    });
+
     // An install sent during the update is refused, and its call says so twice in `operation_change`.
     it('still gets it after operation_change events for the app', async () => {
       service.emit('app', step('verifying'));

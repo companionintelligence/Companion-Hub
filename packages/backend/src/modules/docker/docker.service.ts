@@ -49,6 +49,7 @@ import {
 import { appUrnLabelSets, listContainersMatchingAnyLabelSets, managedAppLabelSets } from './hub-container-query';
 import { removeComposeProjectVolumes, removeContainers } from './app-container-removal';
 import { appComposeEnvironment } from './app-compose-environment';
+import { isForPlatform, parseComposeConfigImages } from './compose-config-images';
 import { composeMaySignInToDockerHub, repairHubDockerConfig } from './docker-credential-helpers';
 import { isDockerHubRateLimitError } from './docker-hub-rate-limit';
 import {
@@ -218,8 +219,8 @@ const formatSeconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
 /** Grace period between SIGTERM and SIGKILL for a canceled Compose child process. */
 const COMPOSE_CANCEL_SIGKILL_GRACE_MS = 5_000;
 
-/** The compose subcommands that create containers, and so read an app's user config to decide what they run. */
-const CONTAINER_CREATING_COMPOSE_VERBS = new Set(['up', 'create', 'run']);
+/** The compose subcommands that download or run what an app's user config names, so it is checked first. */
+const USER_CONFIG_COMPOSE_VERBS = new Set(['pull', 'up', 'create', 'run']);
 
 /**
  * The compose subcommands that start containers. Docker sets up a container's bind mounts on every
@@ -1641,6 +1642,35 @@ export class DockerService {
 
   /** The app's bind mounts as `docker compose config` resolves them. Public so tests can stand it in. */
   public async readAppBindMounts(appUrn: AppUrn, signal?: AbortSignal): Promise<BindMountRef[]> {
+    return parseComposeConfigBindMounts(await this.readAppComposeConfig(appUrn, signal));
+  }
+
+  /**
+   * The app's services by whether the image each one runs is on this computer. Judged as `up --pull missing`
+   * does: with the user config merged in, and an image for another platform than the service asks for is missing.
+   */
+  public async servicesByImageHere(appUrn: AppUrn, signal?: AbortSignal): Promise<{ here: string[]; missing: string[] }> {
+    // `config` loads every file an override names, so a user config the sandbox refuses must not get that far.
+    await this.assertUserConfigInSandbox(appUrn);
+    const here: string[] = [];
+    const missing: string[] = [];
+    for (const { service, image, platform } of parseComposeConfigImages(await this.readAppComposeConfig(appUrn, signal))) {
+      const local = await this.docker
+        .getImage(image)
+        .inspect()
+        .catch((error: unknown) => {
+          if (this.isResourceMissingError(error)) {
+            return null;
+          }
+          throw error;
+        });
+      (local && (!platform || isForPlatform(local.Architecture, platform)) ? here : missing).push(service);
+    }
+    return { here, missing };
+  }
+
+  /** What `docker compose config` prints for the app. It holds the app's secrets, so it must not reach a log. */
+  private async readAppComposeConfig(appUrn: AppUrn, signal?: AbortSignal): Promise<string> {
     const { args } = await this.getBaseComposeArgsApp(appUrn);
     const composeFile = await this.appFilesManager.getDockerComposeYaml(appUrn);
     let command: string[];
@@ -1653,8 +1683,7 @@ export class DockerService {
       }
       command = ['docker-compose', ...args, 'config'];
     }
-    const output = await this.captureComposeOutput(command, path.dirname(composeFile.path), signal);
-    return parseComposeConfigBindMounts(output);
+    return this.captureComposeOutput(command, path.dirname(composeFile.path), signal);
   }
 
   /**
@@ -1733,7 +1762,7 @@ export class DockerService {
    */
   public async composeApp(appUrn: AppUrn, command: string, signal?: AbortSignal) {
     const verb = command.trim().split(/\s+/)[0];
-    if (verb && CONTAINER_CREATING_COMPOSE_VERBS.has(verb)) {
+    if (verb && USER_CONFIG_COMPOSE_VERBS.has(verb)) {
       await this.assertUserConfigInSandbox(appUrn);
     }
     if (verb && CONTAINER_STARTING_COMPOSE_VERBS.has(verb)) {

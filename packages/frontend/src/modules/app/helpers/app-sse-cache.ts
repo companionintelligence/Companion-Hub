@@ -73,7 +73,7 @@ export type AppSsePayload = {
   /** Install ticks only, once Docker has reported layer sizes: the image download so far. */
   downloadedBytes?: number;
   totalBytes?: number;
-  /** An update's `status_change` only: the step it is in. */
+  /** The `status_change` of an update, start or restart only: the step it is in. */
   updatePhase?: UpdatePhase;
   /** A backup or restore under way, alone or within an update: its step and how far it has got. */
   dataProgress?: DataProgress;
@@ -86,10 +86,12 @@ const LIFECYCLE_INVALIDATE_EVENTS = new Set([
   'install_error',
   'start_success',
   'start_error',
+  'start_cancelled',
   'stop_success',
   'stop_error',
   'restart_success',
   'restart_error',
+  'restart_cancelled',
   'update_success',
   'update_error',
   'update_cancelled',
@@ -404,7 +406,7 @@ export function handleAppSseEvent(queryClient: QueryClient, data: AppSsePayload)
   }
 
   if (LIFECYCLE_INVALIDATE_EVENTS.has(event)) {
-    if (event === 'update_success' || event === 'update_error' || event === 'update_cancelled') {
+    if (/^(update|start|restart)_/.test(event)) {
       setUpdatePhase(urn, null);
     }
     // A backup, restore or update that ended: the next one must not open on this one's last figure.
@@ -433,8 +435,8 @@ export function handleAppSseEvent(queryClient: QueryClient, data: AppSsePayload)
     return;
   }
 
-  // An update's step: the app page shows it and whether the update can still be cancelled.
-  if (appStatus === 'updating' && data.updatePhase) {
+  // The step of an update, start or restart: the app page shows it and whether the command can still be cancelled.
+  if (appStatus && data.updatePhase) {
     setCachedAppStatus(queryClient, appUrn, appStatus);
     setUpdatePhase(urn, data.updatePhase);
     setDataProgress(urn, data.dataProgress ?? null);

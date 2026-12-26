@@ -189,6 +189,16 @@ describe('handleAppSseEvent', () => {
     expect(queryClient.invalidateQueries).not.toHaveBeenCalled();
   });
 
+  it.each(['starting', 'restarting'])('records that an app which is %s downloads, and that it has gone on', (appStatus) => {
+    const event = { event: 'status_change', appUrn: 'uptime-kuma:ci-marketplace', appStatus } as const;
+
+    handleAppSseEvent(queryClient as unknown as QueryClient, { ...event, updatePhase: 'pulling' });
+    expect(setUpdatePhase).toHaveBeenLastCalledWith('uptime-kuma:ci-marketplace', 'pulling');
+
+    handleAppSseEvent(queryClient as unknown as QueryClient, event);
+    expect(setUpdatePhase).toHaveBeenLastCalledWith('uptime-kuma:ci-marketplace', null);
+  });
+
   it.each(['backing_up', 'restoring', 'updating'])('records the figures of %s without refetching anything', (appStatus) => {
     const dataProgress = { step: 'archiving', doneBytes: 9, totalBytes: 21 } as const;
     handleAppSseEvent(
@@ -231,6 +241,13 @@ describe('handleAppSseEvent', () => {
 
   it.each(['update_success', 'update_error', 'update_cancelled'])("forgets the update's step and refetches the app on %s", (event) => {
     handleAppSseEvent(queryClient as unknown as QueryClient, { event, appUrn: 'uptime-kuma:ci-marketplace', appStatus: 'running' });
+
+    expect(setUpdatePhase).toHaveBeenCalledWith('uptime-kuma:ci-marketplace', null);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(INVALIDATED_PER_APP_EVENT);
+  });
+
+  it.each(['start_cancelled', 'restart_cancelled'])('forgets the download and refetches the app on %s', (event) => {
+    handleAppSseEvent(queryClient as unknown as QueryClient, { event, appUrn: 'uptime-kuma:ci-marketplace', appStatus: 'stopped' });
 
     expect(setUpdatePhase).toHaveBeenCalledWith('uptime-kuma:ci-marketplace', null);
     expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(INVALIDATED_PER_APP_EVENT);

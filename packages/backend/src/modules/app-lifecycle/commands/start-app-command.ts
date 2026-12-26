@@ -15,7 +15,7 @@ import type { AppUrn } from '@ci-hub/common/types';
 import { isPortExposeApp } from '@ci-hub/common/schemas';
 import type Dockerode from 'dockerode';
 import { createAppFilesMissingError } from './app-lifecycle-errors';
-import { AppLifecycleCommand } from './command';
+import { AppLifecycleCommand, type CommandExecutionContext } from './command';
 import { hostPortMoveOf } from './main-host-port';
 
 /**
@@ -26,9 +26,12 @@ import { hostPortMoveOf } from './main-host-port';
  * decides, which is what a Hub boot wants (see `AppLifecycleService.restartRunningApps`) and what the
  * start after an update wants, since the update command has just started the new version
  * (see `AppLifecycleService.updateApp`).
+ *
+ * `imagesFetched` is a start that has asked the registry already (`fetchImagesFirst`). `--pull missing` keeps
+ * `up` from asking again, which a `pull_policy: always` in the app's user config would make it do.
  */
-export function startComposeCommand(options: { forcePull: boolean; onlyRecreateChanged?: boolean }): string {
-  return ['up', '--detach', options.onlyRecreateChanged ? '' : '--force-recreate', '--remove-orphans', options.forcePull ? '--pull always' : '']
+export function startComposeCommand(options: { imagesFetched: boolean; onlyRecreateChanged?: boolean }): string {
+  return ['up', '--detach', options.onlyRecreateChanged ? '' : '--force-recreate', '--remove-orphans', options.imagesFetched ? '--pull missing' : '']
     .filter(Boolean)
     .join(' ');
 }
@@ -54,7 +57,7 @@ export async function removeRestartingAppContainers(docker: Pick<Dockerode, 'lis
 }
 
 export class StartAppCommand extends AppLifecycleCommand {
-  public async execute(appUrn: AppUrn, form: AppEventFormInput) {
+  public async execute(appUrn: AppUrn, form: AppEventFormInput, ctx?: CommandExecutionContext) {
     const logger = this.moduleRef.get(LoggerService, { strict: false });
     const appFilesManager = this.moduleRef.get(AppFilesManager, { strict: false });
     const appHelpers = this.moduleRef.get(AppHelpers, { strict: false });
@@ -90,8 +93,7 @@ export class StartAppCommand extends AppLifecycleCommand {
       // Refused before any container was touched: an app that was up stays up, so it keeps the status it had.
       // A custom app's new host port is already on its row, so the move is reported as on any failure.
       const refused = async (err: unknown) => ({
-        ...(await this.handleAppError(err, appUrn, 'start')),
-        rolledBack: true,
+        ...(await this.endedBeforeTouching(err, appUrn, 'start', ctx)),
         movedHostPort: hostPortMoveOf(form, refusedHostPorts, portOnStart),
       });
 
@@ -105,6 +107,9 @@ export class StartAppCommand extends AppLifecycleCommand {
         return refused(err);
       }
 
+      const forcePull = !form.skipPull && config.force_pull;
+      let warningCode: string | undefined;
+
       // Before the compose file: a router rule may name only the hosts this env sets (`hostVariables`), so a
       // custom app's first start, with no env yet, lost every such rule. An env that can't be written
       // refuses the start like a compose that can't be built, before any container is touched.
@@ -115,6 +120,10 @@ export class StartAppCommand extends AppLifecycleCommand {
         }
 
         await this.ensureAppDir(appUrn, form);
+
+        if (forcePull) {
+          warningCode = await this.fetchImagesFirst(appUrn, 'start', ctx);
+        }
       } catch (err) {
         return refused(err);
       }
@@ -144,12 +153,11 @@ export class StartAppCommand extends AppLifecycleCommand {
         }
       }
 
-      const forcePull = !form.skipPull && config.force_pull;
       // Another program can hold the port the app starts on. Move the app off it, as install does, rather than fail.
       await this.composeUpRecordingPulls(
         appUrn,
         form,
-        startComposeCommand({ forcePull, onlyRecreateChanged: form.onlyRecreateChanged }),
+        startComposeCommand({ imagesFetched: forcePull, onlyRecreateChanged: form.onlyRecreateChanged }),
         3,
         undefined,
         {
@@ -173,7 +181,12 @@ export class StartAppCommand extends AppLifecycleCommand {
 
       logger.info(`App ${appUrn} started`);
 
-      return { success: true, message: `App ${appUrn} started successfully`, movedHostPort: hostPortMoveOf(form, refusedHostPorts, portOnStart) };
+      return {
+        success: true,
+        message: `App ${appUrn} started successfully`,
+        movedHostPort: hostPortMoveOf(form, refusedHostPorts, portOnStart),
+        warningCode,
+      };
     } catch (err) {
       // The row, config and app.env stay on a port the run moved to, whatever failed after the move.
       return { ...(await this.handleAppError(err, appUrn, 'start')), movedHostPort: hostPortMoveOf(form, refusedHostPorts, portOnStart) };

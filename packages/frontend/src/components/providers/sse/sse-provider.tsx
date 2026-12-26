@@ -6,6 +6,7 @@ import { usesSameOriginHubApi } from '@/lib/hub-runtime-mode';
 import { visibleCopyKey } from '@/lib/paid-surfaces';
 import { appServiceFailureText } from '@/modules/app/helpers/app-service-failure';
 import { cachedAppName, handleAppSseEvent, invalidateAppRecords, type AppSsePayload } from '@/modules/app/helpers/app-sse-cache';
+import { forgetUpdatePhases } from '@/modules/app/helpers/use-update-phase';
 import { extractAppUrn } from '@/utils/app-helpers';
 import type { AppServiceFailure } from '@ci-hub/common/schemas';
 import type { AppUrn } from '@ci-hub/common/types';
@@ -114,10 +115,14 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
     });
   };
 
-  const showSuccessOrPortMoved = (successKey: string, appName: string, moved: AppSsePayload['movedHostPort']) => {
+  const showSuccessOrPortMoved = (successKey: string, appName: string, moved: AppSsePayload['movedHostPort'], warningCode?: string) => {
+    const imageUnchecked = warningCode === 'APP_STARTED_WITHOUT_IMAGE_CHECK';
+    if (imageUnchecked) {
+      toast.warning(t('APP_STARTED_WITHOUT_IMAGE_CHECK', { id: appName }), { duration: 10000 });
+    }
     if (moved) {
       showPortMoved(appName, moved);
-    } else {
+    } else if (!imageUnchecked) {
       toast.success(t(successKey, { id: appName }));
     }
   };
@@ -197,6 +202,7 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
 
   useSSE({
     topic: 'app',
+    onOpen: forgetUpdatePhases,
     onEvent: (data) => {
       const payload = data as AppSsePayload;
       const { event, appUrn, error, errorCode, settingsPath, serviceFailure, warningCode, warningDetail, movedHostPort, rolledBack } = payload;
@@ -317,7 +323,10 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
           }
           break;
         case 'start_success':
-          showSuccessOrPortMoved('APP_START_SUCCESS', appName, movedHostPort);
+          showSuccessOrPortMoved('APP_START_SUCCESS', appName, movedHostPort, warningCode);
+          break;
+        case 'start_cancelled':
+          toast.success(t('APP_START_CANCELLED', { id: appName }));
           break;
         case 'start_error':
           if (showRefusalToast(errorCode, appUrn, appName, settingsPath)) {
@@ -392,7 +401,10 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
           showLogsErrorToast('APP_ERROR_APP_FAILED_TO_RESET_TOAST', appName, commandFailure);
           break;
         case 'restart_success':
-          showSuccessOrPortMoved('APP_RESTART_SUCCESS', appName, movedHostPort);
+          showSuccessOrPortMoved('APP_RESTART_SUCCESS', appName, movedHostPort, warningCode);
+          break;
+        case 'restart_cancelled':
+          toast.success(t('APP_RESTART_CANCELLED', { id: appName }));
           break;
         case 'restart_error':
           if (showRefusalToast(errorCode, appUrn, appName, settingsPath)) {
