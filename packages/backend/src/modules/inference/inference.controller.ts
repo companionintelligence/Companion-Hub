@@ -820,7 +820,7 @@ export class InferenceController {
     // Automatic recommendations remain local-platform-aware; this exception only preserves remote
     // endpoint configuration and lets the live probe decide what that server actually serves.
     const availableModels = this.modelRegistry.getModelsForHardware(tier, profile, { includeRemoteHostBackends: true });
-    const budget = await this.memoryManager.calculateBudget(profile);
+    const budget = await this.memoryManager.calculateBudget(profile, installBackend);
     const status = await this.router.getStatus();
 
     const totalMemoryMb = recommendedModels.reduce((sum, m) => sum + m.runtime.memoryFootprintMb, 0);

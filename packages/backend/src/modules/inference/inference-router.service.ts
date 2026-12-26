@@ -1217,7 +1217,7 @@ export class InferenceRouterService implements OnApplicationBootstrap {
     if (plan.unmeasured) {
       return this.loadUnmeasured(catalogId, { backend: backendType, backendModelId }, plan, plan.unmeasured.ceilingMb);
     }
-    const fit = await this.memoryManager.canFitModel(profile, footprint);
+    const fit = await this.memoryManager.canFitModel(profile, footprint, backendType);
     if (!fit.fits) {
       // Every refusal from here on is for want of memory.
       const systemRam = loadsIntoSystemRam(profile);
@@ -1250,7 +1250,7 @@ export class InferenceRouterService implements OnApplicationBootstrap {
         // Nothing was freed, so there is nothing to wait for.
         return { loaded: false, reason: `${catalogId} does not fit: ${refused.backend} refused to unload ${refused.backendModelId}`, ...memory };
       }
-      if (!(await this.waitForFit(footprint))) {
+      if (!(await this.waitForFit(footprint, backendType))) {
         const unloaded = evicted.map((c) => c.backendModelId).join(', ');
         if (refused) {
           return {
@@ -1594,7 +1594,7 @@ export class InferenceRouterService implements OnApplicationBootstrap {
       // Lemonade's cache is this plan's to choose (below), so it starts from the 16-bit cost.
       probeContextCost(backend, { ...curated, backendModelId: target.backendModelId }, target.backend === 'lemonade' ? 'f16' : undefined),
       this.memoryManager.footprintSighting(profile, target.backend, target.backendModelId),
-      this.memoryManager.loadHeadroomMb(profile),
+      this.memoryManager.loadHeadroomMb(profile, target.backend),
       // Not counting what the model itself holds now: a resident model is not its own competition.
       // Read beside the headroom so both come from one observation.
       this.memoryManager.modelCeilingMb(profile, target.backend, target.backendModelId),
@@ -2045,12 +2045,12 @@ export class InferenceRouterService implements OnApplicationBootstrap {
    * MemAvailable, so re-using the profile read before the unload capped it at the pre-eviction
    * figure, and an eviction that had worked was reported as a refusal (FIT-2 in the #1679 audit).
    */
-  private async waitForFit(footprintMb: number): Promise<boolean> {
+  private async waitForFit(footprintMb: number, backend: InferenceBackendType): Promise<boolean> {
     for (let attempt = 0; attempt < EVICTION_SETTLE_ATTEMPTS; attempt++) {
       if (attempt > 0) await this.delay(EVICTION_SETTLE_INTERVAL_MS);
       this.memoryManager.invalidateObservation();
       const profile = await this.hardwareInspector.getProfile({ freshRam: true });
-      if ((await this.memoryManager.canFitModel(profile, footprintMb)).fits) return true;
+      if ((await this.memoryManager.canFitModel(profile, footprintMb, backend)).fits) return true;
     }
     return false;
   }

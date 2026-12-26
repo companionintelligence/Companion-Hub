@@ -1,4 +1,4 @@
-import type { HardwareProfile } from '../types/inference.js';
+import type { HardwareProfile, InferenceBackendType } from '../types/inference.js';
 
 /** What of a {@link HardwareProfile} says where its models go. */
 export type ModelHardware = {
@@ -75,4 +75,27 @@ export function cardTooSmallForModels({ gpu, ram }: ModelHardware): boolean {
  */
 export function discreteVramUnknown({ gpu }: Pick<ModelHardware, 'gpu'>): boolean {
   return gpu.available && !gpu.unifiedMemory && !(gpu.vramMb > 0) && !((gpu.poolVramMb ?? 0) > 0);
+}
+
+/**
+ * A Ryzen AI Max, by the name of its processor or of its graphics (Radeon 8060S). Its graphics (gfx1151) are the only ones
+ * in an AMD processor that Ollama uses unless OLLAMA_IGPU_ENABLE is set. With any other it runs models on the processor, in
+ * ordinary memory.
+ */
+export function isRyzenAiMax({ gpu, cpu }: { gpu: { model: string }; cpu: { model: string } }): boolean {
+  return /ryzen ai max/i.test(cpu.model) || /radeon 80\d0s/i.test(gpu.model);
+}
+
+/**
+ * The most an engine's models can take where the graphics share the computer's memory, in MB: what the graphics can
+ * address (`vramMb`), which on an AMD APU is the driver's carve-out plus GTT. No limit without such graphics or without a
+ * figure.
+ *
+ * Nor for Ollama where it leaves the graphics out ({@link isRyzenAiMax}). Their figure is half of the memory, or 3 GB up to
+ * Linux 5.15, and by it the Hub refused to load models it had suggested itself.
+ */
+export function sharedGraphicsLimitMb(hardware: Pick<HardwareProfile, 'gpu' | 'cpu'>, engine: InferenceBackendType): number {
+  const { gpu } = hardware;
+  const leftOut = engine === 'ollama' && gpu.vendor === 'amd' && !isRyzenAiMax(hardware);
+  return gpu.available && gpu.unifiedMemory && gpu.vramMb > 0 && !leftOut ? gpu.vramMb : Number.POSITIVE_INFINITY;
 }

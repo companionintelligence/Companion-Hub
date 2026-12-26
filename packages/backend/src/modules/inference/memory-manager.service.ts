@@ -14,6 +14,7 @@ import {
   type ModelMemoryUsageEntry,
   modelPoolFor,
   type ResidentModel,
+  sharedGraphicsLimitMb,
   type TrackedModel,
 } from '@ci-hub/common/types';
 import { InferenceBackendRegistry } from './backends/backend-registry';
@@ -46,24 +47,25 @@ const MIB = 1024 * 1024;
  * whole card. Sized against `effectiveInferenceMemoryMb` (24,560 MB on beta-1's 7900 XTX) a 27B got
  * a 32768 window worth 24,371 MB, which the fit check — at 24,048 — then refused on an empty card.
  */
-export function modelMemoryCeilingMb(profile: HardwareProfile): number {
+export function modelMemoryCeilingMb(profile: HardwareProfile, backend: InferenceBackendType = 'ollama'): number {
   if (modelPoolFor(profile) === 'vram') {
     return modelBudgetVramMbFor(profile);
   }
   if (profile.ram.sampledAt) {
-    return liveRamCeilingMb(profile, 0);
+    return liveRamCeilingMb(profile, backend, 0);
   }
-  return Math.max(0, profile.effectiveInferenceMemoryMb);
+  return Math.max(0, Math.min(profile.effectiveInferenceMemoryMb, sharedGraphicsLimitMb(profile, backend)));
 }
 
 /**
  * Live MemAvailable less the system reserve, plus `returnedMb` that a resident model gives back when
- * it reloads, never past what the GPU addresses. With something returned it is also kept under the
+ * it reloads, never past what shared graphics address ({@link sharedGraphicsLimitMb}: on an AMD APU the driver's
+ * carve-out plus GTT, 108 GiB of a Ryzen AI Max+ 395's 122.8 GB). With something returned it is also kept under the
  * RAM the host has. On a CPU host nothing else bounds it and MemAvailable can still count part of a
  * resident model (reclaimable page cache), which the add-back would then count twice.
  */
-function liveRamCeilingMb(profile: HardwareProfile, returnedMb: number): number {
-  const ceiling = Math.min(profile.ram.availableMb + returnedMb - SYSTEM_RESERVED_RAM_MB, unifiedGpuLimitMb(profile));
+function liveRamCeilingMb(profile: HardwareProfile, backend: InferenceBackendType, returnedMb: number): number {
+  const ceiling = Math.min(profile.ram.availableMb + returnedMb - SYSTEM_RESERVED_RAM_MB, sharedGraphicsLimitMb(profile, backend));
   const hostMb = returnedMb > 0 && profile.ram.totalMb > 0 ? profile.ram.totalMb - SYSTEM_RESERVED_RAM_MB : Number.POSITIVE_INFINITY;
   return Math.max(0, Math.min(ceiling, hostMb));
 }
@@ -78,7 +80,7 @@ export async function handoutCeilingMb(
   profile: HardwareProfile,
   model: { backend: InferenceBackendType; backendModelId: string },
 ): Promise<number> {
-  const nodeCeilingMb = modelMemoryCeilingMb(profile);
+  const nodeCeilingMb = modelMemoryCeilingMb(profile, model.backend);
   if (!manager) return nodeCeilingMb;
   try {
     const ownMb = await manager.modelCeilingMb(profile, model.backend, model.backendModelId);
@@ -86,16 +88,6 @@ export async function handoutCeilingMb(
   } catch {
     return nodeCeilingMb;
   }
-}
-
-/**
- * The most a unified-memory GPU can address, `vramMb`: on an AMD APU the driver's carve-out plus GTT
- * (108 GiB of a Ryzen AI Max+ 395's 122.8 GB), on Apple Silicon all of RAM. Models on the RAM pool are never
- * budgeted past it, whatever RAM is free. No limit off unified memory, or without a figure.
- */
-function unifiedGpuLimitMb(profile: HardwareProfile): number {
-  const { gpu } = profile;
-  return gpu.available && gpu.unifiedMemory && gpu.vramMb > 0 ? gpu.vramMb : Number.POSITIVE_INFINITY;
 }
 
 /**
@@ -193,8 +185,11 @@ export class MemoryManagerService {
    * hears about, and a budget built from the registry alone read 0 on every one of them while
    * the router's "available" arithmetic over-admitted by the whole card. Pinned stays the
    * registry's: only the router pins, so only it knows.
+   *
+   * `backend` is the engine the models are for: shared graphics limit some engines and not others
+   * ({@link sharedGraphicsLimitMb}).
    */
-  async calculateBudget(profile: HardwareProfile): Promise<MemoryBudget> {
+  async calculateBudget(profile: HardwareProfile, backend: InferenceBackendType = 'ollama'): Promise<MemoryBudget> {
     const totalVramMb = profile.gpu.unifiedMemory ? 0 : profile.gpu.available ? (profile.gpu.poolVramMb ?? profile.gpu.vramMb) : 0;
     const totalRamMb = profile.ram.totalMb;
 
@@ -202,7 +197,10 @@ export class MemoryManagerService {
     const appContainerBudgetMb = dockerOverheadMb;
 
     const modelBudgetVramMb = totalVramMb > 0 ? modelBudgetVramMbFor(profile) : 0;
-    const modelBudgetRamMb = Math.max(0, Math.min(totalRamMb - SYSTEM_RESERVED_RAM_MB - appContainerBudgetMb, unifiedGpuLimitMb(profile)));
+    const modelBudgetRamMb = Math.max(
+      0,
+      Math.min(totalRamMb - SYSTEM_RESERVED_RAM_MB - appContainerBudgetMb, sharedGraphicsLimitMb(profile, backend)),
+    );
 
     const pool = modelPoolFor(profile);
     const usage = await this.observeUsage(profile);
@@ -259,9 +257,13 @@ export class MemoryManagerService {
     return Math.min(budgeted, live);
   }
 
-  /** Check if a model can fit in the current memory budget */
-  async canFitModel(profile: HardwareProfile, memoryFootprintMb: number): Promise<{ fits: boolean; availableMb: number; requiredMb: number }> {
-    const availableMb = await this.loadHeadroomMb(profile);
+  /** Check if a model can fit in the current memory budget of `backend` */
+  async canFitModel(
+    profile: HardwareProfile,
+    memoryFootprintMb: number,
+    backend?: InferenceBackendType,
+  ): Promise<{ fits: boolean; availableMb: number; requiredMb: number }> {
+    const availableMb = await this.loadHeadroomMb(profile, backend);
     return {
       fits: availableMb >= memoryFootprintMb,
       availableMb,
@@ -270,12 +272,12 @@ export class MemoryManagerService {
   }
 
   /**
-   * MB a new load may take right now — the figure {@link canFitModel} compares against. Separate so
+   * MB a new load on `backend` may take right now — the figure {@link canFitModel} compares against. Separate so
    * the router can size a load's window to it (stepping the window down until the model fits)
    * before it asks whether anything must be evicted.
    */
-  async loadHeadroomMb(profile: HardwareProfile): Promise<number> {
-    const budget = await this.calculateBudget(profile);
+  async loadHeadroomMb(profile: HardwareProfile, backend?: InferenceBackendType): Promise<number> {
+    const budget = await this.calculateBudget(profile, backend);
     if (modelPoolFor(profile) === 'ram') {
       return this.ramHeadroomMb(profile, budget);
     }
@@ -299,7 +301,7 @@ export class MemoryManagerService {
    * loaded, so all are answered as before.
    */
   async modelCeilingMb(profile: HardwareProfile, backend: InferenceBackendType, backendModelId: string): Promise<number> {
-    const ceiling = modelMemoryCeilingMb(profile);
+    const ceiling = modelMemoryCeilingMb(profile, backend);
     const ramIsTheModelsMemory = profile.gpu.unifiedMemory || !profile.gpu.available || cardTooSmallForModels(profile);
     if (!ramIsTheModelsMemory || !profile.ram.sampledAt) {
       return ceiling;
@@ -308,7 +310,7 @@ export class MemoryManagerService {
     if (!heldMb || heldMb <= 0) {
       return ceiling;
     }
-    return liveRamCeilingMb(profile, heldMb);
+    return liveRamCeilingMb(profile, backend, heldMb);
   }
 
   /** What `backendModelId` holds on `backend` now, in the units the budget counted that engine in, or null when it is not resident or cannot be sized. */
@@ -567,7 +569,7 @@ export class MemoryManagerService {
           `Restart the desktop app or run cihub up so the Hub can read it${askedBy}, then pin again.`,
       };
     }
-    const budget = await this.calculateBudget(profile);
+    const budget = await this.calculateBudget(profile, model?.backend);
     const pinnedMb = (model ? this.sightingOf(model.backend, model.backendModelId)?.footprintMb : undefined) ?? memoryFootprintMb;
     // After the budget, which measured what is resident: the same figures it summed, less this model's own.
     const otherPinsMb = this.pinnedFootprintMb(model);

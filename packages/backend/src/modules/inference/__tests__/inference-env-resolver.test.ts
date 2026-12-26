@@ -797,6 +797,32 @@ describe('InferenceEnvResolver', () => {
       await expect(service.resolve()).resolves.toMatchObject({ CI_UTILITY_MODEL: 'Qwen3.8-27B-GGUF' });
     });
 
+    // Lemonade runs on the graphics in a Ryzen processor, which address half of the computer's memory.
+    it('counts what the graphics can address, not the free memory, for two models on Lemonade', async () => {
+      const row = (id: string, tag: string, parameterScale: number, recommendedVramMb: number) =>
+        ({
+          ...makeLlm(id, tag, false, 'lemonade'),
+          parameterScale,
+          requirements: { minVramMb: recommendedVramMb, recommendedVramMb, minRamMb: 0, diskMb: 0 },
+        }) as CuratedModel;
+      const installed = [row('qwen3-8-27b-lemonade', 'Qwen3.8-27B-GGUF', 27, 18_000), row('gemma-4-e4b-lemonade', 'Gemma-4-E4B-it-GGUF', 4, 3_500)];
+      modelRegistry.getRecommendedModelsForHardware.mockReturnValue(installed);
+      modelRegistry.getCatalog.mockReturnValue(installed);
+      lemonadeBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: ['Qwen3.8-27B-GGUF', 'Gemma-4-E4B-it-GGUF'] });
+      const ryzen = (vramMb: number): HardwareProfile => ({
+        ...baseProfile,
+        gpu: { ...baseProfile.gpu, vendor: 'amd', model: 'Radeon 780M Graphics', unifiedMemory: true, vramMb },
+        cpu: { ...baseProfile.cpu, model: 'AMD Ryzen 7 7840U w/ Radeon 780M Graphics' },
+        effectiveInferenceMemoryMb: 40_000,
+      });
+
+      hardwareInspector.getProfile.mockResolvedValue(ryzen(32_112));
+      await expect(service.resolve()).resolves.toMatchObject({ CI_UTILITY_MODEL: 'Gemma-4-E4B-it-GGUF' });
+
+      hardwareInspector.getProfile.mockResolvedValue(ryzen(20_000));
+      await expect(service.resolve()).resolves.toMatchObject({ CI_UTILITY_MODEL: 'Qwen3.8-27B-GGUF' });
+    });
+
     it('uses the downloaded file the operator saved instead of another catalog model on the same server', async () => {
       const file = 'Qwen3-Coder-30B-A3B-Instruct-GGUF-Qwen3-Coder-30B-A3B-Instruct-Q6_K.gguf';
       config.getInferencePreferences.mockReturnValue({

@@ -96,8 +96,11 @@ export class ModelPullerService {
    * check's own rule decides that: by another one, a card of unknown size had 0 MB here, and the Hub
    * refused to download models it would have loaded into RAM.
    */
-  private async getModelMemoryMb(profile: HardwareProfile): Promise<{ availableMb: number; capacityMb: number; onGpu: boolean }> {
-    const budget = await this.memoryManager.calculateBudget(profile);
+  private async getModelMemoryMb(
+    profile: HardwareProfile,
+    backend: InferenceBackendType,
+  ): Promise<{ availableMb: number; capacityMb: number; onGpu: boolean }> {
+    const budget = await this.memoryManager.calculateBudget(profile, backend);
     if (modelPoolFor(profile) === 'vram') {
       return {
         availableMb: Math.max(0, budget.modelBudgetVramMb - budget.modelUsedVramMb),
@@ -118,7 +121,7 @@ export class ModelPullerService {
     const profile = await this.hardwareInspector.getProfile();
     const effectiveTier = tier ?? profile.tier;
     const availableDiskMb = await this.getAvailableDiskMb();
-    const { availableMb: availableMemoryMb, capacityMb: memoryCapacityMb, onGpu } = await this.getModelMemoryMb(profile);
+    const { availableMb: availableMemoryMb, capacityMb: memoryCapacityMb, onGpu } = await this.getModelMemoryMb(profile, curated.backend);
     const requiredDiskMb = curated.requirements?.diskMb ?? 0;
     const requiredMemoryMb = curated.runtime.memoryFootprintMb;
 

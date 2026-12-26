@@ -1021,7 +1021,8 @@ keys `LLM_API_BASE`, `LLM_API_KEY`, `LLM_DEFAULT_CHAT_MODEL`, `LLM_DEFAULT_EMBED
   [Context caps](../hub-pool.md#context-caps-the-window-an-app-asks-for-is-the-window-the-engine-runs).
 - **Memory sizing.** The memory-sized recommendation uses the same inputs and budget as a
   [model load](#model-loads): the model budget with nothing loaded (`modelMemoryCeilingMb`: the card
-  less its 512 MB display reserve, or live MemAvailable less 2048 MB on unified memory), not the whole
+  less its 512 MB display reserve, or live MemAvailable less 2048 MB on unified memory, and no more than
+  the graphics can address for an engine that uses them, `sharedGraphicsLimitMb`), not the whole
   card. On a node with several AMD cards (counted from sysfs; a card under half the largest is an iGPU
   carve-out and not counted) that is every card's memory less a reserve each, since Ollama spreads a
   model over them and the per-process VRAM the budget measures is summed over them: beta-1's two 7900 XTX

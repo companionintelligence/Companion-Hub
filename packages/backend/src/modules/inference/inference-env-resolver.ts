@@ -29,7 +29,7 @@ import { appBearerFor } from './engine-credential-scope';
 import { catalogEmbedsOn, embedderEngineId, embeddingBackendFor, pickEmbeddingModel } from './embedder-handout';
 import { pickUtilityModel } from './utility-handout';
 import { installedDefaultChatModel, onboardingTier } from './default-chat-model-handout';
-import { type CuratedModel, type InferenceBackendType, smallestDownload } from '@ci-hub/common/types';
+import { type CuratedModel, type InferenceBackendType, sharedGraphicsLimitMb, smallestDownload } from '@ci-hub/common/types';
 
 /**
  * Standardized AI environment variables injected into an app's `app.env` when
@@ -322,7 +322,7 @@ export class InferenceEnvResolver {
               installed: (this.modelRegistry.getCatalog() ?? []).filter(
                 (m) => m.modality === 'llm' && m.backend === backendType && this.isInstalled(m, backendHealth.modelsLoaded ?? [], listedBy),
               ),
-              profile,
+              profile: { effectiveInferenceMemoryMb: Math.min(profile.effectiveInferenceMemoryMb, sharedGraphicsLimitMb(profile, backendType)) },
             })
           : undefined;
       env.CI_UTILITY_MODEL =

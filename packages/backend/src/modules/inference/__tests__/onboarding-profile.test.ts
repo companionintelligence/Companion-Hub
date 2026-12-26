@@ -445,6 +445,11 @@ describe('InferenceController — onboarding-profile', () => {
 
     const result = await controller.getOnboardingProfile();
     expect(result.resourceEstimate.availableMemoryMb).toBe(fakeStatus.memoryBudget.modelBudgetRamMb - fakeStatus.memoryBudget.modelUsedRamMb);
+
+    // By the engine being set up: Lemonade uses the graphics in a Ryzen processor, and Ollama doesn't.
+    lemonadeBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [] });
+    await controller.getOnboardingProfile({ backend: 'lemonade' } as never);
+    expect(memoryManager.calculateBudget).toHaveBeenLastCalledWith(unifiedProfile, 'lemonade');
   });
 
   it('should propagate rescan HttpException from hardware inspector', async () => {
