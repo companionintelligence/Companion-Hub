@@ -183,7 +183,10 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
     const publisher = process.env.HUB_CRITICAL_PUBLISH_SCRIPT;
     const fullCompose = process.env.HUB_CRITICAL_COMPOSE === '1';
     const containerSocket = process.env.HUB_CRITICAL_CONTAINER_SOCKET;
-    if (fullCompose && (!useDocker || !connectedPortal || !containerSocket || process.env.DOCKER_HOST !== `unix://${containerSocket}`)) {
+    if (
+      fullCompose &&
+      (!useDocker || !connectedPortal || !containerSocket || process.env.DOCKER_CONTEXT || process.env.DOCKER_HOST !== `unix://${containerSocket}`)
+    ) {
       throw new Error('Full Compose requires the connected fixture and an explicit isolated container socket');
     }
     if (connectedPortal && (!publisher || !/^http:\/\/127\.0\.0\.1:\d+$/u.test(connectedPortal)))
@@ -367,6 +370,7 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
     services.set(DockerService, fullCompose ? snapshots : runtime);
     services.set(FilesystemService, filesystem);
     const form = { openPort: !fullCompose, exposureMode: 'local' } as unknown as AppEventFormInput;
+    let failure: { error: unknown } | undefined;
     try {
       const first = await new InstallAppCommand(moduleRef, docker).execute(appUrn, form);
       expect(first, first.message).toMatchObject({ success: true });
@@ -406,16 +410,29 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
         expect(restored.HostConfig.NetworkMode).toBe('none');
       }
       await update.afterReply();
-      if (connectedPortal) console.info(`CONNECTED_INSTALL_OK ${fullCompose ? 'compose' : useDocker ? 'container' : 'simulated'}`);
-    } finally {
+    } catch (error) {
+      failure = { error };
+    }
+
+    try {
       if (fullCompose) {
-        // Clean only the fixture's Compose project, including after a partial install.
-        await snapshots.composeApp(appUrn, 'down --volumes --remove-orphans');
+        // Clean only the fixture's project, even if install stopped before writing Compose YAML.
+        const composeFile = await files.getDockerComposeYaml(appUrn);
+        if (composeFile.content && composeFile.path.endsWith('.yml')) {
+          await snapshots.composeApp(appUrn, 'down --volumes --remove-orphans');
+        } else {
+          for (const container of await projectContainers()) await docker.getContainer(container.Id).remove({ force: true });
+        }
         expect(await projectContainers()).toHaveLength(0);
       } else {
         removeContainer();
       }
+    } catch (error) {
+      if (!failure) throw error;
+      console.error('Could not clean up the critical install fixture', error);
     }
+    if (failure) throw failure.error;
+    if (connectedPortal) console.info(`CONNECTED_INSTALL_OK ${fullCompose ? 'compose' : useDocker ? 'container' : 'simulated'}`);
   }, 180_000);
 
   // A failed install leaves the app's files behind with its data folder not yet copied. The Settings
