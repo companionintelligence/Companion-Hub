@@ -69,6 +69,7 @@ describe('StartAppCommand — pull policy', () => {
       composeApp: vi.fn(async (_urn: string, args: string) => {
         composeArgs.push(args);
       }),
+      assertUserConfigInSandbox: vi.fn().mockResolvedValue(undefined),
       removeAppNetworks: vi.fn().mockResolvedValue(undefined),
       waitForManagedAppContainersReady: vi.fn().mockResolvedValue({ ok: true, message: 'All containers came up' }),
     };
@@ -325,6 +326,57 @@ describe('StartAppCommand — pull policy', () => {
     const result = await command.execute('comfyui:store' as AppUrn, {});
 
     expect(result).toMatchObject({ success: false, errorCode: 'rocm_kfd_missing', rolledBack: true });
+  });
+
+  // Each start takes the Hub, Traefik and the VPN sidecar off the app's network and `up` connects them again. After a Hub
+  // update, an app whose user config the sandbox no longer allows ran on without them, so its public and VPN addresses failed.
+  it.each([
+    ['a start from the page', {}],
+    ['the Hub boot', { onlyRecreateChanged: true, skipPull: true }],
+  ])('refuses %s with a user config the sandbox does not allow before it touches the app', async (_name, form) => {
+    const ensured = vi.spyOn(command as any, 'ensureAppDir');
+    const docker = fakeDocker([
+      { Id: 'web', Names: ['/test-app-web-1'], State: 'running', Labels: { 'ci-hub.appurn': appUrn } },
+      { Id: 'loop', Names: ['/test-app-db-1'], State: 'restarting', Labels: { 'ci-hub.appurn': appUrn } },
+    ]);
+    dockerode.listContainers.mockImplementation(docker.listContainers as any);
+    dockerode.getContainer.mockImplementation(docker.getContainer as any);
+    dockerService.assertUserConfigInSandbox.mockRejectedValue(new Error(`App "test-app" has a user config the app sandbox doesn't allow`));
+
+    const result = await command.execute(appUrn, form);
+
+    expect(result).toMatchObject({ success: false, rolledBack: true, message: expect.stringContaining('user config the app sandbox') });
+    // The sandbox compares the user config with the compose file, so that has to be the new one.
+    expect(ensured.mock.invocationCallOrder[0]).toBeLessThan(dockerService.assertUserConfigInSandbox.mock.invocationCallOrder[0]);
+    expect(docker.removed).toEqual([]);
+    expect(dockerService.removeAppNetworks).not.toHaveBeenCalled();
+    expect(dockerService.composeApp).not.toHaveBeenCalled();
+  });
+
+  // A Hub can boot with none of the app's containers up, for example after the desktop app was removed and installed again.
+  // The app then read Running until the status sync called it a crash.
+  it.each([
+    ['running', true],
+    ['restarting', true],
+    ['paused', true],
+    ['exited', false],
+  ])('SHOULD keep the status of an app with a refused user config only while a container is up: %s', async (State, rolledBack) => {
+    const docker = fakeDocker([{ Id: 'web', Names: ['/test-app-web-1'], State, Labels: { 'ci-hub.appurn': appUrn } }]);
+    dockerode.listContainers.mockImplementation(docker.listContainers as any);
+    dockerService.assertUserConfigInSandbox.mockRejectedValue(new Error(`App "test-app" has a user config the app sandbox doesn't allow`));
+
+    const result = await command.execute(appUrn, { onlyRecreateChanged: true, skipPull: true });
+
+    expect(result).toMatchObject({ success: false, rolledBack, message: expect.stringContaining('user config the app sandbox') });
+  });
+
+  it('SHOULD name the refused user config and keep the status when Docker cannot list the containers', async () => {
+    dockerode.listContainers.mockRejectedValue(new Error('connect ENOENT /var/run/docker.sock'));
+    dockerService.assertUserConfigInSandbox.mockRejectedValue(new Error(`App "test-app" has a user config the app sandbox doesn't allow`));
+
+    const result = await command.execute(appUrn, {});
+
+    expect(result).toMatchObject({ success: false, rolledBack: true, message: expect.stringContaining('user config the app sandbox') });
   });
 
   it('does not report a failed compose up as rolled back', async () => {

@@ -68,6 +68,7 @@ export class BackupsService {
     }
 
     const appStatusBeforeUpdate = app.status;
+    await this.appLifecycle.assertCanStartAgain(appUrn, app.status);
 
     // Run script
     await this.appsRepository.updateAppById(app.id, { status: 'backing_up' });
@@ -139,6 +140,7 @@ export class BackupsService {
     }
 
     const appStatusBeforeUpdate = app.status;
+    await this.appLifecycle.assertCanStartAgain(appUrn, app.status);
 
     // Run script
     await this.appsRepository.updateAppById(app.id, { status: 'restoring' });

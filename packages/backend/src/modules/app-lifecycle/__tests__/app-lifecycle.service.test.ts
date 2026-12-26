@@ -127,6 +127,7 @@ describe('AppLifecycleService', () => {
     appsService = mock<AppsService>();
     appRuntimeMonitor = mock<AppRuntimeMonitorService>();
     dockerService = mock<DockerService>();
+    dockerService.userConfigViolations.mockResolvedValue([]);
     appFilesManager = mock<AppFilesManager>();
     sseService = mock<SSEService>();
     backupManager = mock<BackupManager>();
@@ -9339,6 +9340,39 @@ describe('AppLifecycleService', () => {
       });
       expect(memoryConnect.listConnectedConsumers).not.toHaveBeenCalled();
       expect(appEventsQueue.publish).toHaveBeenCalledWith(expect.objectContaining({ command: 'reset', appUrn: providerUrn }));
+    });
+  });
+
+  // The start after the reset refuses such a config, so the app stayed down and its data was gone.
+  describe('reset of an app with a user config the sandbox does not allow', () => {
+    const appUrn = 'kimai:ci-marketplace' as any;
+
+    beforeEach(() => {
+      dockerService.userConfigViolations.mockResolvedValue([{ path: 'services.kimai.oom_score_adj', rule: 'COMPOSE_OVERRIDE_SETTING_NOT_ALLOWED' }]);
+      appEventsQueue.publish.mockResolvedValue({ success: true, message: 'OK' } as any);
+    });
+
+    it('is refused while the app runs, and names the setting', async () => {
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1, status: 'running', config: {} } as any);
+
+      await expect(service.resetApp({ actor: TEST_ACTOR, appUrn })).rejects.toMatchObject({
+        response: {
+          message: 'APP_ERROR_USER_CONFIG_NOT_ALLOWED',
+          intlParams: { id: appUrn, details: expect.stringContaining('services.kimai.oom_score_adj') },
+        },
+        status: 409,
+      });
+
+      expect(appsRepository.updateAppById).not.toHaveBeenCalled();
+      expect(appEventsQueue.publish).not.toHaveBeenCalled();
+    });
+
+    it('goes ahead when the app is stopped, since nothing starts it afterwards', async () => {
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1, status: 'stopped', config: {} } as any);
+
+      await service.resetApp({ actor: TEST_ACTOR, appUrn });
+
+      expect(appEventsQueue.publish).toHaveBeenCalledWith(expect.objectContaining({ command: 'reset', appUrn }));
     });
   });
 

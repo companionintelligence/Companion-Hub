@@ -15,6 +15,7 @@ import * as child_process from 'node:child_process';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type Dockerode from 'dockerode';
 import type { FsMock } from '@/tests/__mocks__/fs';
@@ -331,7 +332,7 @@ describe('DockerService', () => {
       useUserConfig(REFUSED);
 
       await expect(service.composeApp(appUrn, 'up --detach')).rejects.toThrow(
-        /test-app.*services\.web\.not_a_known_key.*\[COMPOSE_OVERRIDE_SETTING_NOT_ALLOWED\]/,
+        /test-app.*services\.web\.not_a_known_key.*\[COMPOSE_OVERRIDE_SETTING_NOT_ALLOWED\].*turn the user config off, and try again/,
       );
 
       expect(child_process.spawn).not.toHaveBeenCalled();
@@ -351,13 +352,82 @@ describe('DockerService', () => {
       await expect(service.composeApp(appUrn, 'up --detach')).rejects.toThrow(/COMPOSE_OVERRIDE_ENV_NAME_RESERVED/);
     });
 
-    it('still stops an app that has a refused override', async () => {
-      useUserConfig(REFUSED);
-      composeRuns();
+    // Compose fails the whole command over a file it can't load, so a refused override kept its app from being stopped.
+    // By the project's name alone, compose also finds what such an override added.
+    describe('on the containers an app already has', () => {
+      const byName = ['compose', '--env-file', os.devNull, '--project-name', 'test-app__user'];
+      const withFiles = [
+        'compose',
+        '--env-file',
+        '/apps/test-app/.env',
+        '--project-name',
+        'test-app__user',
+        '-f',
+        '/apps/test-app/docker-compose.yml',
+      ];
+      const composeArgs = () => vi.mocked(child_process.spawn).mock.calls.at(-1)?.[1];
+      const logsRun = () => {
+        const probe = createComposeProbeProcess(0);
+        (child_process.spawn as any).mockImplementationOnce(() => probe).mockImplementationOnce(() => createMockSpawnProcess());
+      };
 
-      await service.composeApp(appUrn, 'down --remove-orphans');
+      it.each(['stop', 'down --remove-orphans', 'down --remove-orphans -v --rmi local', 'rm --force --stop -v', 'port web 80'])(
+        'runs %s without the user config when the sandbox refuses it',
+        async (command) => {
+          useUserConfig(REFUSED, true, 'FOO=bar\n');
+          composeRuns();
 
-      expect(child_process.spawn).toHaveBeenCalledWith('docker', expect.arrayContaining(['down', '--remove-orphans']), expect.anything());
+          await service.composeApp(appUrn, command);
+
+          expect(composeArgs()).toEqual([...byName, ...command.split(' ')]);
+        },
+      );
+
+      it.each([
+        ['an override that cannot be read', () => useUserConfig('services:\n  web: [')],
+        ['a refused env file without an override', () => useUserConfig(null, true, 'APP_DATA_DIR=/elsewhere\n')],
+        [
+          'an override that cannot be checked',
+          () => {
+            useUserConfig(ALLOWED);
+            appsRepository.getApps.mockRejectedValue(new Error('the database is away'));
+          },
+        ],
+      ])('stops an app with %s', async (_what, prepare) => {
+        prepare();
+        composeRuns();
+
+        await service.composeApp(appUrn, 'down --remove-orphans');
+
+        expect(composeArgs()).toEqual([...byName, 'down', '--remove-orphans']);
+      });
+
+      it('keeps an override the sandbox allows, and leaves out one that is turned off', async () => {
+        useUserConfig(ALLOWED);
+        composeRuns();
+        await service.composeApp(appUrn, 'down --remove-orphans');
+        expect(composeArgs()).toEqual([...withFiles, '--file', '/apps/test-app/user-compose.yml', 'down', '--remove-orphans']);
+
+        useUserConfig(REFUSED, false);
+        composeRuns();
+        await service.composeApp(appUrn, 'down --remove-orphans');
+        expect(composeArgs()).toEqual([...withFiles, 'down', '--remove-orphans']);
+      });
+
+      it.each([
+        ['stream', () => service.getLogsStream(300, appUrn), ['logs', '--follow', '-n', '300']],
+        ['download', () => service.getLogsDownloadStream(appUrn), ['logs', '--no-color']],
+      ])('shows the logs of an app with a refused user config (%s)', async (_what, read, logs) => {
+        useUserConfig(REFUSED);
+        logsRun();
+        await read();
+        expect(composeArgs()).toEqual([...byName, ...logs]);
+
+        useUserConfig(ALLOWED);
+        logsRun();
+        await read();
+        expect(composeArgs()).toEqual([...withFiles, '--file', '/apps/test-app/user-compose.yml', ...logs]);
+      });
     });
 
     it('does not read an override that is turned off', async () => {

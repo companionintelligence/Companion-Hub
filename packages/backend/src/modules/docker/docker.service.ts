@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { abortError, isAbortError, throwIfAborted } from '@/common/abort';
 import { getAppDataHostPath, resolveAppDataHostRoot } from '@/common/helpers/app-data-path.helper';
@@ -226,6 +227,12 @@ const CONTAINER_CREATING_COMPOSE_VERBS = new Set(['up', 'create', 'run']);
  * (`assertBindMountsSafe`).
  */
 const CONTAINER_STARTING_COMPOSE_VERBS = new Set(['up', 'create', 'run', 'start', 'restart']);
+
+/**
+ * The compose subcommands that only need the containers an app already has. They run without a user config the app sandbox
+ * refuses (`getBaseComposeArgsApp`).
+ */
+const EXISTING_CONTAINER_COMPOSE_VERBS = new Set(['stop', 'down', 'rm', 'port']);
 
 /** Timezone files every app may mount read-only from the host; never another app's folder. */
 const HOST_TIMEZONE_FILES = new Set(['/etc/localtime', '/etc/timezone']);
@@ -1412,8 +1419,17 @@ export class DockerService {
    * Builds the base Docker Compose arguments for an app.
    *
    * @param appUrn App URN.
+   * @param options.existingContainers Whether the command only needs the containers the app already has. If the app sandbox
+   *   refuses the app's user config, compose then gets the project's name and no file. It finds the containers, networks and
+   *   volumes by their labels, so what the override added is included. The Hub's own file alone would leave that behind.
    */
-  public getBaseComposeArgsApp = async (appUrn: AppUrn) => {
+  public getBaseComposeArgsApp = async (appUrn: AppUrn, options: { existingContainers?: boolean } = {}) => {
+    if (options.existingContainers && (await this.isUserConfigRefused(appUrn))) {
+      this.logger.warn(`Leaving out the user config of ${appUrn}, which the app sandbox doesn't allow: compose goes by the project's name`);
+      // An empty env file: a real one can name more compose files, and without the flag compose reads the `.env` it finds.
+      return { args: ['--env-file', os.devNull, '--project-name', this.getComposeProjectName(appUrn)], isCustomConfig: false };
+    }
+
     let isCustomConfig = false;
 
     const appEnv = await this.appFilesManager.getAppEnv(appUrn);
@@ -1447,30 +1463,46 @@ export class DockerService {
   };
 
   /**
-   * Refuses to create an app's containers from a user config the app sandbox doesn't allow. A save is
-   * checked too, but the files can also arrive from a restore or an older Hub. Stopping and removing an
-   * app are left alone so a refused override can still be cleared up.
+   * Refuses a user config the app sandbox doesn't allow, before an app's containers are created from it and before a
+   * start, a restart or an update touches a running app. A save is checked too, but a config allowed then can be refused
+   * later, by a newer Hub or after the app's address changed. Stopping and removing an app need no refusal: they leave
+   * such a config out (`getBaseComposeArgsApp`).
    */
-  private async assertUserConfigInSandbox(appUrn: AppUrn): Promise<void> {
+  public async assertUserConfigInSandbox(appUrn: AppUrn): Promise<void> {
+    const violations = await this.userConfigViolations(appUrn);
+    if (violations.length > 0) {
+      throw new Error(
+        `App "${extractAppUrn(appUrn).appName}" has a user config the app sandbox doesn't allow: ${describeComposeOverrideViolations(violations)}. ` +
+          'Remove the setting, or turn the user config off, and try again.',
+      );
+    }
+  }
+
+  /** What the app sandbox refuses in an app's user config. Nothing when there is none or it is turned off. */
+  public async userConfigViolations(appUrn: AppUrn) {
     const app = await this.appsRepository.getAppByUrn(appUrn);
     if (!(app?.userConfigEnabled ?? true)) {
-      return;
+      return [];
     }
     const [userCompose, userEnv] = await Promise.all([this.appFilesManager.getUserComposeFile(appUrn), this.appFilesManager.getUserEnv(appUrn)]);
     if (!userCompose.content && !userEnv.content) {
-      return;
+      return [];
     }
     const installedApps = await this.appsRepository.getApps();
-    const violations = collectComposeOverrideViolations(userCompose.content ?? '', userEnv.content ?? '', {
+    return collectComposeOverrideViolations(userCompose.content ?? '', userEnv.content ?? '', {
       appUrn,
       knownAppIds: installedApps.map((installed) => appIdOf(installed.appName, installed.appStoreSlug)),
       hubServiceLabels: composeServiceLabels((await this.appFilesManager.getDockerComposeYaml(appUrn)).content),
     });
-    if (violations.length > 0) {
-      throw new Error(
-        `App "${extractAppUrn(appUrn).appName}" has a user config the app sandbox doesn't allow: ${describeComposeOverrideViolations(violations)}. ` +
-          'Remove the setting, or turn the user config off, and start the app again.',
-      );
+  }
+
+  /** Whether the app sandbox refuses the app's user config. One that can't be checked counts too, or it could keep the app from being stopped. */
+  private async isUserConfigRefused(appUrn: AppUrn): Promise<boolean> {
+    try {
+      return (await this.userConfigViolations(appUrn)).length > 0;
+    } catch (error) {
+      this.logger.warn(`Could not check the user config of ${appUrn}: ${String(error)}`);
+      return true;
     }
   }
 
@@ -1714,7 +1746,7 @@ export class DockerService {
     }
 
     await repairHubDockerConfig(this.logger);
-    let { args, isCustomConfig } = await this.getBaseComposeArgsApp(appUrn);
+    let { args, isCustomConfig } = await this.getBaseComposeArgsApp(appUrn, { existingContainers: EXISTING_CONTAINER_COMPOSE_VERBS.has(verb ?? '') });
     args.push(...command.split(' '));
     args = args.filter(Boolean);
 
@@ -2346,7 +2378,7 @@ export class DockerService {
 
   public getLogsStream = async (maxLines: number, appUrn?: AppUrn) => {
     try {
-      const { args } = appUrn ? await this.getBaseComposeArgsApp(appUrn) : await this.getBaseComposeArgsHub();
+      const { args } = appUrn ? await this.getBaseComposeArgsApp(appUrn, { existingContainers: true }) : await this.getBaseComposeArgsHub();
 
       const logArgs = ['logs', '--follow', '-n', maxLines.toString()];
       if (!appUrn) {
@@ -2402,7 +2434,7 @@ export class DockerService {
 
   public getLogsDownloadStream = async (appUrn?: AppUrn) => {
     try {
-      const { args } = appUrn ? await this.getBaseComposeArgsApp(appUrn) : await this.getBaseComposeArgsHub();
+      const { args } = appUrn ? await this.getBaseComposeArgsApp(appUrn, { existingContainers: true }) : await this.getBaseComposeArgsHub();
 
       const logArgs = ['logs', '--no-color'];
       if (!appUrn) {

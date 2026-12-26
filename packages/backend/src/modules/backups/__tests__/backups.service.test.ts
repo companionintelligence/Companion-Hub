@@ -111,6 +111,23 @@ describe('BackupsService', () => {
     await vi.waitFor(() => expect(operationRegistry.clear).toHaveBeenCalledWith('test-app:ci-marketplace', requestId));
   });
 
+  // Both stop a running app and start it again. A start that is bound to fail would leave it down.
+  it.each([
+    ['backupApp', () => service.backupApp({ appUrn: 'test-app:ci-marketplace' as any, actor: GRANTED_ACTOR })],
+    ['restoreApp', () => service.restoreApp({ appUrn: 'test-app:ci-marketplace' as any, filename: 'b.tar.gz', actor: GRANTED_ACTOR })],
+  ] as const)('%s leaves an app that could not start again as it is', async (_method, call) => {
+    const refusal = new TranslatableError('APP_ERROR_USER_CONFIG_NOT_ALLOWED', { id: 'test-app:ci-marketplace', details: 'services.web.pid' }, 409);
+    appsRepository.getAppByUrn.mockResolvedValue({ id: 1, status: 'running', config: {} } as any);
+    configService.get.mockReturnValue(false);
+    appLifecycle.assertCanStartAgain.mockRejectedValue(refusal);
+
+    await expect(call()).rejects.toBe(refusal);
+
+    expect(appLifecycle.assertCanStartAgain).toHaveBeenCalledWith('test-app:ci-marketplace', 'running');
+    expect(appsRepository.updateAppById).not.toHaveBeenCalled();
+    expect(appEventsQueue.publish).not.toHaveBeenCalled();
+  });
+
   describe('backupApp', () => {
     it('should backup app successfully', async () => {
       const appUrn = 'test-app' as any;

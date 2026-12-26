@@ -132,6 +132,16 @@ export class UpdateAppCommand extends AppLifecycleCommand {
       return { ...(await this.handleAppError(nestedBindMountsUpdateError(nestedRefusal), appUrn, 'update_error')), rolledBack: true };
     }
 
+    // The new version can't start with a user config the sandbox refuses. Nor could the installed one, once the update is
+    // undone. An app that was stopped isn't started here, so its update goes on.
+    if (this.wasRunning) {
+      try {
+        await dockerService.assertUserConfigInSandbox(appUrn);
+      } catch (err) {
+        return { ...(await this.handleAppError(err, appUrn, 'update_error')), rolledBack: true };
+      }
+    }
+
     let backupFile: string | undefined;
     let snapshotResult: Awaited<ReturnType<DockerService['createPreUpdateVolumeSnapshot']>> | undefined;
     let previousEnv: string | undefined;

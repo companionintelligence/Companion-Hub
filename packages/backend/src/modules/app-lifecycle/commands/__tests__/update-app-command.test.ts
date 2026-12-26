@@ -183,6 +183,30 @@ describe('UpdateAppCommand', () => {
       expect((command as any).ensureAppDir).not.toHaveBeenCalled();
     });
 
+    it('refuses to update a running app whose user config the sandbox does not allow, before it touches the app', async () => {
+      dockerService.assertUserConfigInSandbox.mockRejectedValue(new Error(`App "test-app" has a user config the app sandbox doesn't allow`));
+
+      const result = await command.execute(appUrn, {});
+
+      expect(dockerService.assertUserConfigInSandbox).toHaveBeenCalledWith(appUrn);
+      expect(result).toMatchObject({ success: false, rolledBack: true, message: expect.stringContaining('user config the app sandbox') });
+      expect(dockerService.composeApp).not.toHaveBeenCalled();
+      expect(dockerService.pullImages).not.toHaveBeenCalled();
+      expect((command as any).ensureAppDir).not.toHaveBeenCalled();
+    });
+
+    it('updates a stopped app whatever its user config, since the update does not start it', async () => {
+      dockerService.assertUserConfigInSandbox.mockRejectedValue(new Error(`App "test-app" has a user config the app sandbox doesn't allow`));
+      command = new UpdateAppCommand(moduleRef, docker, false, false);
+      (command as any).assertMarketplaceEntitlement = vi.fn().mockResolvedValue(undefined);
+      (command as any).ensureAppDir = vi.fn().mockResolvedValue(undefined);
+
+      const result = await command.execute(appUrn, {});
+
+      expect(result.success).toBe(true);
+      expect(dockerService.composeApp.mock.calls.some(([, args]) => args.startsWith('up'))).toBe(false);
+    });
+
     it('rolls the data back from the backup when a move fails, as it does for a new version that fails', async () => {
       appFilesManager.applyDataMoves.mockRejectedValue(new Error('the disk is full'));
 
