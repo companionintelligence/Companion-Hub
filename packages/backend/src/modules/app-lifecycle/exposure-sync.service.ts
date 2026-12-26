@@ -20,7 +20,7 @@ import {
   selectCustomDomain,
 } from '@ci-hub/common/types';
 import type { TunnelCustomDomain } from '@ci-hub/common/types';
-import type { CustomDomainApplyReport } from '../cloudflare/cloudflare-client.service';
+import type { CloudflareSyncResult, CustomDomainApplyReport } from '../cloudflare/cloudflare-client.service';
 import { AppsRepository } from '../apps/apps.repository';
 import { AppFilesManager } from '../apps/app-files-manager';
 import { EnvUtils } from '../env/env.utils';
@@ -32,6 +32,7 @@ import {
   type AppPublicRoutingSnapshot,
 } from '../apps/app-public-routing.helpers';
 import { ADDRESS_KEPT_STATUSES } from '../apps/app-starting-page';
+import { ForwardAuthSecretResolver } from '../auth/forward-auth-secret.resolver';
 import { isPortExposeApp, PORT_EXPOSE_KIND, publicPathSchema, requiresHubLogin } from '@ci-hub/common/schemas';
 import {
   CloudflareClientService,
@@ -49,6 +50,7 @@ import { isTailscaleServeEnabled, TAILSCALE_SERVE_DISABLED_ENV_VAR } from '@/com
 import { hasPairingAppCheck, hasRestoreIntent, readRehydrationState } from './registration-recovery-state';
 import { customDomainAuditLine } from './custom-domain-audit';
 import { moveStoredPublicDomain, readServedHostname, resolveMovedPublicDomainRoot } from './public-domain-move';
+import { type AskedHostname, portalHostname, settleServedHostnames } from './served-hostnames';
 import { TailscaleServeOwnership } from './tailscale-serve-ownership';
 import { TailscaleServicesService } from '../tailscale/tailscale-services.service';
 import { TraefikConfigService } from '../docker/traefik-config.service';
@@ -365,6 +367,12 @@ export class ExposureSyncService implements OnModuleDestroy {
 
   /** Cloudflare passes currently running. See {@link isCloudflareSyncInFlight}. */
   private cloudflareSyncDepth = 0;
+
+  /** Cloudflare passes that got as far as reading the apps. It numbers them for {@link recordServedHostnames}. */
+  private cloudflarePasses = 0;
+
+  /** The newest of those passes whose answer has been recorded. */
+  private recordedCloudflarePass = 0;
 
   /**
    * Waits before re-running a Cloudflare pass that never reached Companion Portal.
@@ -1345,6 +1353,8 @@ export class ExposureSyncService implements OnModuleDestroy {
         return;
       }
 
+      this.cloudflarePasses += 1;
+      const pass = this.cloudflarePasses;
       // Every binding written before these rows are read is in the report built from them.
       const generationInReport = this.customDomainBindingGeneration;
       const apps = await this.appRepository.getApps();
@@ -1453,6 +1463,21 @@ export class ExposureSyncService implements OnModuleDestroy {
       }
       if (result.ok) {
         this.refreshPortExposeRegistryOnce();
+        await this.recordServedHostnames({
+          pass,
+          pairing: { id: orgInfo.id, tunnelId: orgInfo.tunnelId },
+          asked: syncedDbApps.map((app: AppFromDb) => ({
+            appUrn: createAppUrn(app.appName, app.appStoreSlug),
+            appName: app.appName,
+            hostname: portalHostname({
+              subdomain: app.localSubdomain || `${app.appName}-${app.appStoreSlug}`,
+              hubSubdomain: orgInfo.hubSubdomain,
+              orgSlug: orgInfo.slug,
+              publicDomainRoot: app.publicDomain || defaultPublicDomain,
+            }),
+          })),
+          answer: result,
+        });
       }
 
       const appEntries = exposedApps.filter((entry) => entry.privilegedKind !== 'hub');
@@ -1684,6 +1709,35 @@ export class ExposureSyncService implements OnModuleDestroy {
         this.cloudflareRetryAttempt = 0;
         this.cloudflareRetryOptions = undefined;
       }
+    }
+  }
+
+  /**
+   * Remembers which public address each app has after this answer. Signing in to an app from outside goes
+   * by it, because the address an app asks for may have been refused (`settleServedHostnames`).
+   *
+   * Passes can overlap. One that read its apps before another pass did, and is answered after it, says
+   * nothing new.
+   */
+  private async recordServedHostnames(params: {
+    pass: number;
+    pairing: { id: string; tunnelId: string };
+    asked: readonly AskedHostname[];
+    answer: CloudflareSyncResult;
+  }): Promise<void> {
+    try {
+      await this.registrationService.updateServedHostnames(params.pairing, (remembered) => {
+        if (params.pass < this.recordedCloudflarePass) {
+          return remembered;
+        }
+        this.recordedCloudflarePass = params.pass;
+        return settleServedHostnames({ asked: params.asked, answer: params.answer, remembered });
+      });
+
+      // Even when no address changed: the tunnel now asks for a renamed app under its new internal name.
+      this.moduleRef.get(ForwardAuthSecretResolver, { strict: false })?.refreshHosts();
+    } catch (error) {
+      this.logger.warn(`[Cloudflare] Could not store the apps' public addresses: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

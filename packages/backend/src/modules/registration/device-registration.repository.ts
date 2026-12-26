@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Injectable } from '@nestjs/common';
 import { DatabaseService } from '@/core/database/database.service';
 import { deviceRegistration } from '@/core/database/drizzle/schema';
-import { eq, type InferInsertModel } from 'drizzle-orm';
+import { and, eq, type InferInsertModel } from 'drizzle-orm';
 import type { DegradedReason, ProvisioningPhase } from './registration-state';
 
 @Injectable()
@@ -43,6 +44,34 @@ export class DeviceRegistrationRepository {
     return this.updateDeviceRegistration(orgId, {
       provisioningPhase: phase,
       degradedReasons: JSON.stringify(degradedReasons),
+    });
+  }
+
+  /**
+   * Replaces the apps' public addresses stored with a pairing by what `next` makes of them.
+   *
+   * The row stays locked meanwhile, so of two syncs that end together the second one starts from what the
+   * first one stored. Nothing is stored once the pairing is gone or has another tunnel: the answer the
+   * addresses come from was for the old one.
+   */
+  async updateServedHostnames(
+    pairing: { id: string; tunnelId: string },
+    next: (stored: Record<string, string> | null) => Record<string, string> | null,
+  ): Promise<void> {
+    const samePairing = and(eq(deviceRegistration.id, pairing.id), eq(deviceRegistration.tunnelId, pairing.tunnelId));
+
+    await this.databaseService.db.transaction(async (tx) => {
+      const [row] = await tx.select({ stored: deviceRegistration.servedHostnames }).from(deviceRegistration).where(samePairing).for('update');
+
+      if (!row) {
+        return;
+      }
+
+      const servedHostnames = next(row.stored);
+
+      if (!isDeepStrictEqual(servedHostnames, row.stored)) {
+        await tx.update(deviceRegistration).set({ servedHostnames }).where(samePairing);
+      }
     });
   }
 

@@ -512,6 +512,13 @@
       "when": 1797889860458,
       "tag": "0072_hub_pool_ml_dsa_key_sets",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1798216983450,
+      "tag": "0073_device_registration_served_hostnames",
+      "breakpoints": true
     }
   ]
 }

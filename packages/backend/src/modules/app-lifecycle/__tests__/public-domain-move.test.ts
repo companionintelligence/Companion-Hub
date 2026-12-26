@@ -28,6 +28,13 @@ describe('readServedHostname', () => {
     );
   });
 
+  it('reads the address of a custom app without a public name of its own, which has an underscore', () => {
+    const servedHostname = 'tool-_user-core-2-bill-co.ci.computer';
+
+    expect(readServedHostname(moved841({ servedHostname }))).toBe(servedHostname);
+    expect(readServedHostname(moved841({ message: `It was not published; the app is served at ${servedHostname} instead` }))).toBe(servedHostname);
+  });
+
   it('finds nothing in a zone_unreachable from a Portal older than #841, which moved nothing', () => {
     // Before #841 the app was refused, not moved, and its message named no other hostname.
     expect(readServedHostname(moved841({ message: 'Cloudflare record lookup failed: 403 Authentication error' }))).toBeNull();
@@ -61,6 +68,7 @@ describe('resolveMovedPublicDomainRoot', () => {
 
   it('refuses a served hostname with another prefix, which no domain choice can express', () => {
     expect(resolveMovedPublicDomainRoot({ ...composed, servedHostname: 'n8n-core-3-bill-co.ci.computer' })).toBeNull();
+    expect(resolveMovedPublicDomainRoot({ ...composed, servedHostname: 'n8n-_user-core-2-bill-co.ci.computer' })).toBeNull();
   });
 
   it('moves nothing when the served hostname is the one the Hub already composes', () => {

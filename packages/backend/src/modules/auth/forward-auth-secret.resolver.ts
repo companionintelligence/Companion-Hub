@@ -71,6 +71,8 @@ export class ForwardAuthSecretResolver {
   private hostMapExpiresAt = 0;
   /** Shared rebuild prevents duplicate repository reads after cache expiry. */
   private hostMapRebuild: Promise<void> | null = null;
+  /** Bumped by {@link refreshHosts}, so a rebuild that read the addresses before the bump does not last. */
+  private hostRefreshes = 0;
   private secretCache = new Map<string, CacheEntry>();
   /** Bumped by {@link invalidateApp}, so a lookup that read app.env before the bump does not cache what it read. */
   private invalidations = 0;
@@ -136,6 +138,7 @@ export class ForwardAuthSecretResolver {
   }
 
   private async rebuildHostMap(): Promise<void> {
+    const refreshesAtStart = this.hostRefreshes;
     const map = new Map<string, AppUrn>();
     const publicHosts = new Map<AppUrn, string>();
     const [apps, org] = await Promise.all([this.appsRepository.getApps(), this.deviceRegistration.getFirstDeviceRegistration()]);
@@ -143,6 +146,7 @@ export class ForwardAuthSecretResolver {
     const cfg = this.config.getConfig();
     const localDomain = resolveHubLocalDomainRoot(cfg);
     const domain = resolveHubPublicDomainRoot(cfg);
+    const servedHostnames = org?.servedHostnames;
 
     for (const app of apps) {
       const appUrn = createAppUrn(app.appName, app.appStoreSlug);
@@ -166,17 +170,24 @@ export class ForwardAuthSecretResolver {
             localDomain,
           }),
         );
+        /*
+         * The address Companion Portal confirmed, not the one the app asks for: while the Portal refuses a
+         * new name, the app is still at its old address. Until its first answer the Hub knows only the
+         * name it asks for.
+         */
         const publicHostname = register(
-          buildPublicWebIdentity({
-            appSubdomain,
-            publicDomainRoot: resolvePublicDomainRoot({
-              selectedPublicDomain: app.publicDomain ?? undefined,
-              envDomain: undefined,
-              configDomain: domain,
-            }),
-            hubSubdomain: org?.hubSubdomain,
-            orgSlug: org?.slug,
-          }).hostname,
+          servedHostnames
+            ? servedHostnames[appUrn]
+            : buildPublicWebIdentity({
+                appSubdomain,
+                publicDomainRoot: resolvePublicDomainRoot({
+                  selectedPublicDomain: app.publicDomain ?? undefined,
+                  envDomain: undefined,
+                  configDomain: domain,
+                }),
+                hubSubdomain: org?.hubSubdomain,
+                orgSlug: org?.slug,
+              }).hostname,
         );
         /*
          * Prefer Companion Portal's bound custom domain for edge SSO returns. Redirecting a
@@ -199,7 +210,7 @@ export class ForwardAuthSecretResolver {
 
     this.hostToUrn = map;
     this.urnToPublicHost = publicHosts;
-    this.hostMapExpiresAt = Date.now() + CACHE_TTL_MS;
+    this.hostMapExpiresAt = refreshesAtStart === this.hostRefreshes ? Date.now() + CACHE_TTL_MS : 0;
     this.warnedUrns.clear();
     this.logger.debug(`[ForwardAuthSecretResolver] host map rebuilt (${map.size} hostnames)`);
   }
@@ -253,6 +264,12 @@ export class ForwardAuthSecretResolver {
         });
     }
     await this.hostMapRebuild;
+  }
+
+  /** Has the next lookup read the apps' addresses again: Companion Portal has just published them. */
+  refreshHosts(): void {
+    this.hostRefreshes += 1;
+    this.hostMapExpiresAt = 0;
   }
 
   /**

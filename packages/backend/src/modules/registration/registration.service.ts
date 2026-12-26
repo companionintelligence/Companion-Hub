@@ -2736,6 +2736,11 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
     return this.deviceRegistrationRepository.getFirstDeviceRegistration();
   }
 
+  /** Stores the apps' public addresses with the pairing they belong to. */
+  public updateServedHostnames(...change: Parameters<DeviceRegistrationRepository['updateServedHostnames']>): Promise<void> {
+    return this.deviceRegistrationRepository.updateServedHostnames(...change);
+  }
+
   /**
    * Pairs a device atomically with a pairing code.
    *
