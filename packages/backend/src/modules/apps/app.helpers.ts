@@ -1019,6 +1019,18 @@ export class AppHelpers {
       }
 
       if (field.required) {
+        // An older install has no form value for the new password. Keep the generated secret that
+        // was actually in app.env, including on later starts. Never use a freshly generated value
+        // here, or roll a password the owner changed back to the original if its form goes missing.
+        if (field.type === 'password' && field.previous_random) {
+          const previous = existingAppEnvMap.get(field.previous_random);
+          const current = existingAppEnvMap.get(envVar);
+          if (formValue === undefined && previous && (current === undefined || current === previous)) {
+            envMap.set(envVar, previous);
+            continue;
+          }
+          throw new Error(`Variable ${field.label || field.env_variable} is required`);
+        }
         if (options.allowMissingRequired) {
           this.logger.warn(
             `[AppHelpers] ${appUrn} requires ${field.label || field.env_variable} (${envVar}), which has no value yet; it is left unset until it is filled in`,

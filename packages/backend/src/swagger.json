@@ -10394,6 +10394,9 @@
                               "base64"
                             ]
                           },
+                          "previous_random": {
+                            "type": "string"
+                          },
                           "alias_env_variables": {
                             "type": "array",
                             "items": {
@@ -11782,6 +11785,9 @@
                               "hex",
                               "base64"
                             ]
+                          },
+                          "previous_random": {
+                            "type": "string"
                           },
                           "alias_env_variables": {
                             "type": "array",
@@ -13474,6 +13480,9 @@
                         "hex",
                         "base64"
                       ]
+                    },
+                    "previous_random": {
+                      "type": "string"
                     },
                     "alias_env_variables": {
                       "type": "array",

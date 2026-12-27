@@ -1730,6 +1730,53 @@ describe('AppHelpers', () => {
       expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('License key (LICENSE_KEY)'));
     });
 
+    describe('moving a generated password to the install form', () => {
+      const password = { type: 'password', label: 'Login', required: true, env_variable: 'LOGIN', previous_random: 'OLD' } as const;
+      const generated = { type: 'random', label: 'Previous', required: false, env_variable: 'OLD' } as const;
+
+      function prepare(previous: Record<string, string>) {
+        const written = new Map<string, string>();
+        appFilesManager.getInstalledAppInfo.mockResolvedValue({ ...mockAppInfo, form_fields: [generated, password] });
+        envUtils.envStringToMap.mockReturnValueOnce(written).mockReturnValueOnce(new Map(Object.entries(previous)));
+        envUtils.createRandomString.mockReturnValue('newly-generated');
+        return written;
+      }
+
+      it('keeps the original value on update and on each restart until the owner enters one', async () => {
+        let previous: Record<string, string> = { OLD: 'original' };
+        for (const options of [{ allowMissingRequired: true }, {}, {}]) {
+          const written = prepare(previous);
+          await expect(appHelpers.generateEnvFile(testAppUrn, {}, options)).resolves.toEqual([]);
+          expect(written.get('LOGIN')).toBe('original');
+          expect(written.get('OLD')).toBe('original');
+          previous = Object.fromEntries(written);
+        }
+        const changed = prepare(previous);
+        await appHelpers.generateEnvFile(testAppUrn, { LOGIN: 'entered' });
+        expect(changed.get('LOGIN')).toBe('entered');
+        expect(changed.get('OLD')).toBe('original');
+        expect(envUtils.createRandomString).not.toHaveBeenCalled();
+      });
+
+      it('requires an entered password on a fresh install even if the random field was generated first', async () => {
+        prepare({});
+        await expect(appHelpers.generateEnvFile(testAppUrn, {})).rejects.toThrow('Variable Login is required');
+        const fresh = prepare({});
+        await appHelpers.generateEnvFile(testAppUrn, { LOGIN: 'entered' });
+        expect(fresh.get('LOGIN')).toBe('entered');
+      });
+
+      it.each([{}, { OLD: '' }, { OLD: 'old', LOGIN: 'changed' }])('refuses a missing or superseded fallback on update', async (previous) => {
+        prepare(previous);
+        await expect(appHelpers.generateEnvFile(testAppUrn, {}, { allowMissingRequired: true })).rejects.toThrow('Variable Login is required');
+      });
+
+      it('rejects an explicit clear instead of rolling back to the original', async () => {
+        prepare({ OLD: 'old' });
+        await expect(appHelpers.generateEnvFile(testAppUrn, { LOGIN: '' })).rejects.toThrow('Variable Login is required');
+      });
+    });
+
     it('should handle random type form fields', async () => {
       // Arrange
       const envMap = new Map<string, string>();

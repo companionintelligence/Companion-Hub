@@ -2,6 +2,8 @@
 
 Rolling notes on the CI-Hub agent workflow. See [session worksheets](sessions/README.md) for context.
 
+> 2026-12-27 — app-login-upgrade — Test the first restart after a Marketplace update with the original saved form. It lacks any newly added password field.
+
 > 2026-12-23 — pool-reach-lights: When a page combines two polls, test them with different read times and let the newer one win; replaying the page's own cadence over many requests found wrong sentences that every single-moment test passed, and a jsdom test that expects something not to be drawn needs a mocked width, or it cannot fail.
 
 > 2026-12-16 — g2-bridge-urn-sync: Added installed app URN to the Portal tunnel sync as a gateway provenance prerequisite; isolated local run and global spec check remain blocked.

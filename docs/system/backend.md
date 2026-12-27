@@ -229,6 +229,14 @@ the text itself where the value would give away more than the page does, such as
 where it names a line further down: only `env_file` answers that one. A text that is broken by itself,
 such as `"half`, kept the app from starting, so the next save quotes it.
 
+When a listing replaces a generated login with a required password, it can name the old
+`random` field in `previous_random` on the new field. Keep the old field in the listing.
+An install still needs an entered password. An existing install with no entry yet keeps its
+original value from `app.env` across updates and restarts. An explicit clear, a missing
+original or a different current password with no saved form stops the write. See
+`app.helpers.test.ts`, “moving a generated password to the install form”, and
+`app-info-hub-owned-env.test.ts`, “a password replacing a generated login”.
+
 To read settings out of `app.env`, pass all its lines through `valuesOfAppEnv`: an open quote takes in
 the lines below it.
 
