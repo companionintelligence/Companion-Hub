@@ -1,4 +1,5 @@
 import type { LifecycleActor } from '@/core/portal/lifecycle-actor';
+import type { AppUrn } from '@ci-hub/common/types';
 import fs from 'node:fs';
 import { APP_DATA_DIR, APP_DIR, DATA_DIR } from '@/common/constants';
 import { ConfigurationService } from '@/core/config/configuration.service';
@@ -39,6 +40,10 @@ import { MarketplaceCacheBus } from '@/modules/marketplace/marketplace-cache.bus
 import { ImageSizeService } from '@/modules/marketplace/image-size.service';
 import { SubnetManagerService } from '@/modules/network/subnet-manager.service';
 import { AppEventsQueue, appEventResultSchema, appEventSchema } from '@/modules/queue/entities/app-events';
+import { UninstallAppBody } from '@/modules/app-lifecycle/dto/app-lifecycle.dto';
+import { mcpAdminCallContext } from '@/modules/mcp/mcp-call-context';
+import type { McpToolRegistry } from '@/modules/mcp/mcp-tool-registry.service';
+import { AppLifecycleTools } from '@/modules/mcp/tools/app-lifecycle.tools';
 import { RepoEventsQueue } from '@/modules/queue/entities/repo-events';
 import { QueueFactory } from '@/modules/queue/queue.factory';
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
@@ -617,6 +622,54 @@ describe('App lifecycle', () => {
         .then(() => true)
         .catch(() => false);
       expect(appDataStillExists).toBe(true);
+    });
+
+    // A script that sends DELETE /api/app-lifecycle/:urn/uninstall with `{}` keeps the data. So does an agent that calls
+    // hub_uninstall_app with only the app, as the Uninstall dialog does with Delete all data off.
+    it.each([
+      [
+        'a request body without deleteAllData',
+        'keep-by-default-body',
+        (appUrn: AppUrn) => appLifecycleService.uninstallApp({ actor: TEST_ACTOR, appUrn, ...UninstallAppBody.schema.parse({}) }),
+      ],
+      [
+        'hub_uninstall_app without deleteAllData',
+        'keep-by-default-mcp',
+        (appUrn: AppUrn) =>
+          mcpAdminCallContext.run(
+            () => TEST_ACTOR,
+            () => new AppLifecycleTools(appLifecycleService, mock<McpToolRegistry>()).uninstallApp({ appUrn }),
+          ),
+      ],
+    ])('should preserve app-data for %s', async (_caller, id, uninstall) => {
+      // arrange
+      const appInfo = await createAppInStore('test', { id });
+      const { appStoreId, appName } = extractAppUrn(appInfo.urn);
+
+      await appLifecycleService.installApp({ actor: TEST_ACTOR, appUrn: appInfo.urn, form: {} });
+      await waitFor(async () => {
+        const app = await appsRepository.getAppByUrn(appInfo.urn);
+        expect(app?.status).toBe('running');
+      });
+
+      await fs.promises.mkdir(`${APP_DATA_DIR}/${appStoreId}/${appName}/data`, { recursive: true });
+      await fs.promises.writeFile(`${APP_DATA_DIR}/${appStoreId}/${appName}/data/kept.txt`, 'keep-me');
+
+      // act
+      await uninstall(appInfo.urn);
+
+      // assert
+      await waitFor(async () => {
+        const app = await appsRepository.getAppByUrn(appInfo.urn);
+        expect(app).toBeUndefined();
+      });
+
+      const appDataStillExists = await fs.promises
+        .access(`${APP_DATA_DIR}/${appStoreId}/${appName}/data/kept.txt`)
+        .then(() => true)
+        .catch(() => false);
+      expect(appDataStillExists).toBe(true);
+      expect(dockerService.composeApp).toHaveBeenCalledWith(appInfo.urn, 'down --remove-orphans --rmi local');
     });
 
     it('should remove app-data when deleteAllData is true', async () => {

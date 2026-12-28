@@ -86,7 +86,7 @@ describe('UninstallAppCommand', () => {
       removeUserConfigDirAsRoot: vi.fn().mockResolvedValue(true),
     };
 
-    command = new UninstallAppCommand(makeModuleRef(), mock<Dockerode>());
+    command = new UninstallAppCommand(makeModuleRef(), mock<Dockerode>(), true);
   });
 
   it('runs compose down with --rmi local and removes only the images the app recorded pulling', async () => {
@@ -625,7 +625,7 @@ describe('UninstallAppCommand', () => {
       if (token === TraefikConfigService) throw new Error('Nest could not find TraefikConfigService element');
       return fallback?.(token);
     });
-    command = new UninstallAppCommand(moduleRef, mock<Dockerode>());
+    command = new UninstallAppCommand(moduleRef, mock<Dockerode>(), true);
 
     const result = await command.execute(appUrn);
 

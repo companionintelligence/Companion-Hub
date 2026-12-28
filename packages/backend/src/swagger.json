@@ -15974,7 +15974,7 @@
         "type": "object",
         "properties": {
           "deleteAllData": {
-            "default": true,
+            "default": false,
             "type": "boolean"
           },
           "force": {

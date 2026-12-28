@@ -102,7 +102,8 @@ const uninstallAppCommandSchema = z.object({
   command: z.literal('uninstall'),
   appUrn: zodAppUrn,
   form: queueAppFormSchema,
-  deleteAllData: z.boolean().optional().default(true),
+  // A message without the field keeps the data, as a request without it does (UninstallAppBody).
+  deleteAllData: z.boolean().optional().default(false),
   requestId: z.uuid(),
 });
 

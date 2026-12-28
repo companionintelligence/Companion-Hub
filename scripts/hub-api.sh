@@ -78,6 +78,7 @@ PY
   installed) req "$HUB_URL/api/apps/installed" ;;
   status)    req "$HUB_URL/api/apps/$1" ;;
   install)   req -X POST "$HUB_URL/api/app-lifecycle/$1/install" ;;
-  uninstall) req -X DELETE "$HUB_URL/api/app-lifecycle/$1/uninstall" ;;
+  # Asks for the data to go, as this command always did: a request without deleteAllData keeps it.
+  uninstall) req -X DELETE -H 'content-type: application/json' --data '{"deleteAllData":true}' "$HUB_URL/api/app-lifecycle/$1/uninstall" ;;
   *) echo "usage: hub-api.sh {login|whoami|installed|status <urn>|install <urn>|uninstall <urn>}" >&2; exit 2 ;;
 esac

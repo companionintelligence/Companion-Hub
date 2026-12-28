@@ -19,7 +19,8 @@ export class UninstallAppCommand extends AppLifecycleCommand {
   constructor(
     moduleRef: ConstructorParameters<typeof AppLifecycleCommand>[0],
     docker: ConstructorParameters<typeof AppLifecycleCommand>[1],
-    private readonly deleteAllData = true,
+    // No default: each caller says whether the app's data goes (the queued event, the factory reset).
+    private readonly deleteAllData: boolean,
   ) {
     super(moduleRef, docker);
   }
