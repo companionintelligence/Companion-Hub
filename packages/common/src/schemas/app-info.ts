@@ -962,11 +962,12 @@ export const appInfoObjectSchema = z.object({
         const previous = field.previous_random;
         if (previous === undefined) continue;
         const generated = fields.some((other) => other.type === 'random' && other.env_variable === previous);
-        if (field.type !== 'password' || !field.required || hasDefault(field) || field.env_variable === previous || !generated) {
+        const filledIn = field.default !== undefined && field.default !== '';
+        if (field.type !== 'password' || !field.required || filledIn || field.env_variable === previous || !generated) {
           ctx.addIssue({
             code: 'custom',
             path: [index, 'previous_random'],
-            message: 'Only a required password without a default can name a separate generated field as its previous value',
+            message: 'Only a required password without a preset value can name a separate generated field as its previous value',
           });
         }
       }

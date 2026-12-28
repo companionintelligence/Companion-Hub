@@ -1730,8 +1730,8 @@ describe('AppHelpers', () => {
       expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('License key (LICENSE_KEY)'));
     });
 
-    describe('moving a generated password to the install form', () => {
-      const password = { type: 'password', label: 'Login', required: true, env_variable: 'LOGIN', previous_random: 'OLD' } as const;
+    describe.each([{}, { default: '' }])('moving a generated password to the install form with %j', (compatibility) => {
+      const password = { type: 'password', label: 'Login', required: true, env_variable: 'LOGIN', ...compatibility, previous_random: 'OLD' } as const;
       const generated = { type: 'random', label: 'Previous', required: false, env_variable: 'OLD' } as const;
 
       function prepare(previous: Record<string, string>) {

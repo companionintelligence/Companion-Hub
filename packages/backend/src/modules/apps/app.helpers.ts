@@ -1013,7 +1013,9 @@ export class AppHelpers {
         continue;
       }
 
-      if (field.default !== undefined && manifestDefaultMayDecide(field)) {
+      // A listing can give this password an empty default so older Hubs write a blank line
+      // and Compose selects the original secret. Here we can verify the previous value first.
+      if (!field.previous_random && field.default !== undefined && manifestDefaultMayDecide(field)) {
         envMap.set(envVar, String(field.default));
         continue;
       }

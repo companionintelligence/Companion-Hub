@@ -372,7 +372,7 @@ describe('a password replacing a generated login', () => {
   const login = { type: 'password', label: 'Login', required: true, env_variable: 'LOGIN', previous_random: 'OLD' };
 
   it('retains the reference to the hidden field in an installed listing', () => {
-    const { parsed } = parseInstalledAppInfo({ ...baseApp, form_fields: [login, old] });
+    const { parsed } = parseInstalledAppInfo({ ...baseApp, form_fields: [{ ...login, default: '' }, old] });
     expect(parsed.data?.form_fields[0]?.previous_random).toBe('OLD');
   });
 
@@ -381,6 +381,7 @@ describe('a password replacing a generated login', () => {
     [login, { ...old, type: 'text' }],
     [{ ...login, required: false }, old],
     [{ ...login, type: 'text' }, old],
+    [{ ...login, default: ' ' }, old],
     [{ ...login, previous_random: 'APP_ID' }, old],
     [{ ...login, env_variable: 'OLD' }, old],
   ])('rejects a reference outside a required password and a separate generated field', (...fields) => {
