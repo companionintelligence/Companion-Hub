@@ -25,6 +25,8 @@ chrono = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.13", features = ["json", "blocking"] }
+# Only for the feature: it makes reqwest and Sentry offer the quantum-safe key exchange first. See src/tls.rs.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 sha2 = "0.11"
 # Ed25519 for the update manifest signature (update_signature.rs). Already in the tree through rustls.
 ring = "0.17"

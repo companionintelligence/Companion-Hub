@@ -29,6 +29,7 @@ pub mod port_manager;
 mod portal_token;
 mod portal_url;
 mod sentry_scrubber;
+mod tls;
 mod tray;
 mod update_signature;
 mod updater;
