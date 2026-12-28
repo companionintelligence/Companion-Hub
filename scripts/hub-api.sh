@@ -79,10 +79,11 @@ PY
   status)    req "$HUB_URL/api/apps/$1" ;;
   install)   req -X POST "$HUB_URL/api/app-lifecycle/$1/install" ;;
   # Keeps the app's data, as the Uninstall dialog does. With --delete-data the data, its user config and its backups go.
-  # It always sends a body: the Hub answers a DELETE with none with 400 and uninstalls nothing.
+  # It always sends a body: the Hub answers a DELETE with none with 400 and uninstalls nothing. The keep case says
+  # deleteAllData false outright, since a Hub released before this default changed takes a body without it as delete-all.
   uninstall)
     case "${2:-}" in
-      '') body='{}' ;;
+      '') body='{"deleteAllData":false}' ;;
       --delete-data) body='{"deleteAllData":true}' ;;
       *) echo "usage: hub-api.sh uninstall <urn> [--delete-data]" >&2; exit 2 ;;
     esac
