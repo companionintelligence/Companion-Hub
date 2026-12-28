@@ -122,6 +122,7 @@ class StandInDocker {
   imageIdsLocally = vi.fn(async () => new Set([...this.here].map(([image, build]) => `sha256:${image}-${build}`)));
   imageTagsLocally = vi.fn(async () => []);
   removeAppNetworks = vi.fn().mockResolvedValue(undefined);
+  assertUserConfigInSandbox = vi.fn().mockResolvedValue(undefined);
   waitForManagedAppContainersReady = vi.fn().mockResolvedValue({ ok: true, message: 'All containers came up' });
 }
 
