@@ -118,6 +118,8 @@ class StandInDocker {
     return { here: names(services.filter(isHere)), missing: names(services.filter((service) => !isHere(service))) };
   });
 
+  /** These apps have no user config, so the sandbox refuses nothing. */
+  assertUserConfigInSandbox = vi.fn().mockResolvedValue(undefined);
   imageIdLocally = vi.fn(async (image: string) => (this.here.has(image) ? `sha256:${image}-${this.here.get(image)}` : null));
   imageIdsLocally = vi.fn(async () => new Set([...this.here].map(([image, build]) => `sha256:${image}-${build}`)));
   imageTagsLocally = vi.fn(async () => []);
