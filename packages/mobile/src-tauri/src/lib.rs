@@ -25,6 +25,7 @@
 //! frontend routes to the right screen — so an intent needs no extra IPC.
 
 mod auth_session;
+mod tls;
 mod webview_navigation;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -117,6 +118,9 @@ async fn start_auth_session(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before any plugin can open a connection.
+    tls::install_provider();
+
     tauri::Builder::default()
         .manage(PendingPairingCode(Mutex::new(None)))
         .manage(PendingPortalAuth(Mutex::new(None)))
