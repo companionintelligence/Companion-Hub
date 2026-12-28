@@ -6,6 +6,9 @@ name = "tauri-plugin-ci-auth"
 version = "0.1.0"
 # Tauri plugin build helpers require `links` to equal the package name.
 links = "tauri-plugin-ci-auth"
+# Cargo finds build.rs without this. Dependabot leaves the file out of its copy, and Cargo then
+# refuses `links`, so every Rust update fails in an app that vendors this crate.
+build = "build.rs"
 edition = "2021"
 # Tauri 2.12 needs Rust 1.90.
 rust-version = "1.90"
