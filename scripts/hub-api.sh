@@ -17,7 +17,7 @@
 #   hub-api.sh installed
 #   hub-api.sh status   <urn>
 #   hub-api.sh install  <urn>
-#   hub-api.sh uninstall <urn>
+#   hub-api.sh uninstall <urn> [--delete-data]
 #   hub-api.sh whoami
 set -euo pipefail
 
@@ -78,7 +78,14 @@ PY
   installed) req "$HUB_URL/api/apps/installed" ;;
   status)    req "$HUB_URL/api/apps/$1" ;;
   install)   req -X POST "$HUB_URL/api/app-lifecycle/$1/install" ;;
-  # Asks for the data to go, as this command always did: a request without deleteAllData keeps it.
-  uninstall) req -X DELETE -H 'content-type: application/json' --data '{"deleteAllData":true}' "$HUB_URL/api/app-lifecycle/$1/uninstall" ;;
-  *) echo "usage: hub-api.sh {login|whoami|installed|status <urn>|install <urn>|uninstall <urn>}" >&2; exit 2 ;;
+  # Keeps the app's data, as the Uninstall dialog does. With --delete-data the data, its user config and its backups go.
+  # It always sends a body: the Hub answers a DELETE with none with 400 and uninstalls nothing.
+  uninstall)
+    case "${2:-}" in
+      '') body='{}' ;;
+      --delete-data) body='{"deleteAllData":true}' ;;
+      *) echo "usage: hub-api.sh uninstall <urn> [--delete-data]" >&2; exit 2 ;;
+    esac
+    req -X DELETE -H 'content-type: application/json' --data "$body" "$HUB_URL/api/app-lifecycle/$1/uninstall" ;;
+  *) echo "usage: hub-api.sh {login|whoami|installed|status <urn>|install <urn>|uninstall <urn> [--delete-data]}" >&2; exit 2 ;;
 esac
