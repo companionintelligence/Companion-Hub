@@ -101,13 +101,20 @@ export const BatchActionsMenu = ({ runningCount, stoppedCount, updatesAvailable 
     <>
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
-          <Button type="button" variant="outline" size="sm" data-testid="batch-actions-trigger">
-            <ListChecks className="mr-2 size-4" aria-hidden="true" />
-            {t('MY_APPS_BATCH_ACTIONS')}
-            <ChevronDown className="ml-1 size-4" aria-hidden="true" />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-10 max-sm:w-10 max-sm:px-0"
+            title={t('MY_APPS_BATCH_ACTIONS')}
+            data-testid="batch-actions-trigger"
+          >
+            <ListChecks className="size-4 sm:mr-2" aria-hidden="true" />
+            <span className="max-sm:sr-only">{t('MY_APPS_BATCH_ACTIONS')}</span>
+            <ChevronDown className="ml-1 hidden size-4 sm:block" aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" side="top">
+        <DropdownMenuContent align="end" side="bottom">
           <DropdownMenuItem disabled={stoppedCount === 0} onSelect={() => setConfirming('start')}>
             <Play className="mr-2 size-4" aria-hidden="true" />
             {t('MY_APPS_START_ALL_FORM_SUBMIT')}

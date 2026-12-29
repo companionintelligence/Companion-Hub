@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { HorizontalAppList } from './horizontal-app-list';
@@ -11,8 +11,12 @@ vi.mock('@/lib/marketplace-image-url', () => ({
   getMarketplaceAppImageUrl,
 }));
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (_key: string, fallback?: string) => fallback ?? _key }),
+vi.mock('@/modules/app/components/install-retry-button/install-retry-button', () => ({
+  InstallRetryButton: ({ name, slug }: { name: string; slug: string }) => (
+    <button type="button" data-testid={`retry-install-${slug}`}>
+      Retry install {name}
+    </button>
+  ),
 }));
 
 type Entry = Parameters<typeof HorizontalAppList>[0]['apps'][number];
@@ -87,6 +91,86 @@ describe('HorizontalAppList', () => {
     renderList([real('ci-hermes:ci-marketplace', 'Hermes', 1), real('ci-hermes:ci-marketplace', 'Hermes', 9)]);
 
     expect(screen.getAllByRole('link')).toHaveLength(1);
+    expect(screen.getByRole('status')).toHaveTextContent('1 of 1 running');
+  });
+
+  it('filters on the full name and ID across both views, clearing without losing focus', () => {
+    renderList([real('ci-photos:community', 'Photo Time Machine', 1), real('ci-memory:ci-marketplace', 'Companion Memory', 2)]);
+    const search = screen.getByRole('searchbox', { name: 'Search apps' });
+    expect(screen.getByRole('button', { name: 'Grid view', pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('2 of 2 running');
+    expect(screen.getByRole('link', { name: /Photo Time Machine Running/ })).toHaveAttribute('href', '/apps/community/ci-photos');
+    fireEvent.change(search, { target: { value: '  time Machine  ' } });
+    expect(screen.getByRole('status')).toHaveTextContent('1 of 2 apps');
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'List view' }));
+    expect(screen.getByRole('button', { name: 'List view', pressed: true })).toBeInTheDocument();
+    expect(screen.getByText('ci-photos:community')).toBeVisible();
+    expect(screen.queryByText('Companion Memory')).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: 'CI-MEM' } });
+    expect(screen.getByRole('link', { name: /Companion Memory/ })).toHaveTextContent('ci-memory:ci-marketplace');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(search).toHaveFocus();
+    expect(screen.getAllByRole('link')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
+    expect(screen.queryByText('ci-memory:ci-marketplace')).not.toBeInTheDocument();
+  });
+
+  it('distinguishes an empty search from an empty Hub and restores apps on Escape', () => {
+    renderList([real('ci-memory:ci-marketplace', 'Companion Memory', 1)]);
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search, { target: { value: 'not an app' } });
+    expect(screen.getByText('No app found')).toBeVisible();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(search).toHaveValue('');
+    expect(screen.getByRole('link', { name: /Companion Memory/ })).toBeInTheDocument();
+  });
+
+  it('matches both public and custom domains without searching private configuration', () => {
+    const app = real('ci-memory:ci-marketplace', 'Companion Memory', 1);
+    app.app.publicDomain = 'memory-aa.example.org';
+    app.app.customDomain = 'search.example.net';
+    app.app.config = { setup: 'private-value' };
+    renderList([app, real('ci-photos:community', 'Photo Time Machine', 2)]);
+    const search = screen.getByRole('searchbox');
+    for (const value of ['memory-aa.example.org', 'SEARCH.EXAMPLE.NET']) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByRole('link')).toHaveTextContent('Companion Memory');
+    }
+    fireEvent.change(search, { target: { value: 'private-value' } });
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('keeps install progress, failures, restarts and stopped apps distinct with a separate retry in both views', () => {
+    const stopped = real('stopped:community', 'Photos', 1);
+    const failed = real('failed:community', 'Scan', 2);
+    const restart = real('restart:community', 'Memory', 3);
+    stopped.app.status = 'stopped';
+    stopped.app.pendingRestart = true;
+    failed.app.status = 'install_failed';
+    restart.app.pendingRestart = true;
+    render(
+      <MemoryRouter>
+        <HorizontalAppList
+          apps={[stopped, failed, restart, ghost('new:community', 'Hermes', -1)]}
+          customDomainsAwaitingRestart={{ 'restart:community': 'memory.example.org' }}
+          actions={<button type="button">Manage</button>}
+        />
+      </MemoryRouter>,
+    );
+
+    for (const view of ['Grid view', 'List view']) {
+      fireEvent.click(screen.getByRole('button', { name: view }));
+      expect(screen.getByRole('button', { name: 'Manage' })).toBeVisible();
+      expect(screen.getByRole('status')).toHaveTextContent('1 of 4 running');
+      expect(screen.getByRole('link', { name: /Photos.*Stopped/ })).not.toHaveTextContent('Restart needed');
+      expect(screen.getByRole('link', { name: /Memory.*Restart needed/ })).toHaveTextContent('Restart needed');
+      expect(screen.getByText('Restart needed')).toHaveAttribute('title', expect.stringContaining('memory.example.org'));
+      expect(screen.getByRole('link', { name: /Scan.*Install failed/ })).toHaveAttribute('href', '/apps/community/failed');
+      expect(screen.getByRole('button', { name: 'Retry install Scan' }).closest('a')).toBeNull();
+      expect(screen.getByRole('progressbar', { name: 'Installing' })).not.toHaveAttribute('value');
+    }
   });
 
   it('MUST show the store call-to-action when nothing is installed', () => {
@@ -124,9 +208,9 @@ describe('HorizontalAppList', () => {
       const lines = screen.getAllByTestId('app-open-without-sign-in');
       expect(lines).toHaveLength(2);
       expect(screen.getByRole('link', { name: /Dev Server/ })).toContainElement(lines[0] as HTMLElement);
-      expect(lines[0]).toHaveTextContent('PORT_EXPOSE_OPEN_TO_ANYONE_NO_SIGN_IN');
+      expect(lines[0]).toHaveTextContent('Open to anyone, no Hub sign-in');
       expect(screen.getByRole('link', { name: /Team Notes/ })).toContainElement(lines[1] as HTMLElement);
-      expect(lines[1]).toHaveTextContent('PORT_EXPOSE_OPEN_TO_TAILNET_NO_SIGN_IN');
+      expect(lines[1]).toHaveTextContent('Open to tailnet, no Hub sign-in');
     });
 
     it('adds nothing to a store app on Public web with the Hub sign-in on', () => {

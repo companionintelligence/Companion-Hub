@@ -1,7 +1,10 @@
 import { SimpleAppTile } from './simple-app-tile';
 import { Link } from 'react-router';
-import { ArrowRight } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, ChevronRight, CircleCheck, LayoutGrid, List, Search, X } from 'lucide-react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { Button } from '@/components/ui/Button';
+import { cn } from '@/lib/utils';
+import { InstallRetryButton } from '@/modules/app/components/install-retry-button/install-retry-button';
 import { portExposeOpenTo } from '@/modules/app/helpers/port-expose-open-to';
 import type { AppInfo, AppStatus } from '@/types/app.types';
 import { CATALOG_PAGE_SIZE } from '@/lib/catalog-page-size';
@@ -9,12 +12,24 @@ import { useTranslation } from 'react-i18next';
 
 interface InstalledApp {
   info: Pick<AppInfo, 'urn' | 'name' | 'kind'>;
-  app: { id: number; status: AppStatus; config?: Record<string, unknown>; pendingRestart?: boolean; exposureMode?: string | null };
+  app: {
+    id: number;
+    status: AppStatus;
+    config?: Record<string, unknown>;
+    pendingRestart?: boolean;
+    exposureMode?: string | null;
+    domain?: string;
+    publicDomain?: string;
+    customDomain?: string;
+    localSubdomain?: string;
+  };
 }
 
 interface HorizontalAppListProps {
   apps: InstalledApp[];
   isLoading?: boolean;
+  /** Batch actions apply to the entire installation, even during a search. */
+  actions?: ReactNode;
   /**
    * URN to the custom domain that stays dark until that app restarts. Keyed rather
    * than carried on the app row because it is the narrowed diagnostic, not the raw
@@ -25,7 +40,7 @@ interface HorizontalAppListProps {
 
 const SKELETON_KEYS = Array.from({ length: CATALOG_PAGE_SIZE }, (_, i) => `installed-skeleton-${i}`);
 
-/** The grid Home lays its app tiles out in; the guest dashboard uses it too. */
+/** The guest dashboard keeps its wider tiles with descriptions and address menus. */
 export const APP_GRID_STYLE = {
   gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
   overflowX: 'auto',
@@ -34,15 +49,24 @@ export const APP_GRID_STYLE = {
   alignContent: 'start',
 } as const;
 
-export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaitingRestart }: HorizontalAppListProps) => {
+const GRID = 'grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4 xl:grid-cols-5';
+const VIEWS = [
+  { id: 'grid', label: 'DASHBOARD_APPS_GRID', icon: LayoutGrid },
+  { id: 'list', label: 'DASHBOARD_APPS_LIST', icon: List },
+] as const;
+
+export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaitingRestart, actions }: HorizontalAppListProps) => {
   const { t } = useTranslation();
+  const [view, setView] = useState<'grid' | 'list'>('grid');
+  const [search, setSearch] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
 
   // A urn identifies an installed app exactly once, so it — not `app.id` — is the tile's identity.
   // Optimistic rows carry a synthetic id, and the DB has no unique index on (app_name, app_store_slug),
   // so ids are the less trustworthy key of the two. Duplicate React keys are not a cosmetic problem:
   // React keeps one fiber per key, so a collision leaves the surplus fibers undeleted and their DOM
   // nodes stranded on screen — which is how N apps rendered as 2N-1 tiles after onboarding.
-  const visibleApps = useMemo(() => {
+  const installed = useMemo(() => {
     const seen = new Set<string>();
 
     return apps.filter(({ info }) => {
@@ -51,6 +75,14 @@ export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaiti
       return true;
     });
   }, [apps]);
+
+  const query = search.trim().toLowerCase();
+  const visibleApps = useMemo(() => {
+    if (!query) return installed;
+    return installed.filter(({ info, app }) =>
+      [info.name, info.urn, app.domain, app.publicDomain, app.customDomain, app.localSubdomain].some((field) => field?.toLowerCase().includes(query)),
+    );
+  }, [installed, query]);
 
   const [paintedCount, setPaintedCount] = useState(Math.min(visibleApps.length, CATALOG_PAGE_SIZE));
 
@@ -68,17 +100,15 @@ export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaiti
 
   if (isLoading) {
     return (
-      <div className="flex flex-col gap-2">
-        <div className="grid gap-3 py-2 px-1" style={APP_GRID_STYLE}>
-          {SKELETON_KEYS.map((key) => (
-            <div key={key} data-testid="app-tile-skeleton" className="h-14 animate-pulse rounded-md bg-muted/40" />
-          ))}
-        </div>
+      <div className={GRID} aria-busy="true">
+        {SKELETON_KEYS.map((key) => (
+          <div key={key} data-testid="app-tile-skeleton" className="h-28 motion-safe:animate-pulse rounded-lg bg-muted/40 sm:h-36" />
+        ))}
       </div>
     );
   }
 
-  if (visibleApps.length === 0) {
+  if (installed.length === 0) {
     return (
       <Link
         to="/store"
@@ -90,27 +120,128 @@ export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaiti
     );
   }
 
+  const running = installed.filter(({ app }) => app.status === 'running').length;
+  const clearSearch = () => {
+    setSearch('');
+    searchInput.current?.focus();
+  };
+
   return (
-    <div className="flex flex-col gap-2">
-      <div className="grid gap-3 py-2 px-1" style={APP_GRID_STYLE}>
-        {visibleApps.slice(0, paintedCount).map(({ info, app }) => {
-          const [appName, storeId] = info.urn.split(':');
-          return (
-            <Link key={info.urn} to={`/apps/${storeId}/${appName}`} className="no-underline text-inherit">
-              <SimpleAppTile
-                name={info.name}
-                urn={info.urn}
-                status={app.status}
-                isInstalling={app.status === 'installing'}
-                installConfig={app.config}
-                pendingRestart={app.pendingRestart}
-                customDomainAwaitingRestart={customDomainsAwaitingRestart?.[info.urn]}
-                openWithoutSignIn={portExposeOpenTo(app, info)}
-              />
-            </Link>
-          );
-        })}
+    <section className="min-w-0 space-y-4" aria-label={t('RESOURCES_APPS')}>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <h2 className="text-xl font-semibold tracking-tight">{t('RESOURCES_APPS')}</h2>
+          <span role="status" className="inline-flex items-center gap-1.5 text-sm tabular-nums text-muted-foreground">
+            {!query && running === installed.length && <CircleCheck className="size-4 text-success" aria-hidden />}
+            {query
+              ? t('DASHBOARD_APPS_MATCHING', { matched: visibleApps.length, total: installed.length })
+              : t('DASHBOARD_APPS_RUNNING', { running, total: installed.length })}
+          </span>
+        </div>
+        <div className="flex w-full flex-wrap items-center gap-2 md:w-auto">
+          <div className="relative min-w-28 flex-1 md:w-72 md:flex-none">
+            <Search aria-hidden className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              ref={searchInput}
+              type="search"
+              value={search}
+              aria-label={t('APP_STORE_SEARCH_PLACEHOLDER')}
+              placeholder={t('APP_STORE_SEARCH_PLACEHOLDER')}
+              onChange={(event) => setSearch(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && !event.nativeEvent.isComposing) clearSearch();
+              }}
+              className={cn(
+                'h-10 w-full rounded-md border border-input bg-transparent ps-9 text-base placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm [&::-webkit-search-cancel-button]:hidden',
+                search ? 'pe-10' : 'pe-1',
+              )}
+            />
+            {search && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="absolute end-0 top-0 size-10"
+                aria-label={t('DASHBOARD_APPS_CLEAR')}
+                onClick={clearSearch}
+              >
+                <X className="size-4" aria-hidden />
+              </Button>
+            )}
+          </div>
+          <div className="inline-flex rounded-md border border-input p-0.5">
+            {VIEWS.map(({ id, label, icon: Icon }) => (
+              <Button
+                key={id}
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={t(label)}
+                title={t(label)}
+                aria-pressed={view === id}
+                onClick={() => setView(id)}
+                className="size-[34px] rounded-sm text-muted-foreground aria-pressed:bg-accent aria-pressed:text-accent-foreground"
+              >
+                <Icon className="size-4" aria-hidden />
+              </Button>
+            ))}
+          </div>
+          {actions}
+        </div>
       </div>
-    </div>
+      {visibleApps.length === 0 ? (
+        <p className="py-8 text-center text-sm text-muted-foreground">{t('APP_STORE_NO_RESULTS')}</p>
+      ) : (
+        <ul className={view === 'grid' ? GRID : 'divide-y divide-border rounded-lg border border-border bg-card'}>
+          {visibleApps.slice(0, paintedCount).map(({ info, app }) => {
+            const [appName, storeId] = info.urn.split(':');
+            const retrySlug = app.status === 'install_failed' ? appName : undefined;
+            return (
+              <li className="relative min-w-0" key={info.urn}>
+                <Link
+                  to={`/apps/${storeId}/${appName}`}
+                  className={cn(
+                    'block h-full rounded-lg text-inherit no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    view === 'grid' ? 'border border-border bg-card hover:border-primary/50 hover:bg-accent/50' : 'hover:bg-muted/50 sm:pe-11',
+                    retrySlug && view === 'list' && 'pe-11',
+                  )}
+                >
+                  <SimpleAppTile
+                    view={view}
+                    name={info.name}
+                    urn={info.urn}
+                    status={app.status}
+                    isInstalling={app.status === 'installing'}
+                    pendingRestart={app.pendingRestart}
+                    customDomainAwaitingRestart={customDomainsAwaitingRestart?.[info.urn]}
+                    openWithoutSignIn={portExposeOpenTo(app, info)}
+                  />
+                  {view === 'list' && !retrySlug && (
+                    <ChevronRight
+                      className="absolute end-4 top-1/2 hidden size-4 -translate-y-1/2 text-muted-foreground sm:block rtl:rotate-180"
+                      aria-hidden
+                    />
+                  )}
+                </Link>
+                {/* Keep retry separate from the details link so keyboard activation never opens both. */}
+                {retrySlug && (
+                  <InstallRetryButton
+                    urn={info.urn}
+                    name={info.name}
+                    slug={retrySlug}
+                    config={app.config}
+                    size="md"
+                    className={cn(
+                      'absolute end-1 flex size-10 items-center justify-center rounded-md hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring',
+                      view === 'grid' ? 'top-1' : 'top-1/2 -translate-y-1/2',
+                    )}
+                  />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 };

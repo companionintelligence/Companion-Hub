@@ -8,37 +8,61 @@ interface CompactSystemStatProps {
   secondarySubtitle?: string;
   hint?: string;
   icon: LucideIcon;
-  progress: number;
+  progress: number | null;
   isLoading?: boolean;
+  resource?: 'cpu' | 'storage' | 'memory';
 }
 
-export const CompactSystemStat = ({ title, metric, subtitle, secondarySubtitle, hint, icon: Icon, progress, isLoading }: CompactSystemStatProps) => {
-  const barColor = progress > 90 ? 'bg-red-500' : progress > 70 ? 'bg-warning' : 'bg-primary';
+// CPU and storage share Portal's thresholds. System RAM keeps Hub's existing levels.
+function readingColor(resource: CompactSystemStatProps['resource'], value: number) {
+  if (resource === 'memory') return value > 90 ? 'text-destructive' : value > 70 ? 'text-warning' : 'text-primary';
+  if (value >= 95) return 'text-destructive';
+  return value >= (resource === 'cpu' ? 80 : 75) ? 'text-warning' : 'text-primary';
+}
+
+export const CompactSystemStat = ({
+  title,
+  metric,
+  subtitle,
+  secondarySubtitle,
+  hint,
+  icon: Icon,
+  progress,
+  isLoading,
+  resource = 'storage',
+}: CompactSystemStatProps) => {
+  const measured = !isLoading && progress !== null && Number.isFinite(progress);
+  const value = measured ? Math.min(100, Math.max(0, progress)) : 0;
+  const tone = measured ? readingColor(resource, value) : 'text-muted-foreground';
 
   return (
-    <div className="rounded-lg border border-border bg-card p-3 shadow-sm sm:p-4">
-      <div className="mb-2 flex items-center gap-2.5">
-        <span className="shrink-0 text-primary" aria-hidden>
-          <Icon className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
-        </span>
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground sm:text-sm sm:text-muted-foreground">{title}</span>
-        <span className="shrink-0 text-base font-medium tabular-nums leading-none sm:text-lg">{isLoading ? '…' : metric}</span>
+    <div className="flex min-w-0 flex-col items-center gap-2 px-1 text-center sm:px-3 md:flex-row md:gap-4 md:text-left lg:px-6">
+      <div className="relative grid size-9 shrink-0 place-items-center md:size-12">
+        {measured && <progress className="sr-only" value={value} max={100} aria-label={`${title} ${progress}%`} />}
+        <svg
+          viewBox="0 0 44 44"
+          className={cn('absolute inset-0 size-full -rotate-90', tone)}
+          aria-hidden="true"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="4"
+        >
+          <circle cx="22" cy="22" r="19" className="text-foreground/15" />
+          {value > 0 && <circle cx="22" cy="22" r="19" pathLength="100" strokeDasharray={`${value} 100`} strokeLinecap="round" />}
+        </svg>
+        <Icon className="size-4 text-muted-foreground md:size-5" aria-hidden />
       </div>
-
-      {subtitle ? <p className="mb-2 text-xs leading-snug text-muted-foreground">{isLoading ? '…' : subtitle}</p> : null}
-      {secondarySubtitle ? <p className="mb-2 text-[11px] leading-snug text-muted-foreground/80">{isLoading ? '…' : secondarySubtitle}</p> : null}
-      {hint ? <p className="mb-2 text-[11px] leading-snug text-muted-foreground/80">{isLoading ? '…' : hint}</p> : null}
-
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/10">
-        <div
-          className={cn('h-full rounded-full transition-[color,background-color,border-color,box-shadow,opacity,transform] duration-500', barColor)}
-          style={{ width: `${Math.min(progress, 100)}%` }}
-          role="progressbar"
-          aria-valuenow={progress}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-label={`${title} ${progress}%`}
-        />
+      <div className="flex min-w-0 flex-col gap-1 [overflow-wrap:anywhere]">
+        <div className="flex flex-col items-center gap-1 md:flex-row md:flex-wrap md:items-baseline md:gap-x-2">
+          <span className={cn('text-lg font-semibold leading-tight tracking-tight tabular-nums lg:text-2xl', tone !== 'text-primary' && tone)}>
+            {isLoading ? '…' : measured ? metric : '—'}
+          </span>
+          <span className="text-xs text-foreground sm:text-sm">{title}</span>
+        </div>
+        {!isLoading && !measured && <span className="text-xs text-muted-foreground">{metric}</span>}
+        {subtitle && <p className="text-[11px] leading-snug text-muted-foreground tabular-nums sm:text-xs">{isLoading ? '…' : subtitle}</p>}
+        {secondarySubtitle && <p className="text-xs leading-snug text-muted-foreground">{isLoading ? '…' : secondarySubtitle}</p>}
+        {hint && <p className="text-xs leading-snug text-muted-foreground">{isLoading ? '…' : hint}</p>}
       </div>
     </div>
   );

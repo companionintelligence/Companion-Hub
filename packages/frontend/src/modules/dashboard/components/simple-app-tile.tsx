@@ -1,8 +1,9 @@
 import type React from 'react';
 import { AppLogo } from '@/components/app-logo/app-logo';
 import { restartCanApply } from '@/lib/cloudflare-api';
-import { InstallRetryButton } from '@/modules/app/components/install-retry-button/install-retry-button';
-import { Loader2, LockOpen, PowerOff, RotateCw } from 'lucide-react';
+import { getAppStatusPresentation } from '@/modules/app/components/app-status/app-status';
+import { cn } from '@/lib/utils';
+import { CircleAlert, CircleCheck, Loader2, LockOpen, PowerOff, RotateCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PORT_EXPOSE_OPEN_TO_COPY, type PortExposeOpenTo } from '@/modules/app/helpers/port-expose-open-to';
 import type { AppStatus } from '@/types/app.types';
@@ -15,7 +16,8 @@ interface SimpleAppTileProps {
   urn: string;
   status?: AppStatus;
   isInstalling?: boolean;
-  installConfig?: Record<string, unknown>;
+  /** Only the signed-in dashboard chooses a view. Guests keep their descriptive tiles. */
+  view?: 'grid' | 'list';
   /** The app's compose env is stale until it is restarted. */
   pendingRestart?: boolean;
   /** The stale env is keeping a bound custom domain dark, which is worth naming. */
@@ -37,7 +39,7 @@ export const SimpleAppTile = ({
   urn,
   status,
   isInstalling,
-  installConfig,
+  view,
   pendingRestart,
   customDomainAwaitingRestart,
   description,
@@ -50,7 +52,8 @@ export const SimpleAppTile = ({
   const isInstallFailed = status === INSTALL_FAILED_STATUS;
   const isStopped = status != null && STOPPED_STATUSES.includes(status);
   const hasOverlay = isInstalling || isInstallFailed;
-  const [slug] = urn.split(':');
+  const grid = view === 'grid';
+  const list = view === 'list';
   /*
    * ONLY A RUNNING APP IS ASKED TO RESTART — `restartCanApply` is the same rule the
    * banner and its click guard use, so the two surfaces cannot disagree about the
@@ -69,51 +72,78 @@ export const SimpleAppTile = ({
       ? t('MY_APPS_PENDING_RESTART_CUSTOM_DOMAIN', { domain: customDomainAwaitingRestart })
       : t('MY_APPS_PENDING_RESTART')
     : '';
+  const presentation = status ? getAppStatusPresentation(status) : null;
+  const statusLabel = showPendingRestart
+    ? t('MY_APPS_PENDING_RESTART_BADGE_LABEL')
+    : presentation && t(presentation.labelKey, presentation.fallbackLabel);
+  const running = status === 'running' && !showPendingRestart;
+  const Marker = showPendingRestart ? RotateCw : running ? CircleCheck : isStopped ? PowerOff : isInstallFailed ? CircleAlert : Loader2;
+  const statusColor = cn(
+    running && 'text-success',
+    isStopped && 'text-muted-foreground',
+    isInstallFailed && 'text-destructive',
+    (showPendingRestart || presentation?.tone === 'warning') && 'text-warning',
+  );
+  const marker = <Marker className={cn(view ? 'size-4 shrink-0' : 'size-3', Marker === Loader2 && 'motion-safe:animate-spin')} aria-hidden />;
+  const badgeId = showPendingRestart ? 'app-pending-restart-badge' : isStopped ? 'app-stopped-badge' : undefined;
 
   return (
     <div
-      className={`flex items-center gap-3 p-2 w-full rounded-md${interactive ? ' cursor-pointer hover:opacity-80 transition-opacity hover:bg-muted/40' : ''}`}
+      className={cn(
+        'w-full items-center rounded-md',
+        grid && 'flex min-h-28 flex-col gap-3 px-2 py-4 text-center sm:min-h-36 sm:gap-4 sm:px-3 sm:pt-6 sm:pb-5',
+        list && 'grid grid-cols-[2rem_minmax(0,1fr)_fit-content(36%)] gap-x-3 p-3 sm:grid-cols-[2.5rem_1.3fr_1fr_1fr] sm:px-4',
+        !view && 'flex gap-3 p-2',
+        !view && interactive && 'cursor-pointer hover:opacity-80 transition-opacity hover:bg-muted/40',
+      )}
     >
-      <div className="relative flex-shrink-0">
-        <AppLogo urn={urn || undefined} url={logoUrl} alt={name} size={44} className={`rounded-md shadow-sm${hasOverlay ? ' opacity-40' : ''}`} />
-        {isInstalling && (
+      <div
+        className={cn('relative shrink-0', grid && 'size-12 sm:size-[60px]', list && 'row-span-2 size-8 sm:row-span-1 sm:size-10')}
+        aria-hidden={view ? true : undefined}
+      >
+        <AppLogo
+          urn={urn || undefined}
+          url={logoUrl}
+          alt={name}
+          size={view ? '100%' : 44}
+          className={cn('rounded-md shadow-sm', hasOverlay && 'opacity-40')}
+        />
+        {(grid || (!view && badgeId && !isInstalling)) && statusLabel && (
+          <span
+            data-testid={badgeId}
+            className={cn(
+              'absolute -end-1 flex items-center justify-center rounded-full',
+              grid
+                ? ['-bottom-1 bg-card p-0.5', statusColor]
+                : ['-top-1 size-5 shadow-sm', isStopped ? 'bg-red-500 text-white' : 'bg-warning text-warning-foreground'],
+            )}
+            title={pendingRestartLabel || statusLabel}
+          >
+            {marker}
+            {!view && <span className="sr-only">{statusLabel}</span>}
+          </span>
+        )}
+        {!view && isInstalling && (
           <div className="absolute inset-0 flex items-center justify-center">
             <Loader2 className="w-5 h-5 text-primary animate-spin" />
           </div>
         )}
-        {isInstallFailed && slug && <InstallRetryButton urn={urn} name={name} slug={slug} config={installConfig} />}
-        {isStopped && !isInstalling && !isInstallFailed && (
-          <div
-            className="absolute -top-1 -right-1 flex items-center justify-center w-5 h-5 rounded-full bg-red-500 shadow-sm"
-            data-testid="app-stopped-badge"
-            title={t('APP_STATUS_STOPPED')}
-          >
-            <PowerOff className="w-3 h-3 text-white" strokeWidth={2.5} aria-hidden />
-            <span className="sr-only">{t('APP_STATUS_STOPPED')}</span>
-          </div>
-        )}
-        {showPendingRestart && (
-          <div
-            className="absolute -top-1 -right-1 flex items-center justify-center w-5 h-5 rounded-full bg-warning shadow-sm"
-            data-testid="app-pending-restart-badge"
-            title={pendingRestartLabel}
-          >
-            <RotateCw className="w-3 h-3 text-warning-foreground" strokeWidth={2.5} aria-hidden />
-            {/*
-             * A short token, not the whole sentence. The tile is wrapped in a `<Link>`,
-             * so anything here joins that link's accessible name — spelling out
-             * "wp.example.com will not serve this app until it is restarted" would bury
-             * the app's own name, the one thing that tells two tiles apart. The full
-             * sentence stays on `title` for a sighted hover, as the Stopped badge does.
-             */}
-            <span className="sr-only">{t('MY_APPS_PENDING_RESTART_BADGE_LABEL')}</span>
-          </div>
-        )}
       </div>
-      <div className="min-w-0 flex-1">
-        <div className="truncate font-medium text-sm text-foreground" title={name}>
+      <div className={cn('min-w-0', grid ? 'w-full' : 'flex-1')}>
+        <div
+          className={cn(
+            'text-foreground',
+            view ? 'text-[13px] font-semibold tracking-tight [overflow-wrap:anywhere] sm:text-[15px]' : 'truncate font-medium text-sm',
+          )}
+          title={name}
+        >
           {name}
         </div>
+        {grid && statusLabel && (
+          <span className={cn('text-xs', statusColor, running && 'sr-only')} title={pendingRestartLabel || undefined}>
+            {statusLabel}
+          </span>
+        )}
         {description ? (
           <div className="truncate text-xs text-muted-foreground" title={description}>
             {description}
@@ -121,17 +151,32 @@ export const SimpleAppTile = ({
         ) : null}
         {/* A line under the name, not a badge on the logo: those ask for something, and this only reminds. */}
         {openLabel ? (
-          <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" data-testid="app-open-without-sign-in" title={openLabel}>
+          <div
+            className={cn('mt-1 flex min-w-0 items-center gap-1 text-xs text-muted-foreground', grid && 'justify-center')}
+            data-testid="app-open-without-sign-in"
+            title={openLabel}
+          >
             <LockOpen className="size-3 shrink-0 text-warning" aria-hidden />
-            <span className="truncate">{openLabel}</span>
+            <span className="[overflow-wrap:anywhere]">{openLabel}</span>
           </div>
         ) : null}
-        {isInstalling && (
-          <div className="mt-1 h-1 rounded-full bg-muted overflow-hidden">
-            <div className="h-full bg-primary rounded-full  w-2/3" />
-          </div>
-        )}
+        {isInstalling && <progress className="mt-1 block h-1 w-full accent-primary" aria-label={t('APP_STATUS_INSTALLING')} />}
       </div>
+      {list && statusLabel && (
+        <span
+          className={cn('row-span-2 flex min-w-0 items-center gap-1.5 text-xs [overflow-wrap:anywhere] sm:row-span-1 sm:text-sm', statusColor)}
+          data-testid={badgeId}
+          title={pendingRestartLabel || undefined}
+        >
+          {marker}
+          {statusLabel}
+        </span>
+      )}
+      {list && (
+        <span className="col-start-2 row-start-2 text-xs text-muted-foreground [overflow-wrap:anywhere] sm:col-start-4 sm:row-start-1 sm:text-sm">
+          {urn}
+        </span>
+      )}
       {trailing}
     </div>
   );

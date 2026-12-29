@@ -12,8 +12,13 @@ describe('diskStatCopy', () => {
     expect(diskStatCopy({ diskUsed: 0, diskSize: 0, percentUsed: 0, platformGuidance: 'Give Docker Desktop more disk.' }, t)).toEqual({
       metric: 'Unavailable',
       subtitle: 'Give Docker Desktop more disk.',
-      progress: 0,
+      progress: null,
     });
+  });
+
+  it('keeps a missing volume distinct from an empty volume without a platform hint', () => {
+    expect(diskStatCopy({ diskUsed: 0, diskSize: 0, percentUsed: 0 }, t).progress).toBeNull();
+    expect(diskStatCopy({ diskUsed: 0, diskSize: 100, percentUsed: 0 }, t).progress).toBe(0);
   });
 
   it('shows used and total when the disk was read', () => {
