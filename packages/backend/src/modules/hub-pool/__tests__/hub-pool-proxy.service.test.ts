@@ -9051,6 +9051,43 @@ describe('PoolProxyService', () => {
       });
     }
 
+    it('spends a single caller budget across failover and never dispatches after expiry', async () => {
+      ollama.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [MODEL] });
+      vllm.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [MODEL] });
+      const signals: AbortSignal[] = [];
+      fetchThatWaitsForever(signals);
+      vi.mocked(global.fetch).mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 70));
+        throw new Error('upstream connection closed');
+      });
+      const res = createMockResponse();
+      res.hasHeader = vi.fn().mockReturnValue(false);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = service.proxyRequest({
+          path: '/v1/chat/completions',
+          method: 'POST',
+          body: { model: MODEL },
+          model: MODEL,
+          res,
+          callerBudgetMs: 100,
+        });
+        await vi.advanceTimersByTimeAsync(99);
+        expect(signals).toHaveLength(1);
+        expect(signals[0]?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(signals[0]?.aborted).toBe(true);
+        await pending;
+        expect(res.status).toHaveBeenCalledWith(408);
+        expect(res.json).toHaveBeenCalledTimes(1);
+        expect(routingLog.list()[0]).toMatchObject({ attempt: 2, budgetMs: 100, status: 408 });
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+        expect(loadService.localInFlight()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('aborts a peer forward still waiting for headers, and places the turn on no other candidate', async () => {
       const peers = [peerServing('peer-a', MODEL, { inFlightRequests: 0 }), peerServing('peer-b', MODEL, { inFlightRequests: 0 })];
       peerService.listConnectedPeers.mockResolvedValue(peers);

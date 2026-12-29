@@ -2744,20 +2744,43 @@ export class PoolProxyService {
     res: Response;
     /** The app's `X-Hub-Pool-Session` header as Express read it, if it sent one — see `POOL_SESSION_HEADER`. */
     sessionHeader?: string | string[];
+    /** Validated on the app-facing, non-streaming chat route. One cap across ranking, loads and all attempts. */
+    callerBudgetMs?: number;
   }): Promise<void> {
-    // One close watch for the whole request, taken off the response once it has settled — see `watchClient`.
-    const watch = watchClient(params.res);
+    const { res, callerBudgetMs } = params;
+    const watch = watchClient(res);
+    let timer: NodeJS.Timeout | undefined;
     try {
-      await this.routeRequest(params, watch);
+      if (callerBudgetMs === undefined) return await this.routeRequest(params, watch);
+      const deadline = new AbortController();
+      timer = setTimeout(() => {
+        if (watch.closed || res.writableEnded || res.destroyed) return;
+        // Abort even when an intermediary keeps the socket open. A peer sees the origin's
+        // disconnect through its existing close watch. Never restart the timer on failover.
+        deadline.abort();
+        if (res.headersSent || res.hasHeader(POOL_REQUEST_ID_HEADER)) {
+          res.destroy();
+          return;
+        }
+        this.respondUncommitted(res, 408, {
+          error: { code: 'caller_deadline_exceeded', message: 'The requested pool time limit elapsed.' },
+        });
+      }, callerBudgetMs);
+      await this.routeRequest(params, watch, deadline.signal);
     } finally {
+      clearTimeout(timer);
       watch.dispose();
     }
   }
 
-  private async routeRequest(params: Parameters<PoolProxyService['proxyRequest']>[0], watch: ResponseCloseWatch): Promise<void> {
+  private async routeRequest(
+    params: Parameters<PoolProxyService['proxyRequest']>[0],
+    watch: ResponseCloseWatch,
+    deadline?: AbortSignal,
+  ): Promise<void> {
     const { path, method, res } = params;
     const startedAt = Date.now();
-    const clientClosed = watch.clientClosed;
+    const clientClosed = deadline ? AbortSignal.any([watch.clientClosed, deadline]) : watch.clientClosed;
     const contextTier = parseContextTierModelId(params.model);
     if (contextTier && !['/v1/chat/completions', '/api/chat', '/api/generate'].includes(path)) {
       res.status(400).json({
@@ -2771,6 +2794,7 @@ export class PoolProxyService {
     }
     const modelAliasBase = contextTier?.baseModelId ?? params.model;
     const model = await this.resolveModelAlias(modelAliasBase, params.body);
+    if (deadline?.aborted) return;
     if (!model) {
       const failed = this.routingLog.record({
         at: new Date().toISOString(),
@@ -2869,6 +2893,7 @@ export class PoolProxyService {
           }
         : undefined,
     );
+    if (deadline?.aborted) return;
     // After every placement step and the pin, so nothing puts an engine that has been answering with
     // garbage back in front — the local head start included.
     const candidates = this.demoteWithheldEngines(model, ranked, affinity.decision);
@@ -2941,6 +2966,8 @@ export class PoolProxyService {
     // candidate currently being tried and is updated in place through each failover.
     // Non-empty: the `candidates.length === 0` branch above has already returned.
     const first = candidates[0] as PoolCandidate;
+    const shape = describeRequestShape(method, body, path);
+    const capForCaller = (engineMs: number) => Math.min(engineMs, params.callerBudgetMs ?? engineMs);
     const row = this.routingLog.open({
       at: new Date().toISOString(),
       direction: 'outbound',
@@ -2957,7 +2984,8 @@ export class PoolProxyService {
       promptCeiling,
       contextCap,
       slots,
-      ...describeRequestShape(method, body, path),
+      ...shape,
+      budgetMs: capForCaller(shape.budgetMs),
       throughput,
       contention,
       affinity: affinity.decision,
@@ -3072,6 +3100,7 @@ export class PoolProxyService {
             earlier !== undefined && !earlier.idleWouldFree && !earlier.systemMemory
               ? earlier
               : await this.arbitrateLocalLoad(candidate, path, body, model, clientClosed);
+          deadline?.throwIfAborted();
           if (refusal !== null && earlier === undefined && walk.slice(index + 1).some((other) => !refusedLoads.has(other))) {
             // Another candidate can take the request, so this engine is not asked to load a model the
             // Hub could not make room for: it would load it anyway and overcommit the card, or put part
@@ -3093,6 +3122,7 @@ export class PoolProxyService {
             // for here, so the models running them are not marked to expire for this request, and the
             // Hub makes the room itself once they are idle.
             refusal = await this.awaitBusyModels(candidate, path, body, model, clientClosed, refusal);
+            deadline?.throwIfAborted();
           }
           if (refusal?.systemMemory) {
             // Where the model would load into the system's own RAM, the engine is not sent it: Ollama
@@ -3135,13 +3165,15 @@ export class PoolProxyService {
         const lastLocal = candidate.peerId === null && untried.length === 0;
         if (lastLocal && row.budgetMs !== null) {
           // The row's budget is the deadline its forward runs under, and the dashboard warns as a wait nears it.
-          this.routingLog.update(row, { budgetMs: lastLocalBudgetMs(row.budgetMs) });
+          this.routingLog.update(row, { budgetMs: capForCaller(lastLocalBudgetMs(shape.budgetMs)) });
         }
         const upstream = await this.forward(candidate, path, method, body, model, payload(), row.id, clientClosed, lastLocal);
+        deadline?.throwIfAborted();
         const headersAt = Date.now();
         // Read before the serving record and the failover decision, because both turn on it: a 500
         // that proves the request is bad is neither the model failing nor a reason to try the next node.
         const verdict = await readRequestErrorVerdict(upstream);
+        deadline?.throwIfAborted();
         // Before the failover branch, so both outcomes teach the local engine the same thing: a
         // live request is the only place the pool ever learns whether a model actually serves.
         this.noteLocalServing(candidate, model, upstream.status, verdict);
@@ -3173,6 +3205,7 @@ export class PoolProxyService {
           passOver(candidate, nodeLabel, upstream.status, reason);
           this.logFailover(model, candidate, nodeLabel, upstream.status, reason, untried.length);
           await this.noteRejectedCandidate(candidate, upstream.status, upstream.headers);
+          deadline?.throwIfAborted();
           continue;
         }
         if (peerEngineRefusal) {
@@ -3214,6 +3247,7 @@ export class PoolProxyService {
             // reads it as the engine's failure rather than a transport error before any answer.
             throw new RelayError('upstream', error);
           });
+          deadline?.throwIfAborted();
           heldBody = held.body;
           const judgedBody = held.text === null ? null : judgeWholeBody(dialect, held.text);
           if (judgedBody?.fault) {
@@ -3308,7 +3342,17 @@ export class PoolProxyService {
         if (clientClosed.aborted) {
           // Not a candidate failure, and never a reason to try the next one: nobody is left to read
           // the answer, and placing the turn again would cost a second engine the same prefill.
-          this.noteClientClosed(row, committed, index, startedAt, nodeLabel);
+          if (deadline?.aborted) {
+            this.routingLog.settle(row, {
+              attempt: index + 1,
+              outcome: 'failed',
+              status: committed ? null : 408,
+              reason: 'caller_deadline_exceeded',
+              durationMs: Date.now() - startedAt,
+            });
+          } else {
+            this.noteClientClosed(row, committed, index, startedAt, nodeLabel);
+          }
           return;
         }
         lastError = error;

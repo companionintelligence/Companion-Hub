@@ -195,6 +195,15 @@ The Hub that receives a pooled request builds one ordered list and tries its can
 
 Steps 3, 4, 6, 7, and 9 judge only chat and completion requests: `/v1/chat/completions`, `/v1/completions`, `/api/chat`, and `/api/generate`. Step 5 applies to every request that takes an engine slot, embeddings included.
 
+Apps such as Companion Scan can set a shorter time limit for a non-streaming
+`POST /api/inference/pool/v1/chat/completions` request. Send `X-Hub-Pool-Timeout-Ms` once
+with a decimal integer from 1 through 90000. A malformed or repeated value returns 400.
+The limit covers ranking, model loads and all attempts together. Allow time for the reply to
+reach the client. When the limit expires, the Hub cancels the upstream request and stops
+trying other candidates. It returns HTTP 408 with `error.code=caller_deadline_exceeded`
+or closes an answer already in progress. Streaming requests ignore this header.
+Clients that omit it keep the usual candidate budgets.
+
 Budgets decide how long the Hub waits on each candidate before it moves to the next:
 
 - By default, a streamed request waits at least 300 seconds for the first byte. The wait grows with the prompt: the estimated token count (bytes divided by 4) divided by 50 tokens per second, when that is longer.
