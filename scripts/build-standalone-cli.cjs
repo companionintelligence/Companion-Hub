@@ -241,6 +241,10 @@ function buildStandaloneCli(options = {}) {
       [
         'build',
         '--compile',
+        // Otherwise the program loads .env, .env.local and bunfig.toml from the folder it is run from, and
+        // those values beat the Hub's own env file.
+        '--no-compile-autoload-dotenv',
+        '--no-compile-autoload-bunfig',
         `--target=${bunTarget}`,
         '--outfile',
         outfile,

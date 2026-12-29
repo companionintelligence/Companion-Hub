@@ -334,6 +334,32 @@ describe('compiled cihub binary', () => {
   });
 
   /**
+   * Bun compiles in a loader for `.env`, `.env.local` and `bunfig.toml` of the folder a program is run
+   * from. What it loads counts as set by the operator, so it beats the Hub's own env file: on 2026-12-29
+   * a checkout's old `.env.local` gave a Hub another data path, domain and Portal, and it could not start.
+   */
+  it.skipIf(skipSuite)('takes nothing from the .env files or bunfig.toml of the folder it is run from', () => {
+    const stubDir = join(workspace, 'environment-bin');
+    mkdirSync(stubDir);
+    writeFileSync(join(stubDir, 'docker'), '#!/bin/sh\necho "leaked=[$LEAKED_ENV$LEAKED_ENV_LOCAL]" >&2\nexit 1\n', { mode: 0o755 });
+    symlinkSync(join(stubBin, 'git'), join(stubDir, 'git'));
+    const files = {
+      '.env': 'LEAKED_ENV=yes\n',
+      '.env.local': 'LEAKED_ENV_LOCAL=yes\n',
+      'bunfig.toml': 'preload = ["./preloaded.js"]\n',
+      'preloaded.js': 'console.log("preloaded a file from this folder");\n',
+    };
+    for (const [name, body] of Object.entries(files)) writeFileSync(join(workspace, name), body);
+    try {
+      const { output } = runCli(['pool', 'update'], { stubDir, env: { CI_HUB_IMAGE: 'ghcr.io/companionintelligence/ci-hub:dev' } });
+      expect(output).toContain('leaked=[]');
+      expect(output).not.toMatch(/leaked=\[yes|preloaded a file/);
+    } finally {
+      for (const name of Object.keys(files)) rmSync(join(workspace, name));
+    }
+  });
+
+  /**
    * `cihub --version` on a node whose operator exported the broker and database passwords, with a
    * healthy queue up. While sync-rabbitmq-password.ts called the guard without import.meta.main,
    * merely importing it ran its entry block here: no version line, a `rabbitmqctl change_password`,
