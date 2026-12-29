@@ -197,6 +197,85 @@ describe('client disconnects propagate to the engine', () => {
     }
   }
 
+  it.each(['headers', 'body'])('expires the caller budget waiting for %s and stops the engine without retry', async (stage) => {
+    engine = await startEngine((_req, res) => {
+      if (stage === 'body') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.write('{"choices":[');
+      }
+    });
+    serveModelFrom(engine.url);
+    let settled!: Promise<void>;
+    await startFront(async (req, res) => {
+      settled = service.proxyRequest({
+        path: '/v1/chat/completions',
+        method: 'POST',
+        body: req.body,
+        model: MODEL,
+        res,
+        callerBudgetMs: 750,
+      });
+      await settled;
+    });
+
+    const pending = fetch(frontUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: MODEL, messages: [], stream: false }),
+      signal: AbortSignal.timeout(CLOSE_WITHIN_MS),
+    });
+    const { res: engineRes } = await engine.nextRequest();
+    const closed = closedWithin(engineRes, CLOSE_WITHIN_MS);
+    const result = await pending;
+    expect(result.status).toBe(408);
+    expect(await result.json()).toMatchObject({ error: { code: 'caller_deadline_exceeded' } });
+    await closed;
+    await settled;
+    expect(engine.requests).toHaveLength(1);
+    expect(loadService.localInFlight()).toBe(0);
+    expect(routingLog.list()[0]).toMatchObject({ outcome: 'failed', status: 408, reason: 'caller_deadline_exceeded', failedOverFrom: [] });
+  });
+
+  it('answers during slow ranking and cannot dispatch or write a second response when ranking finishes', async () => {
+    engine = await startEngine(() => {});
+    serveModelFrom(engine.url);
+    let resume!: () => void;
+    const pendingProbe = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    ollama.healthCheck.mockImplementation(async () => {
+      await pendingProbe;
+      return { running: true, healthy: true, modelsLoaded: [MODEL] };
+    });
+    let settled!: Promise<void>;
+    await startFront(async (req, res) => {
+      settled = service.proxyRequest({
+        path: '/v1/chat/completions',
+        method: 'POST',
+        body: req.body,
+        model: MODEL,
+        res,
+        callerBudgetMs: 60,
+      });
+      await settled;
+    });
+    try {
+      const result = await fetch(frontUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: MODEL, messages: [] }),
+        signal: AbortSignal.timeout(CLOSE_WITHIN_MS),
+      });
+      expect(result.status).toBe(408);
+      expect(await result.json()).toMatchObject({ error: { code: 'caller_deadline_exceeded' } });
+    } finally {
+      resume();
+    }
+    await settled;
+    expect(engine.requests).toHaveLength(0);
+    expect(loadService.localInFlight()).toBe(0);
+  });
+
   it('aborts the engine request when the client hangs up before response headers, and does not re-place the turn on the next candidate', async () => {
     // An engine still prefilling: it has the request and says nothing yet.
     engine = await startEngine(() => {});
