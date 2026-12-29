@@ -28,9 +28,11 @@ Three facts shape the design:
 4. **Portal passes the list and the original bytes on unchanged.** `GET /api/store/signed-list` serves what `POST /api/store/signed-list` (admin key) stored. The install answer gains the app's files exactly as they were deployed, in Base64, and Portal's own fields move beside `config.json` instead of into it.
 5. **The Hub checks before it writes anything.** It refuses an official app when:
    - either signature is missing or was not made by a key that the Hub carries for that environment;
-   - the list is for another environment, or is older than the newest list this Hub has accepted;
+   - the list is for another environment. A list older than the newest one this Hub has accepted is ignored, and the newer one is used;
    - a file is missing, extra, or different from every version in the list that is still allowed;
-   - the update number is lower than the installed one.
+   - the update number is lower than that of the signed version installed.
+
+   Files that pass go into a folder of their own (`repos/<store>/signed/<app>/`), and an install or update copies them from there. The catalog sync writes an app's `config.json` and compose file every 15 minutes, unchecked, so its copy is used only for the store page and the checks before an install.
 6. **The list goes up first, and names the replaced version too.** Each app has the version being deployed, and any version that it replaced in the past seven days, with the time (`until`) after which a Hub refuses it. So a Hub can install an app at any point during a deploy, and a deploy that failed partway can be repeated without an outage. After `until`, an attacker can no longer offer the old version.
 7. **Every image is pinned by digest.** The list covers an image only through the compose file that names it, and a tag can be moved. The signer refuses a published app with an image that has no digest.
 8. **Outside developers' apps stay allowed, and are marked** "not signed by Companion Intelligence" before install and on the app's page. An app that is in the signed list, or that is installed from it, is never accepted as an outside app: otherwise Portal could drop an app's signature by calling it someone else's.
@@ -47,7 +49,7 @@ Three facts shape the design:
 
 1. Portal stores and serves the list and the original bytes. Hubs that do not know about them see no difference.
 2. The three key pairs are made, one environment at a time, dev first. From the commit that lists an environment's public keys, its deploys are signed and cannot run unsigned.
-3. When all three stores serve signed lists, a Hub release carries the public keys and starts to refuse. Until then, nothing is refused.
+3. The Hub carries each environment's public keys as they are made (`SIGNED_STORES` in [`signed-catalog.ts`](../../packages/backend/src/modules/app-stores/signed-catalog.ts)). It then checks that store's apps, installs the signed files when they pass, and marks apps that nobody signed. An app that fails is installed as before, with a warning in the log. When all three stores serve signed lists, a Hub release sets `refuses` for each and starts to refuse.
 4. Part 2 ships in a Hub release of its own. An installed `cihub` that is older updates to that release the old way, and checks every update after it.
 
 To change a key, add the new public key beside the old one in Marketplace and in the Hub, release the Hub, change the secret, and remove the old key a release later.
