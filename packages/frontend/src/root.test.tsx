@@ -74,7 +74,9 @@ import { resetMobileClientCacheForTests } from './lib/mobile-connection';
 
 // Captured at import time: `beforeEach(vi.clearAllMocks)` would otherwise wipe the
 // registration call this interceptor arrived on.
-const responseInterceptor = responseUse.mock.calls[0]?.[0] as (res: Response) => Promise<Response>;
+const sentWith = (session: string | null) => ({ headers: new Headers(session ? { 'X-CI-Hub-Session': session } : {}) }) as Request;
+const onResponse = responseUse.mock.calls[0]?.[0] as (res: Response, request: Request) => Promise<Response>;
+const responseInterceptor = (res: Response) => onResponse(res, sentWith('session-1'));
 
 /** The interceptor only reads these, and `Response.url` cannot be set via the constructor. */
 const errorResponse = (url: string, status = 401) => ({ status, url, statusText: 'Unauthorized', text: async () => '' }) as unknown as Response;
@@ -665,7 +667,7 @@ describe('root response interceptor 401 handling', () => {
   it('signs the client out when a normal request 401s', async () => {
     await expect(responseInterceptor(errorResponse('http://127.0.0.1:5002/api/apps'))).rejects.toThrow();
 
-    expect(handleSessionExpired).toHaveBeenCalled();
+    expect(handleSessionExpired).toHaveBeenCalledWith('session-1');
   });
 
   it('attaches HTTP status and URL to thrown TranslatableError for Sentry', async () => {

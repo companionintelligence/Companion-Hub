@@ -179,7 +179,7 @@ function truncateForSentry(text: string, max = 300): string {
   return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
 }
 
-client.interceptors.response.use(async (res) => {
+client.interceptors.response.use(async (res, request) => {
   if (res.status >= 400) {
     let data: { message?: string; intlParams?: Record<string, string> } = {};
     let rawBody = '';
@@ -209,7 +209,7 @@ client.interceptors.response.use(async (res) => {
     });
 
     if (res.status === 401 && !isSessionExpiryExempt(res.url ?? '')) {
-      await handleSessionExpired();
+      await handleSessionExpired(request.headers.get('X-CI-Hub-Session'));
     }
 
     throw error;

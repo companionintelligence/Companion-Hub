@@ -38,7 +38,6 @@ function canAttemptHubSessionRefresh(): boolean {
     return Boolean(getTauriSessionId());
   }
 
-  // Browser Hub uses the session cookie; refresh is cookie-driven.
   return true;
 }
 
@@ -64,9 +63,10 @@ export async function refreshHubSessionIfDue(): Promise<boolean> {
 
   refreshInFlight = (async () => {
     try {
+      const presented = getTauriSessionId();
       const result = await sdkResult(refreshSession());
       if (result.status === 401) {
-        await handleSessionExpired();
+        await handleSessionExpired(presented);
         return false;
       }
       if (!result.ok) {
@@ -74,7 +74,8 @@ export async function refreshHubSessionIfDue(): Promise<boolean> {
       }
 
       const data = (result.data ?? {}) as { sessionId?: string; issuedAt?: number };
-      if (data.sessionId && usesCrossOriginDesktopApi()) {
+      // The Hub ends the old session a minute after it answers, so every client has to keep the new one.
+      if (data.sessionId) {
         setTauriSessionId(data.sessionId, data.issuedAt);
       } else {
         markHubSessionIssuedAt(data.issuedAt ?? Date.now());

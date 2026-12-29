@@ -858,9 +858,8 @@ export class ReposHelpers {
         fullname: false,
       });
       if (!currentBranch) {
-        this.logger.warn(`No current branch found for repo ${repoUrl}. Deleting and re-cloning.`);
-        await this.deleteRepo(slug);
-        return this.cloneRepo(repoUrl, slug);
+        this.logger.warn(`No current branch found for repo ${repoUrl}. Re-cloning.`);
+        return this.replaceRepo(repoUrl, slug);
       }
       const remoteBranchRef = `origin/${currentBranch}`;
 
@@ -897,11 +896,39 @@ export class ReposHelpers {
 
       this.logger.debug(`Pulled repo ${repoUrl} to ${repoPath}`);
       return { success: true, message: '' };
-    } catch (_) {
-      if (this.configuration.get('__prod__')) {
-        await this.deleteRepo(slug);
+    } catch (error) {
+      if (!this.configuration.get('__prod__')) {
+        return this.cloneRepo(repoUrl, slug);
       }
-      return this.cloneRepo(repoUrl, slug);
+      this.logger.warn(`Could not pull ${slug}, cloning it again: ${error instanceof Error ? error.message : String(error)}`);
+      return this.replaceRepo(repoUrl, slug);
+    }
+  }
+
+  /**
+   * Clone a git store again beside its folder, and swap the two only once the clone is complete. A
+   * store that cannot be reached keeps its last catalog: without it the pages of its installed apps
+   * have nothing to show.
+   */
+  private async replaceRepo(url: string, id: string): Promise<RepoOperationResult> {
+    const repoPath = this.getRepoPath(id);
+    const incomingId = `.incoming-${crypto.randomUUID()}`;
+    const incomingPath = this.getRepoPath(incomingId);
+
+    try {
+      const cloned = await this.cloneRepo(url, incomingId);
+      if (!cloned.success) {
+        return cloned;
+      }
+      await this.deleteRepo(id);
+      await fs.promises.rename(incomingPath, repoPath);
+      return cloned;
+    } catch (err) {
+      return this.handleRepoError(err);
+    } finally {
+      if (await this.filesystem.pathExists(incomingPath)) {
+        await this.filesystem.removeDirectory(incomingPath);
+      }
     }
   }
 

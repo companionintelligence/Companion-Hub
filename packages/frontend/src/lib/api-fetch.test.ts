@@ -94,6 +94,13 @@ describe('api-fetch session storage', () => {
     expect(getTauriSessionId()).toBe('browser-session');
   });
 
+  it('goes over to the session another tab signed in with or renewed', () => {
+    setTauriSessionId('this-tab');
+    localStorage.setItem(TAURI_SESSION_STORAGE_KEY, 'other-tab');
+
+    expect(getTauriSessionId()).toBe('other-tab');
+  });
+
   it('stores the session in localStorage for Tauri release builds', () => {
     usesCrossOriginDesktopApi.mockReturnValue(true);
 
@@ -288,10 +295,13 @@ describe('api-fetch 401 handling', () => {
     vi.unstubAllGlobals();
   });
 
-  it('sends the user to login when a normal request 401s', async () => {
-    await apiFetch('/api/apps');
+  it('sends the user to login when a normal request 401s, naming the session it was sent with', async () => {
+    setTauriSessionId('refused');
+    const answer = apiFetch('/api/apps');
+    setTauriSessionId(null);
+    await answer;
 
-    await vi.waitFor(() => expect(handleSessionExpired).toHaveBeenCalled());
+    await vi.waitFor(() => expect(handleSessionExpired).toHaveBeenCalledWith('refused'));
   });
 
   it.each(['/api/auth/login', '/api/auth/logout', '/api/auth/session/refresh', '/api/auth/browser-handoff/mint'])(

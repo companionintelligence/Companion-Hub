@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/api-fetch', () => ({ clearStaleTauriSession: vi.fn() }));
+vi.mock('@/lib/api-fetch', () => ({ clearStaleTauriSession: vi.fn(), getTauriSessionId: vi.fn() }));
 
 const { handleSessionExpired, holdPageOnSessionExpiry, isPageHeldOnSessionExpiry } = await import('./session-expired');
-const { clearStaleTauriSession } = await import('@/lib/api-fetch');
+const { clearStaleTauriSession, getTauriSessionId } = await import('@/lib/api-fetch');
 
 describe('handleSessionExpired', () => {
   const originalLocation = window.location;
@@ -23,6 +23,20 @@ describe('handleSessionExpired', () => {
     await handleSessionExpired();
 
     expect(clearStaleTauriSession).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith('/login');
+  });
+
+  it('keeps a session newer than the one that was refused', async () => {
+    vi.mocked(getTauriSessionId).mockReturnValue('newer');
+
+    await handleSessionExpired('older');
+    await handleSessionExpired(null);
+
+    expect(clearStaleTauriSession).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+
+    await handleSessionExpired('newer');
+
     expect(assign).toHaveBeenCalledWith('/login');
   });
 

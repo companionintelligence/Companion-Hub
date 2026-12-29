@@ -203,4 +203,15 @@ describe('MarketplaceController demo video', () => {
 
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Demo video stream failed'));
   });
+
+  it('answers for an installed app its store has no catalog for, from the installed files', async () => {
+    const installed = { id: 'whoami', name: 'Whoami', urn: 'whoami:my-store' };
+    marketplaceService.getAppInfoFromAppStore.mockResolvedValue(null);
+    marketplaceService.getAppInfoFromAppStoreOrInstalled.mockResolvedValue(installed as never);
+
+    await expect(controller.getAppListing('whoami:my-store', makeReq())).resolves.toMatchObject({ info: installed });
+
+    marketplaceService.getAppInfoFromAppStoreOrInstalled.mockResolvedValue(undefined);
+    await expect(controller.getAppListing('whoami:my-store', makeReq())).rejects.toThrow('APP_ERROR_APP_NOT_FOUND');
+  });
 });
