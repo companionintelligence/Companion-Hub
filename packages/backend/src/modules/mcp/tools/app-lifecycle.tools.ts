@@ -144,9 +144,9 @@ export class AppLifecycleTools implements OnModuleInit {
       category: 'App Lifecycle',
       name: 'hub_uninstall_app',
       access: 'write',
-      destructive: true, // ISSUE-MCP-2: removes the app and (by default) deletes its data volumes.
+      destructive: true, // ISSUE-MCP-2: removes the app and, with deleteAllData, deletes its data volumes.
       description:
-        'Uninstall an app. Optionally delete all Docker data volumes. Returns a requestId. Uninstalling the shared CI Memory provider (ci-memory:ci-marketplace) is rejected with the list of still-connected apps unless force is true.',
+        'Uninstall an app. Keeps its data unless deleteAllData is true. Returns a requestId. Uninstalling the shared CI Memory provider (ci-memory:ci-marketplace) is rejected with the list of still-connected apps unless force is true.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -154,7 +154,7 @@ export class AppLifecycleTools implements OnModuleInit {
           deleteAllData: {
             type: 'boolean',
             description:
-              "Delete Docker volumes, app data, the app's user config AND its stored backups (default true). With this set, a successful uninstall leaves nothing to restore from. Pass false to keep the data, its user config and its backups.",
+              "Delete Docker volumes, app data, the app's user config AND its stored backups (default false). With this set, a successful uninstall leaves nothing to restore from. Left out or false, the data, its user config and its backups stay for a reinstall.",
           },
           force: {
             type: 'boolean',
@@ -292,7 +292,7 @@ export class AppLifecycleTools implements OnModuleInit {
   async uninstallApp(params: { appUrn: string; deleteAllData?: boolean; force?: boolean }) {
     return this.appLifecycleService.uninstallApp({
       appUrn: castAppUrn(params.appUrn),
-      deleteAllData: params.deleteAllData ?? true,
+      deleteAllData: params.deleteAllData ?? false,
       force: params.force ?? false,
       actor: mcpCallerLifecycleActor('uninstall'),
     });

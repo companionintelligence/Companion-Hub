@@ -79,15 +79,29 @@ describe('AppLifecycleTools', () => {
   });
 
   describe('hub_uninstall_app', () => {
-    it('should enqueue uninstall command with deleteAllData defaulting to true', async () => {
+    it('keeps the data when deleteAllData is left out, as the Uninstall dialog does', async () => {
       lifecycleService.uninstallApp.mockResolvedValue({ requestId: 'uuid-5' });
       await asKey(() => tools.uninstallApp({ appUrn: 'ci-store:test' }));
-      expect(lifecycleService.uninstallApp).toHaveBeenCalledWith(expect.objectContaining({ deleteAllData: true }));
+      expect(lifecycleService.uninstallApp).toHaveBeenCalledWith(expect.objectContaining({ deleteAllData: false }));
     });
     it('should pass deleteAllData: false when specified', async () => {
       lifecycleService.uninstallApp.mockResolvedValue({ requestId: 'uuid-5' });
       await asKey(() => tools.uninstallApp({ appUrn: 'ci-store:test', deleteAllData: false }));
       expect(lifecycleService.uninstallApp).toHaveBeenCalledWith(expect.objectContaining({ deleteAllData: false }));
+    });
+    it('deletes the data only when deleteAllData is true', async () => {
+      lifecycleService.uninstallApp.mockResolvedValue({ requestId: 'uuid-5' });
+      await asKey(() => tools.uninstallApp({ appUrn: 'ci-store:test', deleteAllData: true }));
+      expect(lifecycleService.uninstallApp).toHaveBeenCalledWith(expect.objectContaining({ deleteAllData: true }));
+    });
+    it('tells the agent that leaving deleteAllData out keeps the data', () => {
+      tools.onModuleInit();
+      const tool = registry.register.mock.calls.map(([t]) => t).find((t) => t.name === 'hub_uninstall_app');
+      if (!tool) throw new Error('hub_uninstall_app is not registered');
+      const property = (tool.inputSchema as { properties: { deleteAllData: { description: string } } }).properties.deleteAllData;
+      expect(tool.description).toContain('Keeps its data unless deleteAllData is true');
+      expect(property.description).toContain('(default false)');
+      expect(property.description).not.toContain('default true');
     });
     it('should return a requestId', async () => {
       lifecycleService.uninstallApp.mockResolvedValue({ requestId: 'uuid-5' });

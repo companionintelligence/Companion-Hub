@@ -155,7 +155,9 @@ export const appFormSchema = z
   .passthrough();
 
 const uninstallAppBodySchema = z.object({
-  deleteAllData: z.boolean().optional().default(true),
+  // Data goes only when the request asks for it, as in the Uninstall dialog, which sends the field every time.
+  // A script or an agent that leaves it out keeps the app's data, user config and backups for a reinstall.
+  deleteAllData: z.boolean().optional().default(false),
   // Required to uninstall the shared Companion Memory provider while consumer apps are still connected.
   force: z.boolean().optional().default(false),
 });
