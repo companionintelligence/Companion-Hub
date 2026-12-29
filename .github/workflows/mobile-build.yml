@@ -26,7 +26,7 @@ name: Mobile Build
 # secrets and how to make them are in packages/mobile/STORE-READINESS.md.
 #
 # The store-ready Android AAB is built, signed and sent to Google Play by
-# mobile-release.yml, which Desktop Release calls for every production release.
+# mobile-release.yml, which Desktop Release calls when a production release has a new phone app.
 
 on:
   workflow_dispatch:

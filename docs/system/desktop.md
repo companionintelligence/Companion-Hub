@@ -268,7 +268,7 @@ WSL can give the distro's `eth0` an MTU of 1280, and Windows drops the fragments
 cd packages/desktop/src-tauri && cargo test
 ```
 
-CI: `.github/workflows/desktop-tests.yml` on `packages/desktop/**` changes.
+CI: `.github/workflows/desktop-tests.yml`, started by hand and by every Desktop Release on the commit it ships.
 
 ## Agent notes
 
