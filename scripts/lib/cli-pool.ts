@@ -70,6 +70,7 @@ import {
   gatherGitUpdateFacts,
   poolUpdateRabbitmqEnvFiles,
   resolvePoolUpdateImage,
+  withPullImageOverlay,
 } from './cli-pool-update.js';
 import { BASE_COMMAND, type HubEnv } from './cli-types.js';
 import { cliFail, cliOk, cliWarn, colorize, dim, printMessageBox, sanitizeForBox, STEP_ICONS } from './cli-ui.js';
@@ -685,7 +686,7 @@ async function runPoolUpdateCommand(ctx: HubContext, requestedEnv: HubEnv): Prom
   // the difference between updating the Hub that exists and failing on a project-name mismatch.
   // It has to happen BEFORE the image is resolved: the env file it names is where the node's own
   // pin lives, and that pin is the second source `resolvePoolUpdateImage` consults.
-  const identity = discoverComposeIdentity();
+  const identity = withPullImageOverlay(discoverComposeIdentity());
   const pinTarget = resolveComposeEnvFile(identity, ctx.envFile);
   const declaredImage = readDeclaredHubImage(pinTarget.path);
   const { image, source } = resolvePoolUpdateImage({ env: ctx.env, processValue: process.env.CI_HUB_IMAGE, envFileValue: declaredImage });

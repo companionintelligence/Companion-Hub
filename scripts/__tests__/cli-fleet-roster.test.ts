@@ -35,6 +35,12 @@ const mocks = vi.hoisted(() => ({
 
 const ROSTER_PATH = '/scratch/companion-hub/fleet.json';
 
+// Which release `latest` is comes from the download server. Nothing here needs one, so it isn't asked.
+vi.mock('../lib/signed-cihub.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/signed-cihub.js')>()),
+  findSignedRelease: vi.fn(async () => Promise.reject(new Error('not asked in this test'))),
+}));
+
 vi.mock('../lib/fleet-roster.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/fleet-roster.js')>()),
   loadFleetRoster: () => mocks.roster,
@@ -240,8 +246,6 @@ describe('fleet install dry run', () => {
   let configHome: string;
   const saved = {
     XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
-    GH_TOKEN: process.env.GH_TOKEN,
-    GITHUB_TOKEN: process.env.GITHUB_TOKEN,
     CI_PORTAL_TOKEN: process.env.CI_PORTAL_TOKEN,
   };
   beforeEach(() => {
@@ -249,8 +253,6 @@ describe('fleet install dry run', () => {
     // would resolve a release with the other.
     configHome = mkdtempSync(join(tmpdir(), 'cihub-xdg-'));
     process.env.XDG_CONFIG_HOME = configHome;
-    delete process.env.GH_TOKEN;
-    delete process.env.GITHUB_TOKEN;
     delete process.env.CI_PORTAL_TOKEN;
   });
   afterEach(() => {

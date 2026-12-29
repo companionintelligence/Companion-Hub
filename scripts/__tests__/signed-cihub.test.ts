@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { publicKeyHex } from '../../.github/scripts/sign-desktop-manifest.mjs';
 import { RELEASE_SERVERS, type ReleaseServer } from '../../packages/common/src/release/signed-release.js';
-import { newestSignedRelease, signedCihubSha256, trustedReleaseServers, UnsignedReleaseError } from '../lib/signed-cihub.js';
+import { newestSignedRelease, signedCihubSha256, signedRelease, trustedReleaseServers, UnsignedReleaseError } from '../lib/signed-cihub.js';
 
 const SHA = 'a'.repeat(64);
 
@@ -73,21 +73,23 @@ describe('newestSignedRelease', () => {
 
 describe('signedCihubSha256', () => {
   it('finds the release on whichever trusted server has it', async () => {
-    expect(await signedCihubSha256('v0.3.30', 'cihub-linux-x64', both)).toBe(SHA);
-    expect(await signedCihubSha256('v0.3.29-1', 'cihub-linux-x64', both)).toBe(SHA);
-    await expect(signedCihubSha256('v0.3.29-1', 'cihub-linux-x64', { servers: [production.trusted], read })).rejects.toThrow(
+    expect(signedCihubSha256(await signedRelease('v0.3.30', both), 'cihub-linux-x64')).toBe(SHA);
+    expect(signedCihubSha256(await signedRelease('v0.3.29-1', both), 'cihub-linux-x64')).toBe(SHA);
+    await expect(signedRelease('v0.3.29-1', { servers: [production.trusted], read })).rejects.toThrow(
       /v0\.3\.29-1 has no signed manifest at https:\/\/dl\.test\. It may still be being published/,
     );
   });
 
   it('refuses a release whose signed manifest does not name the program, as every one up to 0.3.28', async () => {
-    const failure = await signedCihubSha256('v0.3.28', 'cihub-linux-x64', both).catch((error: Error) => error);
-    expect(failure).toBeInstanceOf(UnsignedReleaseError);
-    expect(String(failure)).toMatch(/does not name cihub-linux-x64: that release is from before cihub was signed/);
+    const release = await signedRelease('v0.3.28', both);
+    expect(() => signedCihubSha256(release, 'cihub-linux-x64')).toThrow(UnsignedReleaseError);
+    expect(() => signedCihubSha256(release, 'cihub-linux-x64')).toThrow(
+      /does not name cihub-linux-x64: that release is from before cihub was signed/,
+    );
   });
 
   it("refuses a manifest by another server's keys, and does not go on to the next server", async () => {
     const servers = [{ ...production.trusted, ed25519: dev.trusted.ed25519 }, dev.trusted];
-    await expect(signedCihubSha256('v0.3.30', 'cihub-linux-x64', { servers, read })).rejects.toBeInstanceOf(UnsignedReleaseError);
+    await expect(signedRelease('v0.3.30', { servers, read })).rejects.toBeInstanceOf(UnsignedReleaseError);
   });
 });

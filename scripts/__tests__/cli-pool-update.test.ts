@@ -15,6 +15,7 @@ import {
   gatherGitUpdateFacts,
   poolUpdateRabbitmqEnvFiles,
   resolvePoolUpdateImage,
+  withPullImageOverlay,
 } from '../lib/cli-pool-update';
 
 describe('decideGitUpdate', () => {
@@ -148,6 +149,26 @@ describe('composeFilesForPoolUpdate', () => {
     existsSync.mockReturnValue(true);
     composeFilesForPoolUpdate('/home/ci/devel/CI-Hub', []);
     expect(existsSync).toHaveBeenCalledWith('/home/ci/devel/CI-Hub/docker-compose.pull-image.yml');
+  });
+});
+
+/** On 2026-12-29 a stack started from a checkout's prod compose alone failed with "No such image: ci-hub-ci-hub:latest". */
+describe('withPullImageOverlay', () => {
+  const running = (configFiles: string[]) => ({ container: 'ci-hub', project: 'ci-hub', workingDir: '/w', configFiles, envFiles: ['/w/.env.dev'] });
+  const base = '/w/docker-compose.prod.yml';
+  const overlay = '/w/docker-compose.pull-image.yml';
+
+  it("adds the overlay next to the running stack's compose file, once", () => {
+    existsSync.mockReset().mockImplementation((file: string) => file === overlay);
+    expect(withPullImageOverlay(running([base]))).toEqual(running([base, overlay]));
+    expect(withPullImageOverlay(running([base, overlay]))).toEqual(running([base, overlay]));
+  });
+
+  it('leaves a seeded stack, which has none, and an unknown one alone', () => {
+    existsSync.mockReset().mockReturnValue(false);
+    expect(withPullImageOverlay(running([base]))).toEqual(running([base]));
+    expect(withPullImageOverlay(running([]))).toEqual(running([]));
+    expect(withPullImageOverlay(null)).toBeNull();
   });
 });
 

@@ -2,8 +2,8 @@
  * What Companion Intelligence signed for a release: the SHA-256 of its `cihub` programs and the digest of
  * its Hub image.
  *
- * GitHub names the newest release and serves the file. Whoever controls the repository, or a token that
- * can change its releases, could serve another one, and `cihub` runs as root on an appliance. So a
+ * GitHub serves the file. Whoever controls the repository, or a token that can change its releases, could
+ * serve another one, and `cihub` runs as root on an appliance. So a
  * downloaded `cihub` counts only when the release's signed manifest on the download server names it
  * (docs/adr/006-signed-catalog-and-install.md, part 2). `hub-image.ts` holds the Hub image to the same.
  */
@@ -93,12 +93,15 @@ export async function newestSignedRelease({
   return signedRelease(version, { servers: [server], read });
 }
 
-/** Throws {@link UnsignedReleaseError} when no signed manifest names `assetName` in release `tag`: nothing vouches for the file then. */
-export async function signedCihubSha256(tag: string, assetName: string, source: ReleaseSource = {}): Promise<string> {
-  const sha256 = (await signedRelease(tag, source)).cihub.get(assetName);
+/** The release that `version` names: `latest`, or one release, `v` or not. */
+export const findSignedRelease = (version: string): Promise<SignedRelease> => (version === 'latest' ? newestSignedRelease() : signedRelease(version));
+
+/** Throws {@link UnsignedReleaseError} when the signed manifest does not name `assetName`: nothing vouches for the file then. */
+export function signedCihubSha256(release: SignedRelease, assetName: string): string {
+  const sha256 = release.cihub.get(assetName);
   if (!sha256) {
     throw new UnsignedReleaseError(
-      `the signed manifest of release ${tag} does not name ${assetName}: that release is from before cihub was signed, or was made without it`,
+      `the signed manifest of release ${release.version} does not name ${assetName}: that release is from before cihub was signed, or was made without it`,
     );
   }
   return sha256;

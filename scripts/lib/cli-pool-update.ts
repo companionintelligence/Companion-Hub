@@ -89,6 +89,22 @@ export function composeFilesForPoolUpdate(cwd: string, baseComposeFiles: string[
   return { files: [...baseComposeFiles, PULL_IMAGE_OVERLAY], overlayApplied: true };
 }
 
+/**
+ * The running stack, with the pull-image overlay among its compose files.
+ *
+ * Those files are the ones it was last started from, not this checkout's defaults. A stack started from a
+ * checkout's `docker-compose.prod.yml` alone has nothing that names an image, so `up --no-build` looked for
+ * `ci-hub-ci-hub:latest` and stopped (2026-12-29). The overlay sits next to that file. A seeded compose
+ * file has none next to it, and names the image itself.
+ */
+export function withPullImageOverlay(identity: ComposeIdentity | null): ComposeIdentity | null {
+  const [base] = identity?.configFiles ?? [];
+  if (!identity || !base) return identity;
+  const overlay = path.join(path.dirname(base), PULL_IMAGE_OVERLAY);
+  if (identity.configFiles.includes(overlay) || !existsSync(overlay)) return identity;
+  return { ...identity, configFiles: [...identity.configFiles, overlay] };
+}
+
 /** Where the image this command deploys came from — printed, because the wrong source is a downgrade. */
 export type PoolUpdateImageSource = 'process-env' | 'env-file' | 'channel-default';
 

@@ -571,12 +571,12 @@ async function resolveBinaryForNode(opts: InstallOptions, arch: string): Promise
   const cached = cache.get(assetName);
   if (cached) return { ...cached, version: cached.label };
   try {
-    const asset = await downloadReleaseAsset({ token: source.token, assetName, version: source.version });
+    const asset = await downloadReleaseAsset({ assetName, version: source.version });
     const entry = { path: asset.path, sha256: asset.sha256, label: asset.tag };
     cache.set(assetName, entry);
     return { ...entry, version: asset.tag };
   } catch (error) {
-    return { why: error instanceof Error ? error.message : String(error), fix: [releaseFailureFix(error, source.token)] };
+    return { why: error instanceof Error ? error.message : String(error), fix: [releaseFailureFix(error)] };
   }
 }
 

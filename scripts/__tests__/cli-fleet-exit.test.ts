@@ -24,6 +24,12 @@ const mocks = vi.hoisted(() => ({
   preflightNode: vi.fn(),
 }));
 
+// Which release `latest` is comes from the download server. Nothing here needs one, so it isn't asked.
+vi.mock('../lib/signed-cihub.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/signed-cihub.js')>()),
+  findSignedRelease: vi.fn(async () => Promise.reject(new Error('not asked in this test'))),
+}));
+
 vi.mock('../lib/fleet-roster.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/fleet-roster.js')>()),
   loadFleetRoster: () => ({ nodes: mocks.nodes, source: 'test-roster', dropped: [] }),

@@ -279,7 +279,6 @@ export async function runSelfUpdateCommand(args: string[], gathered?: SkewSnapsh
     channel: classifyCliInstall(process.execPath),
     platform: process.platform,
     arch: process.arch,
-    env: process.env,
     requestedVersion,
     stackVersion: snapshot.stack?.version ?? null,
   });
@@ -308,11 +307,13 @@ export async function runSelfUpdateCommand(args: string[], gathered?: SkewSnapsh
   let asset: { bytes: Buffer; tag: string };
   try {
     cacheDir = mkdtempSync(path.join(tmpdir(), 'cihub-self-update-'));
-    const downloaded = await downloadReleaseAsset({ token: plan.token, assetName: plan.assetName, version: plan.version, cacheDir });
+    const downloaded = await downloadReleaseAsset({ assetName: plan.assetName, version: plan.version, cacheDir });
     asset = { bytes: readFileSync(downloaded.path), tag: downloaded.tag };
-    // Only a version the operator names may go back: GitHub's answer to `latest` is not signed.
+    // Only a version the operator names may go back: which release is the newest is not signed.
     if (plan.version === 'latest' && compareCihubVersions(asset.tag, packageVersion()) < 0) {
-      throw new Error(`GitHub names ${asset.tag} as the newest release, which is older than this cihub (${packageVersion()}); nothing was replaced`);
+      throw new Error(
+        `The download server names ${asset.tag} as the newest release, which is older than this cihub (${packageVersion()}); nothing was replaced`,
+      );
     }
   } catch (error) {
     printMessageBox(
@@ -320,7 +321,7 @@ export async function runSelfUpdateCommand(args: string[], gathered?: SkewSnapsh
       [
         error instanceof Error ? error.message : String(error),
         '',
-        `  ${releaseFailureFix(error, plan.token, {
+        `  ${releaseFailureFix(error, {
           fallback: `download ${plan.assetName} from ${CIHUB_RELEASES_PAGE} and replace ${plan.target} by hand`,
           versionFlag: '--to',
         })}`,
