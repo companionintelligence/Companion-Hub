@@ -6,7 +6,7 @@ import {
   type PublicWebDiagnosticsApp,
 } from '@/lib/cloudflare-api';
 import { CustomDomainRestartBanner } from '@/modules/app/components/custom-domain-restart-banner';
-import { Cpu, Database, MemoryStick } from 'lucide-react';
+import { Cpu, HardDrive, MemoryStick } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo } from 'react';
 import { toast } from 'sonner';
@@ -48,6 +48,7 @@ export default () => {
 
   const {
     data: systemData,
+    dataUpdatedAt: systemUpdatedAt,
     isPending: systemPending,
     isError: systemError,
     refetch: refetchSystem,
@@ -59,6 +60,7 @@ export default () => {
 
   const {
     data: appsData,
+    dataUpdatedAt: appsUpdatedAt,
     isPending: appsPending,
     isError: appsError,
     refetch: refetchApps,
@@ -148,75 +150,75 @@ export default () => {
   }, [appsData]);
 
   const statsLoading = systemPending && !systemData;
-  const memoryUsed = systemData?.memoryUsed ?? (systemData ? Math.round((systemData.memoryTotal * systemData.percentUsedMemory) / 100) : 0);
+  const hasMemory = systemData && systemData.memoryTotal > 0 && Number.isFinite(systemData.percentUsedMemory);
+  const memoryUsed = systemData?.memoryUsed ?? (hasMemory ? Math.round((systemData.memoryTotal * systemData.percentUsedMemory) / 100) : undefined);
+
+  // A background refresh can fail with a valid snapshot still in the query cache.
+  const retry = (label: string, updatedAt: number, refetch: () => void) => (
+    <div role="status" className="flex flex-wrap items-center gap-2 py-2 text-sm text-muted-foreground">
+      <span>{label}</span>
+      {updatedAt > 0 && (
+        <time dateTime={new Date(updatedAt).toISOString()}>
+          {t('COMMON_UPDATED')} {new Date(updatedAt).toLocaleString()}
+        </time>
+      )}
+      <Button type="button" size="sm" variant="outline" onClick={() => refetch()}>
+        {t('COMMON_RETRY')}
+      </Button>
+    </div>
+  );
 
   return (
     <div className="page-scroller-edge-0 relative h-full overflow-y-auto" data-page-scroller="home">
       <div className="flex flex-col gap-4 pt-2 pb-4 px-1">
-        {/* System stats — stacked on mobile, three columns from sm */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          {systemError ? (
-            <div className="col-span-full flex flex-col items-start gap-2 py-2">
-              <p className="text-sm text-muted-foreground">{t('DASHBOARD_STATS_FAILED')}</p>
-              <Button type="button" variant="outline" onClick={() => refetchSystem()}>
-                {t('COMMON_RETRY')}
-              </Button>
-            </div>
-          ) : statsLoading || !systemData ? (
-            <div className="col-span-full flex justify-center py-4">
-              <LoadingSpinner />
-            </div>
-          ) : (
-            <>
-              <CompactSystemStat isLoading={false} title={t('DASHBOARD_DISK_SPACE_TITLE')} icon={Database} {...diskStatCopy(systemData, t)} />
-              <CompactSystemStat
-                isLoading={false}
-                title={t('DASHBOARD_CPU_TITLE')}
-                metric={`${systemData.cpuLoad.toFixed(2)}%`}
-                subtitle={systemData.cpuCores ? t('DASHBOARD_CPU_CORES', { count: systemData.cpuCores }) : undefined}
-                icon={Cpu}
-                progress={systemData.cpuLoad}
-              />
-              <CompactSystemStat
-                isLoading={false}
-                title={t('DASHBOARD_MEMORY_TITLE')}
-                metric={`${systemData.percentUsedMemory}%`}
-                subtitle={t('DASHBOARD_GB_OF', { used: memoryUsed, total: systemData.memoryTotal })}
-                icon={MemoryStick}
-                progress={systemData.percentUsedMemory}
-              />
-            </>
-          )}
-        </div>
+        {systemError && retry(t('DASHBOARD_STATS_FAILED'), systemUpdatedAt, refetchSystem)}
+        {statsLoading && (
+          <div className="flex min-h-24 items-center justify-center">
+            <LoadingSpinner />
+          </div>
+        )}
+        {systemData && (
+          <div className="grid grid-cols-3 divide-x divide-border border-y border-border py-4 md:py-6">
+            <CompactSystemStat
+              resource="cpu"
+              title={t('DASHBOARD_CPU_TITLE')}
+              metric={Number.isFinite(systemData.cpuLoad) ? `${systemData.cpuLoad.toFixed(2)}%` : t('DASHBOARD_UNAVAILABLE')}
+              subtitle={systemData.cpuCores ? t('DASHBOARD_CPU_CORES', { count: systemData.cpuCores }) : undefined}
+              icon={Cpu}
+              progress={systemData.cpuLoad}
+            />
+            <CompactSystemStat resource="storage" title={t('DASHBOARD_DISK_SPACE_TITLE')} icon={HardDrive} {...diskStatCopy(systemData, t)} />
+            <CompactSystemStat
+              resource="memory"
+              title={t('DASHBOARD_MEMORY_TITLE')}
+              metric={hasMemory ? `${systemData.percentUsedMemory}%` : t('DASHBOARD_UNAVAILABLE')}
+              subtitle={hasMemory ? t('DASHBOARD_GB_OF', { used: memoryUsed, total: systemData.memoryTotal }) : undefined}
+              icon={MemoryStick}
+              progress={hasMemory ? systemData.percentUsedMemory : null}
+            />
+          </div>
+        )}
 
         {/* Hub Pool: an invite while this Hub has no peers, or a prompt when another Hub asked to join. Renders nothing otherwise. */}
         <PoolSetupCard />
 
-        {/* Apps section */}
-        <div className="rounded-lg border border-border bg-card p-4 shadow-sm">
+        <div className="min-w-0">
           <QueuedInstallsIndicator queue={installQueue} isLoading={installQueueLoading} />
           <CustomDomainRestartBanner apps={diagnosticsApps} namesByUrn={appNamesByUrn} />
-          {appsError ? (
-            <div className="flex flex-col items-start gap-2 py-6">
-              <p className="text-sm text-muted-foreground">{t('DASHBOARD_APPS_FAILED')}</p>
-              <Button type="button" variant="outline" onClick={() => refetchApps()}>
-                {t('COMMON_RETRY')}
-              </Button>
-            </div>
-          ) : (
+          {appsError && retry(t('DASHBOARD_APPS_FAILED'), appsUpdatedAt, refetchApps)}
+          {(!appsError || appsData) && (
             <HorizontalAppList
-              apps={appsData?.installed ?? []}
+              apps={installedApps}
               isLoading={appsPending && !appsData}
               customDomainsAwaitingRestart={customDomainsAwaitingRestart}
+              actions={
+                installedApps.length > 0 && (
+                  <BatchActionsMenu runningCount={runningCount} stoppedCount={stoppedCount} updatesAvailable={updatesAvailable} />
+                )
+              }
             />
           )}
         </div>
-
-        {installedApps.length > 0 && (
-          <div className="flex justify-end">
-            <BatchActionsMenu runningCount={runningCount} stoppedCount={stoppedCount} updatesAvailable={updatesAvailable} />
-          </div>
-        )}
       </div>
     </div>
   );

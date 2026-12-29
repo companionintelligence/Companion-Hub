@@ -5,7 +5,7 @@
 > **Key paths:** `packages/frontend/src/components/hub-status/`, `packages/frontend/src/modules/`, `packages/frontend/src/lib/`
 > **Commands:** `cd packages/frontend && pnpm test`, `pnpm run local` (root, port 5004/5005)
 > **Owner persona:** code-quality + maintainability
-> **Last updated:** 2026-12-23 (the AI pool drawing says which links have work on them; toasts wait for a desktop window that has not been shown yet; a failure that repeats shows in one toast; a browser on a Hub with no desktop app gets a Desktop app card that says it was installed with `cihub`; toasts sit at the top of the sign-in pages; the UI says Companion Hub)
+> **Last updated:** 2026-12-28 (Home resource indicators and app search, grid and list, the AI pool drawing says which links have work on them; toasts wait for a desktop window that has not been shown yet; a failure that repeats shows in one toast; a browser on a Hub with no desktop app gets a Desktop app card that says it was installed with `cihub`; toasts sit at the top of the sign-in pages; the UI says Companion Hub)
 > **Related:** docs/system/desktop.md, docs/DESKTOP-UI-ARCHITECTURE.md, docs/system/e2e.md
 
 ---
@@ -20,6 +20,12 @@ packages/frontend/
   src/api-client/       Generated OpenAPI client + TanStack Query hooks (generator-owned)
   routes/               React Router route definitions
 ```
+
+## Signed-in Home
+
+The header already names the Hub and links to Resources. Home reads CPU, disk and system memory from the same system query as the layout. A measured zero has an accessible progress value. A missing measurement has a dash and any available platform guidance. When a refresh fails, Home shows the previous snapshot with its timestamp and a retry for the failed query. The app list and the system figures can each recover independently.
+
+The grid and list use the same installed apps and keep their search when switching views. App names, identifiers and reported addresses are searchable. Search changes the displayed apps only. Batch actions keep the full installation scope and confirmation dialog. Setup, pending requests, the install queue and domain restart warnings stay outside search. Guest tiles keep their own layout and address controls.
 
 ## Dashboard scroll
 

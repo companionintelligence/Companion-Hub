@@ -61,7 +61,7 @@ describe('InstallRetryButton', () => {
   it('uses the softer shared retry overlay background by default', () => {
     render(<InstallRetryButton urn="test-app:community" name="Test App" slug="test-app" />);
 
-    expect(screen.getByRole('button', { name: 'APP_ACTION_RETRY_INSTALL' })).toHaveClass(
+    expect(screen.getByRole('button', { name: 'APP_ACTION_RETRY_INSTALL Test App' })).toHaveClass(
       'bg-background/25',
       'hover:bg-background/35',
       'dark:bg-background/15',

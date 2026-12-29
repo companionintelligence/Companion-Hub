@@ -9,8 +9,8 @@ export type DiskLoad = {
 
 export type DiskStatCopy = {
   metric: string;
-  subtitle: string;
-  progress: number;
+  subtitle?: string;
+  progress: number | null;
 };
 
 /**
@@ -18,11 +18,11 @@ export type DiskStatCopy = {
  * The load payload already explains that; the chart should say so.
  */
 export const diskStatCopy = (load: DiskLoad, t: TFunction): DiskStatCopy => {
-  if (load.diskSize === 0 && load.platformGuidance) {
+  if (!(load.diskSize > 0) || !Number.isFinite(load.percentUsed) || !Number.isFinite(load.diskUsed)) {
     return {
       metric: t('DASHBOARD_UNAVAILABLE'),
       subtitle: load.platformGuidance,
-      progress: 0,
+      progress: null,
     };
   }
 

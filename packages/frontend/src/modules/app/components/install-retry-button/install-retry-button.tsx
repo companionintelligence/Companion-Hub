@@ -50,7 +50,7 @@ export const InstallRetryButton: React.FC<InstallRetryButtonProps> = ({ urn, nam
       <button
         id={toolcihubd}
         type="button"
-        aria-label={t('APP_ACTION_RETRY_INSTALL')}
+        aria-label={`${t('APP_ACTION_RETRY_INSTALL')} ${name}`}
         data-testid={`retry-install-${slug}`}
         className={
           className ??
