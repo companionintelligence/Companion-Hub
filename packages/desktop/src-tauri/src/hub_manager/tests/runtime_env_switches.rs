@@ -189,3 +189,16 @@ fn when_the_two_env_files_disagree_the_primary_one_decides() {
         );
     }
 }
+
+#[test]
+fn launch_and_upgrade_replace_stale_tailnet_binds_with_loopback_without_a_local_interface() {
+    for ip in ["0.0.0.0", "192.168.0.1", "100.77.0.1"] {
+        let (_dir, first, second) = launch_twice_with(&format!("HUB_TAILNET_IP={ip}\n"));
+        for env in [first, second] {
+            assert_eq!(
+                lines_naming(&env, "HUB_TAILNET_IP"),
+                ["HUB_TAILNET_IP=127.0.0.1"]
+            );
+        }
+    }
+}

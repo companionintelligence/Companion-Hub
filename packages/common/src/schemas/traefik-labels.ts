@@ -79,7 +79,13 @@ export const TRAEFIK_LABEL_REFUSALS: ReadonlySet<string> = new Set([
  * networks every app's main container used to join are listed so an older compose that still names
  * them is refused rather than routed over a network the app is no longer on.
  */
-export const HUB_INFRASTRUCTURE_NETWORK_NAMES: readonly string[] = ['ci-hub_network', 'ci-os-hub_network', 'ci-hub_edge', 'ci-hub_internal'];
+export const HUB_INFRASTRUCTURE_NETWORK_NAMES: readonly string[] = [
+  'ci-hub_network',
+  'ci-os-hub_network',
+  'ci-hub_edge',
+  'ci-hub_internal',
+  'ci-hub_origin',
+];
 
 /** What a caller that builds the app's compose knows about it and the Hub, for {@link collectTraefikLabelIssues}. */
 export interface TraefikLabelCheckOptions {

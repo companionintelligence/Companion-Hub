@@ -39,6 +39,7 @@ mod runtime_env;
 mod runtime_state;
 mod start_retry;
 mod status;
+mod tailnet_bind;
 mod windows_paths;
 mod wsl;
 mod wsl_engine_files;

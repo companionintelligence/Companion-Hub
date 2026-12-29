@@ -6,6 +6,7 @@
  */
 import { existsSync } from 'node:fs';
 import { envSwitchValue, parseEnvFile, upsertEnvVar } from '../env-file.js';
+import { prepareHubPublish } from './hub-api-publish.js';
 import { discoverComposeIdentity } from './compose-discovery.js';
 import {
   approvePoolPeer,
@@ -745,7 +746,17 @@ async function runPoolUpdateCommand(ctx: HubContext, requestedEnv: HubEnv): Prom
     run('docker', ['pull', image], {}, ctx.cwd);
   }
   run('docker', pullArgs, envOverrides, ctx.cwd);
-  run('docker', upArgs, envOverrides, ctx.cwd);
+  // Inspect after the pull. An older Hub still needs its host gateway, and a
+  // discovered stack can be a checkout outside this installation.
+  const composeFiles = identity?.configFiles.length ? identity.configFiles : files;
+  const publish = prepareHubPublish({
+    env: envOverrides,
+    envFiles: ctx.appliance && ctx.dataDir ? applianceEnvFilePaths(ctx.dataDir) : [],
+    cwd: ctx.cwd,
+    applianceCompose: ctx.appliance && composeFiles[0] === ctx.composeFiles[0] ? ctx.composeFiles[0] : undefined,
+    composeArgs: pullArgs.slice(0, -1),
+  });
+  run('docker', upArgs, { ...envOverrides, ...publish }, ctx.cwd);
   if (rabbitmqReplaced) {
     await runScript('scripts/sync-rabbitmq-password.ts', () => syncRabbitmqPasswordFromEnv(pinTarget.path), envOverrides, ctx.cwd);
   }

@@ -937,7 +937,10 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
     // `recoverTunnelTokenFromDb` starts `cloudflared` only when the token file is
     // missing. Ensure it also runs after a registered Hub restarts with an existing
     // file, or the public hostname could resolve while its tunnel remains down.
-    await this.cloudflareClientService.ensureCloudflaredRunning({ forceRestart: tunnelRecovered });
+    // Docker can still be bringing up a bridge during an upgrade. A failed
+    // attachment must not strand a paired Hub until its next restart.
+    const connected = await this.cloudflareClientService.ensureCloudflaredRunning({ forceRestart: tunnelRecovered });
+    this.tunnelCheckPending = connected === false;
   }
 
   /** Runs the tunnel check again when an earlier one could not finish. */
@@ -1513,6 +1516,10 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
       await this.setPhase('publicly_ready', [], org.id);
       return;
     }
+
+    // A host running an older Compose file can replace just the connector
+    // while the Hub stays up. Check its origin again on the next validation.
+    if (this._currentPhase === 'locally_ready' || this._currentPhase === 'publicly_ready') this.tunnelCheckPending = true;
 
     if (this._currentPhase !== 'publicly_ready') {
       this.publicUnreachableSince = null;

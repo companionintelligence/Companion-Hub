@@ -37,6 +37,7 @@ import { appIdOf } from '../apps/app-id.helpers';
 import { collectComposeOverrideViolations, composeServiceLabels, describeComposeOverrideViolations } from '../apps/compose-override-sandbox';
 import { APPLE_CONTAINER_ENGINE_NOTICE, isSocktainerVersion } from './container-engine';
 import { DOCKERODE } from './constants';
+import { ensureTunnelOrigin } from './tunnel-origin';
 import { DockerReadFacade, type ManagedAppContainerVerification } from './docker-read.facade';
 import {
   APP_CAME_UP_TIMING,
@@ -2639,6 +2640,14 @@ export class DockerService {
     });
   }
 
+  /** Called only by a paired appliance. Local source runs must never migrate an installed connector. */
+  public async ensureHubTunnel(composeFile: string, running: boolean, forceRecreate: boolean): Promise<void> {
+    await ensureTunnelOrigin(this.docker, hubContainerName(), composeFile, running && !forceRecreate, async (overlay) => {
+      await this.ensureContainerRunning('cloudflared', { composeFile, profile: 'cloudflare', forceRecreate, overlay });
+    });
+    await this.ensureTraefikOnEdgeNetwork();
+  }
+
   /**
    * Brings a Hub stack service to its current compose definition and makes sure it runs.
    *
@@ -2662,7 +2671,7 @@ export class DockerService {
    */
   public async ensureContainerRunning(
     containerName: string,
-    opts: { composeFile: string; profile?: string; forceRecreate?: boolean },
+    opts: { composeFile: string; profile?: string; forceRecreate?: boolean; overlay?: string },
   ): Promise<void> {
     try {
       await this.composeUpService(containerName, opts);
@@ -3092,7 +3101,7 @@ export class DockerService {
   /**
    * Puts a running Traefik on the edge network, at its fixed address, when it is not there yet.
    *
-   * cloudflared is on the edge network ONLY, so the tunnel's `traefik:80` resolves only while
+   * cloudflared shares only the edge network with Traefik, so the tunnel's `traefik:80` resolves only while
    * Traefik is there too. The two are created together by a full `up`, but not always: a Hub rolled
    * with `up -d ci-hub` against the new compose file keeps the Traefik created before the edge
    * network existed, and when this Hub then recreates cloudflared (a re-pair, a recovered token, a
@@ -3456,7 +3465,10 @@ export class DockerService {
     }
   }
 
-  private async composeUpService(serviceName: string, opts: { composeFile: string; profile?: string; forceRecreate?: boolean }): Promise<void> {
+  private async composeUpService(
+    serviceName: string,
+    opts: { composeFile: string; profile?: string; forceRecreate?: boolean; overlay?: string },
+  ): Promise<void> {
     await repairHubDockerConfig(this.logger);
     const { command, prefix } = await this.resolveComposeCli(serviceName);
     const baseArgs = [...prefix];
@@ -3486,6 +3498,7 @@ export class DockerService {
     }
 
     baseArgs.push('-f', opts.composeFile);
+    if (opts.overlay) baseArgs.push('-f', opts.overlay);
 
     if (opts.profile) {
       baseArgs.push('--profile', opts.profile);
