@@ -636,6 +636,7 @@ export type MyAppsDto = {
                 pattern_error?: string;
                 env_variable: string;
                 encoding?: 'hex' | 'base64';
+                previous_random?: string;
                 alias_env_variables?: Array<string>;
                 trailing_slash?: boolean;
             }>;
@@ -917,6 +918,7 @@ export type GuestAppsDto = {
                 pattern_error?: string;
                 env_variable: string;
                 encoding?: 'hex' | 'base64';
+                previous_random?: string;
                 alias_env_variables?: Array<string>;
                 trailing_slash?: boolean;
             }>;
@@ -1263,6 +1265,7 @@ export type GetAppDto = {
             pattern_error?: string;
             env_variable: string;
             encoding?: 'hex' | 'base64';
+            previous_random?: string;
             alias_env_variables?: Array<string>;
             trailing_slash?: boolean;
         }>;

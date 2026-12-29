@@ -828,6 +828,8 @@ export const formFieldSchema = z
     pattern_error: z.string().optional(),
     env_variable: appWrittenEnvName(z.string()),
     encoding: z.enum(RANDOM_ENCODINGS).optional(),
+    /** The generated field an older version used for this required password. Never a default on install. */
+    previous_random: appWrittenEnvName(z.string()).optional(),
     /** When set on `app_base_url`, also write the resolved value to these env vars. */
     alias_env_variables: z.array(appWrittenEnvName(z.string().min(1))).optional(),
     /** When true, append a trailing slash to alias env var values. */
@@ -953,7 +955,25 @@ export const appInfoObjectSchema = z.object({
   generate_vapid_keys: z.boolean().optional().default(false),
   categories: z.enum(APP_CATEGORIES).array().default(['utilities']),
   url_suffix: z.string().optional(),
-  form_fields: z.array(formFieldSchema).optional().default([]),
+  form_fields: z
+    .array(formFieldSchema)
+    .superRefine((fields, ctx) => {
+      for (const [index, field] of fields.entries()) {
+        const previous = field.previous_random;
+        if (previous === undefined) continue;
+        const generated = fields.some((other) => other.type === 'random' && other.env_variable === previous);
+        const filledIn = field.default !== undefined && field.default !== '';
+        if (field.type !== 'password' || !field.required || filledIn || field.env_variable === previous || !generated) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [index, 'previous_random'],
+            message: 'Only a required password without a preset value can name a separate generated field as its previous value',
+          });
+        }
+      }
+    })
+    .optional()
+    .default([]),
   https: z.boolean().optional().default(false),
   exposable: z.boolean().optional().default(true),
   no_gui: z.boolean().optional().default(false),
