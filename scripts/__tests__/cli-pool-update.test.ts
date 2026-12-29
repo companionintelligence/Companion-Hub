@@ -90,7 +90,8 @@ describe('buildPoolUpdateComposeArgs', () => {
     // `--no-build` is not cosmetic. Two fleet nodes ship a compose file with a build stanza and hold
     // no npm auth token, so an update allowed to fall back to building dies on
     // `pnpm install --frozen-lockfile` instead of pulling the image already built for them.
-    expect(upArgs).toEqual([...base, 'up', '-d', '--remove-orphans', '--no-build']);
+    // `--pull missing`: the overlay always pulls, which would replace the checked image by whatever the tag names.
+    expect(upArgs).toEqual([...base, 'up', '-d', '--remove-orphans', '--no-build', '--pull', 'missing']);
   });
 
   it("targets the RUNNING stack when one was discovered, not this checkout's assumptions", () => {
@@ -118,6 +119,8 @@ describe('buildPoolUpdateComposeArgs', () => {
       '-d',
       '--remove-orphans',
       '--no-build',
+      '--pull',
+      'missing',
     ]);
   });
 });
@@ -191,7 +194,7 @@ describe('resolvePoolUpdateImage', () => {
       image: `${REPO}:dev`,
       source: 'channel-default',
     });
-    expect(resolvePoolUpdateImage({ env: 'prod', processValue: undefined, envFileValue: undefined }).image).toBe(`${REPO}:prod`);
+    expect(resolvePoolUpdateImage({ env: 'prod', processValue: undefined, envFileValue: undefined }).image).toBe(`${REPO}:latest`);
   });
 
   it('treats a blank value (set but empty) the same as unset at every level', () => {

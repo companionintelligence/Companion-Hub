@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveHubBuildInfo, shortenGitSha, summarizeHubBuild } from '../hub-build-info';
+import { resolveHubBuildInfo, runningHubVersion, shortenGitSha, summarizeHubBuild } from '../hub-build-info';
 
 /** A production release build, stamped by build-container.yml with a version tag published. */
 const RELEASE_ENV: NodeJS.ProcessEnv = {
@@ -102,6 +102,14 @@ describe('resolveHubBuildInfo', () => {
     // The registry computes the digest from the pushed manifest, so it does not exist while the
     // layers are being built. It is merged in at runtime by the service, not resolved here.
     expect(resolveHubBuildInfo(RELEASE_ENV).imageDigest).toBeNull();
+  });
+});
+
+describe('runningHubVersion', () => {
+  it('takes the image stamp over the env file, and the env file only on an unstamped image', () => {
+    expect(runningHubVersion('0.2.27', { CI_HUB_BUILD_VERSION: 'v0.3.29', CI_HUB_VERSION: '0.2.27' })).toBe('0.3.29');
+    expect(runningHubVersion('0.2.27', { CI_HUB_BUILD_VERSION: 'dev' })).toBe('dev');
+    expect(runningHubVersion('0.2.27', { CI_HUB_BUILD_VERSION: '', CI_HUB_BUILD_SHA: 'abc123' })).toBe('0.2.27');
   });
 });
 

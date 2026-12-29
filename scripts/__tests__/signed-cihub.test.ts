@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { publicKeyHex } from '../../.github/scripts/sign-desktop-manifest.mjs';
 import { RELEASE_SERVERS, type ReleaseServer } from '../../packages/common/src/release/signed-release.js';
-import { signedCihubSha256, trustedReleaseServers, UnsignedReleaseError } from '../lib/signed-cihub.js';
+import { newestSignedRelease, signedCihubSha256, trustedReleaseServers, UnsignedReleaseError } from '../lib/signed-cihub.js';
 
 const SHA = 'a'.repeat(64);
 
@@ -35,8 +35,8 @@ function server(base: string) {
 const production = server('https://dl.test');
 const dev = server('https://dl-dev.test');
 const files: Record<string, Buffer> = {
-  ...production.publish('0.3.28', { cihub: { 'cihub-linux-x64': { sha256: SHA } } }),
-  ...production.publish('0.3.27', {}),
+  ...production.publish('0.3.30', { cihub: { 'cihub-linux-x64': { sha256: SHA } } }),
+  ...production.publish('0.3.28', {}),
   ...dev.publish('0.3.29-1', { cihub: { 'cihub-linux-x64': { sha256: SHA } } }),
 };
 const read = async (url: string) => files[url] ?? null;
@@ -51,23 +51,43 @@ describe('trustedReleaseServers', () => {
   });
 });
 
+describe('newestSignedRelease', () => {
+  const latest = (body: string) => async (url: string) => (url === 'https://dl.test/latest.json' ? Buffer.from(body) : read(url));
+
+  it('opens the signed manifest of the release that latest.json names', async () => {
+    const release = await newestSignedRelease({ server: production.trusted, read: latest('{"version":"v0.3.30"}') });
+    expect(release.version).toBe('0.3.30');
+  });
+
+  // latest.json is not signed, so what it says is only ever the name of a release.
+  it('takes no release from a file that names none, or one that nobody signed', async () => {
+    for (const body of ['<html>', '{}', 'null', '{"version":"../v0.3.30"}']) {
+      await expect(newestSignedRelease({ server: production.trusted, read: latest(body) }), body).rejects.toThrow(/names no release/);
+    }
+    await expect(newestSignedRelease({ server: production.trusted, read })).rejects.toThrow(/names no release/);
+    await expect(newestSignedRelease({ server: production.trusted, read: latest('{"version":"0.3.31"}') })).rejects.toBeInstanceOf(
+      UnsignedReleaseError,
+    );
+  });
+});
+
 describe('signedCihubSha256', () => {
   it('finds the release on whichever trusted server has it', async () => {
-    expect(await signedCihubSha256('v0.3.28', 'cihub-linux-x64', both)).toBe(SHA);
+    expect(await signedCihubSha256('v0.3.30', 'cihub-linux-x64', both)).toBe(SHA);
     expect(await signedCihubSha256('v0.3.29-1', 'cihub-linux-x64', both)).toBe(SHA);
     await expect(signedCihubSha256('v0.3.29-1', 'cihub-linux-x64', { servers: [production.trusted], read })).rejects.toThrow(
       /v0\.3\.29-1 has no signed manifest at https:\/\/dl\.test\. It may still be being published/,
     );
   });
 
-  it('refuses a release whose signed manifest does not name the program, as every one before 0.3.28', async () => {
-    const failure = await signedCihubSha256('v0.3.27', 'cihub-linux-x64', both).catch((error: Error) => error);
+  it('refuses a release whose signed manifest does not name the program, as every one up to 0.3.28', async () => {
+    const failure = await signedCihubSha256('v0.3.28', 'cihub-linux-x64', both).catch((error: Error) => error);
     expect(failure).toBeInstanceOf(UnsignedReleaseError);
     expect(String(failure)).toMatch(/does not name cihub-linux-x64: that release is from before cihub was signed/);
   });
 
   it("refuses a manifest by another server's keys, and does not go on to the next server", async () => {
     const servers = [{ ...production.trusted, ed25519: dev.trusted.ed25519 }, dev.trusted];
-    await expect(signedCihubSha256('v0.3.28', 'cihub-linux-x64', { servers, read })).rejects.toBeInstanceOf(UnsignedReleaseError);
+    await expect(signedCihubSha256('v0.3.30', 'cihub-linux-x64', { servers, read })).rejects.toBeInstanceOf(UnsignedReleaseError);
   });
 });

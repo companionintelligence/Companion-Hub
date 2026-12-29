@@ -41,11 +41,11 @@ describe('SSEService app stream', () => {
     expect(JSON.parse(first.data as string)).toEqual({ event: 'hub_hello', version: '0.2.72' });
   });
 
-  it('adds the image build stamp as buildVersion, beside the env-file version', async () => {
+  it('names the version the image was built as, not the one in the env file', async () => {
     service.onApplicationShutdown();
     service = createService({ CI_HUB_BUILD_VERSION: 'v0.2.78' });
     const [first] = await collect(1);
-    expect(JSON.parse(first.data as string)).toEqual({ event: 'hub_hello', version: '0.2.72', buildVersion: '0.2.78' });
+    expect(JSON.parse(first.data as string)).toEqual({ event: 'hub_hello', version: '0.2.78', buildVersion: '0.2.78' });
   });
 
   it('sends no buildVersion from an unstamped image, never the env-file version in its place', async () => {
@@ -65,6 +65,16 @@ describe('SSEService app stream', () => {
     fs.writeFileSync(FAILED_UPDATE_PATH, '{"version":"0.2.72","reason":"The new version kept restarting.","tried":true}\n');
     const [reached] = await collect(1);
     expect(JSON.parse(reached.data as string)).toEqual({ event: 'hub_hello', version: '0.2.72' });
+  });
+
+  // `cihub pool update` leaves the env file's version alone, so by that one the failed version stayed news for ever.
+  it('says nothing about a version that did not work once the image is that version, whatever the env file says', async () => {
+    fs.mkdirSync(path.dirname(FAILED_UPDATE_PATH), { recursive: true });
+    fs.writeFileSync(FAILED_UPDATE_PATH, '{"version":"0.2.73","reason":"The new version kept restarting.","tried":true}\n');
+    service.onApplicationShutdown();
+    service = createService({ CI_HUB_BUILD_VERSION: '0.2.73' });
+    const [first] = await collect(1);
+    expect(JSON.parse(first.data as string)).not.toHaveProperty('failedUpdate');
   });
 
   // The Hub is only replaced when an update works. When it fails before that, no page reconnects.

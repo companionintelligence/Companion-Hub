@@ -80,8 +80,8 @@ export function decideHubHello(input: HubHelloInput): HubHelloDecision {
   }
 
   // Image builds give the bundle version and the build stamp the same value, so they differ only when
-  // the Hub runs another image. `version` is the env file's: on a channel image or a drifted install it
-  // never matches the bundle, so comparing with it would reload every new tab. No stamp, no reload.
+  // the Hub runs another image. On an unstamped image `version` is the env file's, which need not match
+  // the bundle, so comparing with it would reload every new tab. No stamp, no reload.
   const build = normalizeVersion(input.helloBuildVersion);
   if (input.sameOriginBundle && bundle && build && bundle !== build) {
     return { kind: 'bundle_stale', version: build };

@@ -162,8 +162,8 @@ describe('settlePostgresVersion', () => {
 
 /** An update of a server Hub hands compose the running database's version, which wins over the env file. */
 describe.skipIf(process.platform === 'win32')('scripts/updater/update.sh', () => {
-  const [beforePull = ''] = read('scripts/updater/update.sh').split('docker compose "${COMPOSE_ARGS[@]}" pull');
-  const guard = beforePull.slice(beforePull.lastIndexOf('database_version='));
+  // The lines from the question to the pull that follows it.
+  const guard = /^database_version=.*?(?=^if \[ -n "\$HUB_RELEASE_IMAGE" \]; then$)/ms.exec(read('scripts/updater/update.sh'))?.[0];
 
   it.each([
     ['the version the running database names', 'echo 17', '17'],

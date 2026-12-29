@@ -29,6 +29,7 @@ import { BASE_COMMAND } from './cli-types.js';
 import { cliFail, cliOk, cliWarn, colorize, printMessageBox } from './cli-ui.js';
 import { isApplianceMode } from './cli-repo-context.js';
 import { envOverridesForContext, resolveHubContext } from './hub-context.js';
+import { ensureHubImage } from './hub-image.js';
 import { prepareHubPublish } from './hub-api-publish.js';
 import { applianceEnvFilePaths, resolveProdApplianceContext } from './paths.js';
 
@@ -160,6 +161,11 @@ export async function runComposeRefreshCommand(rawArgs: string[]): Promise<void>
 
   // Before the file is touched: choosing the engine can stop the command.
   const engine = envOverridesForContext(resolveHubContext('prod'));
+  // The recreate below runs whatever the env file names, and compose would fetch a missing one unchecked.
+  if (args.recreate && !(await ensureHubImage(ctx.envFilePath, { refresh: false, env: engine, cwd: ctx.dataDir }))) {
+    process.exitCode = 1;
+    return;
+  }
   const publish = prepareHubPublish({ env: engine, envFiles: applianceEnvFilePaths(ctx.dataDir), cwd: ctx.dataDir });
   const envOverrides = { ...engine, ...publish };
 

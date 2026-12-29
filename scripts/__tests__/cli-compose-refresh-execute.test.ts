@@ -50,6 +50,8 @@ vi.mock('../lib/cli-proc.js', () => ({
     if (!state.upOk) throw new Error('process.exit');
   }),
 }));
+const ensureHubImage = vi.hoisted(() => vi.fn(async (_envFile: string, _options: { refresh: boolean }) => true));
+vi.mock('../lib/hub-image.js', () => ({ ensureHubImage }));
 vi.mock('../lib/cli-repo-context.js', () => ({ isApplianceMode: () => true }));
 vi.mock('../lib/hub-context.js', () => ({
   envOverridesForContext: vi.fn(() => ENGINE_OVERRIDES),
@@ -227,6 +229,19 @@ describe('cihub compose refresh', () => {
 
     expect(readFileSync(composePath(), 'utf8')).toBe(OLD_COMPOSE);
     expect(boxText()).toMatch(/did not start on the old file either\. \S+ restart starts the whole stack on it\./);
+    expect(process.exitCode).toBe(1);
+  });
+
+  // The recreate runs the image the env file names, which need not be the one that runs now.
+  it('touches nothing when the image the env file names is not here and nobody signed it', async () => {
+    install({ desktop: false });
+    ensureHubImage.mockResolvedValueOnce(false);
+
+    await runComposeRefreshCommand(['--execute']);
+
+    expect(ensureHubImage).toHaveBeenLastCalledWith(path.join(state.dataDir, '.env'), { refresh: false, env: ENGINE_OVERRIDES, cwd: state.dataDir });
+    expect(readFileSync(composePath(), 'utf8')).toBe(OLD_COMPOSE);
+    expect(state.calls).toEqual([]);
     expect(process.exitCode).toBe(1);
   });
 

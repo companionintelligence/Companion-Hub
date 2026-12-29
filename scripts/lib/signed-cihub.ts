@@ -1,10 +1,11 @@
 /**
- * The SHA-256 that Companion Intelligence signed for a release's `cihub` program.
+ * What Companion Intelligence signed for a release: the SHA-256 of its `cihub` programs and the digest of
+ * its Hub image.
  *
  * GitHub names the newest release and serves the file. Whoever controls the repository, or a token that
  * can change its releases, could serve another one, and `cihub` runs as root on an appliance. So a
  * downloaded `cihub` counts only when the release's signed manifest on the download server names it
- * (docs/adr/006-signed-catalog-and-install.md, part 2).
+ * (docs/adr/006-signed-catalog-and-install.md, part 2). `hub-image.ts` holds the Hub image to the same.
  */
 import { readSignedRelease, RELEASE_SERVERS, type ReleaseServer, type SignedRelease } from '../../packages/common/src/release/signed-release.js';
 
@@ -47,12 +48,10 @@ async function readFile(url: string): Promise<Uint8Array | null> {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-/** Throws {@link UnsignedReleaseError} when no signed manifest names `assetName` in release `tag`: nothing vouches for the file then. */
-export async function signedCihubSha256(
-  tag: string,
-  assetName: string,
-  { servers = trustedReleaseServers(), read = readFile }: { servers?: ReleaseServer[]; read?: typeof readFile } = {},
-): Promise<string> {
+type ReleaseSource = { servers?: ReleaseServer[]; read?: typeof readFile };
+
+/** The signed manifest of release `tag`. Throws {@link UnsignedReleaseError} when no trusted server has one that can be believed. */
+export async function signedRelease(tag: string, { servers = trustedReleaseServers(), read = readFile }: ReleaseSource = {}): Promise<SignedRelease> {
   let release: SignedRelease | null = null;
   for (const server of servers) {
     try {
@@ -68,7 +67,35 @@ export async function signedCihubSha256(
       `release ${tag} has no signed manifest at ${servers.map(({ base }) => base).join(' or ')}. It may still be being published`,
     );
   }
-  const sha256 = release.cihub.get(assetName);
+  return release;
+}
+
+/**
+ * The newest production release. Which one that is comes from an unsigned file, so a hijacked server can
+ * name an older release, but only one that was signed.
+ */
+export async function newestSignedRelease({
+  server = RELEASE_SERVERS.production,
+  read = readFile,
+}: {
+  server?: ReleaseServer;
+  read?: typeof readFile;
+} = {}): Promise<SignedRelease> {
+  const url = `${server.base}/latest.json`;
+  const latest = await read(url);
+  let version: unknown;
+  try {
+    version = latest && JSON.parse(Buffer.from(latest).toString('utf8')).version;
+  } catch {
+    // Not JSON: a proxy's or a login page. Reported below like a file that names nothing.
+  }
+  if (typeof version !== 'string' || !/^v?\d+\.\d+\.\d+$/.test(version)) throw new DownloadServerError(`${url} names no release`);
+  return signedRelease(version, { servers: [server], read });
+}
+
+/** Throws {@link UnsignedReleaseError} when no signed manifest names `assetName` in release `tag`: nothing vouches for the file then. */
+export async function signedCihubSha256(tag: string, assetName: string, source: ReleaseSource = {}): Promise<string> {
+  const sha256 = (await signedRelease(tag, source)).cihub.get(assetName);
   if (!sha256) {
     throw new UnsignedReleaseError(
       `the signed manifest of release ${tag} does not name ${assetName}: that release is from before cihub was signed, or was made without it`,

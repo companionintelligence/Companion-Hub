@@ -405,6 +405,18 @@ A Hub the desktop app runs is refused: the app copies its own compose file over 
 starts the Hub, so a refresh would last only until then. Update the desktop app there instead. The dry
 run still lists the differences.
 
+### `cihub pull-image`
+
+```bash
+cihub pull-image ghcr.io/companionintelligence/ci-hub:0.3.30
+```
+
+Downloads a Hub image and gives it that tag on this computer. For a release, and for `:latest`, the
+digest comes from the release's signed manifest, as [Which image it deploys](#which-image-it-deploys)
+describes; without one that names the image, nothing is downloaded and the exit code is 1. `cihub up`
+and `cihub pool update` do this themselves. The command is for a script that runs compose itself, such
+as `scripts/updater/update.sh`. Follow it with `docker compose up --pull missing`.
+
 ### `cihub self-update`
 
 ```bash
@@ -441,7 +453,7 @@ the release's manifest on `dl.ci.computer`, which Companion Intelligence signs w
 ([ADR 006](adr/006-signed-catalog-and-install.md)). Nothing is installed when:
 
 - the release has no signed manifest. A new release gets its manifest last, so try again in a few minutes;
-- the manifest does not name this program. Releases up to 0.3.27 are from before `cihub` was in it;
+- the manifest does not name this program. Releases up to 0.3.28 are from before `cihub` was in it;
 - the download differs from the signed sha256;
 - GitHub names a newest release that is older than this `cihub`. To go back on purpose, use `--to`.
 
@@ -992,7 +1004,7 @@ token, or any `TAILSCALE_OAUTH_*` value.
 
 ### `cihub pool update`
 
-Pull `ghcr.io/companionintelligence/ci-hub:<env>` and redeploy. Unlike `cihub up`/`cihub setup`, this
+Pull the Hub's published image and redeploy. Unlike `cihub up`/`cihub setup`, this
 never passes `--build` — it exists for the fleet node that has no GitHub Packages token and therefore
 cannot build the image at all, which used to mean shipping a `docker save | docker load` by hand,
 per node, every update.
@@ -1022,7 +1034,7 @@ overrides the pin in the env file Compose was handed, and the resolution order i
 |---|---|---|
 | 1 | `CI_HUB_IMAGE` in the command's environment | `CI_HUB_IMAGE=<ref> cihub pool update` — a deliberate one-off roll |
 | 2 | `CI_HUB_IMAGE` in the env file **Compose actually reads** | the node's standing pin |
-| 3 | `ghcr.io/companionintelligence/ci-hub:<env>` | last resort, for a node that pins nothing |
+| 3 | `ghcr.io/companionintelligence/ci-hub:<env>`, or `:latest` for `prod` | last resort, for a node that pins nothing |
 
 Source 2 is read from the file named by the running container's
 `com.docker.compose.project.environment_file` label, not from the file this CLI would otherwise
@@ -1031,8 +1043,20 @@ names the reference **and** which of the three sources chose it.
 
 Before this order existed the env file was not consulted at all, so an explicit digest an operator
 had written lost to the channel tag — which on an appliance is a **downgrade**, since
-`resolveHubContext` forces `prod` whatever env argument was typed and the fleet does not publish to
-`:prod`.
+`resolveHubContext` forces `prod` whatever env argument was typed.
+
+A tag on GHCR can be moved by whoever can push there, so what is pulled depends on the reference:
+
+- **A release (`:0.3.30`), or `:latest`:** the digest that the release's manifest on `dl.ci.computer`
+  names, which Companion Intelligence signs with two keys
+  ([ADR 006](adr/006-signed-catalog-and-install.md)). The image then gets the tag on this computer.
+  Without a signed manifest that names it, nothing is updated. Releases up to 0.3.28 name no image there.
+- **`:dev` and `:staging`:** the tag itself. They move with every deploy, which signs nothing, and the
+  command says so. Pin a digest to choose one build.
+- **A digest, or an image from another repository:** as it is named.
+
+`cihub up` does the same. When it can't check or download the image, it starts the copy that is already
+on the machine and says why; without a copy it stops.
 
 #### It records what it deployed
 
@@ -2178,6 +2202,7 @@ normalization is in `scripts/lib/cli-args.ts`.
 | `cli-api-key.ts` | `api-key` |
 | `cli-update.ts` | `version`, `update`, `self-update`, `connect` |
 | `cli-compose-refresh.ts` | `compose refresh` |
+| `hub-image.ts` | `pull-image` |
 | `cli-wizard.ts` | `wizard` |
 | `catalog-submit.ts` | `login`, `logout`, `submit` |
 
@@ -2188,7 +2213,8 @@ context), `cli-prompt.ts` (every confirmation, so the non-TTY refusal is worded 
 `cli-compose-env.ts` (env file and compose profile handling), `docker-engine.ts` (engine discovery
 and pinning), `docker-cli-path.ts` (on Windows, the desktop app's `docker.exe` when PATH has none,
 added by `start.ts` before any command runs), `cli-version-skew.ts` (the CLI-vs-stack comparison the three update entry points
-share) and `cli-self-update.ts` (which channel owns this binary, and the in-place replacement).
+share) and `cli-self-update.ts` (which channel owns this binary, and the in-place replacement). `hub-image.ts` is
+also what `up`, `pool update` and `compose refresh` download the Hub image with.
 
 `cli-fleet.ts` owns argument parsing and the eight subcommand runners only; the work is in
 `fleet-roster.ts` (the saved fleet), `fleet-discover.ts` (the three probe axes), `fleet-ssh.ts` (the
