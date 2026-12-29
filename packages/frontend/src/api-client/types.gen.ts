@@ -1470,6 +1470,7 @@ export type GetAppDto = {
         changesAtNextStart: boolean;
         canChange: boolean;
     };
+    signedByCompanion?: boolean;
     mcpInstallSchema?: {
         transport?: 'stdio' | 'http';
         requires?: {

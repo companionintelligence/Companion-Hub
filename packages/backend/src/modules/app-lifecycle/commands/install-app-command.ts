@@ -269,7 +269,6 @@ export class InstallAppCommand extends AppLifecycleCommand {
       if (appName === 'openclaw') {
         const filesystem = this.moduleRef.get(FilesystemService, { strict: false });
         const { appInstalledDir } = appFilesManager.getAppPaths(appUrn);
-        const appRepoDir = path.join(directories.dataDir, 'repos', appStoreId, 'apps', appName);
         const targetDir = path.join(containerAppDataPath, 'data');
         if (!(await filesystem.createDirectory(targetDir))) {
           throw new Error(`Could not create ${targetDir} for the OpenClaw start scripts`);
@@ -279,20 +278,17 @@ export class InstallAppCommand extends AppLifecycleCommand {
         // falling back to the provided content string if the source is absent.
         const ensureScript = async (filename: string, fallbackContent: string, fallbackWarning: string) => {
           const targetPath = path.join(targetDir, filename);
-          const candidateSources = [path.join(appInstalledDir, 'data', filename), path.join(appRepoDir, 'data', filename)];
+          // Only from the installed app: the store's own copy is not checked against the signed list.
+          const sourcePath = path.join(appInstalledDir, 'data', filename);
           let restoredFromSource = false;
-          for (const sourcePath of candidateSources) {
-            // A regular file only. These folders hold what a store's author shipped and what the app's
-            // container wrote. The filesystem service keeps every step inside them.
-            if (!(await filesystem.isFile(sourcePath))) {
-              continue;
-            }
-            if (await filesystem.copyFile(sourcePath, targetPath)) {
-              restoredFromSource = true;
+          // A regular file only. The folder holds what the store's author shipped.
+          if (await filesystem.isFile(sourcePath)) {
+            restoredFromSource = await filesystem.copyFile(sourcePath, targetPath);
+            if (restoredFromSource) {
               logger.info(`[OpenClaw] Restored ${filename} from ${sourcePath}`);
-              break;
+            } else {
+              logger.warn(`[OpenClaw] Could not restore ${filename} from ${sourcePath}`);
             }
-            logger.warn(`[OpenClaw] Could not restore ${filename} from ${sourcePath}. Trying next source.`);
           }
           // The container's entrypoint: without it the install would report success and the app never start.
           if (!restoredFromSource && !(await filesystem.writeTextFile(targetPath, fallbackContent))) {

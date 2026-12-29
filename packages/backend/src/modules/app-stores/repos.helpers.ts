@@ -23,6 +23,8 @@ import http from 'isomorphic-git/http/node';
 import { RegistrationService } from '../registration/registration.service';
 import { buildCatalogSnapshotIndex, catalogSnapshotIndexPath, isSafeCatalogSlug } from './catalog-snapshot-index';
 import { type CatalogWithdrawnApps, catalogWithdrawnPath, parseCatalogWithdrawnSlugs } from './catalog-withdrawn-apps';
+import { fileWithin, readAcceptedList, readSignatureRecord, removeSignedBundle, saveAcceptedList, writeSignedBundle } from './signed-bundle';
+import { type AppFilesVerdict, checkAppFiles, openSignedList, type SignedList, type SignedStore, signedStoreFor } from './signed-catalog';
 
 /**
  * Outcome of a repo or Portal operation. On failure `message` is either a translation key the
@@ -445,6 +447,12 @@ export class ReposHelpers {
         });
       }
 
+      // The app pages read from it which apps nobody signed. An install asks for the list again.
+      const signedStore = signedStoreFor(url);
+      if (signedStore && (!unchanged || !(await readAcceptedList(repoPath, signedStore)))) {
+        await this.currentSignedList(url, repoPath, signedStore);
+      }
+
       const limit = pLimit(12);
       // Settle every app instead of stopping at the first failure, so the index can still name the apps
       // that synced. Each resolves to whether its folder now matches this listing.
@@ -689,12 +697,59 @@ export class ReposHelpers {
       headers['x-device-key'] = ciHubApiKey;
     }
     const organizationId = await this.whois.deviceOrganizationId();
-    return axios.get<{ files?: Record<string, string>; code?: unknown }>(`${repoUrl}/store/${appSlug}/install`, {
+    return axios.get<{ files?: Record<string, string>; deployed?: unknown; code?: unknown }>(`${repoUrl}/store/${appSlug}/install`, {
       timeout: 20_000,
       validateStatus: () => true,
       headers,
       ...(organizationId ? { params: { organizationId } } : {}),
     });
+  }
+
+  /**
+   * The newest signed list this Hub can have: Portal's, or the one accepted before when Portal sends
+   * none, an older one, or one that is not signed by `store`'s keys. Null when there is neither.
+   */
+  private async currentSignedList(repoUrl: string, repoPath: string, store: SignedStore): Promise<SignedList | null> {
+    const accepted = await readAcceptedList(repoPath, store);
+    try {
+      const response = await axios.get<unknown>(`${repoUrl}/store/signed-list`, { timeout: 20_000, validateStatus: () => true });
+      if (response.status !== 200) {
+        throw new Error(`Portal answered ${response.status}`);
+      }
+      const list = openSignedList(response.data, store);
+      if (accepted && Date.parse(list.issued_at) < Date.parse(accepted.issued_at)) {
+        throw new Error(`it is from ${list.issued_at}, older than the one from ${accepted.issued_at} this Hub has`);
+      }
+      if (list.issued_at !== accepted?.issued_at) {
+        await saveAcceptedList(repoPath, response.data).catch((error: unknown) => {
+          this.logger.warn(`Failed to save the signed app list: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
+      return list;
+    } catch (error) {
+      const reason = axios.isAxiosError(error) ? describeNetworkError(error) : error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Did not accept the signed app list from ${repoUrl}: ${reason}`);
+      return accepted;
+    }
+  }
+
+  /** Check an app's files against the signed list, and keep them for the install when they pass. */
+  private async checkSignature(
+    store: SignedStore,
+    { repoUrl, repoPath, repoSlug, appSlug, deployed }: { repoUrl: string; repoPath: string; repoSlug: string; appSlug: string; deployed: unknown },
+  ): Promise<AppFilesVerdict> {
+    // Asked for after the files: a deploy publishes its list first, so this list has the version they came from.
+    const list = await this.currentSignedList(repoUrl, repoPath, store);
+    if (!list) {
+      return { kind: 'refused', reason: 'there is no signed app list to check it against' };
+    }
+    const installedPath = path.join(this.configuration.get('directories').dataDir, 'apps', repoSlug, appSlug);
+    const installed = await readSignatureRecord(installedPath);
+    const verdict = checkAppFiles(list, appSlug, deployed, { installed: installed?.environment === store.environment ? installed : null });
+    if (verdict.kind === 'signed') {
+      await writeSignedBundle(repoPath, appSlug, { ...verdict, list });
+    }
+    return verdict;
   }
 
   public async downloadAppFiles(repoUrl: string, repoSlug: string, appSlug: string): Promise<RepoOperationResult> {
@@ -732,16 +787,35 @@ export class ReposHelpers {
       }
 
       const data = response.data;
+      const signedStore = signedStoreFor(repoUrl);
+      const verdict = signedStore && (await this.checkSignature(signedStore, { repoUrl, repoPath, repoSlug, appSlug, deployed: data.deployed }));
+
+      if (signedStore && verdict?.kind === 'refused') {
+        if (signedStore.refuses) {
+          this.logger.error(`Refused the files Portal sent for ${appSlug}: ${verdict.reason}`);
+          return { success: false, message: 'APP_INSTALL_SIGNATURE_REFUSED' };
+        }
+        this.logger.warn(
+          `The files Portal sent for ${appSlug} did not pass the signature check, which will refuse them once it is on: ${verdict.reason}`,
+        );
+      }
 
       await this.ensureDirectoryWithPermissions(appPath);
 
-      const files = data.files || {};
+      let files: Record<string, string | Buffer> = data.files || {};
+      if (verdict?.kind === 'signed') {
+        // The install takes its files from the signed bundle. These two are for the checks before it, which read the store's copy.
+        files = Object.fromEntries([...verdict.files].filter(([name]) => name === 'config.json' || name === 'docker-compose.json'));
+      } else {
+        // One left from an earlier download must not be installed in place of these files.
+        await removeSignedBundle(repoPath, appSlug);
+      }
 
       if (Object.keys(files).length > 0) {
         for (const [filename, content] of Object.entries(files)) {
-          const filePath = path.join(appPath, filename);
+          const filePath = fileWithin(appPath, filename);
           await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
-          await fs.promises.writeFile(filePath, typeof content === 'string' ? content : JSON.stringify(content, null, 2));
+          await fs.promises.writeFile(filePath, typeof content === 'string' || Buffer.isBuffer(content) ? content : JSON.stringify(content, null, 2));
         }
       } else {
         this.logger.warn(`No app files found in response for ${appSlug}`);
