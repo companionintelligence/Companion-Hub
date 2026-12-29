@@ -19,6 +19,10 @@ import {
   resolveCihubBinarySource,
 } from '../lib/fleet-cihub-binary.js';
 import { stdinScriptCommand } from '../lib/fleet-ssh.js';
+import { UnsignedReleaseError } from '../lib/signed-cihub.js';
+
+/** A file that passes for a Linux program. */
+const ELF = Buffer.concat([Buffer.from('\x7fELF', 'latin1'), Buffer.alloc(64, 1)]);
 
 /**
  * Every case here is a way the first installer got the binary wrong on a real fleet: a node curling
@@ -203,6 +207,8 @@ describe('assetFormatError', () => {
 });
 
 describe('downloadReleaseAsset', () => {
+  /** The release's signed manifest names the program every test here downloads. */
+  const signedSha256 = async () => createHash('sha256').update(ELF).digest('hex');
   const dirs: string[] = [];
   afterEach(() => {
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -237,12 +243,12 @@ describe('downloadReleaseAsset', () => {
   it('fetches with the token on the operator machine and caches by tag and asset', async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), 'cihub-cache-'));
     dirs.push(cacheDir);
-    const elf = Buffer.concat([Buffer.from('\x7fELF', 'latin1'), Buffer.alloc(64, 1)]);
+    const elf = ELF;
     const fetchImpl = fakeFetch(elf);
-    const first = await downloadReleaseAsset({ token: 'ghp_x', assetName: 'cihub-linux-x64', version: 'latest', cacheDir, fetchImpl });
+    const first = await downloadReleaseAsset({ token: 'ghp_x', assetName: 'cihub-linux-x64', version: 'latest', cacheDir, fetchImpl, signedSha256 });
     expect(first.tag).toBe('v0.2.72');
     expect(first.path).toBe(join(cacheDir, 'v0.2.72-cihub-linux-x64'));
-    const second = await downloadReleaseAsset({ token: 'ghp_x', assetName: 'cihub-linux-x64', version: 'latest', cacheDir, fetchImpl });
+    const second = await downloadReleaseAsset({ token: 'ghp_x', assetName: 'cihub-linux-x64', version: 'latest', cacheDir, fetchImpl, signedSha256 });
     expect(second.sha256).toBe(first.sha256);
     // release lookup twice, asset bytes once
     expect(fetchImpl).toHaveBeenCalledTimes(3);
@@ -258,20 +264,21 @@ describe('downloadReleaseAsset', () => {
         version: 'latest',
         cacheDir,
         fetchImpl: fakeFetch(Buffer.from('<html>Not Found</html>')),
+        signedSha256,
       }),
     ).rejects.toThrow(/not an ELF binary/);
   });
 
   it('says a 404 release lookup means no such tag, not a private repository', async () => {
     const fetchImpl = vi.fn(async () => new Response('{"message":"Not Found"}', { status: 404 })) as unknown as typeof fetch;
-    await expect(downloadReleaseAsset({ token: 'ghp_x', assetName: 'cihub-linux-x64', version: '9.9.9', fetchImpl })).rejects.toThrow(
+    await expect(downloadReleaseAsset({ token: 'ghp_x', assetName: 'cihub-linux-x64', version: '9.9.9', fetchImpl, signedSha256 })).rejects.toThrow(
       /HTTP 404 .*no release with that tag$/,
     );
   });
 
   it('does not name a tag when `latest` answers 404', async () => {
     const fetchImpl = vi.fn(async () => new Response('{"message":"Not Found"}', { status: 404 })) as unknown as typeof fetch;
-    await expect(downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', fetchImpl })).rejects.toThrow(
+    await expect(downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', fetchImpl, signedSha256 })).rejects.toThrow(
       /HTTP 404 .*no published release to call latest$/,
     );
   });
@@ -279,7 +286,7 @@ describe('downloadReleaseAsset', () => {
   it('downloads without a token and sends no Authorization header: the repository is public', async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), 'cihub-cache-'));
     dirs.push(cacheDir);
-    const elf = Buffer.concat([Buffer.from('\x7fELF', 'latin1'), Buffer.alloc(64, 1)]);
+    const elf = ELF;
     const seen: Array<Record<string, string>> = [];
     const fetchImpl = vi.fn(async (url: string | URL, init?: RequestInit) => {
       seen.push((init?.headers ?? {}) as Record<string, string>);
@@ -292,7 +299,7 @@ describe('downloadReleaseAsset', () => {
       return new Response(elf, { status: 200 });
     }) as unknown as typeof fetch;
 
-    const asset = await downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: '0.3.6', cacheDir, fetchImpl });
+    const asset = await downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: '0.3.6', cacheDir, fetchImpl, signedSha256 });
 
     expect(asset.tag).toBe('v0.3.6');
     expect(seen).toHaveLength(2);
@@ -301,7 +308,7 @@ describe('downloadReleaseAsset', () => {
 
   it('points at a token when GitHub rate-limits a lookup made without one', async () => {
     const fetchImpl = vi.fn(async () => new Response('{"message":"API rate limit exceeded"}', { status: 403 })) as unknown as typeof fetch;
-    await expect(downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', fetchImpl })).rejects.toThrow(
+    await expect(downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', fetchImpl, signedSha256 })).rejects.toThrow(
       /60 API requests an hour without a token; set GH_TOKEN/,
     );
   });
@@ -312,7 +319,7 @@ describe('downloadReleaseAsset', () => {
    * fleet update behind one address could run into HTTP 403 part way through.
    */
   describe('the API requests a tokenless download costs', () => {
-    const elf = Buffer.concat([Buffer.from('\x7fELF', 'latin1'), Buffer.alloc(64, 1)]);
+    const elf = ELF;
     const sha256 = createHash('sha256').update(elf).digest('hex');
     const publicUrl = 'https://github.com/companionintelligence/Companion-Hub/releases/download/v0.3.6/cihub-linux-x64';
     const release = {
@@ -322,7 +329,6 @@ describe('downloadReleaseAsset', () => {
           name: 'cihub-linux-x64',
           url: 'https://api.github.com/repos/companionintelligence/Companion-Hub/releases/assets/1',
           browser_download_url: publicUrl,
-          digest: `sha256:${sha256}`,
         },
       ],
     };
@@ -347,9 +353,9 @@ describe('downloadReleaseAsset', () => {
     it('is one: the asset comes from its public download address', async () => {
       const { fetchImpl, requests } = oneRequestLeft();
 
-      const asset = await downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir: cache(), fetchImpl });
+      const asset = await downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir: cache(), fetchImpl, signedSha256 });
 
-      expect(asset).toMatchObject({ sha256, digest: 'matched' });
+      expect(asset).toMatchObject({ sha256 });
       expect(requests.map((request) => request.url)).toEqual([
         'https://api.github.com/repos/companionintelligence/Companion-Hub/releases/latest',
         publicUrl,
@@ -357,14 +363,14 @@ describe('downloadReleaseAsset', () => {
       expect(requests[1]?.headers).not.toHaveProperty('Authorization');
     });
 
-    it('holds the public download to the published digest all the same', async () => {
+    it('holds the public download to the signed sha256 all the same', async () => {
       const tampered = Buffer.from(elf);
       tampered[20] = 0xff;
       const cacheDir = cache();
       const { fetchImpl } = oneRequestLeft(new Response(tampered));
 
-      await expect(downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir, fetchImpl })).rejects.toThrow(
-        /does not match the sha256 GitHub publishes for it .*nothing was installed/,
+      await expect(downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir, fetchImpl, signedSha256 })).rejects.toThrow(
+        /does not match the sha256 signed for it .*nothing was installed/,
       );
       expect(readdirSync(cacheDir)).toEqual([]);
     });
@@ -372,9 +378,13 @@ describe('downloadReleaseAsset', () => {
     it('does not blame the API limit when the download address is what refused', async () => {
       const { fetchImpl } = oneRequestLeft(new Response('', { status: 403 }));
 
-      const failure = await downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir: cache(), fetchImpl }).catch(
-        (error: Error) => error,
-      );
+      const failure = await downloadReleaseAsset({
+        assetName: 'cihub-linux-x64',
+        version: 'latest',
+        cacheDir: cache(),
+        fetchImpl,
+        signedSha256,
+      }).catch((error: Error) => error);
 
       expect(failure).toHaveProperty('message', `asset download failed: HTTP 403 for cihub-linux-x64 from ${publicUrl}`);
       expect(releaseFailureFix(failure, undefined)).not.toMatch(/API requests/);
@@ -383,9 +393,13 @@ describe('downloadReleaseAsset', () => {
     it('still says to check the release when the download address has no such file', async () => {
       const { fetchImpl } = oneRequestLeft(new Response('Not Found', { status: 404 }));
 
-      const failure = await downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir: cache(), fetchImpl }).catch(
-        (error: Error) => error,
-      );
+      const failure = await downloadReleaseAsset({
+        assetName: 'cihub-linux-x64',
+        version: 'latest',
+        cacheDir: cache(),
+        fetchImpl,
+        signedSha256,
+      }).catch((error: Error) => error);
 
       expect(failure).toHaveProperty('message', `asset download failed: HTTP 404 for cihub-linux-x64 from ${publicUrl}`);
       expect(releaseFailureFix(failure, undefined)).toMatch(/Check the release exists/);
@@ -406,7 +420,7 @@ describe('downloadReleaseAsset', () => {
           )
         : new Response('{"message":"API rate limit exceeded"}', { status: 429 }),
     ) as unknown as typeof fetch;
-    await expect(downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir, fetchImpl })).rejects.toThrow(
+    await expect(downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir, fetchImpl, signedSha256 })).rejects.toThrow(
       /asset download failed: HTTP 429.*60 API requests an hour without a token/,
     );
   });
@@ -422,14 +436,14 @@ describe('downloadReleaseAsset', () => {
           )
         : new Response('Not Found', { status: 404 }),
     ) as unknown as typeof fetch;
-    const failure = downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir, fetchImpl });
+    const failure = downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: 'latest', cacheDir, fetchImpl, signedSha256 });
     await expect(failure).rejects.toThrow(/^asset download failed: HTTP 404 for cihub-linux-x64$/);
   });
 
   describe.skipIf(process.platform === 'win32')('default cache folder', () => {
     let scratch: string;
     const uid = process.getuid?.() as number;
-    const elf = Buffer.concat([Buffer.from('\x7fELF', 'latin1'), Buffer.alloc(64, 1)]);
+    const elf = ELF;
 
     // os.tmpdir() reads TMPDIR on every call, so the default cache lands in this scratch folder.
     beforeEach(() => {
@@ -444,7 +458,13 @@ describe('downloadReleaseAsset', () => {
     });
 
     it('is a 0700 folder of this user under the temp dir, with no partial file left in it', async () => {
-      const asset = await downloadReleaseAsset({ token: 'ghp_x', assetName: 'cihub-linux-x64', version: 'latest', fetchImpl: fakeFetch(elf) });
+      const asset = await downloadReleaseAsset({
+        token: 'ghp_x',
+        assetName: 'cihub-linux-x64',
+        version: 'latest',
+        fetchImpl: fakeFetch(elf),
+        signedSha256,
+      });
 
       const cacheDir = join(scratch, `cihub-fleet-binaries-${uid}`);
       expect(asset.path).toBe(join(cacheDir, 'v0.2.72-cihub-linux-x64'));
@@ -460,85 +480,111 @@ describe('downloadReleaseAsset', () => {
       writeFileSync(join(cacheDir, 'v0.2.72-cihub-linux-x64'), 'planted');
       const fetchImpl = fakeFetch(elf);
 
-      await expect(downloadReleaseAsset({ token: 'ghp_x', assetName: 'cihub-linux-x64', version: 'latest', fetchImpl })).rejects.toThrow(
-        /refusing to use .* as the cihub download cache/,
-      );
+      await expect(
+        downloadReleaseAsset({ token: 'ghp_x', assetName: 'cihub-linux-x64', version: 'latest', fetchImpl, signedSha256 }),
+      ).rejects.toThrow(/refusing to use .* as the cihub download cache/);
       expect(fetchImpl).toHaveBeenCalledTimes(1);
     });
   });
 });
 
 /**
- * GitHub computes a sha256 for every asset at upload and publishes it in the release API (`digest`).
- * Before this the bytes were vouched for by TLS alone: whatever the asset URL served was installed.
+ * GitHub serves the file and says what its sha256 is, so both change together for whoever can edit a
+ * release. The download is held to the release's signed manifest instead.
  */
-describe('downloadReleaseAsset and the published digest', () => {
+describe('downloadReleaseAsset and the signed manifest', () => {
   const dirs: string[] = [];
   afterEach(() => {
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   });
-  const elf = Buffer.concat([Buffer.from('\x7fELF', 'latin1'), Buffer.alloc(64, 7)]);
   const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
   const cache = () => {
-    const dir = mkdtempSync(join(tmpdir(), 'cihub-digest-'));
+    const dir = mkdtempSync(join(tmpdir(), 'cihub-signed-'));
     dirs.push(dir);
     return dir;
   };
-  const serving = (bytes: Buffer, digest: string | null | undefined) =>
+  /** GitHub, whose own digest always matches what it serves. */
+  const serving = (bytes: Buffer, tag = 'v0.3.28') =>
     vi.fn(async (url: string | URL) =>
-      String(url).includes('/releases/tags/')
+      String(url).includes('/releases/') && !String(url).includes('/assets/')
         ? new Response(
             JSON.stringify({
-              tag_name: 'v0.3.6',
-              assets: [
-                { name: 'cihub-linux-x64', url: 'https://api.github.com/repos/x/y/releases/assets/1', ...(digest === undefined ? {} : { digest }) },
-              ],
+              tag_name: tag,
+              assets: [{ name: 'cihub-linux-x64', url: 'https://api.github.com/repos/x/y/releases/assets/1', digest: `sha256:${sha256(bytes)}` }],
             }),
-            { status: 200 },
           )
-        : new Response(bytes, { status: 200 }),
+        : new Response(bytes),
     ) as unknown as typeof fetch;
+  const tampered = Buffer.concat([ELF, Buffer.from('swapped')]);
 
-  it('accepts a download whose sha256 matches the published one and says so', async () => {
-    const cacheDir = cache();
+  it('asks for the sha256 of the release it was given, and accepts the file that has it', async () => {
+    const signedSha256 = vi.fn(async () => sha256(ELF));
     const asset = await downloadReleaseAsset({
       assetName: 'cihub-linux-x64',
-      version: '0.3.6',
-      cacheDir,
-      fetchImpl: serving(elf, `sha256:${sha256(elf)}`),
+      version: '0.3.28',
+      cacheDir: cache(),
+      fetchImpl: serving(ELF),
+      signedSha256,
     });
-    expect(asset).toMatchObject({ sha256: sha256(elf), digest: 'matched' });
+    expect(asset).toMatchObject({ tag: 'v0.3.28', sha256: sha256(ELF) });
+    expect(signedSha256).toHaveBeenCalledWith('v0.3.28', 'cihub-linux-x64');
   });
 
-  it('refuses a download that does not match and leaves nothing behind to install', async () => {
+  it("refuses another file although GitHub's own digest matches it, and leaves nothing behind", async () => {
     const cacheDir = cache();
-    const tampered = Buffer.from(elf);
-    tampered[20] = 0xff;
-    await expect(
-      downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: '0.3.6', cacheDir, fetchImpl: serving(tampered, `sha256:${sha256(elf)}`) }),
-    ).rejects.toThrow(/does not match the sha256 GitHub publishes for it .*nothing was installed/);
+    const failure = await downloadReleaseAsset({
+      assetName: 'cihub-linux-x64',
+      version: '0.3.28',
+      cacheDir,
+      fetchImpl: serving(tampered),
+      signedSha256: async () => sha256(ELF),
+    }).catch((error: Error) => error);
+    expect(failure).toBeInstanceOf(UnsignedReleaseError);
+    expect(String(failure)).toMatch(/does not match the sha256 signed for it .*nothing was installed/);
+    // By hand it would be the same file.
+    expect(releaseFailureFix(failure, undefined)).toMatch(/^Do not install this file by hand/);
     expect(readdirSync(cacheDir)).toEqual([]);
   });
 
-  it('drops a cached copy that no longer matches and fetches the asset again', async () => {
+  it('drops a cached copy that is not the signed file, and fetches it again', async () => {
     const cacheDir = cache();
-    writeFileSync(join(cacheDir, 'v0.3.6-cihub-linux-x64'), Buffer.concat([elf, Buffer.from('swapped')]));
-    const fetchImpl = serving(elf, `sha256:${sha256(elf)}`);
-    const asset = await downloadReleaseAsset({ assetName: 'cihub-linux-x64', version: '0.3.6', cacheDir, fetchImpl });
-    expect(asset).toMatchObject({ sha256: sha256(elf), digest: 'matched' });
+    writeFileSync(join(cacheDir, 'v0.3.28-cihub-linux-x64'), tampered);
+    const fetchImpl = serving(ELF);
+    const asset = await downloadReleaseAsset({
+      assetName: 'cihub-linux-x64',
+      version: '0.3.28',
+      cacheDir,
+      fetchImpl,
+      signedSha256: async () => sha256(ELF),
+    });
+    expect(asset.sha256).toBe(sha256(ELF));
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
-  it('still installs an asset GitHub publishes no digest for and reports that only TLS checked it', async () => {
-    for (const digest of [undefined, null, 'md5:abc']) {
-      const asset = await downloadReleaseAsset({
+  it('downloads nothing when no signed manifest names the program, or GitHub answers with another release', async () => {
+    const unsigned = serving(ELF);
+    await expect(
+      downloadReleaseAsset({
         assetName: 'cihub-linux-x64',
-        version: '0.3.6',
+        version: '0.3.28',
         cacheDir: cache(),
-        fetchImpl: serving(elf, digest),
-      });
-      expect(asset.digest).toBe('not-published');
-    }
+        fetchImpl: unsigned,
+        signedSha256: async () => {
+          throw new UnsignedReleaseError('release v0.3.28 has no signed manifest');
+        },
+      }),
+    ).rejects.toThrow(/no signed manifest/);
+    expect(unsigned).toHaveBeenCalledTimes(1);
+
+    await expect(
+      downloadReleaseAsset({
+        assetName: 'cihub-linux-x64',
+        version: '0.3.29',
+        cacheDir: cache(),
+        fetchImpl: serving(ELF),
+        signedSha256: async () => sha256(ELF),
+      }),
+    ).rejects.toThrow(/answered with release v0\.3\.28 for 0\.3\.29/);
   });
 });
 

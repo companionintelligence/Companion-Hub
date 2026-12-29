@@ -336,6 +336,9 @@ importers:
 
   packages/common:
     dependencies:
+      '@noble/post-quantum':
+        specifier: 0.8.1
+        version: 0.8.1
       typescript:
         specifier: '>=5'
         version: 7.1.2

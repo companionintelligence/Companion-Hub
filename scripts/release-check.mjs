@@ -326,6 +326,10 @@ async function checkHub(requested) {
     const feed = await fetchJson('https://dl.ci.computer/latest.json');
     rows.version('Auto-update feed (production)', version, normalizeVersion(feed.version), 'dl.ci.computer/latest.json');
   });
+  await rows.try('Install script', async () => {
+    const script = await fetchText('https://dl.ci.computer/install.sh');
+    rows.version('Install script', version, normalizeVersion(/^RELEASE_TAG="(.+)"$/m.exec(script)?.[1] ?? ''), 'dl.ci.computer/install.sh');
+  });
   await rows.try('Auto-update feed (dev)', async () => {
     const feed = await fetchJson('https://dl-dev.ci.computer/latest.json');
     rows.add(

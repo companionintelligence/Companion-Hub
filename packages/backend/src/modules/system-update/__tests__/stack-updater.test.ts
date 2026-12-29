@@ -222,7 +222,7 @@ describe('stack updater script, run against a stub docker', () => {
     const composeCalls = calls.filter((call) => call.startsWith('compose '));
     expect(composeCalls).toHaveLength(2);
     expect(composeCalls[0]).toMatch(/ config --images ci-hub$/);
-    expect(composeCalls[1]).toMatch(/ up -d --no-deps --force-recreate --no-build ci-hub$/);
+    expect(composeCalls[1]).toMatch(/ up -d --no-deps --force-recreate --no-build --pull missing ci-hub$/);
     for (const call of composeCalls) {
       expect(call).toContain(
         'compose --project-name ci-hub --project-directory /home/ci/.local/share/companion-hub -f /home/ci/.local/share/companion-hub/docker-compose.prod.yml --env-file /home/ci/.local/share/companion-hub/.env',
@@ -312,7 +312,7 @@ describe('stack updater script, run against a stub docker', () => {
     expect(status).toBe(0);
     expect(log).toContain('stack-updater: result=ok');
     expect(log).not.toContain('unknown flag');
-    expect(read('standalone.log')).toMatch(/ up -d --no-deps --force-recreate --no-build ci-hub\n$/);
+    expect(read('standalone.log')).toMatch(/ up -d --no-deps --force-recreate --no-build --pull missing ci-hub\n$/);
   });
 
   it('falls back to the docker compose plugin in an image without the standalone binary', () => {
@@ -330,7 +330,7 @@ describe('stack updater script, run against a stub docker', () => {
     const { calls } = run(plan(core4SourceCheckout('ghcr.io/companionintelligence/ci-hub:0.2.71')));
     const up = calls.find((call) => call.startsWith('compose ') && call.includes(' up '));
     expect(up).toBe(
-      'compose --project-name ci-hub --project-directory /home/ci/devel/CI-Hub -f /home/ci/devel/CI-Hub/docker-compose.prod.yml --env-file /home/ci/devel/CI-Hub/.env.prod up -d --no-deps --force-recreate --no-build ci-os-hub',
+      'compose --project-name ci-hub --project-directory /home/ci/devel/CI-Hub -f /home/ci/devel/CI-Hub/docker-compose.prod.yml --env-file /home/ci/devel/CI-Hub/.env.prod up -d --no-deps --force-recreate --no-build --pull missing ci-os-hub',
     );
   });
 
@@ -627,7 +627,7 @@ describe('stack updater script, run against a stub docker', () => {
         expect(status).toBe(1);
         expect(log).toContain('stack-updater: result=failed');
         expect(hub).toBe(TARGET);
-        expect(upCalls(calls).some((call) => call.includes('--force-recreate') && call.includes('--pull missing'))).toBe(false);
+        expect(upCalls(calls).filter((call) => call.includes('--force-recreate'))).toHaveLength(1);
         expect(fs.readFileSync(envFile, 'utf8')).toBe(PINNED_ENV);
       });
 

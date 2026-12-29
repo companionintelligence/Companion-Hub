@@ -283,6 +283,24 @@ describe('desktop-release.yml update manifest', () => {
     expect(job).not.toContain('CLOUDFLARE_API_TOKEN');
   });
 
+  it('signs the image that this run pushed, by the digest the push reported', () => {
+    expect(buildContainer).toMatch(/\n {8}id: build\n {8}uses: docker\/build-push-action@/);
+    expect(buildContainer).toContain('image_digest: ${{ steps.build.outputs.digest }}');
+    expect(buildContainer).toMatch(/image_digest:\n {8}value: \$\{\{ jobs\.deploy\.outputs\.image_digest \}\}/);
+    expect(gateSource()).toContain('crane manifest "${IMAGE_REPO}@${IMAGE_DIGEST}"');
+
+    const job = desktopReleaseJob('sign-manifest');
+    expect(job).toMatch(/needs:\s*\[[^\]]*\bbuild-container\b[^\]]*\]/);
+    expect(job).toContain('HUB_IMAGE_REPO: ${{ needs.build-container.outputs.image_repo }}');
+    expect(job).toContain('HUB_IMAGE_DIGEST: ${{ needs.build-container.outputs.image_digest }}');
+  });
+
+  it('tells cihub which releases to trust before compiling it', () => {
+    const environment = desktopRelease.indexOf('echo "CI_HUB_ENVIRONMENT=${{ inputs.environment }}"');
+    expect(environment).toBeGreaterThan(-1);
+    expect(environment).toBeLessThan(desktopRelease.indexOf('node scripts/build-standalone-cli.cjs'));
+  });
+
   it('uploads the signed manifest in a job that has the R2 token and no signing key', () => {
     const job = desktopReleaseJob('upload-r2');
     expect(job).toMatch(/needs:\s*\[[^\]]*\bsign-manifest\b[^\]]*\]/);

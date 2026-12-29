@@ -3,12 +3,26 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-echo "Installing Companion Home..."
+# The release writes these four in (.github/scripts/build-desktop-manifest.mjs), so each release's script
+# installs that release and nothing else. The newest one is at https://dl.ci.computer/install.sh, and each
+# release's own at https://dl.ci.computer/v<version>/install.sh.
+RELEASE_TAG=""
+DOWNLOAD_BASE_URL=""
+CIHUB_LINUX_X64_SHA256=""
+CIHUB_LINUX_ARM64_SHA256=""
+
+if [[ -z "${RELEASE_TAG}" ]]; then
+  echo "This copy of install.sh belongs to no release, so it can't check what it downloads. Use the newest release's:" >&2
+  echo "  curl -fsSL https://dl.ci.computer/install.sh -o install.sh" >&2
+  exit 1
+fi
+
+echo "Installing Companion Hub ${RELEASE_TAG}..."
 
 ARCHITECTURE="$(uname -m)"
 # Not supported on 32 bits systems
 if [[ "$ARCHITECTURE" == "armv7"* ]] || [[ "$ARCHITECTURE" == "i686" ]] || [[ "$ARCHITECTURE" == "i386" ]]; then
-  echo "Companion Home is not supported on 32-bit systems"
+  echo "Companion Hub is not supported on 32-bit systems"
   exit 1
 fi
 
@@ -16,25 +30,16 @@ fi
 ### CLI arguments
 ### --------------------------------
 UPDATE="false"
-VERSION="latest"
-ASSET="cihub-linux-x64"
 ENV_FILE=""
 
 while [ -n "${1-}" ]; do
   case "$1" in
   --update) UPDATE="true" ;;
   --version)
-    shift        # Move to the next parameter
-    VERSION="$1" # Assign the value to VERSION
-    if [ -z "$VERSION" ]; then
-      echo "Option --version requires a value" && exit 1
-    fi
-    ;;
-  --asset)
-    shift      # Move to the next parameter
-    ASSET="$1" # Assign the value to ASSET
-    if [ -z "$ASSET" ]; then
-      echo "Option --asset requires a value" && exit 1
+    shift # Move to the next parameter
+    if [ "v${1#v}" != "${RELEASE_TAG}" ]; then
+      echo "This script installs ${RELEASE_TAG} only. Each release has its own: ${DOWNLOAD_BASE_URL}/v${1#v}/install.sh" >&2
+      exit 1
     fi
     ;;
   --env-file)
@@ -199,17 +204,18 @@ function check_dependency_and_install() {
 # Example
 # check_dependency_and_install "openssl"
 
-# If version was not given it will install the latest version
-if [[ "${VERSION}" == "latest" ]]; then
-  LATEST_VERSION=$(curl -sL https://api.github.com/repos/companionintelligence/CI-Hub/releases/latest | grep tag_name | cut -d '"' -f4)
-  VERSION="${LATEST_VERSION}"
-fi
-
+ASSET="cihub-linux-x64"
+ASSET_SHA256="${CIHUB_LINUX_X64_SHA256}"
 if [[ "$ARCHITECTURE" == "arm64" || "$ARCHITECTURE" == "aarch64" ]]; then
   ASSET="cihub-linux-arm64"
+  ASSET_SHA256="${CIHUB_LINUX_ARM64_SHA256}"
+fi
+if [[ -z "${ASSET_SHA256}" ]]; then
+  echo "${RELEASE_TAG} was released without ${ASSET}, so this computer can't install it." >&2
+  exit 1
 fi
 
-URL="https://github.com/companionintelligence/CI-Hub/releases/download/$VERSION/$ASSET"
+URL="https://github.com/companionintelligence/Companion-Hub/releases/download/${RELEASE_TAG}/${ASSET}"
 
 if [[ "${UPDATE}" == "false" ]]; then
   mkdir -p cihub-install
@@ -220,8 +226,15 @@ fi
 # `runcihub-cli-linux-x86_64.tar.gz` from the retired CI-OS-Hub repo — an asset no workflow has ever
 # produced, so this download 404'd for as long as the script has existed.
 echo "Downloading ${ASSET} from ${URL}"
-curl --fail --location "$URL" -o ./cihub
-chmod +x ./cihub
+curl --fail --location "$URL" -o ./cihub.download
+# It runs as root below, so it has to be the file this release was published with.
+if ! echo "${ASSET_SHA256}  ./cihub.download" | sha256sum --check --status; then
+  rm -f ./cihub.download
+  echo "The downloaded ${ASSET} is not the one ${RELEASE_TAG} was published with, so nothing was installed." >&2
+  exit 1
+fi
+chmod +x ./cihub.download
+mv -f ./cihub.download ./cihub
 
 # `cihub up` replaces `start`, which was removed and now prints a "command removed" box and exits 2.
 # `--env-file` was never a cihub flag either.

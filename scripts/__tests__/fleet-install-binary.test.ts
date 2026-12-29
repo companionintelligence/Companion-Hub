@@ -168,22 +168,16 @@ describe('installNode with nothing comparable on offer', () => {
     expect(mocks.downloadReleaseAsset).not.toHaveBeenCalled();
   });
 
-  it("says on the install line whether the download matched GitHub's published sha256", async () => {
+  it('says on the install line that the download is the signed one, and not of a file the operator named', async () => {
     nodeHas(undefined, '');
-    mocks.downloadReleaseAsset.mockResolvedValue({ path: '/tmp/v0.2.72-cihub-linux-x64', tag: 'v0.2.72', sha256: 'deadbeef', digest: 'matched' });
-    const matched = await installNode(node, { ...base, cihubBinary: release }, 'ci');
-    expect(matched.steps.find((s) => s.name === 'install cihub')?.detail).toBe(
-      'cihub-installed v0.2.72; its sha256 matches the one GitHub publishes for the asset',
+    const downloaded = await installNode(node, { ...base, cihubBinary: release }, 'ci');
+    expect(downloaded.steps.find((s) => s.name === 'install cihub')?.detail).toBe(
+      'cihub-installed v0.2.72; its sha256 is the one Companion Intelligence signed for the release',
     );
 
-    mocks.downloadReleaseAsset.mockResolvedValue({
-      path: '/tmp/v0.2.72-cihub-linux-x64',
-      tag: 'v0.2.72',
-      sha256: 'deadbeef',
-      digest: 'not-published',
-    });
-    const unpublished = await installNode(node, { ...base, cihubBinary: release }, 'ci');
-    expect(unpublished.steps.find((s) => s.name === 'install cihub')?.detail).toContain('GitHub publishes no sha256 for this asset');
+    const local = { kind: 'local' as const, path: '/home/op/cihub-linux-x64', version: '0.2.72' };
+    const named = await installNode(node, { ...base, cihubBinary: local }, 'ci');
+    expect(named.steps.find((s) => s.name === 'install cihub')?.detail).not.toContain('signed');
   });
 
   it('answers a rate-limited download with the limit, not with "run it again"', async () => {
@@ -199,6 +193,6 @@ describe('installNode with nothing comparable on offer', () => {
     const report = await installNode(node, { ...base, cihubBinary: release }, 'ci');
     const install = report.steps.find((s) => s.name === 'install cihub');
     expect(install).toMatchObject({ ok: true });
-    expect(install?.detail).toBe('cihub-installed v0.2.72');
+    expect(install?.detail).toBe('cihub-installed v0.2.72; its sha256 is the one Companion Intelligence signed for the release');
   });
 });

@@ -327,7 +327,7 @@ So on Linux, `cihub up` (any environment but `local`) and the desktop package's 
 - The unit is `$XDG_CONFIG_HOME/systemd/user/companion-hub-login-start.service` (default `~/.config/`), and the script it runs is `~/.config/companion-hub/login-start.sh`. Later `cihub up` runs rewrite them when they change.
 - `systemctl --user disable companion-hub-login-start` turns it off for good: `cihub up` enables it only once, which `~/.config/companion-hub/.login-start-installed` records. A deleted unit isn't written again either.
 - Without a systemd user manager (inside a container, or on some SSH-only setups), nothing is installed.
-- Run as root, nothing is installed. `scripts/install.sh` runs `sudo -E ./cihub up`, and root's home isn't a folder unlocked at someone's login, so that Hub comes back by its restart policy.
+- Run as root, nothing is installed. `install.sh` runs `sudo -E ./cihub up`, and root's home isn't a folder unlocked at someone's login, so that Hub comes back by its restart policy.
 - `cihub uninstall` disables and deletes it. The headless desktop app writes what it did to `desktop.log` (`login-start-unit`).
 - With lingering enabled (`loginctl enable-linger`), the user manager starts at boot, before an encrypted home folder is unlocked, so it can't see the unit. Start the Hub after logging in with `docker start ci-hub`.
 
@@ -436,9 +436,18 @@ self-update uses one of them, to look up the release. The binary comes from the 
 download address, which doesn't count. When `GH_TOKEN` or `GITHUB_TOKEN` is set it is sent along,
 which raises the limit.
 
-The download is checked against the sha256 GitHub publishes for the asset (the release API's
-`digest`) and refused when it differs. An asset GitHub publishes no digest for is still installed,
-and the completion box says only TLS vouched for it.
+GitHub only names the release and serves the file. The sha256 that the download has to match comes from
+the release's manifest on `dl.ci.computer`, which Companion Intelligence signs with two keys
+([ADR 006](adr/006-signed-catalog-and-install.md)). Nothing is installed when:
+
+- the release has no signed manifest. A new release gets its manifest last, so try again in a few minutes;
+- the manifest does not name this program. Releases up to 0.3.27 are from before `cihub` was in it;
+- the download differs from the signed sha256;
+- GitHub names a newest release that is older than this `cihub`. To go back on purpose, use `--to`.
+
+A production `cihub` takes production releases only. A dev build or a source checkout also takes dev
+releases, from `dl-dev.ci.computer`. `cihub fleet install` checks its download in the same way. A file that
+you name with `--cihub-binary` is your own, and is not checked.
 
 Before anything is replaced, the downloaded asset is staged beside the target on the same
 filesystem, run once to make it identify itself, and checked against the version that was asked for.
@@ -2211,7 +2220,8 @@ deleted, so an old script fails with guidance instead of "unknown command".
 `bin/cihub.cjs` runs the TypeScript through `tsx` at each invocation — that is the npm install.
 `pnpm run build:cli` (`scripts/build-standalone-cli.cjs`) instead bundles it with Bun into a single
 executable for six targets, which is what the desktop app bundles and installs onto `PATH`. The
-bundle stamps both `CIHUB_BUILD_VERSION` and `CIHUB_BUILD_REVISION`, so a build with no release tag
+bundle stamps `CIHUB_BUILD_ENVIRONMENT`, which decides whose releases `self-update` takes, and both
+`CIHUB_BUILD_VERSION` and `CIHUB_BUILD_REVISION`, so a build with no release tag
 still has an identity the Hub image's `org.opencontainers.image.revision` can be compared against —
 see [Keeping the CLI and the stack together](#keeping-the-cli-and-the-stack-together).
 

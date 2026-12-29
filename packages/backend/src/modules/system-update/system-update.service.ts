@@ -372,9 +372,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     const { build } = running;
     const current = describeRunningBuild(build);
     const blocks = await this.resolveUpdateBlocks(running, includeDesktopApp);
-    const lookup: ReleaseLookup = build.version
-      ? await this.registryService.getTagsSinceWithHubFallback(HUB_STACK_REGISTRY_REPO, build.version)
-      : { tags: [], error: null };
+    const lookup: ReleaseLookup = build.version ? await this.publishedReleasesSince(build.version) : { tags: [], error: null };
     const { tags } = lookup;
     const releases = tags.map((tag) => ({ version: tag, body: `Release ${tag}` }));
     const target = build.version ? selectReleaseTarget(build.version, tags) : null;
@@ -592,9 +590,10 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
    * Move this Hub to another release.
    *
    * Every refusal happens before the env file is written or an image is pulled: a node that is not on
-   * a release pin (ConflictException), a stack this container cannot reproduce (ConflictException), an
-   * updater or another update that is still at work (ConflictException), and a malformed target
-   * (BadRequestException). A helper that cannot start puts the old pin back.
+   * a release pin (ConflictException), a release that Companion Intelligence did not sign
+   * (ConflictException, or ServiceUnavailableException when that could not be checked), a stack this
+   * container cannot reproduce (ConflictException), an updater or another update that is still at work
+   * (ConflictException), and a malformed target (BadRequestException). A helper that cannot start puts the old pin back.
    *
    * When `includeDesktopApp` allows it and the desktop app's listener answers, the desktop app takes the
    * update instead: it installs its own new version, then recreates the stack on the new pin.
@@ -629,6 +628,9 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     if (somebodyAsked && this.askedUpdateUnderWay) {
       throw new ConflictException(UPDATE_UNDER_WAY_MESSAGE);
     }
+
+    // Before the desktop app too: it would find the same release unsigned only after it stopped the Hub.
+    const signedImage = await this.signedImageOf(pinned);
 
     const desktopAppMayTakeIt = includeDesktopApp || (desktopAppWhenOnlyWay && !planResult.ok);
     const listenerReachable = desktopAppMayTakeIt && (await this.probeHostListener());
@@ -669,7 +671,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       }
     }
     try {
-      await this.pullHubImage(imageRef);
+      await this.pullHubImage(signedImage, imageRef);
       if (mayRestart && !mayRestart()) {
         return { success: true, message: 'The new version is downloaded. The Hub changes to it later.', stack: 'skipped', host: 'skipped' };
       }
@@ -694,6 +696,52 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
   }
 
   /**
+   * The releases above `version` that this Hub could install. A version whose signed manifest is not there
+   * yet is left out: its image is up before the rest of the release is. The newest one that is left has a
+   * manifest that was checked just now.
+   */
+  private async publishedReleasesSince(version: string): Promise<ReleaseLookup> {
+    const lookup = await this.registryService.getTagsSinceWithHubFallback(HUB_STACK_REGISTRY_REPO, version);
+    let { tags } = lookup;
+    try {
+      for (let target = selectReleaseTarget(version, tags); target !== null; target = selectReleaseTarget(version, tags)) {
+        if (await this.registryService.getSignedHubRelease(target)) break;
+        const unpublished = target;
+        this.logger.debug(`Hub ${unpublished} has no signed manifest yet, so it is not offered`);
+        tags = tags.filter((tag) => tag !== unpublished);
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Could not check who published the newest Hub release: ${reason}`);
+      return { tags: [], error: reason };
+    }
+    return { tags, error: lookup.error };
+  }
+
+  /**
+   * The image of Hub `version` by digest, from the release's signed manifest. A tag on GHCR can be moved
+   * by whoever can push there; the digest can't, and names one image only.
+   */
+  private async signedImageOf(version: string): Promise<string> {
+    let release: Awaited<ReturnType<RegistryService['getSignedHubRelease']>>;
+    try {
+      release = await this.registryService.getSignedHubRelease(version);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Hub stack update refused: ${reason}`);
+      throw new ServiceUnavailableException(`Could not check who published Hub ${version}, so the Hub was not updated. ${reason}`);
+    }
+    if (release?.image?.repository !== HUB_STACK_IMAGE_REPO) {
+      const reason = release
+        ? `Hub ${version} is from before releases were signed with their image, so the updater can't install it.`
+        : `There is no signed release of Hub ${version}. If it is new, it may still be being published. Try again later.`;
+      this.logger.warn(`Hub stack update refused: ${reason}`);
+      throw new ConflictException(reason);
+    }
+    return `${release.image.repository}@${release.image.digest}`;
+  }
+
+  /**
    * The newest release above the running one, or the running release itself when none is newer.
    * Refuses when the lookup failed: the running release is then no answer. Reinstalling it would
    * report an update that changed nothing.
@@ -703,7 +751,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       // channelUpdateRefusal already refused every build without a version pin; this is the type guard.
       throw new ConflictException('The running Hub release is unknown, so there is no release to update from.');
     }
-    const { tags, error } = await this.registryService.getTagsSinceWithHubFallback(HUB_STACK_REGISTRY_REPO, build.version);
+    const { tags, error } = await this.publishedReleasesSince(build.version);
     if (error !== null) {
       throw new ServiceUnavailableException(`Could not get the latest Hub release, so the Hub was not updated. ${error}`);
     }
@@ -776,7 +824,11 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
     this.hubPages?.announceUpdate(false);
   }
 
-  private async pullHubImage(imageRef: string): Promise<void> {
+  /**
+   * Download the image the release was signed with, and call it `imageRef` on this computer. Compose and
+   * the env file go on using the version tag, and neither the updater nor compose asks GHCR for it again.
+   */
+  private async pullHubImage(signedImage: string, imageRef: string): Promise<void> {
     try {
       // Pull before anything is written: a registry failure leaves the node exactly as it was. The
       // pulled image is also the helper's image, so it is present by construction.
@@ -784,8 +836,9 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       // Without the Docker config, because the Hub image is public and a sign-in can only get in the way:
       // Docker CLI 29 refuses to pull when the config names a credential helper the image does not have.
       // A Hub that cannot update itself cannot get the fix for that either.
-      await this.runDockerCommand(['docker', 'pull', imageRef], { ...process.env, DOCKER_CONFIG: NO_DOCKER_CONFIG });
-      this.logger.info(`Successfully pulled ${imageRef}`);
+      await this.runDockerCommand(['docker', 'pull', signedImage], { ...process.env, DOCKER_CONFIG: NO_DOCKER_CONFIG });
+      await this.runDockerCommand(['docker', 'tag', signedImage, imageRef], process.env);
+      this.logger.info(`Successfully pulled ${signedImage} as ${imageRef}`);
     } catch (error) {
       this.logger.error('Failed to pull new Hub image', error);
       const message = error instanceof Error ? error.message : String(error);
@@ -861,7 +914,7 @@ export class SystemUpdateService implements OnApplicationBootstrap, OnApplicatio
       // Nothing to remove, or it is running — either way the run below decides.
     }
 
-    // The recreate reads the Docker config for its proxies, and it pulls again under `pull_policy: always`.
+    // The recreate reads the Docker config for its proxies.
     await repairHubDockerConfig(this.logger);
     this.logger.info(`Recreating ${plan.service} from ${imageRef} (logging to ${updateLogPath})...`);
     try {

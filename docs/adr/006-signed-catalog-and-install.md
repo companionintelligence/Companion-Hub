@@ -10,7 +10,7 @@ ADR 003 signs desktop app updates. It named a larger gap and left it open: two o
 
 **Apps.** When someone installs or updates an app, the Hub asks Portal for the app's files and writes whatever comes back (`downloadAppFiles` in [`repos.helpers.ts`](../../packages/backend/src/modules/app-stores/repos.helpers.ts)). The compose file decides which images run and what they can reach on the host. So whoever controls Portal, its database, its storage, or its admin key can run code on every Hub that installs or updates an app. TLS does not help: it proves that the answer came from Portal, not that the answer is what Companion Intelligence published.
 
-**The Hub itself.** `scripts/install.sh` downloads the `cihub` program from GitHub and runs it as root. `cihub self-update` does the same later, and the Hub's own update pulls its image by tag. Each trusts GitHub or its container registry alone.
+**The Hub itself.** `scripts/install.sh` downloaded the `cihub` program from GitHub and ran it as root. `cihub self-update` did the same later, and the Hub's own update pulled its image by tag. Each trusted GitHub or its container registry alone.
 
 Three facts shape the design:
 
@@ -59,6 +59,8 @@ To change a key, add the new public key beside the old one in Marketplace and in
 - **Stolen signing keys.** Both keys of an environment are on the same GitHub Environment, so a theft there gets both. As in ADR 003, the second signature guards against a broken algorithm.
 - **A bad change that is merged and deployed.** The signature proves that an app came from the Marketplace repository. Review and the promotion gates decide what belongs in it.
 - **The first `install.sh`.** Someone who runs it for the first time relies on HTTPS, unless they compare its checksum by hand.
+- **The first Hub image, and the updates that the Hub does not make itself.** `cihub up`, `cihub pool update`, `cihub fleet update`, `scripts/updater/update.sh`, and the desktop app still pull the Hub image by tag. The signed manifest names its digest now, so they can check it too in a later change.
+- **A GitHub that withholds news.** GitHub names the newest `cihub`. It can keep naming an old release, but not make a `cihub` go back to one without being asked.
 - **The production lab draft.** Glasses Bridge can be staged for lab devices on the production Portal without being published. It isn't in the production list, so those devices see it as not signed.
 - **What the store shows.** Descriptions and pictures are not in the list. They are never installed or run.
 - **A Portal that withholds news.** Portal can keep serving the last list and not mention a newer one. It cannot serve one older than a Hub has already accepted. A list has no expiry date, because an appliance has to keep working when no deploy happens for months.
@@ -83,6 +85,7 @@ To change a key, add the new public key beside the old one in Marketplace and in
 - Marketplace: a list opens only with both signatures by listed keys and for its own environment; the signer refuses the wrong branch, a missing, unlisted, or wrong-type key, an unpinned image, and a lower update number; the deploy uploads the list before any app and refuses a list that does not match its files.
 - Portal: the list and the files come back byte for byte, including a file that is not text.
 - Hub: refuses a changed, missing, or extra file, a missing signature, an older list, another environment's list, an expired version, and a lower update number, and in each case leaves the installed app as it was.
+- Hub release: the manifest names every `cihub` program and the image, and is not made without the digest; `install.sh`, run against stub commands, runs nothing that differs from its release; `cihub` and the Hub refuse a release that is unsigned, changed, or signed by another server's keys, before they write or pull anything.
 - End to end: a real install and update on a dev Hub, during a deploy and after it.
 
 ## Related
