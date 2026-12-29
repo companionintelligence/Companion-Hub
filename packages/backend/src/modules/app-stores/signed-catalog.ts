@@ -52,8 +52,22 @@ const SIGNED_STORES: Record<string, SignedStore> = {
     },
     refuses: false,
   },
-  'hub.companionintel.com': { environment: 'staging', keys: { ed25519: [], 'slh-dsa-sha2-128s': [] }, refuses: false },
-  'hub.ci.computer': { environment: 'production', keys: { ed25519: [], 'slh-dsa-sha2-128s': [] }, refuses: false },
+  'hub.companionintel.com': {
+    environment: 'staging',
+    keys: {
+      ed25519: ['723bf3a6695aecdb445e7924da015a4602add8542626088897893576a819102a'],
+      'slh-dsa-sha2-128s': ['66e15ed6a0cf580ada45cdb121b647e85ac314d90745846557166cbff8567ec8'],
+    },
+    refuses: false,
+  },
+  'hub.ci.computer': {
+    environment: 'production',
+    keys: {
+      ed25519: ['d231de0b4f1fc2ba155b77c1e2cf71060dc438133ae9056712fba0a1d7973edb'],
+      'slh-dsa-sha2-128s': ['d96fbc3dcb834ef4693dac9430949ac9bc97991a5670b39b0b4a86995f5c1920'],
+    },
+    refuses: false,
+  },
 };
 
 /** The signed store at `url`, or null when the store there signs nothing. */
