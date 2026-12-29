@@ -91,7 +91,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag }}
         run: node packages/mobile/scripts/play-notes.mjs "$RELEASE_TAG"
 
-  # The full tests, on the commit this run ships. No push or pull request starts these three workflows, so
+  # The full tests, on the commit this run ships. No push or pull request starts these four workflows, so
   # without this a release could ship a commit they never ran on. There is no input to skip them: "Re-run
   # failed jobs" repeats one that failed by chance and keeps the finished builds (docs/CI.md).
   tests:
@@ -119,9 +119,18 @@ jobs:
       contents: read
     uses: ./.github/workflows/image-boot.yml
 
+  # The desktop app's Rust checks: cargo fmt, cargo check and cargo test. No other workflow in this run has
+  # them. The builds below only compile the crate for release.
+  desktop-tests:
+    name: Desktop tests
+    needs: check-release-inputs
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-tests.yml
+
   build-container:
     name: Build Hub Container
-    needs: [tests, integration-tests, image-boot]
+    needs: [tests, integration-tests, image-boot, desktop-tests]
     uses: ./.github/workflows/build-container.yml
     with:
       environment: ${{ inputs.environment }}

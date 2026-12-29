@@ -28,7 +28,12 @@ const desktopHubContainers = fs.readFileSync(path.join(repoRoot, 'packages/deskt
 const GATE_JOB = 'verify-anonymous-pull:';
 
 /** The jobs of desktop-release.yml that run the tests, and the workflow each one calls. */
-const TEST_JOBS = { tests: 'ci.yml', 'integration-tests': 'integration-tests.yml', 'image-boot': 'image-boot.yml' };
+const TEST_JOBS = {
+  tests: 'ci.yml',
+  'integration-tests': 'integration-tests.yml',
+  'image-boot': 'image-boot.yml',
+  'desktop-tests': 'desktop-tests.yml',
+};
 
 /**
  * Source of the pull-gate job.
