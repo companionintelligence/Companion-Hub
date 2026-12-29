@@ -180,6 +180,8 @@ RUN --mount=type=secret,id=sentry_auth_token \
 
 # ---- RUNNER (target arch) ----
 FROM --platform=${TARGETPLATFORM} runner_base AS runner
+# Host updaters may restrict the published port once the image can migrate a legacy connector.
+LABEL computer.ci.hub.private-origin="1"
 
 ARG TARGETARCH
 ARG TARGETPLATFORM

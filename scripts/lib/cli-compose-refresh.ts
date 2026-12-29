@@ -1,15 +1,14 @@
 /**
  * `cihub compose refresh` — replace an appliance's installed `docker-compose.prod.yml` with the one
- * built into this cihub, and recreate only the Hub on it.
+ * built into this cihub, and recreate the Hub and its registered connector on it.
  *
- * The installed compose is written once, by the install seed, and nothing after that updates it: a
- * `pool update` or `fleet update --hub` moves the Hub IMAGE and leaves the compose alone. A compose
- * fix therefore reached no node that was already installed. `init: true` (the Hub is PID 1 with no
+ * The seed writes the installed compose. Image updates migrate only the shipped wildcard Hub
+ * port when the target image supports private origins. Other compose fixes require a refresh. `init: true` (the Hub is PID 1 with no
  * SIGTERM handler, so `docker restart` waited out the 10 s grace and was SIGKILLed) was applied by
  * hand with sed on core-2 on 2026-10-03 for exactly that reason.
  *
  * The seed is not a way to refresh it: it also rewrites the env file with new JWT, database and
- * RabbitMQ secrets. This command never writes the env file.
+ * RabbitMQ secrets. A refresh only updates the derived HUB_TAILNET_IP in the env files.
  *
  * Dry run by default. `--execute` backs the file up, writes the new one, has Docker Compose resolve
  * it against the node's own env file, recreates the Hub and puts the old file back if either fails.
@@ -20,7 +19,9 @@
  * Not where the desktop app owns the install: it copies its own compose file over this one every
  * time it starts the Hub, so a refresh would last until the next start.
  */
-import { copyFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { hasRegisteredCloudflareTunnelAtDataDir } from './cli-compose-env.js';
 import { isDesktopAppEnvFile } from '../init-hub-data-dirs.js';
 import { BUNDLED_HUB_COMPOSE } from './bundled-hub-assets.generated.js';
 import { runBestEffort } from './cli-proc.js';
@@ -28,7 +29,8 @@ import { BASE_COMMAND } from './cli-types.js';
 import { cliFail, cliOk, cliWarn, colorize, printMessageBox } from './cli-ui.js';
 import { isApplianceMode } from './cli-repo-context.js';
 import { envOverridesForContext, resolveHubContext } from './hub-context.js';
-import { resolveProdApplianceContext } from './paths.js';
+import { prepareHubPublish } from './hub-api-publish.js';
+import { applianceEnvFilePaths, resolveProdApplianceContext } from './paths.js';
 
 const DESKTOP_OWNED = [
   'The desktop app owns this Hub: it writes its own copy of this file every time it starts the Hub, so a refresh would not last.',
@@ -133,16 +135,19 @@ export async function runComposeRefreshCommand(rawArgs: string[]): Promise<void>
     lines.push(cliWarn('only line order or blank lines differ'));
   }
   const desktopOwned = isDesktopAppEnvFile(ctx.envFilePath);
+  // A pinned older image cannot move a running connector onto the private
+  // origin bridge. Refresh both together, unless the owner cleared the token.
+  const registered =
+    hasRegisteredCloudflareTunnelAtDataDir(ctx.dataDir) &&
+    ![join(ctx.dataDir, '..', 'tunnel'), join(ctx.dataDir, 'tunnel')].some((dir) => existsSync(join(dir, '.user-cleared-token')));
+  const target = registered ? 'the Hub and its Cloudflare connector' : 'the Hub';
   if (!args.execute) {
     if (desktopOwned) {
       lines.push('', ...DESKTOP_OWNED.map((line) => cliWarn(line)), colorize('Dry run: nothing changed. --execute is refused on this Hub.', 'dim'));
       printMessageBox(title, lines, 'yellow');
       return;
     }
-    lines.push(
-      '',
-      colorize(`Dry run — nothing changed. Add --execute to apply${args.recreate ? ' (this also recreates the Hub container only)' : ''}.`, 'dim'),
-    );
+    lines.push('', colorize(`Dry run — nothing changed. Add --execute to apply${args.recreate ? ` (this also recreates ${target})` : ''}.`, 'dim'));
     printMessageBox(title, lines, 'cyan');
     return;
   }
@@ -154,7 +159,9 @@ export async function runComposeRefreshCommand(rawArgs: string[]): Promise<void>
   }
 
   // Before the file is touched: choosing the engine can stop the command.
-  const envOverrides = envOverridesForContext(resolveHubContext('prod'));
+  const engine = envOverridesForContext(resolveHubContext('prod'));
+  const publish = prepareHubPublish({ env: engine, envFiles: applianceEnvFilePaths(ctx.dataDir), cwd: ctx.dataDir });
+  const envOverrides = { ...engine, ...publish };
 
   const backup = `${ctx.composePath}.bak-${backupStamp(new Date())}`;
   copyFileSync(ctx.composePath, backup);
@@ -166,6 +173,8 @@ export async function runComposeRefreshCommand(rawArgs: string[]): Promise<void>
   // Compose resolving the new file against THIS node's env file catches a variable the new compose
   // requires and the old env never had, before the running Hub is touched.
   const base = ['compose', '--env-file', ctx.envFilePath, '--project-name', 'ci-hub', '-f', ctx.composePath];
+  if (registered) base.push('--profile', 'cloudflare');
+  const services = registered ? ['ci-hub', 'cloudflared'] : ['ci-hub'];
   // Streamed, so the operator sees which variable or key compose stopped on.
   if (!runBestEffort('docker', [...base, 'config', '--quiet'], envOverrides, ctx.dataDir)) {
     copyFileSync(backup, ctx.composePath);
@@ -177,24 +186,25 @@ export async function runComposeRefreshCommand(rawArgs: string[]): Promise<void>
   lines.push(cliOk("docker compose resolves it against this node's env file"));
 
   if (!args.recreate) {
-    lines.push(cliWarn('not recreated (--no-recreate): the running Hub keeps the old settings until it is recreated'));
+    lines.push(cliWarn(`--no-recreate leaves ${target} running with the previous settings`));
     printMessageBox(title, lines, 'yellow');
     return;
   }
-  printMessageBox(title, [...lines, '', 'Recreating the Hub container only (queue, database and apps are not touched)...'], 'cyan');
+  printMessageBox(title, [...lines, '', `Recreating ${target}. The queue, database and apps stay running.`], 'cyan');
   // `config` cannot see a bind source the engine refuses, so `up` can still fail. Put the old file
   // back then, rather than leave one the Hub cannot start on.
-  if (!runBestEffort('docker', [...base, 'up', '-d', '--no-deps', '--force-recreate', '--no-build', 'ci-hub'], envOverrides, ctx.dataDir)) {
+  if (!runBestEffort('docker', [...base, 'up', '-d', '--no-deps', '--force-recreate', '--no-build', ...services], envOverrides, ctx.dataDir)) {
     copyFileSync(backup, ctx.composePath);
-    // --force-recreate may already have removed the running Hub. Start it again on the old file, the
-    // Hub only, as the refresh promised; a Hub still running on that file is left as it is.
-    const restarted = runBestEffort('docker', [...base, 'up', '-d', '--no-deps', '--no-build', 'ci-hub'], envOverrides, ctx.dataDir);
+    // --force-recreate may already have removed either container. An older
+    // stack without a connector service must still be able to restore the Hub.
+    const previous = /^ {2}cloudflared:[ \t]*$/m.test(current) ? services : ['ci-hub'];
+    const restarted = runBestEffort('docker', [...base, 'up', '-d', '--no-deps', '--no-build', ...previous], envOverrides, ctx.dataDir);
     printMessageBox(
       title,
       [
-        cliFail('docker compose could not recreate the Hub with the new file; the old one is back in place'),
+        cliFail(`docker compose could not recreate ${target} with the new file; the old one is back in place`),
         restarted
-          ? cliOk('the Hub is running on the old file')
+          ? cliOk(previous.length === 2 ? 'the Hub and connector are running on the old file' : 'the Hub is running on the old file')
           : `The Hub did not start on the old file either. ${BASE_COMMAND} restart starts the whole stack on it.`,
       ],
       'red',

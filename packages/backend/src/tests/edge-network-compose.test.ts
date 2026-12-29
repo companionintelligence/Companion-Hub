@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import YAML from 'yaml';
+import { legacyOriginOverlay, originMode } from '../modules/docker/tunnel-origin';
 
 // The shared test setup mocks `fs`; these assertions are ABOUT the real files on disk.
 const { readFileSync } = await vi.importActual<typeof import('node:fs')>('node:fs');
@@ -52,8 +53,24 @@ describe.each(COMPOSE_COPIES)('%s edge network', (relativePath) => {
       { subnet: '${HUB_EDGE_SUBNET:-10.128.0.0/29}', ip_range: '${HUB_EDGE_IP_RANGE:-10.128.0.0/31}' },
     ]);
     expect(compose.services.traefik.networks.ci_hub_edge).toEqual({ ipv4_address: '${HUB_EDGE_TRAEFIK_IP:-10.128.0.2}' });
-    expect(compose.services.cloudflared.networks).toEqual({ ci_hub_edge: { ipv4_address: '${HUB_EDGE_CLOUDFLARED_IP:-10.128.0.3}' } });
+    expect(compose.services.cloudflared.networks).toEqual({
+      ci_hub_edge: { ipv4_address: '${HUB_EDGE_CLOUDFLARED_IP:-10.128.0.3}' },
+      ...legacyOriginOverlay.services.cloudflared.networks,
+    });
     expect(compose.services['hub-tailscale'].networks.ci_hub_edge).toEqual({ ipv4_address: '${HUB_EDGE_TAILSCALE_IP:-10.128.0.4}' });
+  });
+
+  it('keeps the Hub origin private and the host publish independent of the tunnel', () => {
+    expect(originMode(compose)).toBe('private');
+    expect(compose.services['ci-hub'].ports).toEqual(['127.0.0.1:${API_PORT:-5002}:5002', '${HUB_TAILNET_IP:-127.0.0.1}:${API_PORT:-5002}:5002']);
+    expect(compose.networks.ci_hub_origin).toEqual(legacyOriginOverlay.networks.ci_hub_origin);
+    expect(compose.networks.ci_hub_origin.internal).toBe(true);
+    const members = Object.keys(compose.services).filter((key) => compose.services[key].networks?.ci_hub_origin);
+    expect(members.sort()).toEqual(['ci-hub', 'cloudflared']);
+    const hubIp = compose.services['ci-hub'].networks.ci_hub_origin.ipv4_address;
+    expect(hubIp).toBe(legacyOriginOverlay.services.cloudflared.extra_hosts['host.docker.internal']);
+    expect(compose.services.cloudflared.extra_hosts).toEqual([`host.docker.internal:${hubIp}`]);
+    expect(defaultRouteNetwork(compose, 'cloudflared')).toBe('ci-hub_edge');
   });
 
   it('keeps the Hub network as the gateway for Traefik and the sidecar, not the edge that sorts first', () => {

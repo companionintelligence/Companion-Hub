@@ -67,7 +67,6 @@ describe('bridge-diagnostics-cli', () => {
   describe('resolveBridgeServices', () => {
     it('falls back to stock ports for the services the Hub dials when the env file has none', () => {
       expect(resolveBridgeServices('.env.prod')).toEqual([
-        { label: 'Hub API (cloudflared origin)', port: 5002 },
         { label: 'Ollama', port: 11434 },
         { label: 'vLLM', port: 8000 },
         { label: 'Lemonade', port: 13305 },
@@ -80,14 +79,14 @@ describe('bridge-diagnostics-cli', () => {
       parseEnvFile.mockReturnValue({ OMLX_URL: '   ' });
       const labels = resolveBridgeServices('.env.prod').map((service) => service.label);
       expect(labels).not.toContain('oMLX');
-      expect(resolveBridgeServices('.env.prod')).toHaveLength(4);
+      expect(resolveBridgeServices('.env.prod')).toHaveLength(3);
     });
 
     it('checks oMLX when its URL is set, at the port that URL names', () => {
       parseEnvFile.mockReturnValue({ OMLX_URL: 'http://host.docker.internal:8010' });
       const services = resolveBridgeServices('.env.prod');
       expect(services).toContainEqual({ label: 'oMLX', port: 8010 });
-      expect(services).toHaveLength(5);
+      expect(services).toHaveLength(4);
     });
 
     it('no longer reads the retired runners URLs, which the Hub does not dial', () => {
@@ -96,18 +95,18 @@ describe('bridge-diagnostics-cli', () => {
         DSPARK_URL: 'http://host.docker.internal:9090',
         SPECULATIVE_INFERENCE_URL: 'http://host.docker.internal:8020',
       });
-      expect(resolveBridgeServices('.env.prod')).toHaveLength(4);
+      expect(resolveBridgeServices('.env.prod')).toHaveLength(3);
     });
 
-    it('reads ports from the env file, including URL-shaped values', () => {
+    it('reads engine ports but excludes the published Hub API port', () => {
       parseEnvFile.mockReturnValue({
         API_PORT: '5999',
         OLLAMA_URL: 'http://host.docker.internal:12000',
       });
 
       const services = resolveBridgeServices('.env.prod');
-      expect(services[0]).toEqual({ label: 'Hub API (cloudflared origin)', port: 5999 });
-      expect(services[1]).toEqual({ label: 'Ollama', port: 12000 });
+      expect(services.map((service) => service.port)).not.toContain(5999);
+      expect(services).toContainEqual({ label: 'Ollama', port: 12000 });
     });
 
     it('reads the oMLX port from a URL-shaped OMLX_URL, and falls back to 8000 when the URL names none', () => {
@@ -118,8 +117,8 @@ describe('bridge-diagnostics-cli', () => {
     });
 
     it('falls back when a port is out of range rather than handing net.connect a bad port', () => {
-      parseEnvFile.mockReturnValue({ API_PORT: '99999' });
-      expect(resolveBridgeServices('.env.prod')[0]).toEqual({ label: 'Hub API (cloudflared origin)', port: 5002 });
+      parseEnvFile.mockReturnValue({ OLLAMA_URL: 'http://host.docker.internal:99999' });
+      expect(resolveBridgeServices('.env.prod')[0]).toEqual({ label: 'Ollama', port: 11434 });
     });
   });
 
@@ -169,6 +168,17 @@ describe('bridge-diagnostics-cli', () => {
   });
 
   describe('runBridgeDoctorSection', () => {
+    it.each([5002, 5999])('leaves the loopback Hub API on %i private even if an engine URL names its port', async (port) => {
+      parseEnvFile.mockReturnValue({ API_PORT: String(port), OMLX_URL: `http://host.docker.internal:${port}` });
+      listeningHostPorts = new Set([port]);
+      mockDocker({ ps: 'ci-hub', inspect: '172.18.0.7/16', exec: () => 11 });
+
+      const section = await runBridgeDoctorSection('.env.prod');
+      expect(section.issueCount).toBe(0);
+      expect(section.remediationCommands).toEqual([]);
+      expect(section.lines.join('\n')).not.toContain('Rebind');
+    });
+
     it('skips cleanly when the Hub container is not running', async () => {
       mockDocker({ ps: '' });
       const section = await runBridgeDoctorSection('.env.prod');
@@ -225,11 +235,8 @@ describe('bridge-diagnostics-cli', () => {
       mockDocker({ ps: 'ci-os-hub', inspect: '172.18.0.7/16', exec: () => 10 });
 
       const section = await runBridgeDoctorSection('.env.prod');
-      expect(section.issueCount).toBe(2);
-      expect(section.remediationCommands).toEqual([
-        'sudo ufw allow from 172.18.0.0/16 to 172.17.0.1 port 5002 proto tcp',
-        'sudo ufw allow from 172.18.0.0/16 to 172.17.0.1 port 11434 proto tcp',
-      ]);
+      expect(section.issueCount).toBe(1);
+      expect(section.remediationCommands).toEqual(['sudo ufw allow from 172.18.0.0/16 to 172.17.0.1 port 11434 proto tcp']);
       expect(section.lines.join('\n')).toContain('the services themselves are running');
     });
 

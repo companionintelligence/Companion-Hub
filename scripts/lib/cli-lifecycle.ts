@@ -36,6 +36,7 @@ import {
 import { describeLoginStartOutcome, ensureLoginStartUnit } from './login-start-unit.js';
 import { applianceEnvFilePaths } from './paths.js';
 import { settlePostgresVersion } from './postgres-version.js';
+import { prepareHubPublish } from './hub-api-publish.js';
 import { ensureStrongRabbitmqPassword } from './seed-appliance.js';
 
 const POSTGRES_INFRA_SERVICES = ['ci-hub-queue', 'ci-hub-db'] as const;
@@ -96,6 +97,16 @@ async function runDockerComposeUp(
   envOverrides: Record<string, string | undefined>,
   cwd?: string,
 ): Promise<void> {
+  Object.assign(
+    envOverrides,
+    prepareHubPublish({
+      env: envOverrides,
+      envFiles: cwd ? applianceEnvFilePaths(cwd) : [],
+      cwd: cwd ?? process.cwd(),
+      applianceCompose: cwd ? files[0] : undefined,
+      composeArgs: buildComposeBaseArgs(envFileName, files),
+    }),
+  );
   const upArgs = ['compose', '--env-file', envFileName, '--project-name', 'ci-hub'];
   for (const f of files) upArgs.push('-f', f);
   upArgs.push('up');

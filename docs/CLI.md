@@ -382,23 +382,24 @@ is normal there. So is a source checkout on a different commit from the running 
 
 ```bash
 cihub compose refresh                 # dry run: say what would change in the installed compose file
-cihub compose refresh --execute       # back it up, replace it, recreate only the Hub
+cihub compose refresh --execute       # back it up, replace it, recreate the Hub and any paired connector
 cihub compose refresh --execute --no-recreate   # replace and validate; leave the running Hub alone
 ```
 
-The installed `docker-compose.prod.yml` is written once, by the install seed. `cihub pool update` and
-`cihub fleet update --hub` move the Hub **image** and never touch that file, so a fix made in the
-compose (for example `init: true`, which makes `docker restart ci-hub` stop in under a second instead
-of waiting out the 10 s grace and being SIGKILLed) reached no node that was already installed.
+The installer seeds `docker-compose.prod.yml`. When the target image supports the
+[private tunnel origin](portal-check-in.md#how-the-public-address-reaches-the-hub), the installed CLI
+can replace the original all-interface Hub API binding during startup or an image update. It leaves
+custom bindings alone. A full refresh replaces the installed file, so review the dry run first.
 
-This replaces it with the compose built into this `cihub` — so the `cihub` must be the release that has
-the fix; run `cihub self-update` first. It never writes the env file, which is why it is not
-"run the seed again": the seed also generates new JWT, database and RabbitMQ secrets. `--execute` keeps
-the old file as `docker-compose.prod.yml.bak-<stamp>`, has Docker Compose resolve the new one against the
-node's own env file and puts the old one back if that fails or if the recreate does. After a failed
-recreate it starts `ci-hub` again on the old file and says whether it came back. Compose runs on the
-engine the Hub is pinned to, with the paths that engine mounts, as `cihub up` does. The recreate touches
-only `ci-hub`: the queue, database, Traefik and installed apps keep running. Appliance installs only.
+Run `cihub self-update` to get the current stack definition. A refresh updates the derived
+`HUB_TAILNET_IP` without regenerating credentials. The API listens on loopback and, when detected,
+the local Linux Tailscale address. No LAN firewall exception is needed for the Hub tunnel.
+
+`--execute` backs up the old file as `docker-compose.prod.yml.bak-<stamp>`, validates the replacement
+and restores the backup if validation or recreation fails. Compose runs against the pinned engine.
+A registered Hub with its tunnel enabled also recreates `cloudflared` so the connector follows the
+private route even on a pinned image. This briefly interrupts public connections. The queue,
+database, Traefik and installed apps keep running. See the [refresh tests](../scripts/__tests__/cli-compose-refresh-execute.test.ts).
 
 A Hub the desktop app runs is refused: the app copies its own compose file over this one each time it
 starts the Hub, so a refresh would last only until then. Update the desktop app there instead. The dry

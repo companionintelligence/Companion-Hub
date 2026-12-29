@@ -685,6 +685,7 @@ pub(crate) fn render_runtime_env_content_for_portal(
         .map(|dsn| format!("SENTRY_DESKTOP_DSN={dsn}\n"))
         .unwrap_or_default();
     let docker_socket_path = host_docker_socket_path();
+    let tailnet_ip = super::tailnet_bind::api_bind();
     let docker_socket_path_line = format!(
         "DOCKER_SOCKET_PATH={}\n",
         normalize_docker_host_path(&docker_socket_path.to_string_lossy())
@@ -704,6 +705,7 @@ pub(crate) fn render_runtime_env_content_for_portal(
          {operator_switch_lines}\
          \n\
          # Derived (recomputed every launch from the current binary)\n\
+         HUB_TAILNET_IP={tailnet_ip}\n\
          INTERNAL_IP=0.0.0.0\n\
          CI_CLOUD_URL={cloud_url}\n\
          CI_HUB_VERSION={hub_version}\n\

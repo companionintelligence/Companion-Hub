@@ -10,6 +10,10 @@
 
 ---
 
+## Public Hub access
+
+The registration check reconciles the Cloudflare connector on a [private origin bridge](../portal-check-in.md#how-the-public-address-reaches-the-hub). A registered Hub on an older stack can join it without reinstalling. See [origin migration tests](../../packages/backend/src/modules/docker/__tests__/tunnel-origin.test.ts).
+
 ## Layout
 
 ```

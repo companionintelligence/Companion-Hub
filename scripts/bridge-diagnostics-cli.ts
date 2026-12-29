@@ -1,8 +1,8 @@
 /**
  * Docker-bridge reachability checks for `cihub doctor`.
  *
- * The Hub container reaches host services (Ollama, and its own API when
- * cloudflared dials back in) over the host-gateway bridge. On a host with a
+ * The Hub container reaches host services such as Ollama over the
+ * host-gateway bridge. On a host with a
  * default-deny firewall those packets are dropped silently, which is invisible
  * from the host itself — the service answers fine on 127.0.0.1 while every
  * container-side call times out.
@@ -207,9 +207,8 @@ export function resolveHostGatewayIp(read: ContainerReader = containerReader(res
 /**
  * Host services the Hub stack dials over the bridge.
  *
- * The Hub API entry matters because cloudflared reaches the Hub through it — a
- * filtered 5002 means the public tunnel URL never loads even though every
- * container is healthy.
+ * Cloudflared reaches the Hub over ci-hub_origin. Its private route does not
+ * require the host API port to accept traffic from the Docker gateway.
  */
 export function resolveBridgeServices(envFileName: string): BridgeServiceSpec[] {
   // parseEnvFile already treats a missing or unreadable file as empty.
@@ -224,15 +223,16 @@ export function resolveBridgeServices(envFileName: string): BridgeServiceSpec[] 
   const ifSet = (label: string, url: string | undefined, fallback: number): BridgeServiceSpec[] =>
     url?.trim() ? [{ label, port: port(portFromUrl(url), fallback) }] : [];
 
+  // An engine URL can collide with the API listener. Never recommend exposing that port.
+  const hubPort = port(vars.API_PORT, 5002);
   return [
-    { label: 'Hub API (cloudflared origin)', port: port(vars.API_PORT, 5002) },
     { label: 'Ollama', port: port(portFromUrl(vars.OLLAMA_URL), 11434) },
     // Compose hands the Hub a host default for vLLM and Lemonade, so both are dialed even when unset.
     { label: 'vLLM', port: port(portFromUrl(vars.VLLM_URL), 8000) },
     // oMLX's default port is vLLM's, which is already dialed above; only an address the operator set elsewhere adds a check.
     ...ifSet('oMLX', vars.OMLX_URL, 8000),
     { label: 'Lemonade', port: port(portFromUrl(vars.LEMONADE_URL), 13305) },
-  ];
+  ].filter((service) => service.port !== hubPort);
 }
 
 function portFromUrl(url: string | undefined): string | undefined {

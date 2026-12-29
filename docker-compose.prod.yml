@@ -143,7 +143,10 @@ services:
     group_add:
       - "${DOCKER_GID:-973}"
     ports:
-      - "${API_PORT:-5002}:5002"
+      # Portal never uses either publication. Compose folds identical loopback
+      # entries when there is no native Tailscale interface on this engine.
+      - "127.0.0.1:${API_PORT:-5002}:5002"
+      - "${HUB_TAILNET_IP:-127.0.0.1}:${API_PORT:-5002}:5002"
     healthcheck:
       start_period: 90s
       test: ["CMD", "curl", "-f", "http://localhost:5002/api/health/live"]
@@ -267,6 +270,8 @@ services:
       # Hub login check (see traefik's `extra_hosts`). Not a trusted hop.
       ci_hub_edge:
         ipv4_address: ${HUB_EDGE_HUB_IP:-10.128.0.5}
+      ci_hub_origin:
+        ipv4_address: ${HUB_ORIGIN_HUB_IP:-10.128.0.18}
     environment:
       # Runtime marker: if absent, a new image detects the pre-rename compose
       # from its legacy queue host and keeps writing ci-os-hub DNS/network names.
@@ -279,8 +284,8 @@ services:
       HUB_EDGE_CLOUDFLARED_IP: ${HUB_EDGE_CLOUDFLARED_IP:-10.128.0.3}
       HUB_EDGE_TAILSCALE_IP: ${HUB_EDGE_TAILSCALE_IP:-10.128.0.4}
       # Traefik's own edge address, for the Hub to attach a Traefik created
-      # before the edge network existed when it starts cloudflared (which is on
-      # the edge network only). Must match the traefik address below.
+      # before the edge network existed when it starts cloudflared (which shares
+      # only the edge with Traefik). Must match the traefik address below.
       HUB_EDGE_TRAEFIK_IP: ${HUB_EDGE_TRAEFIK_IP:-10.128.0.2}
       # `tailscale serve` upstream for the sidecar: Traefik's fixed edge
       # address rather than the name `traefik`, which the sidecar (on three
@@ -458,22 +463,17 @@ services:
     volumes:
       # Sibling tunnel/ dir (see ci-hub /app/tunnel mount above) — where the Hub writes the token.
       - ${ROOT_FOLDER_HOST:-.internal}/../tunnel:/home/nonroot/.cloudflared:ro
-    # The edge network ONLY, at a fixed address. Every app's tunnel ingress
-    # targets `traefik:80`, and Docker DNS resolves that to the one address the
-    # two share, so every tunnelled app request reaches Traefik from this
-    # address — the one Traefik trusts forwarded headers from. A second shared
-    # network would let DNS answer with an address Traefik does not trust.
+    # Applications still reach Traefik from the trusted edge address. Only
+    # cloudflared and the Hub share the separate, untrusted origin bridge.
     networks:
       ci_hub_edge:
         ipv4_address: ${HUB_EDGE_CLOUDFLARED_IP:-10.128.0.3}
-    # Load-bearing: Portal routes the Hub's OWN hostname to
-    # http://host.docker.internal:{hub port} (rebuilt from its database, not
-    # from the Hub's sync), which reaches the Hub's published port through the
-    # host. That works from a bridge the Hub is not on (checked on the fleet's
-    # Docker 29.8); the Hub sees it from a bridge gateway and ignores its
-    # forwarded headers, as before this network existed.
+      ci_hub_origin:
+        ipv4_address: ${HUB_ORIGIN_CLOUDFLARED_IP:-10.128.0.19}
+    # Portal sends the Hub hostname to host.docker.internal:5002. Pin it
+    # inside this connector only, independent of any remapped host port.
     extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - "host.docker.internal:${HUB_ORIGIN_HUB_IP:-10.128.0.18}"
     depends_on:
       - ci-hub
       - traefik
@@ -578,6 +578,16 @@ networks:
       config:
         - subnet: ${HUB_INFRA_SUBNET:-10.128.0.8/29}
           ip_range: ${HUB_INFRA_IP_RANGE:-10.128.0.8/31}
+  # Only fixed members. Keep this internal so the connector still reaches
+  # Cloudflare through the edge and the Hub keeps its existing default route.
+  ci_hub_origin:
+    name: ci-hub_origin
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${HUB_ORIGIN_SUBNET:-10.128.0.16/29}
+          ip_range: ${HUB_ORIGIN_IP_RANGE:-10.128.0.16/31}
   # The edge: Traefik plus the two proxies that carry public traffic to it,
   # cloudflared and the Tailscale sidecar (and the Hub, at a fixed address
   # that is not trusted as a hop), on a bridge with a FIXED subnet and

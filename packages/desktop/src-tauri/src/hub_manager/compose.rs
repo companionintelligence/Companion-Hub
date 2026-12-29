@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// The variables every `docker compose` call gets: two that name the Hub's env file, and the version
-/// of its database.
+/// Every Compose call gets the env file paths, the live API bind and the database version.
+/// Derive the bind here too so a shell variable or stale env file cannot publish on the LAN.
 ///
 /// The compose file uses the file twice. The `/data/.env` bind is resolved by the Docker engine, so
 /// `ENV_FILE` is the engine's form of the path (see [`docker_bind_mount_path`]). `env_file:` is read
@@ -14,10 +14,14 @@ use super::*;
 ///
 /// The PostgreSQL version is the one the env file names. A variable in this app's own environment
 /// would win over the file, and a database started on the wrong version doesn't come up.
-pub(crate) fn compose_env_file_vars(env_path: &Path) -> [(&'static str, String); 3] {
+pub(crate) fn compose_env_file_vars(env_path: &Path) -> [(&'static str, String); 4] {
     [
         ("ENV_FILE", docker_bind_mount_path(env_path)),
         ("ENV_FILE_NATIVE", env_path.to_string_lossy().into_owned()),
+        (
+            "HUB_TAILNET_IP",
+            super::tailnet_bind::api_bind().to_string(),
+        ),
         (
             POSTGRES_VERSION_KEY,
             postgres_version_in(&parse_env_file(env_path)).to_string(),
