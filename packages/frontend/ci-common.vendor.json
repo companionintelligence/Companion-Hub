@@ -303,12 +303,12 @@
     {
       "package": "tauri-plugin-ci-auth",
       "version": "0.1.0",
-      "ref": "3d3152ada9121ac6a223f80e94ccb5bb05a8afaf",
+      "ref": "41a5ab540a22382060c1613b4e5a6f495bdba24b",
       "packageJson": "packages/tauri-plugin-ci-auth/Cargo.toml",
       "source": "packages/tauri-plugin-ci-auth/src/loopback.rs",
       "dest": "packages/desktop/src-tauri/vendor/tauri-plugin-ci-auth/src/loopback.rs",
       "stamp": "js",
-      "sha256": "7e6016bcb7c1b8510c8c9c928a72f3a7bf28eb5b479ff7da63d0f8d54d47868a",
+      "sha256": "dcacab35307a2a23a2fe40151512423f571752898f718ba3b00d66f2bcf42b86",
       "mark": "vendored-from: tauri-plugin-ci-auth@0.1.0 packages/tauri-plugin-ci-auth/src/loopback.rs"
     },
     {
