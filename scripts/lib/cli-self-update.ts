@@ -192,6 +192,7 @@ export function selfUpdateUsage(baseCommand: string): string {
     '  --to <version>  install this release instead of the one the running stack is on',
     '  --check         report what would be installed and change nothing',
     '',
-    'Downloads from the public GitHub release. GH_TOKEN or GITHUB_TOKEN, when set, is sent along (it raises the API rate limit).',
+    "Downloads from the public GitHub release, and installs only the file that the release's signed manifest names.",
+    'GH_TOKEN or GITHUB_TOKEN, when set, is sent along (it raises the API rate limit).',
   ].join('\n');
 }

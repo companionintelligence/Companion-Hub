@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { signedCihubSha256, UnsignedReleaseError } from './signed-cihub.js';
 
 /**
  * The repository's current name. The API answers the old one (CI-Hub) with a redirect, and GitHub
@@ -152,28 +153,10 @@ export interface ReleaseAsset {
   /** The public download address. Not an API request. */
   browser_download_url?: string;
   size?: number;
-  /** `sha256:<hex>`, the digest GitHub computed when the asset was uploaded. Null or absent on older assets. */
-  digest?: string | null;
 }
 
-/**
- * Whether a downloaded asset was held to the digest GitHub publishes for it. `not-published` means
- * GitHub has none in a form cihub reads (only `sha256:<hex>`), so TLS is all that vouches for the bytes.
- */
-export type AssetDigestCheck = 'matched' | 'not-published';
-
-/** The sha256 GitHub publishes for an asset, as lower-case hex, or undefined when there is none. */
-export function publishedSha256(asset: Pick<ReleaseAsset, 'digest'>): string | undefined {
-  const match = /^sha256:([0-9a-f]{64})$/i.exec(asset.digest?.trim() ?? '');
-  return match?.[1]?.toLowerCase();
-}
-
-/** One line for the operator: what the digest check found. */
-export function describeAssetDigestCheck(check: AssetDigestCheck): string {
-  return check === 'matched'
-    ? 'its sha256 matches the one GitHub publishes for the asset'
-    : 'GitHub publishes no sha256 for this asset, so only TLS vouches for the download';
-}
+/** One line for the operator: what the download was held to. A download that fails this is never installed. */
+export const SIGNED_DOWNLOAD_NOTE = 'its sha256 is the one Companion Intelligence signed for the release';
 
 export interface ReleaseInfo {
   tag_name: string;
@@ -241,6 +224,9 @@ export function releaseFailureFix(
   },
 ): string {
   const { fallback, versionFlag } = options;
+  if (error instanceof UnsignedReleaseError) {
+    return `Do not install this file by hand. If the release is new, try again in a few minutes. Otherwise name another release (${versionFlag}).`;
+  }
   const status = error instanceof GitHubRequestError ? error.status : undefined;
   if (status === 403 || status === 429) {
     return token
@@ -341,7 +327,7 @@ function defaultCacheDir(): string {
  * from its public download address, which is not an API request, so a call costs one of the 60 an
  * hour GitHub allows a public address, a limit every machine behind that address shares. With a
  * token the asset comes by its API URL with `Accept: application/octet-stream`. Either way it is
- * held to the digest the release lookup returned.
+ * held to the sha256 in the release's signed manifest, and a release without one installs nothing.
  */
 export async function downloadReleaseAsset(input: {
   token?: string;
@@ -349,23 +335,26 @@ export async function downloadReleaseAsset(input: {
   version: string;
   cacheDir?: string;
   fetchImpl?: typeof fetch;
-}): Promise<{ path: string; tag: string; sha256: string; digest: AssetDigestCheck }> {
+  signedSha256?: (tag: string, assetName: string) => Promise<string>;
+}): Promise<{ path: string; tag: string; sha256: string }> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const headers = githubHeaders(input.token);
   const release = await lookupRelease({ token: input.token, version: input.version, fetchImpl });
+  if (input.version !== 'latest' && release.tag_name.replace(/^v/, '') !== input.version.replace(/^v/, '')) {
+    throw new Error(`GitHub answered with release ${release.tag_name} for ${input.version}; nothing was installed`);
+  }
   const asset = release.assets.find((a) => a.name === input.assetName);
   if (!asset)
     throw new Error(`release ${release.tag_name} has no asset named ${input.assetName} (has: ${release.assets.map((a) => a.name).join(', ')})`);
 
-  // Checked against what GitHub computed at upload, not only against TLS: a cached copy that differs
-  // is dropped and fetched again. A download that differs is refused before anything installs it.
-  const expected = publishedSha256(asset);
-  const digest: AssetDigestCheck = expected ? 'matched' : 'not-published';
+  // A cached copy that differs from the signed one is dropped and fetched again. A download that
+  // differs is refused before anything installs it.
+  const expected = await (input.signedSha256 ?? signedCihubSha256)(release.tag_name, input.assetName);
   const cacheDir = input.cacheDir ?? defaultCacheDir();
   mkdirSync(cacheDir, { recursive: true });
   const target = path.join(cacheDir, `${release.tag_name}-${input.assetName}`);
-  if (expected && existsSync(target) && sha256File(target) !== expected) rmSync(target, { force: true });
-  if (!existsSync(target) || statSync(target).size === 0) {
+  if (existsSync(target) && sha256File(target) !== expected) rmSync(target, { force: true });
+  if (!existsSync(target)) {
     const publicUrl = input.token ? undefined : asset.browser_download_url;
     const assetRes = publicUrl
       ? await githubFetch(fetchImpl, publicUrl, { headers: { 'User-Agent': headers['User-Agent'] }, redirect: 'follow' })
@@ -384,9 +373,9 @@ export async function downloadReleaseAsset(input: {
     const formatError = assetFormatError(input.assetName, bytes);
     if (formatError) throw new Error(formatError);
     const downloaded = createHash('sha256').update(bytes).digest('hex');
-    if (expected && downloaded !== expected) {
-      throw new Error(
-        `${input.assetName} from ${release.tag_name} does not match the sha256 GitHub publishes for it (published ${expected}, downloaded ${downloaded}); nothing was installed`,
+    if (downloaded !== expected) {
+      throw new UnsignedReleaseError(
+        `${input.assetName} from ${release.tag_name} does not match the sha256 signed for it (signed ${expected}, downloaded ${downloaded}); nothing was installed`,
       );
     }
     // Written beside the target and renamed, so a run cut off mid-write leaves no truncated binary
@@ -400,7 +389,7 @@ export async function downloadReleaseAsset(input: {
       throw error;
     }
   }
-  return { path: target, tag: release.tag_name, sha256: sha256File(target), digest };
+  return { path: target, tag: release.tag_name, sha256: sha256File(target) };
 }
 
 /**

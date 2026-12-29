@@ -23,13 +23,7 @@ import { describeTarget, installBinaryOverSelf, planSelfUpdate, selfUpdateUsage 
 import { classifyCliInstall, cliUpdateInstructions, gatherSkew, type SkewReport, type SkewSnapshot } from './cli-version-skew.js';
 import { resolveProdApplianceContext } from './paths.js';
 import { connectAgent, normalizeMemoryUrl, parseConnectArgs } from './connect-agent.js';
-import {
-  type AssetDigestCheck,
-  CIHUB_RELEASES_PAGE,
-  describeAssetDigestCheck,
-  downloadReleaseAsset,
-  releaseFailureFix,
-} from './fleet-cihub-binary.js';
+import { CIHUB_RELEASES_PAGE, compareCihubVersions, downloadReleaseAsset, releaseFailureFix, SIGNED_DOWNLOAD_NOTE } from './fleet-cihub-binary.js';
 import { promptHiddenPassword } from './seed-appliance.js';
 
 /**
@@ -311,11 +305,15 @@ export async function runSelfUpdateCommand(args: string[], gathered?: SkewSnapsh
   // A folder only this user can open, removed again afterwards. A file already in a download cache is
   // used as it is. A fresh folder means nothing another account left behind is run or installed.
   let cacheDir: string | undefined;
-  let asset: { bytes: Buffer; tag: string; digest: AssetDigestCheck };
+  let asset: { bytes: Buffer; tag: string };
   try {
     cacheDir = mkdtempSync(path.join(tmpdir(), 'cihub-self-update-'));
     const downloaded = await downloadReleaseAsset({ token: plan.token, assetName: plan.assetName, version: plan.version, cacheDir });
-    asset = { bytes: readFileSync(downloaded.path), tag: downloaded.tag, digest: downloaded.digest };
+    asset = { bytes: readFileSync(downloaded.path), tag: downloaded.tag };
+    // Only a version the operator names may go back: GitHub's answer to `latest` is not signed.
+    if (plan.version === 'latest' && compareCihubVersions(asset.tag, packageVersion()) < 0) {
+      throw new Error(`GitHub names ${asset.tag} as the newest release, which is older than this cihub (${packageVersion()}); nothing was replaced`);
+    }
   } catch (error) {
     printMessageBox(
       'Self-update failed',
@@ -346,9 +344,7 @@ export async function runSelfUpdateCommand(args: string[], gathered?: SkewSnapsh
     installed.ok ? 'Self-update complete' : 'Self-update failed',
     [
       installed.message,
-      ...(installed.ok
-        ? [`Release ${asset.tag}: ${describeAssetDigestCheck(asset.digest)}.`, `Run \`${BASE_COMMAND} doctor\` to confirm it matches the stack.`]
-        : []),
+      ...(installed.ok ? [`Release ${asset.tag}: ${SIGNED_DOWNLOAD_NOTE}.`, `Run \`${BASE_COMMAND} doctor\` to confirm it matches the stack.`] : []),
     ],
     installed.ok ? 'green' : 'red',
   );

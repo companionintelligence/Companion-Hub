@@ -1,0 +1,68 @@
+{
+  "version": "0.3.27",
+  "date": "2026-12-29T07:19:28Z",
+  "platforms": {
+    "windows-x86_64": {
+      "msi": {
+        "url": "https://dl.ci.computer/v0.3.27/windows/x64/Companion.Hub_0.3.27_x64_en-US.msi",
+        "size": 88162304,
+        "sha256": "52d80704d285e03807733a276b9f24e6bdc876cb7a607ece339a9268480c8456"
+      },
+      "exe": {
+        "url": "https://dl.ci.computer/v0.3.27/windows/x64/Companion.Hub_0.3.27_x64-setup.exe",
+        "size": 66676808,
+        "sha256": "c14d9cb2b50b7c6ffe388f6099e6bce09a134a407ee04727e25e51e1fa846d24"
+      }
+    },
+    "windows-aarch64": {
+      "msi": {
+        "url": "https://dl.ci.computer/v0.3.27/windows/arm64/Companion.Hub_0.3.27_arm64_en-US.msi",
+        "size": 83922944,
+        "sha256": "57dcd53551071e111363dc6485b740feda7f6eeb0f4006f2d74ccfb3e3813c93"
+      },
+      "exe": {
+        "url": "https://dl.ci.computer/v0.3.27/windows/arm64/Companion.Hub_0.3.27_arm64-setup.exe",
+        "size": 58602200,
+        "sha256": "4d89f05ef3dde564f67870b3c185a10ef6e5005bd0f0bf2ba31e1f7b2d9b8608"
+      }
+    },
+    "darwin-aarch64": {
+      "dmg": {
+        "url": "https://dl.ci.computer/v0.3.27/macos/arm/Companion%20Hub_0.3.27_aarch64.dmg",
+        "size": 74299921,
+        "sha256": "78e98d25186a652b4e475f83de1e91ea14c90749494c0df9a4c9261d1351f51c"
+      }
+    },
+    "darwin-x86_64": {
+      "dmg": {
+        "url": "https://dl.ci.computer/v0.3.27/macos/intel/Companion%20Hub_0.3.27_x64.dmg",
+        "size": 79572255,
+        "sha256": "9dc06f08186eb74ce672854a5b215635974a84a32fdc1aa16879ac5f2f37f09a"
+      }
+    },
+    "linux-x86_64": {
+      "deb": {
+        "url": "https://dl.ci.computer/v0.3.27/linux/deb/x64/Companion%20Hub_0.3.27_amd64.deb",
+        "size": 69261336,
+        "sha256": "e514e6a1c4b3da81b69e9c1cb5bb5a39fba60748450d9d9f9e80692eb8143a61"
+      },
+      "rpm": {
+        "url": "https://dl.ci.computer/v0.3.27/linux/rpm/x64/Companion%20Hub-0.3.27-1.x86_64.rpm",
+        "size": 88372839,
+        "sha256": "feb7f41d51409c05fc2794ae1e4fb546ef14bd30194666292d3e96335372527e"
+      }
+    },
+    "linux-aarch64": {
+      "deb": {
+        "url": "https://dl.ci.computer/v0.3.27/linux/deb/arm/Companion%20Hub_0.3.27_arm64.deb",
+        "size": 65656344,
+        "sha256": "7e92fd74e8d5cff1b4b897e0d62e83c975903fc3818e4e7b8ba10c194e0e7976"
+      },
+      "rpm": {
+        "url": "https://dl.ci.computer/v0.3.27/linux/rpm/arm/Companion%20Hub-0.3.27-1.aarch64.rpm",
+        "size": 85535531,
+        "sha256": "42cb229ea76f6acd8e4e9388bbe1e7a224bd7ace18dc7445f8497794d4452b74"
+      }
+    }
+  }
+}

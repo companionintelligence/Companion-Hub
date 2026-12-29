@@ -406,8 +406,9 @@ export function buildStackUpdaterScript(input: StackUpdaterScriptInput): string 
     'else',
     `  note ${q(`the Hub database cannot be copied in the container ${database.host}, so the update cannot be undone once the new version has started`)}`,
     'fi',
-    // One service, no dependencies, no orphan removal: nothing the update does not need is touched.
-    `if ! compose up -d --no-deps --force-recreate --no-build ${q(plan.service)}; then`,
+    // One service, no dependencies, no orphan removal: nothing the update does not need is touched. The Hub
+    // pulled the signed image by digest and tagged it, so a compose file that always pulls must not fetch the tag.
+    `if ! compose up -d --no-deps --force-recreate --no-build --pull missing ${q(plan.service)}; then`,
     `  [ "$(hub_image)" != "$PREVIOUS" ] || fail ${q('docker compose up did not complete')}`,
     // The old container is gone, so what counts now is whether a Hub comes up.
     "  note 'docker compose up did not complete'",

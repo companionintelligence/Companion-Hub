@@ -26,16 +26,15 @@ import { classifyStatusTimerOutput, describeStatusTimerOutcome, installStatusTim
 import { sshCapture, sshStreamFile, type SshTarget, stdinScriptCommand } from './fleet-ssh.js';
 import { isTooBusyForMaintenance, readHostFacts } from './fleet-hardware.js';
 import {
-  type AssetDigestCheck,
   assetNameForArch,
   type CihubBinarySource,
   compareCihubVersions,
-  describeAssetDigestCheck,
   downloadReleaseAsset,
   installCihubFromStdinScript,
   parseCihubVersionOutput,
   releaseFailureFix,
   sha256File,
+  SIGNED_DOWNLOAD_NOTE,
 } from './fleet-cihub-binary.js';
 import { tailscaleCertStep } from './fleet-tailscale-cert.js';
 import { gatePreflight, preflightNode } from './fleet-preflight.js';
@@ -525,7 +524,7 @@ export interface InstallOptions {
   /** Where the `cihub` binary comes from when the node needs one. Absent: adopt or fail. */
   cihubBinary?: CihubBinarySource;
   /** Per-run cache of downloaded assets, keyed by asset name, shared across nodes. */
-  binaryCache?: Map<string, { path: string; sha256: string; label: string; digest?: AssetDigestCheck }>;
+  binaryCache?: Map<string, { path: string; sha256: string; label: string }>;
   /**
    * CI Account address to claim each Hub for, creating its first operator.
    *
@@ -552,8 +551,7 @@ export interface InstallOptions {
   touchesBoot?: boolean;
 }
 
-export type ResolvedBinary =
-  { path: string; sha256: string; label: string; version?: string; digest?: AssetDigestCheck } | { why: string; fix: string[] };
+export type ResolvedBinary = { path: string; sha256: string; label: string; version?: string } | { why: string; fix: string[] };
 
 /**
  * The file to stream to this node, for its architecture. Downloads happen at most once per asset
@@ -574,7 +572,7 @@ async function resolveBinaryForNode(opts: InstallOptions, arch: string): Promise
   if (cached) return { ...cached, version: cached.label };
   try {
     const asset = await downloadReleaseAsset({ token: source.token, assetName, version: source.version });
-    const entry = { path: asset.path, sha256: asset.sha256, label: asset.tag, digest: asset.digest };
+    const entry = { path: asset.path, sha256: asset.sha256, label: asset.tag };
     cache.set(assetName, entry);
     return { ...entry, version: asset.tag };
   } catch (error) {
@@ -682,7 +680,7 @@ export async function installNode(
         ? {
             name: 'install cihub',
             ok: true,
-            detail: `${existing.present ? `${adopt.why}; ` : ''}${tail(res.out, 2)}${binary.digest ? `; ${describeAssetDigestCheck(binary.digest)}` : ''}`,
+            detail: `${existing.present ? `${adopt.why}; ` : ''}${tail(res.out, 2)}${opts.cihubBinary?.kind === 'release' ? `; ${SIGNED_DOWNLOAD_NOTE}` : ''}`,
             ms,
           }
         : { name: 'install cihub', ok: false, detail: describeStepFailure(res.out, res.err, { code: res.code, marker }), ms };

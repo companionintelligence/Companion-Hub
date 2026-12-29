@@ -1,5 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
+import { join } from 'node:path';
 import {
   RegistryService,
   REGISTRY_HTTP_TIMEOUT_MS,
@@ -72,6 +73,53 @@ describe('RegistryService', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  describe('getSignedHubRelease', async () => {
+    const MANIFEST = 'https://dl.ci.computer/v0.3.27/manifest.json';
+    // dl.ci.computer's own files for 0.3.27, checked against the production keys this Hub carries.
+    // The test setup replaces the file system, so this asks for the real one.
+    const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const published = (suffix: string) =>
+      realFs.readFileSync(join(import.meta.dirname, `../../../../../common/src/release/__tests__/fixtures/v0.3.27-manifest.signed${suffix}`));
+    const serve = (files: Record<string, Buffer>) =>
+      httpService.get.mockImplementation((url: string) => (files[url] ? ok(files[url]) : httpStatus(404)) as never);
+    const complete = { [MANIFEST]: published(''), [`${MANIFEST}.sig`]: published('.sig'), [`${MANIFEST}.slh-dsa.sig`]: published('.slh-dsa.sig') };
+
+    it('reads the production manifest, checks it, and keeps it for the next caller', async () => {
+      serve(complete);
+
+      expect(await registryService.getSignedHubRelease('0.3.27')).toMatchObject({ version: '0.3.27', image: null });
+      await registryService.getSignedHubRelease('0.3.27');
+
+      expect(httpService.get).toHaveBeenCalledTimes(3);
+      expect(httpService.get).toHaveBeenCalledWith(MANIFEST, expect.objectContaining({ maxRedirects: 0, responseType: 'arraybuffer' }));
+    });
+
+    it('is null for a release that is not there yet, and asks again after a minute', async () => {
+      vi.useFakeTimers();
+      serve({});
+      expect(await registryService.getSignedHubRelease('0.3.27')).toBeNull();
+
+      serve(complete);
+      expect(await registryService.getSignedHubRelease('0.3.27')).toBeNull();
+      vi.advanceTimersByTime(61_000);
+      expect(await registryService.getSignedHubRelease('0.3.27')).toMatchObject({ version: '0.3.27' });
+    });
+
+    it('throws for a manifest that was changed, lacks a signature, or could not be read, and does not keep that', async () => {
+      serve({ ...complete, [MANIFEST]: Buffer.from(published('').toString().replace('0.3.27', '0.3.28')) });
+      await expect(registryService.getSignedHubRelease('0.3.27')).rejects.toThrow(/was refused: its Ed25519 signature/);
+
+      serve({ ...complete, [`${MANIFEST}.slh-dsa.sig`]: undefined as never });
+      await expect(registryService.getSignedHubRelease('0.3.27')).rejects.toThrow(/was refused: its SLH-DSA signature/);
+
+      httpService.get.mockImplementation(() => httpStatus(403) as never);
+      await expect(registryService.getSignedHubRelease('0.3.27')).rejects.toThrow(/Could not read https:\/\/dl\.ci\.computer/);
+
+      serve(complete);
+      expect(await registryService.getSignedHubRelease('0.3.27')).toMatchObject({ version: '0.3.27' });
+    });
   });
 
   describe('getTags / getTagsSince', () => {

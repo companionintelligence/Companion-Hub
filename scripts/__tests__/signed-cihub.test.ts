@@ -1,0 +1,73 @@
+/**
+ * Which releases' `cihub` programs this build installs. The signatures themselves are checked in
+ * packages/common/src/release/__tests__/signed-release.test.ts; this is what `cihub` does with the answer.
+ */
+import crypto from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { publicKeyHex } from '../../.github/scripts/sign-desktop-manifest.mjs';
+import { RELEASE_SERVERS, type ReleaseServer } from '../../packages/common/src/release/signed-release.js';
+import { signedCihubSha256, trustedReleaseServers, UnsignedReleaseError } from '../lib/signed-cihub.js';
+
+const SHA = 'a'.repeat(64);
+
+function server(base: string) {
+  const ed25519 = crypto.generateKeyPairSync('ed25519');
+  const slhDsa = crypto.generateKeyPairSync('slh-dsa-sha2-128s');
+  const trusted: ReleaseServer = {
+    base,
+    ed25519: [publicKeyHex(ed25519.privateKey)],
+    slhDsa: [publicKeyHex(slhDsa.privateKey)],
+  };
+  const publish = (version: string, body: object) => {
+    const manifest = Buffer.from(JSON.stringify({ version, platforms: {}, ...body }));
+    const url = `${base}/v${version}/manifest.json`;
+    const sign = (prefix: string, key: crypto.KeyObject) =>
+      Buffer.from(crypto.sign(null, Buffer.concat([Buffer.from(prefix), manifest]), key).toString('hex'));
+    return {
+      [url]: manifest,
+      [`${url}.sig`]: sign('companion-hub desktop update manifest v1\n', ed25519.privateKey),
+      [`${url}.slh-dsa.sig`]: sign('companion-hub desktop update manifest slh-dsa-sha2-128s v1\n', slhDsa.privateKey),
+    };
+  };
+  return { trusted, publish };
+}
+
+const production = server('https://dl.test');
+const dev = server('https://dl-dev.test');
+const files: Record<string, Buffer> = {
+  ...production.publish('0.3.28', { cihub: { 'cihub-linux-x64': { sha256: SHA } } }),
+  ...production.publish('0.3.27', {}),
+  ...dev.publish('0.3.29-1', { cihub: { 'cihub-linux-x64': { sha256: SHA } } }),
+};
+const read = async (url: string) => files[url] ?? null;
+const both = { servers: [production.trusted, dev.trusted], read };
+
+describe('trustedReleaseServers', () => {
+  it('takes only production releases in a production build, and dev ones too in any other', () => {
+    expect(trustedReleaseServers('production')).toEqual([RELEASE_SERVERS.production]);
+    for (const environment of ['dev', '', undefined]) {
+      expect(trustedReleaseServers(environment)).toEqual([RELEASE_SERVERS.production, RELEASE_SERVERS.dev]);
+    }
+  });
+});
+
+describe('signedCihubSha256', () => {
+  it('finds the release on whichever trusted server has it', async () => {
+    expect(await signedCihubSha256('v0.3.28', 'cihub-linux-x64', both)).toBe(SHA);
+    expect(await signedCihubSha256('v0.3.29-1', 'cihub-linux-x64', both)).toBe(SHA);
+    await expect(signedCihubSha256('v0.3.29-1', 'cihub-linux-x64', { servers: [production.trusted], read })).rejects.toThrow(
+      /v0\.3\.29-1 has no signed manifest at https:\/\/dl\.test\. It may still be being published/,
+    );
+  });
+
+  it('refuses a release whose signed manifest does not name the program, as every one before 0.3.28', async () => {
+    const failure = await signedCihubSha256('v0.3.27', 'cihub-linux-x64', both).catch((error: Error) => error);
+    expect(failure).toBeInstanceOf(UnsignedReleaseError);
+    expect(String(failure)).toMatch(/does not name cihub-linux-x64: that release is from before cihub was signed/);
+  });
+
+  it("refuses a manifest by another server's keys, and does not go on to the next server", async () => {
+    const servers = [{ ...production.trusted, ed25519: dev.trusted.ed25519 }, dev.trusted];
+    await expect(signedCihubSha256('v0.3.28', 'cihub-linux-x64', { servers, read })).rejects.toBeInstanceOf(UnsignedReleaseError);
+  });
+});

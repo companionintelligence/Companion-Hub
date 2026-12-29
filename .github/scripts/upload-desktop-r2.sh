@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Upload desktop release installers + manifest + latest.json to an R2 bucket.
+# Upload desktop release installers + install.sh + manifest + latest.json to an R2 bucket.
 #
 # Required env:
 #   R2_BUCKET          — e.g. dl-prod or dl-dev
 #   DOWNLOAD_BASE_URL  — public HTTPS origin, e.g. https://dl.ci.computer
 #   RELEASE_TAG        — e.g. v0.2.34
-#   MANIFEST_DIR       — manifest.json, manifest.json.sig and manifest.json.slh-dsa.sig from the
-#                        sign-manifest job
+#   MANIFEST_DIR       — manifest.json, manifest.json.sig, manifest.json.slh-dsa.sig and, when the run
+#                        built the Linux programs, install.sh, from the sign-manifest job
 #   CLOUDFLARE_API_TOKEN — a Cloudflare API token with Workers R2 Storage Bucket Item Write on R2_BUCKET
 #   CLOUDFLARE_ACCOUNT_ID — the account that owns R2_BUCKET
 #
@@ -45,18 +45,29 @@ const walk = (dir) => {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(full);
-    else if (/\.(dmg|msi|exe|deb|rpm)$/.test(entry.name)) {
+    else if (/\.(dmg|msi|exe|deb|rpm)$|^cihub-|^install\.sh$/.test(entry.name)) {
       local.set(crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex'), fs.statSync(full).size);
     }
   }
 };
 walk('artifacts');
+walk(path.dirname(process.argv[2]));
 for (const [platform, formats] of Object.entries(manifest.platforms || {})) {
   for (const [format, { sha256, size }] of Object.entries(formats)) {
     if (local.get(sha256) !== size) {
       console.error(`::error::manifest.json names a ${platform} ${format} (${sha256}) that is not among the artifacts being uploaded`);
       process.exit(1);
     }
+  }
+}
+// The cihub programs are on the GitHub release, from these same artifacts. install.sh is uploaded below.
+for (const [name, { sha256, size }] of Object.entries({
+  ...manifest.cihub,
+  ...(manifest.install_script ? { 'install.sh': manifest.install_script } : {}),
+})) {
+  if (local.get(sha256) !== size) {
+    console.error(`::error::manifest.json names ${name} (${sha256}) that is not among the release's files`);
+    process.exit(1);
   }
 }
 NODE
@@ -162,13 +173,17 @@ for f in artifacts/release-aarch64-unknown-linux-gnu/*.rpm; do
   [ -f "$f" ] && upload "${VERSION}/linux/rpm/arm/$(basename "$f")" "$f"
 done
 
+if [ -f "${MANIFEST_DIR}/install.sh" ]; then
+  upload "${VERSION}/install.sh" "${MANIFEST_DIR}/install.sh"
+fi
 
 # The signatures first: a client that finds the manifest must find its signatures too.
 upload "${VERSION}/manifest.json.sig" "${MANIFEST}.sig"
 upload "${VERSION}/manifest.json.slh-dsa.sig" "${MANIFEST}.slh-dsa.sig"
 upload "${VERSION}/manifest.json" "${MANIFEST}"
 
-# On production, the root latest.json is what stable clients follow, so it moves to this version only
+# On production, the root latest.json is what stable clients follow, and the root install.sh is what
+# people download to install the newest release, so they move to this version only
 # when the manifest has every key in REQUIRED_PLATFORMS. A partial run (for example a prerelease
 # dispatch with platforms=linux-windows) then leaves production on the previous version. The
 # per-version manifest above is uploaded either way, and the dev bucket always repoints as before.
@@ -184,9 +199,12 @@ if [ "${R2_BUCKET}" = "dl-prod" ]; then
 fi
 
 if [ -n "${missing_platforms}" ]; then
-  echo "::warning::Not repointing production latest.json to ${VERSION}; manifest is missing: ${missing_platforms}"
+  echo "::warning::Not repointing production latest.json and install.sh to ${VERSION}; manifest is missing: ${missing_platforms}"
   echo "Per-version manifest is at ${DOWNLOAD_BASE_URL}/${VERSION}/manifest.json; ${DOWNLOAD_BASE_URL}/latest.json is unchanged."
 else
+  if [ -f "${MANIFEST_DIR}/install.sh" ]; then
+    upload install.sh "${MANIFEST_DIR}/install.sh"
+  fi
   echo "{\"version\":\"${VERSION}\",\"date\":\"${DATE}\"}" > /tmp/latest.json
   upload latest.json /tmp/latest.json
   echo "Done. Feed: ${DOWNLOAD_BASE_URL}/latest.json"
