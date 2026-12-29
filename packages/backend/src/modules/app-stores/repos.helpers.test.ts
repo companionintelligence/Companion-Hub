@@ -13,6 +13,7 @@ import {
 import { RegistrationService } from '../registration/registration.service';
 import { EVERY_ADDRESS_FAILED, axiosEveryAddressFailed } from '@/tests/utils/network-failures';
 import axios from 'axios';
+import git from 'isomorphic-git';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mock, mockDeep } from 'vitest-mock-extended';
 import fs from 'node:fs';
@@ -46,6 +47,7 @@ vi.mock('node:child_process', () => ({
 }));
 
 vi.mock('axios');
+vi.mock('isomorphic-git');
 
 describe('ReposHelpers', () => {
   let service: ReposHelpers;
@@ -1007,6 +1009,53 @@ describe('ReposHelpers', () => {
       expect(result.message).toBe('APP_INSTALL_PORTAL_DOWNLOAD_FORBIDDEN');
     });
   });
+  describe('a git store that cannot be pulled', () => {
+    const repos = path.resolve('/tmp/data', 'repos');
+    const storePath = path.join(repos, 'my-store');
+    let onDisk: Set<string>;
+
+    beforeEach(() => {
+      // @ts-expect-error
+      configService.get.mockImplementation((key: string) => (key === '__prod__' ? true : { dataDir: '/tmp/data' }));
+      onDisk = new Set([repos, storePath]);
+      filesystemService.pathExists.mockImplementation(async (target) => onDisk.has(target));
+      filesystemService.removeDirectory.mockImplementation(async (target) => onDisk.delete(target));
+      vi.mocked(fs.promises.rename).mockImplementation(async (from, to) => {
+        if (onDisk.has(String(to))) throw new Error('ENOTEMPTY');
+        onDisk.delete(String(from));
+        onDisk.add(String(to));
+      });
+      vi.mocked(git.currentBranch).mockResolvedValue('main');
+      vi.mocked(git.fetch).mockRejectedValue(new Error('connect ECONNREFUSED'));
+    });
+
+    it('keeps its last catalog while the store is offline', async () => {
+      vi.mocked(git.clone).mockImplementation(async ({ dir }) => {
+        onDisk.add(dir); // isomorphic-git leaves the folder of a clone that failed
+        throw new Error('connect ECONNREFUSED');
+      });
+
+      const result = await service.pullRepo('http://store.test/repo.git', 'my-store');
+
+      expect(result).toMatchObject({ success: false, message: 'connect ECONNREFUSED' });
+      expect([...onDisk]).toEqual([repos, storePath]);
+      expect(filesystemService.removeDirectory).not.toHaveBeenCalledWith(storePath);
+    });
+
+    it('is replaced once a new clone is complete', async () => {
+      vi.mocked(git.clone).mockImplementation(async ({ dir }) => {
+        expect(onDisk.has(storePath)).toBe(true);
+        onDisk.add(dir);
+      });
+
+      const result = await service.pullRepo('http://store.test/repo.git', 'my-store');
+
+      expect(result.success).toBe(true);
+      expect(filesystemService.removeDirectory).toHaveBeenCalledWith(storePath);
+      expect([...onDisk]).toEqual([repos, storePath]);
+    });
+  });
+
   describe('repo id containment', () => {
     // A store slug has been user-supplied, and `repos/..` is the data directory itself: the
     // filesystem fence allows anything under DATA_DIR, so it is this check that stands between

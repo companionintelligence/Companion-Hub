@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HUB_SESSION_REFRESH_AFTER_MS, getHubSessionIssuedAt, markHubSessionIssuedAt, setTauriSessionId } from './api-fetch';
+import { HUB_SESSION_REFRESH_AFTER_MS, getHubSessionIssuedAt, setTauriSessionId } from './api-fetch';
 import {
   HUB_SESSION_CHECK_INTERVAL_MS,
   isHubSessionRefreshDue,
@@ -20,6 +20,7 @@ vi.mock('@/api-client/sdk.gen', () => ({
 
 vi.mock('@/lib/hub-runtime-mode', () => ({
   usesCrossOriginDesktopApi,
+  getHubRuntimeMode: () => 'browser',
 }));
 
 vi.mock('@/lib/session-expired', () => ({
@@ -93,15 +94,16 @@ describe('hub-session-refresh', () => {
     expect(HUB_SESSION_CHECK_INTERVAL_MS).toBe(6 * 60 * 60 * 1000);
   });
 
-  it('updates issue time for browser sessions without replacing a tauri token', async () => {
+  // The Hub ends the old session a minute later. A browser that dropped the answer was signed out then.
+  it('stores the renewed session in a browser too', async () => {
     usesCrossOriginDesktopApi.mockReturnValue(false);
-    markHubSessionIssuedAt(Date.now() - HUB_SESSION_REFRESH_AFTER_MS - 1_000);
+    setTauriSessionId('session-old', Date.now() - HUB_SESSION_REFRESH_AFTER_MS - 1_000);
 
-    refreshSession.mockResolvedValue(sdkOk({ sessionId: 'ignored-for-browser', issuedAt: 1_700_000_111_000 }));
+    refreshSession.mockResolvedValue(sdkOk({ sessionId: 'session-new', issuedAt: 1_700_000_111_000 }));
 
     await expect(refreshHubSessionIfDue()).resolves.toBe(true);
     expect(getHubSessionIssuedAt()).toBe(1_700_000_111_000);
-    expect(localStorage.getItem('ci-hub-session')).toBeNull();
+    expect(localStorage.getItem('ci-hub-session')).toBe('session-new');
   });
 
   it('handles expired sessions on refresh 401', async () => {
@@ -114,6 +116,6 @@ describe('hub-session-refresh', () => {
     });
 
     await expect(refreshHubSessionIfDue()).resolves.toBe(false);
-    expect(handleSessionExpired).toHaveBeenCalledOnce();
+    expect(handleSessionExpired).toHaveBeenCalledExactlyOnceWith('session-old');
   });
 });

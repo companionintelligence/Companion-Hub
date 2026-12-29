@@ -334,8 +334,24 @@ export function setTauriSessionId(id: string | null, issuedAt?: number) {
   }
 }
 
+/**
+ * The session every tab of this browser shares. Another tab may have signed in again or renewed the
+ * session since this one read it, and the session this tab remembers then ends within a minute.
+ */
+function readSharedBrowserSession(): string | null {
+  if (isMobileRuntime() || usesDesktopKeychain() || !usesPersistentSessionStorage()) {
+    return null;
+  }
+  try {
+    return localStorage.getItem(TAURI_SESSION_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
 export function getTauriSessionId(): string | null {
   if (tauriSessionId) {
+    tauriSessionId = readSharedBrowserSession() ?? tauriSessionId;
     return tauriSessionId;
   }
   if (usesDesktopKeychain()) {
@@ -395,7 +411,7 @@ export function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   return runtimeFetch(`${baseUrl}${path}`, { credentials, ...init, headers }).then((response) => {
     if (response.status === 401 && !isSessionExpiryExempt(path)) {
       void import('@/lib/session-expired')
-        .then(({ handleSessionExpired }) => handleSessionExpired())
+        .then(({ handleSessionExpired }) => handleSessionExpired(headers.get('X-CI-Hub-Session')))
         .catch(() => {
           // Non-fatal when the expiry handler chunk fails to load.
         });
