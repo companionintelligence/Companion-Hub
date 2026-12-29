@@ -7,7 +7,8 @@
 #
 # `pull_policy: always` is deliberate, not `if_not_present`: CI_HUB_IMAGE names a mutable,
 # CI-repushed tag (ghcr.io/companionintelligence/ci-hub:dev, updated on every merge), and
-# `if_not_present` would keep serving whatever was cached on first pull forever.
+# `if_not_present` would keep serving whatever was cached on first pull forever. For a release tag
+# the command itself fetches the signed image, and `up` runs with `--pull missing` to keep that one.
 services:
   ci-hub:
     image: ${CI_HUB_IMAGE}

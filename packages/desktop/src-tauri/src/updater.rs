@@ -11,7 +11,10 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::app_binary;
-use crate::hub_env::{default_update_cdn_base, default_update_cdn_host};
+use crate::hub_env::{
+    default_update_cdn_base, default_update_cdn_host, DEFAULT_PROD_UPDATE_CDN_BASE,
+    DEFAULT_PROD_UPDATE_CDN_HOST, HUB_STACK_IMAGE_REPO,
+};
 use crate::hub_manager::{self, PersistedLaunchMode};
 
 /// Bind all interfaces so the Hub container can reach this listener via
@@ -51,6 +54,15 @@ impl UpdateSource {
         Self {
             base: default_update_cdn_base().to_string(),
             host: default_update_cdn_host().to_string(),
+            allow_http: false,
+        }
+    }
+
+    /// The server of production releases, whatever this build is.
+    fn production() -> Self {
+        Self {
+            base: DEFAULT_PROD_UPDATE_CDN_BASE.to_string(),
+            host: DEFAULT_PROD_UPDATE_CDN_HOST.to_string(),
             allow_http: false,
         }
     }
@@ -216,6 +228,15 @@ struct ManifestJson {
     #[serde(default)]
     date: Option<String>,
     platforms: std::collections::HashMap<String, serde_json::Value>,
+    /// The Hub image by digest. Absent in a release from before it was listed.
+    #[serde(default)]
+    image: Option<ManifestImage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ManifestImage {
+    repository: String,
+    digest: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -636,10 +657,12 @@ fn fetch_latest_version(
     Ok(latest.version.trim_start_matches('v').to_string())
 }
 
-fn fetch_manifest(
+/// The manifest of release `version`, once both its signatures have been checked against `keys`.
+fn fetch_signed_manifest(
     client: &reqwest::blocking::Client,
     version: &str,
     source: &UpdateSource,
+    keys: &crate::update_signature::UpdateKeys,
 ) -> Result<ManifestJson, String> {
     let url = source.manifest_url(version);
     if !source.is_trusted(&url) {
@@ -670,7 +693,7 @@ fn fetch_manifest(
         &manifest,
         &String::from_utf8_lossy(&ed25519),
         &String::from_utf8_lossy(&slh_dsa),
-        &crate::update_signature::trusted_update_keys(),
+        keys,
     )?;
     serde_json::from_slice(&manifest)
         .map_err(|e| format!("Failed to parse manifest: {}", e))
@@ -682,9 +705,57 @@ fn fetch_manifest(
                     "Manifest version mismatch (expected {expected}, got {actual})"
                 ));
             }
-            check_manifest_date(manifest.date.as_deref(), option_env!("CI_HUB_BUILD_DATE"))?;
             Ok(manifest)
         })
+}
+
+fn fetch_manifest(
+    client: &reqwest::blocking::Client,
+    version: &str,
+    source: &UpdateSource,
+) -> Result<ManifestJson, String> {
+    let keys = crate::update_signature::trusted_update_keys();
+    let manifest = fetch_signed_manifest(client, version, source, &keys)?;
+    check_manifest_date(manifest.date.as_deref(), option_env!("CI_HUB_BUILD_DATE"))?;
+    Ok(manifest)
+}
+
+/// The digest Companion Intelligence signed for a Hub release's image. Its date is not checked: a Hub
+/// that updated itself can run a release from before this build of the desktop app was made.
+pub(crate) fn signed_hub_image_digest(release: &hub_manager::HubRelease) -> Result<String, String> {
+    signed_hub_image_digest_from(
+        release,
+        &UpdateSource::production(),
+        &crate::update_signature::production_update_keys(),
+    )
+}
+
+fn signed_hub_image_digest_from(
+    release: &hub_manager::HubRelease,
+    source: &UpdateSource,
+    keys: &crate::update_signature::UpdateKeys,
+) -> Result<String, String> {
+    let client = source.http_client(Duration::from_secs(30))?;
+    let version = match release {
+        hub_manager::HubRelease::Version(version) => version.clone(),
+        hub_manager::HubRelease::Newest => fetch_latest_version(&client, source)?,
+    };
+    let image = fetch_signed_manifest(&client, &version, source, keys)?.image;
+    image
+        .filter(|image| image.repository == HUB_STACK_IMAGE_REPO && is_image_digest(&image.digest))
+        .map(|image| image.digest)
+        .ok_or_else(|| {
+            format!("The signed manifest of release {version} names no Hub image. Releases up to 0.3.28 are from before it did")
+        })
+}
+
+fn is_image_digest(digest: &str) -> bool {
+    digest.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 /// Refuses a signed manifest dated before this build was made. Desktop Release stamps
@@ -2747,6 +2818,7 @@ mod tests {
             version: "1.0.0".to_string(),
             date: None,
             platforms,
+            image: None,
         };
         let artifact =
             resolve_download_artifact(&manifest, &UpdateSource::default_cdn(), current_host())
@@ -3233,6 +3305,60 @@ mod tests {
                 false,
             );
             assert!(result.is_err(), "{case}: {result:?}");
+        }
+    }
+
+    // The Hub image comes from GHCR, which holds no signing key. Only what the manifest names is pulled.
+    #[test]
+    fn the_hub_image_is_the_one_the_signed_manifest_names() {
+        use hub_manager::HubRelease;
+        let digest = format!("sha256:{}", "d".repeat(64));
+        let release = |repository: &str, digest: &str| {
+            serde_json::json!({
+                "version": "0.3.30",
+                "date": "2020-01-01T00:00:00Z",
+                "platforms": {},
+                "image": { "repository": repository, "digest": digest },
+            })
+        };
+        let keys = crate::update_signature::trusted_update_keys();
+        let digest_from = |base: &str, release: &HubRelease| {
+            let source = UpdateSource::from_base(base).expect("test source");
+            signed_hub_image_digest_from(release, &source, &keys)
+        };
+        let version = HubRelease::Version("0.3.30".to_string());
+
+        let base = serve_release("0.3.30", |_| Some(release(HUB_STACK_IMAGE_REPO, &digest)));
+        assert_eq!(digest_from(&base, &version), Ok(digest.clone()));
+        assert_eq!(digest_from(&base, &HubRelease::Newest), Ok(digest.clone()));
+        let missing = HubRelease::Version("0.3.31".to_string());
+        assert!(digest_from(&base, &missing).is_err());
+
+        let unsigned = serve_release_signed(
+            "0.3.30",
+            |_| Some(release(HUB_STACK_IMAGE_REPO, &digest)),
+            |_| (None, None),
+        );
+        assert!(digest_from(&unsigned, &version).is_err());
+    }
+
+    #[test]
+    fn a_signed_manifest_without_a_usable_hub_image_gives_no_digest() {
+        let release = hub_manager::HubRelease::Version("0.3.28".to_string());
+        let keys = crate::update_signature::trusted_update_keys();
+        let digest = format!("sha256:{}", "d".repeat(64));
+        for image in [
+            serde_json::Value::Null,
+            serde_json::json!({ "repository": "ghcr.io/somebody/ci-hub", "digest": digest }),
+            serde_json::json!({ "repository": HUB_STACK_IMAGE_REPO, "digest": "latest" }),
+        ] {
+            let base = serve_release("0.3.28", |_| {
+                Some(serde_json::json!({ "version": "0.3.28", "platforms": {}, "image": image }))
+            });
+            let source = UpdateSource::from_base(&base).expect("test source");
+            let error = signed_hub_image_digest_from(&release, &source, &keys)
+                .expect_err(&image.to_string());
+            assert!(error.contains("names no Hub image"), "{error}");
         }
     }
 

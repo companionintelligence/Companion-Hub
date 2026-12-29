@@ -1,7 +1,7 @@
 /**
  * `installNode` and the `cihub` already on a node: adopt it, or replace it with the one this run has.
  *
- * On 2026-09-20 `cihub fleet install --nodes core-1 --execute` with `GH_TOKEN` set — the default,
+ * On 2026-09-20 `cihub fleet install --nodes core-1 --execute` — the default,
  * `latest` — adopted a July 0.2.36 in `~/.local/bin` and then failed at `hub up + register`, because
  * that build predates the headless seed path. The compare only ran when `--cihub-version 0.2.72` was
  * typed. And the attempt that did try to replace it reported `✗ install cihub (0s) — ` with nothing
@@ -39,7 +39,7 @@ vi.mock('../lib/fleet-cihub-binary.js', async (importOriginal) => ({
   sha256File: () => 'deadbeef',
 }));
 
-import { type CihubBinarySource, GitHubRequestError } from '../lib/fleet-cihub-binary.js';
+import type { CihubBinarySource } from '../lib/fleet-cihub-binary.js';
 import { type InstallOptions, installNode } from '../lib/fleet-install.js';
 
 const linuxFacts = {
@@ -55,7 +55,7 @@ const linuxFacts = {
 };
 
 const node = { name: 'core-1', ip: '10.0.0.1' };
-const release: CihubBinarySource = { kind: 'release', token: 'ghp_x', version: 'v0.2.72', resolvedFrom: 'latest' };
+const release: CihubBinarySource = { kind: 'release', version: 'v0.2.72', resolvedFrom: 'latest' };
 const base: InstallOptions = { postgresPassword: 'a-long-enough-password', pairingCode: 'ABC123' };
 
 /** What `detectCihub` sees on the node: the path a login shell resolves, then `cihub version`. */
@@ -139,12 +139,12 @@ describe('installNode with a release the run resolved', () => {
 describe('installNode with nothing comparable on offer', () => {
   it('adopts what is there when there is no source, and says the version was not compared', async () => {
     nodeHas('0.2.36');
-    const unavailable: CihubBinarySource = { kind: 'unavailable', why: 'no cihub binary to install: releases are private', fix: ['Set GH_TOKEN.'] };
+    const unavailable: CihubBinarySource = { kind: 'unavailable', why: 'no cihub binary to install: no network', fix: ['Try again.'] };
     const report = await installNode(node, { ...base, cihubBinary: unavailable }, 'ci');
     const cihub = report.steps.find((s) => s.name === 'cihub');
     expect(cihub).toMatchObject({ ok: true, skipped: true });
     expect(cihub?.detail).toBe(
-      'already installed (0.2.36) at /home/ci/.local/bin/cihub — version not compared: no cihub binary to install: releases are private',
+      'already installed (0.2.36) at /home/ci/.local/bin/cihub — version not compared: no cihub binary to install: no network',
     );
     expect(mocks.sshStreamFile).not.toHaveBeenCalled();
   });
@@ -180,12 +180,12 @@ describe('installNode with nothing comparable on offer', () => {
     expect(named.steps.find((s) => s.name === 'install cihub')?.detail).not.toContain('signed');
   });
 
-  it('answers a rate-limited download with the limit, not with "run it again"', async () => {
+  it('says how to get round a download that failed', async () => {
     nodeHas('0.2.36');
-    mocks.downloadReleaseAsset.mockRejectedValue(new GitHubRequestError('GitHub release lookup failed: HTTP 403', 403));
+    mocks.downloadReleaseAsset.mockRejectedValue(new Error('could not reach github.com: Unable to connect'));
     const report = await installNode(node, { ...base, cihubBinary: { kind: 'release', version: 'v0.2.72' } }, 'ci');
     const install = report.steps.find((s) => s.name === 'install cihub');
-    expect(install?.detail).toMatch(/60 API requests an hour without a token: wait for the limit to reset/);
+    expect(install?.detail).toMatch(/could not reach github\.com.*pass --cihub-binary/);
   });
 
   it('installs on a node with no cihub at all, without a compare to report', async () => {

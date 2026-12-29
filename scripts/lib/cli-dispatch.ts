@@ -26,6 +26,7 @@ import { runModelsCommand, runPublicWebCommand, setMcpState } from './cli-models
 import { runFleetCommand } from './cli-fleet.js';
 import { runComposeRefreshCommand } from './cli-compose-refresh.js';
 import { runPoolCommand } from './cli-pool.js';
+import { runPullImageCommand } from './hub-image.js';
 import { confirmDestructiveAction } from './cli-prompt.js';
 import { registerHub, showDeviceId, showSetupCode } from './cli-register.js';
 import { isApplianceMode } from './cli-repo-context.js';
@@ -255,6 +256,11 @@ export async function runCli(rawArgs: string[]) {
   if (first === 'compose') {
     if (args[1] !== 'refresh') usageAndExit(`Unknown compose command: ${args[1] ?? '(none)'}. Try: ${BASE_COMMAND} compose refresh`);
     await runComposeRefreshCommand(args.slice(2));
+    return;
+  }
+
+  if (first === 'pull-image') {
+    await runPullImageCommand(args.slice(1));
     return;
   }
 

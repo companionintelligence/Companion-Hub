@@ -42,7 +42,7 @@ Three facts shape the design:
 
 10. **The Hub's signed release manifest covers more.** The manifest that ADR 003 signs with both keys also lists the six `cihub` program files, with their SHA-256, and the Hub image by digest.
 11. **Each release has its own `install.sh`** on `dl.ci.computer`, with that release's checksums written into it. It refuses a download that does not match.
-12. **`cihub self-update` and the Hub's own update check the signed manifest**, and pull the image by digest.
+12. **`cihub self-update` and the Hub's own update check the signed manifest**, and pull the image by digest. So does everything else that downloads a released Hub image: `cihub up`, `cihub pool update` (and `cihub fleet update`, which runs it on each node), `scripts/updater/update.sh` through `cihub pull-image`, and the desktop app.
 13. **Companion OS checks the manifest** before it builds a Hub into its image.
 
 ## Rollout
@@ -59,8 +59,9 @@ To change a key, add the new public key beside the old one in Marketplace and in
 - **Stolen signing keys.** Both keys of an environment are on the same GitHub Environment, so a theft there gets both. As in ADR 003, the second signature guards against a broken algorithm.
 - **A bad change that is merged and deployed.** The signature proves that an app came from the Marketplace repository. Review and the promotion gates decide what belongs in it.
 - **The first `install.sh`.** Someone who runs it for the first time relies on HTTPS, unless they compare its checksum by hand.
-- **The first Hub image, and the updates that the Hub does not make itself.** `cihub up`, `cihub pool update`, `cihub fleet update`, `scripts/updater/update.sh`, and the desktop app still pull the Hub image by tag. The signed manifest names its digest now, so they can check it too in a later change.
-- **A GitHub that withholds news.** GitHub names the newest `cihub`. It can keep naming an old release, but not make a `cihub` go back to one without being asked.
+- **Development images.** `:dev` and `:staging` move with every deploy, and only a release makes a signed manifest. They are pulled by tag, and `cihub` says that nothing checks them.
+- **A Hub image that is already on the computer.** When the signed one can't be checked or downloaded, `cihub up` and the desktop app start the copy they have, so that a Hub without internet still starts.
+- **A download server that withholds news.** `latest.json` on it says which release is the newest `cihub` and which one `:latest` is. It isn't signed, so whoever controls that server can name an older signed release there. A `cihub` doesn't go back to an older one without being asked.
 - **The production lab draft.** Glasses Bridge can be staged for lab devices on the production Portal without being published. It isn't in the production list, so those devices see it as not signed.
 - **What the store shows.** Descriptions and pictures are not in the list. They are never installed or run.
 - **A Portal that withholds news.** Portal can keep serving the last list and not mention a newer one. It cannot serve one older than a Hub has already accepted. A list has no expiry date, because an appliance has to keep working when no deploy happens for months.

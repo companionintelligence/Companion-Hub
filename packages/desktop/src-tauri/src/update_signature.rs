@@ -71,10 +71,19 @@ pub(crate) struct UpdateKeys {
 
 /// The keys this binary accepts: production's in a production build, dev's otherwise.
 pub(crate) fn trusted_update_keys() -> UpdateKeys {
-    let production = matches!(
+    update_keys(matches!(
         option_env!("CI_HUB_ENVIRONMENT").map(str::trim),
         Some("production")
-    );
+    ))
+}
+
+/// The keys of production releases, whatever this build is: only those publish a Hub image under a
+/// version or as `latest`.
+pub(crate) fn production_update_keys() -> UpdateKeys {
+    update_keys(true)
+}
+
+fn update_keys(production: bool) -> UpdateKeys {
     let (ed25519, slh_dsa) = if production {
         (PRODUCTION_UPDATE_KEYS, PRODUCTION_UPDATE_KEYS_SLH_DSA)
     } else {

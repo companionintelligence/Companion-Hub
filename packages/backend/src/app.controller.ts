@@ -18,6 +18,7 @@ import { RegistrationService } from '@/modules/registration/registration.service
 import type { UserDto } from './modules/user/dto/user.dto';
 import { ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { LoggerService } from '@/core/logger/logger.service';
+import { runningHubVersion } from '@/core/build-info/hub-build-info';
 import { TranslatableError } from '@/common/error/translatable-error';
 import { CloudflareClientService } from './modules/cloudflare/cloudflare-client.service';
 import { TailscaleService } from './modules/tailscale/tailscale.service';
@@ -173,7 +174,7 @@ export class AppController {
 
       try {
         const config = this.configuration.getConfig();
-        currentVersion = config.version || defaults.version.current;
+        currentVersion = runningHubVersion(config.version) || defaults.version.current;
       } catch (configError) {
         this.logger.error('Failed to get config:', configError);
       }

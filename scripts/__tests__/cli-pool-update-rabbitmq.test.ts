@@ -29,6 +29,10 @@ vi.mock('../lib/cli-proc.js', async (importOriginal) => ({
   }),
   // Not a git checkout, and no running Hub container to read compose labels from.
   runCapture: vi.fn(() => ({ ok: false, stdout: '' })),
+  runBestEffort: vi.fn((cmd: string, args: string[]) => {
+    events.push({ kind: cmd, args, password: passwordInEnvFile() });
+    return true;
+  }),
   runScript: vi.fn(async (_label: string, fn: () => unknown) => fn()),
 }));
 
@@ -36,6 +40,12 @@ vi.mock('../sync-rabbitmq-password.js', () => ({
   syncRabbitmqPasswordFromEnv: vi.fn(async (envFile: string) => {
     events.push({ kind: 'sync', args: [envFile], password: passwordInEnvFile() });
   }),
+}));
+
+const newestSignedRelease = vi.hoisted(() => vi.fn());
+vi.mock('../lib/signed-cihub.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/signed-cihub.js')>()),
+  newestSignedRelease,
 }));
 
 vi.mock('../lib/postgres-version.js', () => ({ settlePostgresVersion: vi.fn(() => ({ CI_HUB_POSTGRES_VERSION: '17' })) }));
@@ -67,11 +77,16 @@ vi.mock('../lib/cli-ui.js', async (importOriginal) => ({
 }));
 
 const { runPoolCommand } = await import('../lib/cli-pool.js');
-const { run } = await import('../lib/cli-proc.js');
+const { run, runCapture } = await import('../lib/cli-proc.js');
 const { settlePostgresVersion } = await import('../lib/postgres-version.js');
+
+const REPO = 'ghcr.io/companionintelligence/ci-hub';
+const DIGEST = `sha256:${'d'.repeat(64)}`;
 
 beforeEach(() => {
   events.length = 0;
+  vi.stubEnv('CI_HUB_IMAGE', undefined);
+  newestSignedRelease.mockReset().mockResolvedValue({ version: '0.3.31', cihub: new Map(), image: { repository: REPO, digest: DIGEST } });
   state.dir = mkdtempSync(path.join(tmpdir(), 'pool-update-rabbitmq-'));
   state.envFile = path.join(state.dir, '.env.prod');
   vi.stubGlobal(
@@ -82,6 +97,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
+  process.exitCode = undefined;
   vi.unstubAllGlobals();
   rmSync(state.dir, { recursive: true, force: true });
 });
@@ -136,5 +153,37 @@ describe('cihub pool update', () => {
       .slice(-2);
     expect(compose.map(([, args]) => args.includes('up'))).toEqual([false, true]);
     for (const [, , env] of compose) expect(env).toMatchObject({ CI_HUB_POSTGRES_VERSION: '17' });
+  });
+
+  // Nothing in the env file names an image here, so it is the newest production release.
+  it('has compose pull the other images only, and starts the Hub on the digest that was signed', async () => {
+    writeFileSync(state.envFile, 'RABBITMQ_PASSWORD=already-strong\n', { mode: 0o600 });
+    vi.mocked(runCapture).mockImplementation((_cmd, args) =>
+      args.includes('--services') ? { ok: true, stdout: 'ci-hub-db\nci-hub\nci-hub-queue' } : { ok: false, stdout: '' },
+    );
+
+    await runPoolCommand(['update']);
+
+    const docker = events.filter((event) => event.kind === 'docker').map((event) => event.args.join(' '));
+    expect(docker).toEqual([
+      expect.stringMatching(/ pull ci-hub-db ci-hub-queue$/),
+      `pull ${REPO}@${DIGEST}`,
+      `tag ${REPO}@${DIGEST} ${REPO}:latest`,
+      expect.stringMatching(/ up .*--pull missing$/),
+    ]);
+    // The tag, not the digest: the Hub offers updates only where the env file names a release or a channel.
+    expect(readFileSync(state.envFile, 'utf-8')).toContain(`CI_HUB_IMAGE=${REPO}:latest\n`);
+  });
+
+  it('changes nothing when nobody signed the release', async () => {
+    const before = 'RABBITMQ_PASSWORD=admin\n';
+    writeFileSync(state.envFile, before, { mode: 0o600 });
+    newestSignedRelease.mockRejectedValue(new Error('release v0.3.31 has no signed manifest'));
+
+    await runPoolCommand(['update']);
+
+    expect(process.exitCode).toBe(1);
+    expect(events).toEqual([]);
+    expect(readFileSync(state.envFile, 'utf-8')).toBe(before);
   });
 });

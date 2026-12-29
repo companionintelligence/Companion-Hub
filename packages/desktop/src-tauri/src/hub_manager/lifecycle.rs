@@ -366,6 +366,8 @@ fn start_hub_inner(
     let saved_hash = std::fs::read_to_string(&hash_path).ok();
     let should_refresh_stack = env_changed || saved_hash.as_deref() != Some(config_hash.as_str());
     START_RECREATE_PENDING.store(should_refresh_stack, Ordering::SeqCst);
+    // Also when nothing changed: an image that was cleaned up since would be fetched by its tag below.
+    ensure_hub_release_image(compose_path, env_path, data_dir, should_refresh_stack)?;
     if should_refresh_stack {
         let _ = append_desktop_log_for(
             data_dir,
@@ -540,9 +542,15 @@ fn start_hub_inner(
             "--remove-orphans".to_string(),
         ];
         if should_refresh_stack {
+            // A release is here by now, checked, and always pulling would fetch its tag again.
+            let pull = if hub_release_of(&hub_image_in(env_path)).is_some() {
+                "missing"
+            } else {
+                "always"
+            };
             compose_up_args.extend([
                 "--pull".to_string(),
-                "always".to_string(),
+                pull.to_string(),
                 "--force-recreate".to_string(),
             ]);
         }
@@ -765,11 +773,58 @@ pub(crate) fn hung_pull_message(missing: &[String]) -> String {
     )
 }
 
-/// Pull all stack images before compose up when configuration changed.
+/// Pull the stack's images before compose up when configuration changed. The Hub's own is left out
+/// when it is a release: see [`ensure_hub_release_image`].
 pub fn pull_stack_images(
     compose_path: &Path,
     env_path: &Path,
     data_dir: &Path,
+) -> Result<(), StackPullError> {
+    if hub_release_of(&hub_image_in(env_path)).is_none() {
+        return run_compose_pull(compose_path, env_path, data_dir, &[], None);
+    }
+    let output = docker_command()
+        .envs(compose_env_file_vars(env_path))
+        .args([
+            "compose",
+            "--env-file",
+            &env_path.to_string_lossy(),
+            "--project-name",
+            "ci-hub",
+            "-f",
+            &compose_path.to_string_lossy(),
+            "config",
+            "--services",
+        ])
+        .output()
+        .map_err(|e| StackPullError::Failed(format!("Failed to run docker compose config: {e}")))?;
+    let listed = String::from_utf8_lossy(&output.stdout);
+    let services = services_besides_hub(&listed);
+    // No service would mean every service to compose, the Hub's tag included.
+    if !output.status.success() || services.is_empty() {
+        return Err(StackPullError::Failed(format!(
+            "docker compose config listed no services. {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    run_compose_pull(compose_path, env_path, data_dir, &services, None)
+}
+
+pub(crate) fn services_besides_hub(listed: &str) -> Vec<&str> {
+    listed
+        .split_whitespace()
+        .filter(|service| *service != HUB_CONTAINER)
+        .collect()
+}
+
+/// `docker compose pull` of `services`, or of all of them when none is named. `hub_image` stands in
+/// for the env file's `CI_HUB_IMAGE`.
+pub(crate) fn run_compose_pull(
+    compose_path: &Path,
+    env_path: &Path,
+    data_dir: &Path,
+    services: &[&str],
+    hub_image: Option<&str>,
 ) -> Result<(), StackPullError> {
     let _ = append_desktop_log_for(
         data_dir,
@@ -788,6 +843,10 @@ pub fn pull_stack_images(
             &compose_path.to_string_lossy(),
             "pull",
         ]);
+        command.args(services);
+        if let Some(image) = hub_image {
+            command.env("CI_HUB_IMAGE", image);
+        }
         let run = run_until_quiet(command, PULL_QUIET_LIMIT).map_err(|e| {
             StackPullError::Failed(format!("Failed to run docker compose pull: {}", e))
         })?;

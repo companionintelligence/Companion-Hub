@@ -112,7 +112,7 @@ fn build_version() -> Option<&'static str> {
 /// The pipeline publishes unprefixed tags (`ci-hub:0.2.45`), so any `v` spelling that
 /// reaches us — a legacy tag from the retired workflow, or a hand-edited `.env` — must be
 /// normalized before it is written back as an image reference, or the pull 404s.
-fn normalize_version_tag(version: &str) -> &str {
+pub(crate) fn normalize_version_tag(version: &str) -> &str {
     version.trim().trim_start_matches('v')
 }
 
@@ -273,7 +273,7 @@ fn is_floating_image_tag(tag: &str) -> bool {
 /// the desktop and the backend updater both use the unprefixed form. Callers strip the
 /// prefix before parsing, so accepting it here keeps a `v`-tagged pin from silently
 /// falling through to the build-time fallback version.
-fn is_version_image_tag(tag: &str) -> bool {
+pub(crate) fn is_version_image_tag(tag: &str) -> bool {
     let core = normalize_version_tag(tag);
 
     // `+` is outside the legal Docker tag alphabet, so build metadata can never be pulled.

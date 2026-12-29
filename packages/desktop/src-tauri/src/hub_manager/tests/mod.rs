@@ -12,6 +12,7 @@ mod database_version;
 mod docker_access;
 mod docker_versions;
 mod host_probe;
+mod hub_image;
 mod installers;
 mod lifecycle;
 mod logging;

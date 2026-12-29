@@ -190,12 +190,15 @@ const appScopedEventSchema = z.object({
  */
 const hubHelloEventSchema = z.object({
   event: z.literal('hub_hello'),
-  /** The install env file's `CI_HUB_VERSION`, which the pending-update flow compares. */
+  /**
+   * The version the Hub runs, as the page's `version.current` gives it: the image's build stamp, or the
+   * install's `CI_HUB_VERSION` on an unstamped image. The pending-update flow compares it.
+   */
   version: z.string(),
   /**
    * The running image's build stamp, as `GET /api/hub/build` reports it. Image builds give it the
-   * same value as the page bundle's version, so the stale-tab check compares this, not `version`,
-   * which can name another release. Absent on an unstamped image.
+   * same value as the page bundle's version, so the stale-tab check compares this. Absent on an
+   * unstamped image, where `version` can name another release.
    */
   buildVersion: z.string().optional(),
   /**

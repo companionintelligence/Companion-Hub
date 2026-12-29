@@ -35,7 +35,6 @@ vi.mock('../lib/cli-ui.js', async (importOriginal) => ({
 
 const { runSelfUpdateCommand } = await import('../lib/cli-update.js');
 const { printMessageBox } = await import('../lib/cli-ui.js');
-const { GitHubRequestError } = await import('../lib/fleet-cihub-binary.js');
 
 type Snapshot = NonNullable<Parameters<typeof runSelfUpdateCommand>[1]>;
 const snapshot = { stack: { version: '0.3.6' } } as unknown as Snapshot;
@@ -123,7 +122,7 @@ describe.skipIf(process.platform === 'win32')('cihub self-update output', () => 
     expect(lastBox()[1]).toContain('Release v0.3.6: its sha256 is the one Companion Intelligence signed for the release.');
   });
 
-  it('does not go back to an older release because GitHub calls it the newest, only when it is named', async () => {
+  it('does not go back to an older release because the download server calls it the newest, only when it is named', async () => {
     vi.stubEnv('CIHUB_BUILD_VERSION', '0.3.28');
     downloaded('v0.3.27');
 
@@ -139,16 +138,15 @@ describe.skipIf(process.platform === 'win32')('cihub self-update output', () => 
     vi.unstubAllEnvs();
   });
 
-  it("answers a rate limit with the limit and self-update's own way round it", async () => {
-    mocks.downloadReleaseAsset.mockReset().mockRejectedValue(new GitHubRequestError('GitHub release lookup failed: HTTP 403', 403));
+  it("answers a failed download with self-update's own way round it", async () => {
+    mocks.downloadReleaseAsset.mockReset().mockRejectedValue(new Error('could not reach github.com: Unable to connect'));
     await runSelfUpdateCommand([], snapshot);
     const [title, lines] = lastBox();
     expect(title).toBe('Self-update failed');
     const text = lines.join('\n');
-    expect(text).toMatch(/60 API requests an hour without a token: wait for the limit to reset/);
     expect(text).toMatch(
       /download cihub-\S+ from https:\/\/github\.com\/companionintelligence\/Companion-Hub\/releases and replace \/usr\/local\/bin\/cihub by hand/,
     );
-    expect(text).not.toMatch(/--cihub-binary|release exists/);
+    expect(text).not.toMatch(/--cihub-binary/);
   });
 });

@@ -18,6 +18,12 @@ const mocks = vi.hoisted(() => ({
   nodes: [] as import('../lib/fleet-roster.js').FleetNode[],
 }));
 
+// Which release `latest` is comes from the download server. Nothing here needs one, so it isn't asked.
+vi.mock('../lib/signed-cihub.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/signed-cihub.js')>()),
+  findSignedRelease: vi.fn(async () => Promise.reject(new Error('not asked in this test'))),
+}));
+
 vi.mock('../lib/fleet-roster.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/fleet-roster.js')>()),
   loadFleetRoster: () => ({ nodes: mocks.nodes, source: 'test-roster', dropped: [] }),
@@ -44,7 +50,6 @@ type InstallOpts = import('../lib/fleet-install.js').InstallOptions;
 
 let configHome: string;
 const savedXdg = process.env.XDG_CONFIG_HOME;
-const savedTokens = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
 const savedGap = process.env.CIHUB_PAIRING_GAP;
 const printed = () => (console.log as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => stripAnsi(String(c[0]))).join('\n');
 
@@ -52,8 +57,6 @@ beforeEach(() => {
   configHome = mkdtempSync(join(tmpdir(), 'cihub-xdg-'));
   process.env.XDG_CONFIG_HOME = configHome;
   process.env.CIHUB_POSTGRES_PASSWORD = 'a-long-enough-password';
-  delete process.env.GH_TOKEN;
-  delete process.env.GITHUB_TOKEN;
   delete process.env.CIHUB_PAIRING_GAP;
   process.exitCode = undefined;
   vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -74,10 +77,6 @@ afterEach(() => {
   else process.env.XDG_CONFIG_HOME = savedXdg;
   if (savedGap === undefined) delete process.env.CIHUB_PAIRING_GAP;
   else process.env.CIHUB_PAIRING_GAP = savedGap;
-  for (const [name, value] of Object.entries(savedTokens)) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
   rmSync(configHome, { recursive: true, force: true });
   vi.restoreAllMocks();
 });

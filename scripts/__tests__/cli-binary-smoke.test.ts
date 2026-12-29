@@ -322,7 +322,8 @@ describe('compiled cihub binary', () => {
    */
   it.skipIf(skipSuite)('runs `pool update` past the drifted-stack log that crashed v0.2.67', () => {
     const args = ['pool', 'update'];
-    const { output } = runCli(args);
+    // A release would be looked up on the download server first, and nothing here leaves the machine.
+    const { output } = runCli(args, { env: { CI_HUB_IMAGE: 'ghcr.io/companionintelligence/ci-hub:dev' } });
 
     expectNoCrash(args, output);
     expect(output).toContain('using the running stack: container ci-hub, project companion-hub');

@@ -17,6 +17,7 @@ import { buildComposeBaseArgs } from './hub-context.js';
 import { composeArgsFromIdentity, type ComposeIdentity } from './compose-discovery.js';
 import { runCapture } from './cli-proc.js';
 import type { HubEnv } from './cli-types.js';
+import { HUB_IMAGE_REPO } from './fleet-image.js';
 
 /**
  * The one compose file this whole command exists to route around: `docker-compose.prod.yml`
@@ -88,6 +89,22 @@ export function composeFilesForPoolUpdate(cwd: string, baseComposeFiles: string[
   return { files: [...baseComposeFiles, PULL_IMAGE_OVERLAY], overlayApplied: true };
 }
 
+/**
+ * The running stack, with the pull-image overlay among its compose files.
+ *
+ * Those files are the ones it was last started from, not this checkout's defaults. A stack started from a
+ * checkout's `docker-compose.prod.yml` alone has nothing that names an image, so `up --no-build` looked for
+ * `ci-hub-ci-hub:latest` and stopped (2026-12-29). The overlay sits next to that file. A seeded compose
+ * file has none next to it, and names the image itself.
+ */
+export function withPullImageOverlay(identity: ComposeIdentity | null): ComposeIdentity | null {
+  const [base] = identity?.configFiles ?? [];
+  if (!identity || !base) return identity;
+  const overlay = path.join(path.dirname(base), PULL_IMAGE_OVERLAY);
+  if (identity.configFiles.includes(overlay) || !existsSync(overlay)) return identity;
+  return { ...identity, configFiles: [...identity.configFiles, overlay] };
+}
+
 /** Where the image this command deploys came from — printed, because the wrong source is a downgrade. */
 export type PoolUpdateImageSource = 'process-env' | 'env-file' | 'channel-default';
 
@@ -100,7 +117,7 @@ export type PoolUpdateImageSource = 'process-env' | 'env-file' | 'channel-defaul
  * Until now this function never looked at that file, so an operator's explicit digest was discarded
  * in favour of a channel tag, or of a value from some other file. On an appliance that is a
  * **downgrade**: `resolveHubContext` forces `env` to `prod` whatever argument was typed, so
- * `cihub pool update dev` fell through to `…/ci-hub:prod` — a tag the fleet does not publish to.
+ * `cihub pool update dev` fell through to the production tag.
  *
  * Precedence, and why:
  *
@@ -120,7 +137,8 @@ export function resolvePoolUpdateImage(input: { env: HubEnv; processValue: strin
   if (fromProcess) return { image: fromProcess, source: 'process-env' };
   const fromFile = input.envFileValue?.trim();
   if (fromFile) return { image: fromFile, source: 'env-file' };
-  return { image: `ghcr.io/companionintelligence/ci-hub:${input.env}`, source: 'channel-default' };
+  // Production releases go out as `:latest`; there is no `:prod`.
+  return { image: `${HUB_IMAGE_REPO}:${input.env === 'prod' ? 'latest' : input.env}`, source: 'channel-default' };
 }
 
 /** How the chosen image is described on the line `pool update` prints before it pulls. */
@@ -152,8 +170,9 @@ export function buildPoolUpdateComposeArgs(
     // `--no-build` because the published image IS the artifact being deployed. Two fleet nodes carry
     // a compose file with a build stanza and no npm auth token, so an update that is allowed to fall
     // back to building fails on `pnpm install --frozen-lockfile` instead of pulling the image that
-    // was already built for them.
-    upArgs: [...base, 'up', '-d', '--remove-orphans', '--no-build'],
+    // was already built for them. `--pull missing` because the image is here by now, checked: the
+    // overlay's `pull_policy: always` would fetch the tag again and run whatever it names (hub-image.ts).
+    upArgs: [...base, 'up', '-d', '--remove-orphans', '--no-build', '--pull', 'missing'],
   };
 }
 

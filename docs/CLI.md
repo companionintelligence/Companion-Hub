@@ -405,6 +405,18 @@ A Hub the desktop app runs is refused: the app copies its own compose file over 
 starts the Hub, so a refresh would last only until then. Update the desktop app there instead. The dry
 run still lists the differences.
 
+### `cihub pull-image`
+
+```bash
+cihub pull-image ghcr.io/companionintelligence/ci-hub:0.3.30
+```
+
+Downloads a Hub image and gives it that tag on this computer. For a release, and for `:latest`, the
+digest comes from the release's signed manifest, as [Which image it deploys](#which-image-it-deploys)
+describes; without one that names the image, nothing is downloaded and the exit code is 1. `cihub up`
+and `cihub pool update` do this themselves. The command is for a script that runs compose itself, such
+as `scripts/updater/update.sh`. Follow it with `docker compose up --pull missing`.
+
 ### `cihub self-update`
 
 ```bash
@@ -430,20 +442,15 @@ It refuses, with the right command instead, when:
 | Running from a source checkout | There is no binary to replace — `git pull`, then `node scripts/build-standalone-cli.cjs` |
 | Windows | Windows cannot replace a running executable |
 
-It needs no GitHub token: the repository and its release assets are public. Without one, GitHub
-allows 60 API requests an hour per public IP address, shared by every machine behind that address. A
-self-update uses one of them, to look up the release. The binary comes from the release's public
-download address, which doesn't count. When `GH_TOKEN` or `GITHUB_TOKEN` is set it is sent along,
-which raises the limit.
-
-GitHub only names the release and serves the file. The sha256 that the download has to match comes from
-the release's manifest on `dl.ci.computer`, which Companion Intelligence signs with two keys
-([ADR 006](adr/006-signed-catalog-and-install.md)). Nothing is installed when:
+GitHub only serves the file. The release and the sha256 that the download has to match come from the
+release's manifest on `dl.ci.computer`, which Companion Intelligence signs with two keys
+([ADR 006](adr/006-signed-catalog-and-install.md)). GitHub's API isn't used, so its limit of 60 requests
+an hour for each public IP address doesn't apply, and no token is needed. Nothing is installed when:
 
 - the release has no signed manifest. A new release gets its manifest last, so try again in a few minutes;
-- the manifest does not name this program. Releases up to 0.3.27 are from before `cihub` was in it;
+- the manifest does not name this program. Releases up to 0.3.28 are from before `cihub` was in it;
 - the download differs from the signed sha256;
-- GitHub names a newest release that is older than this `cihub`. To go back on purpose, use `--to`.
+- the download server names a newest release that is older than this `cihub`. To go back on purpose, use `--to`.
 
 A production `cihub` takes production releases only. A dev build or a source checkout also takes dev
 releases, from `dl-dev.ci.computer`. `cihub fleet install` checks its download in the same way. A file that
@@ -992,7 +999,7 @@ token, or any `TAILSCALE_OAUTH_*` value.
 
 ### `cihub pool update`
 
-Pull `ghcr.io/companionintelligence/ci-hub:<env>` and redeploy. Unlike `cihub up`/`cihub setup`, this
+Pull the Hub's published image and redeploy. Unlike `cihub up`/`cihub setup`, this
 never passes `--build` — it exists for the fleet node that has no GitHub Packages token and therefore
 cannot build the image at all, which used to mean shipping a `docker save | docker load` by hand,
 per node, every update.
@@ -1022,7 +1029,7 @@ overrides the pin in the env file Compose was handed, and the resolution order i
 |---|---|---|
 | 1 | `CI_HUB_IMAGE` in the command's environment | `CI_HUB_IMAGE=<ref> cihub pool update` — a deliberate one-off roll |
 | 2 | `CI_HUB_IMAGE` in the env file **Compose actually reads** | the node's standing pin |
-| 3 | `ghcr.io/companionintelligence/ci-hub:<env>` | last resort, for a node that pins nothing |
+| 3 | `ghcr.io/companionintelligence/ci-hub:<env>`, or `:latest` for `prod` | last resort, for a node that pins nothing |
 
 Source 2 is read from the file named by the running container's
 `com.docker.compose.project.environment_file` label, not from the file this CLI would otherwise
@@ -1031,8 +1038,20 @@ names the reference **and** which of the three sources chose it.
 
 Before this order existed the env file was not consulted at all, so an explicit digest an operator
 had written lost to the channel tag — which on an appliance is a **downgrade**, since
-`resolveHubContext` forces `prod` whatever env argument was typed and the fleet does not publish to
-`:prod`.
+`resolveHubContext` forces `prod` whatever env argument was typed.
+
+A tag on GHCR can be moved by whoever can push there, so what is pulled depends on the reference:
+
+- **A release (`:0.3.30`), or `:latest`:** the digest that the release's manifest on `dl.ci.computer`
+  names, which Companion Intelligence signs with two keys
+  ([ADR 006](adr/006-signed-catalog-and-install.md)). The image then gets the tag on this computer.
+  Without a signed manifest that names it, nothing is updated. Releases up to 0.3.28 name no image there.
+- **`:dev` and `:staging`:** the tag itself. They move with every deploy, which signs nothing, and the
+  command says so. Pin a digest to choose one build.
+- **A digest, or an image from another repository:** as it is named.
+
+`cihub up` does the same. When it can't check or download the image, it starts the copy that is already
+on the machine and says why; without a copy it stops.
 
 #### It records what it deployed
 
@@ -1751,15 +1770,11 @@ ran `register` against 0.2.70 and 0.2.61 Hubs, and both codes were spent.
 
 The **`cihub` binary** comes from this machine, not from the node. The run fetches the release
 asset here (once per architecture, verified to be an ELF binary) and streams it down the SSH session
-it already holds. The asset is checked against the sha256 GitHub publishes for it and refused when it
-differs. When GitHub publishes none it is installed anyway. The node's `install cihub` line then says
-only TLS vouched for it. Or pass `--cihub-binary <path>` to a `cihub-linux-x64` /
-`cihub-linux-arm64` asset already on disk. `--cihub-version <tag>` pins which release it fetches
-(default `latest`). No GitHub token is needed: the repository and its release assets have been
-public since 2026-09-30. A `GH_TOKEN` or `GITHUB_TOKEN` in this machine's environment is still sent
-(it raises GitHub's limit of 60 unauthenticated API requests an hour). It never reaches a node.
-While the repository was private, the first installer had each node fetch the asset itself and every
-node got a 404. Before any node is dialled, the run resolves what it has to a version: `latest` becomes the tag GitHub names right now, printed on the
+it already holds. The asset has to match the sha256 in the release's signed manifest, as for
+[`cihub self-update`](#cihub-self-update), and is not installed otherwise. Or pass `--cihub-binary <path>`
+to a `cihub-linux-x64` / `cihub-linux-arm64` asset already on disk, which is not checked.
+`--cihub-version <tag>` pins which release it fetches (default `latest`). While the repository was
+private, the first installer had each node fetch the asset itself and every node got a 404. Before any node is dialled, the run resolves what it has to a version: `latest` becomes the newest release's tag, printed on the
 summary line as `release v0.2.72 (latest)`, and a `--cihub-binary` is run here with `version`. Every
 node then compares against that one real version, never the word `latest`. A `cihub` already on the
 node is adopted only when it is not older than it — a forgotten `~/.local/bin/cihub` from months ago
@@ -1769,7 +1784,7 @@ Hub — and a copy that would shadow `/usr/local/bin/cihub` on the login shell's
 (renamed, never deleted) so the node runs the one that was just installed. When nothing comparable is
 on offer, an existing `cihub` is still adopted and the node's line says `version not compared` and
 why, rather than reading like a check that passed. That happens when the release lookup fails (no such
-tag, a refused token, GitHub's rate limit) or when a `--cihub-binary` will not run on this machine (an
+release, or no network) or when a `--cihub-binary` will not run on this machine (an
 arm64 asset on an x64 laptop; `--cihub-version` then names what it is).
 
 The **portal device** step mints the node's pairing code as late as possible: after every gate and
@@ -2178,6 +2193,7 @@ normalization is in `scripts/lib/cli-args.ts`.
 | `cli-api-key.ts` | `api-key` |
 | `cli-update.ts` | `version`, `update`, `self-update`, `connect` |
 | `cli-compose-refresh.ts` | `compose refresh` |
+| `hub-image.ts` | `pull-image` |
 | `cli-wizard.ts` | `wizard` |
 | `catalog-submit.ts` | `login`, `logout`, `submit` |
 
@@ -2188,7 +2204,8 @@ context), `cli-prompt.ts` (every confirmation, so the non-TTY refusal is worded 
 `cli-compose-env.ts` (env file and compose profile handling), `docker-engine.ts` (engine discovery
 and pinning), `docker-cli-path.ts` (on Windows, the desktop app's `docker.exe` when PATH has none,
 added by `start.ts` before any command runs), `cli-version-skew.ts` (the CLI-vs-stack comparison the three update entry points
-share) and `cli-self-update.ts` (which channel owns this binary, and the in-place replacement).
+share) and `cli-self-update.ts` (which channel owns this binary, and the in-place replacement). `hub-image.ts` is
+also what `up`, `pool update` and `compose refresh` download the Hub image with.
 
 `cli-fleet.ts` owns argument parsing and the eight subcommand runners only; the work is in
 `fleet-roster.ts` (the saved fleet), `fleet-discover.ts` (the three probe axes), `fleet-ssh.ts` (the

@@ -15,6 +15,7 @@ import {
   gatherGitUpdateFacts,
   poolUpdateRabbitmqEnvFiles,
   resolvePoolUpdateImage,
+  withPullImageOverlay,
 } from '../lib/cli-pool-update';
 
 describe('decideGitUpdate', () => {
@@ -90,7 +91,8 @@ describe('buildPoolUpdateComposeArgs', () => {
     // `--no-build` is not cosmetic. Two fleet nodes ship a compose file with a build stanza and hold
     // no npm auth token, so an update allowed to fall back to building dies on
     // `pnpm install --frozen-lockfile` instead of pulling the image already built for them.
-    expect(upArgs).toEqual([...base, 'up', '-d', '--remove-orphans', '--no-build']);
+    // `--pull missing`: the overlay always pulls, which would replace the checked image by whatever the tag names.
+    expect(upArgs).toEqual([...base, 'up', '-d', '--remove-orphans', '--no-build', '--pull', 'missing']);
   });
 
   it("targets the RUNNING stack when one was discovered, not this checkout's assumptions", () => {
@@ -118,6 +120,8 @@ describe('buildPoolUpdateComposeArgs', () => {
       '-d',
       '--remove-orphans',
       '--no-build',
+      '--pull',
+      'missing',
     ]);
   });
 });
@@ -145,6 +149,26 @@ describe('composeFilesForPoolUpdate', () => {
     existsSync.mockReturnValue(true);
     composeFilesForPoolUpdate('/home/ci/devel/CI-Hub', []);
     expect(existsSync).toHaveBeenCalledWith('/home/ci/devel/CI-Hub/docker-compose.pull-image.yml');
+  });
+});
+
+/** On 2026-12-29 a stack started from a checkout's prod compose alone failed with "No such image: ci-hub-ci-hub:latest". */
+describe('withPullImageOverlay', () => {
+  const running = (configFiles: string[]) => ({ container: 'ci-hub', project: 'ci-hub', workingDir: '/w', configFiles, envFiles: ['/w/.env.dev'] });
+  const base = '/w/docker-compose.prod.yml';
+  const overlay = '/w/docker-compose.pull-image.yml';
+
+  it("adds the overlay next to the running stack's compose file, once", () => {
+    existsSync.mockReset().mockImplementation((file: string) => file === overlay);
+    expect(withPullImageOverlay(running([base]))).toEqual(running([base, overlay]));
+    expect(withPullImageOverlay(running([base, overlay]))).toEqual(running([base, overlay]));
+  });
+
+  it('leaves a seeded stack, which has none, and an unknown one alone', () => {
+    existsSync.mockReset().mockReturnValue(false);
+    expect(withPullImageOverlay(running([base]))).toEqual(running([base]));
+    expect(withPullImageOverlay(running([]))).toEqual(running([]));
+    expect(withPullImageOverlay(null)).toBeNull();
   });
 });
 
@@ -191,7 +215,7 @@ describe('resolvePoolUpdateImage', () => {
       image: `${REPO}:dev`,
       source: 'channel-default',
     });
-    expect(resolvePoolUpdateImage({ env: 'prod', processValue: undefined, envFileValue: undefined }).image).toBe(`${REPO}:prod`);
+    expect(resolvePoolUpdateImage({ env: 'prod', processValue: undefined, envFileValue: undefined }).image).toBe(`${REPO}:latest`);
   });
 
   it('treats a blank value (set but empty) the same as unset at every level', () => {

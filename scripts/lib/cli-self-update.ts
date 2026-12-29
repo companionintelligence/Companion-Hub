@@ -8,15 +8,9 @@
  * on nothing ever moves it. beta-max sat on 0.2.72 while its stack rolled past it, and `cihub pool
  * ceiling` — merged and documented — answered `Unknown pool subcommand`.
  *
- * Two constraints shape everything here:
- *
- * - **No token needed.** The releases were private until the repository went public on 2026-09-30,
- *   and this used to refuse without GH_TOKEN or GITHUB_TOKEN. The release API and its assets now
- *   answer without one. A token in the environment is still sent: it raises GitHub's limit of 60
- *   unauthenticated API requests an hour.
- * - **A package manager's file is not ours to overwrite.** Writing a new binary into a Homebrew
- *   Cellar or a Scoop app directory leaves the manifest claiming a version that is not on disk, and
- *   the next `brew upgrade` silently reverts it. Those channels are refused with their own command.
+ * A package manager's file is not ours to overwrite. Writing a new binary into a Homebrew Cellar or a
+ * Scoop app directory leaves the manifest claiming a version that is not on disk, and the next
+ * `brew upgrade` silently reverts it. Those channels are refused with their own command.
  *
  * The plan is pure and the effect is not: {@link planSelfUpdate} decides and explains, and
  * {@link installBinaryOverSelf} is the only function that writes.
@@ -24,16 +18,15 @@
 import { chmodSync, existsSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { type CliInstallChannel, cliUpdateInstructions, normalizeVersion } from './cli-version-skew.js';
-import { assetNameForPlatform, GITHUB_TOKEN_ENV_VARS, parseCihubVersionOutput } from './fleet-cihub-binary.js';
+import { assetNameForPlatform, parseCihubVersionOutput } from './fleet-cihub-binary.js';
 
 export type SelfUpdatePlan =
-  { ok: true; assetName: string; version: string; target: string; token?: string; reason: string } | { ok: false; why: string; fix: string[] };
+  { ok: true; assetName: string; version: string; target: string; reason: string } | { ok: false; why: string; fix: string[] };
 
 export interface SelfUpdatePlanInput {
   channel: CliInstallChannel;
   platform: NodeJS.Platform;
   arch: string;
-  env: NodeJS.ProcessEnv;
   /** `--to <version>`, when the operator named one. */
   requestedVersion?: string;
   /** The release the running stack is on, when it has one. The default target: match the stack. */
@@ -77,11 +70,9 @@ export function planSelfUpdate(input: SelfUpdatePlanInput): SelfUpdatePlan {
     };
   }
 
-  const token = GITHUB_TOKEN_ENV_VARS.map((name) => input.env[name]?.trim()).find(Boolean);
-
   const requested = input.requestedVersion?.trim();
   if (requested && requested !== 'latest') {
-    return { ok: true, assetName, version: normalizeVersion(requested), target: channel.path, token, reason: 'the version you asked for' };
+    return { ok: true, assetName, version: normalizeVersion(requested), target: channel.path, reason: 'the version you asked for' };
   }
   if (!requested && input.stackVersion) {
     return {
@@ -89,7 +80,6 @@ export function planSelfUpdate(input: SelfUpdatePlanInput): SelfUpdatePlan {
       assetName,
       version: normalizeVersion(input.stackVersion),
       target: channel.path,
-      token,
       reason: 'the release this Hub stack runs',
     };
   }
@@ -98,7 +88,6 @@ export function planSelfUpdate(input: SelfUpdatePlanInput): SelfUpdatePlan {
     assetName,
     version: 'latest',
     target: channel.path,
-    token,
     reason: input.stackVersion ? 'the newest release' : 'the newest release; the running stack names no release to match',
   };
 }
@@ -193,6 +182,5 @@ export function selfUpdateUsage(baseCommand: string): string {
     '  --check         report what would be installed and change nothing',
     '',
     "Downloads from the public GitHub release, and installs only the file that the release's signed manifest names.",
-    'GH_TOKEN or GITHUB_TOKEN, when set, is sent along (it raises the API rate limit).',
   ].join('\n');
 }

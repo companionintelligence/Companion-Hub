@@ -85,6 +85,10 @@ const commandSections: { title: string; entries: CommandEntry[] }[] = [
           "Replace the installed docker-compose.prod.yml with this cihub's own and recreate only the Hub (dry run by default; env file untouched)",
       },
       {
+        command: `${BASE_COMMAND} pull-image <image>`,
+        description: 'Download a Hub image, checking a release against its signed manifest; for scripts that run compose themselves',
+      },
+      {
         command: `${BASE_COMMAND} update [--check]`,
         description: 'Report CLI vs stack versions, then install the desktop + stack update (requires CI Hub)',
       },

@@ -199,6 +199,20 @@ echo ""
 echo "2b. Checking the broker password..."
 rabbitmq_password_prepare "$ENV_FILE_PATH" "$HUB_CONTAINER"
 
+# ── Who published the Hub image ─────────────────
+#
+# A tag on GHCR can be moved by whoever can push there. A release's signed manifest names its image by
+# digest, and cihub checks that (docs/adr/006-signed-catalog-and-install.md); a shell can't. Images that
+# are not releases (:dev, a digest, one built here) are not signed and are pulled as they are named.
+
+COMPOSE_IMAGES="$(docker compose "${COMPOSE_ARGS[@]}" config --images)"
+HUB_RELEASE_IMAGE="$(grep -E -m 1 '^ghcr\.io/companionintelligence/ci-hub(:(latest|v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?))?$' <<< "$COMPOSE_IMAGES" || true)"
+if [ -n "$HUB_RELEASE_IMAGE" ] && ! command -v cihub > /dev/null 2>&1; then
+  echo "ERROR: cihub is needed to check who published ${HUB_RELEASE_IMAGE}, and it is not on PATH."
+  echo "       Install it, then run this again, or update with: cihub pool update"
+  exit 1
+fi
+
 # ── Stop managed apps gracefully ────────────────
 
 echo ""
@@ -222,13 +236,25 @@ echo "4. Pulling new images..."
 # and an exported one wins over an env file that lost its line (scripts/lib/postgres-version.ts).
 database_version=$(docker exec "${DB_CONTAINER_NAME:-ci-hub-db}" sh -c 'cat "$PGDATA/PG_VERSION"' 2>/dev/null || true)
 if [ -n "$database_version" ]; then export CI_HUB_POSTGRES_VERSION="$database_version"; fi
-docker compose "${COMPOSE_ARGS[@]}" pull
+if [ -n "$HUB_RELEASE_IMAGE" ]; then
+  # The Hub's own image comes from cihub, so compose must not fetch its tag.
+  COMPOSE_SERVICES="$(docker compose "${COMPOSE_ARGS[@]}" config --services)"
+  OTHER_SERVICES=()
+  for service in $COMPOSE_SERVICES; do
+    case "$service" in ci-hub | ci-os-hub) ;; *) OTHER_SERVICES+=("$service") ;; esac
+  done
+  docker compose "${COMPOSE_ARGS[@]}" pull "${OTHER_SERVICES[@]}"
+  cihub pull-image "$HUB_RELEASE_IMAGE"
+else
+  docker compose "${COMPOSE_ARGS[@]}" pull
+fi
 
 # ── Restart Hub ─────────────────────────────────
 
 echo ""
 echo "5. Restarting services..."
-docker compose "${COMPOSE_ARGS[@]}" up -d --remove-orphans
+# Every image was pulled just now. A `pull_policy: always` would fetch the Hub's tag again, unchecked.
+docker compose "${COMPOSE_ARGS[@]}" up -d --remove-orphans --pull missing
 
 # Check the broker accepts the env file's password, on every run. See rabbitmq-password.sh.
 rabbitmq_password_check_broker "$ENV_FILE_PATH" "$HUB_CONTAINER" "$BROKER_START_TIMEOUT"

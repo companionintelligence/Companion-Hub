@@ -76,6 +76,15 @@ export interface HubBuildInfo {
   summary: string;
 }
 
+/**
+ * The version this Hub says it runs: the image's stamp, which on a channel image is the channel's name
+ * (`dev`). `declared` is the install's `CI_HUB_VERSION`. It counts only on an image nothing stamped, since
+ * `cihub pool update` moves the image and leaves that line alone.
+ */
+export function runningHubVersion(declared: string, env: NodeJS.ProcessEnv = process.env): string {
+  return resolveHubBuildInfo(env).version ?? declared;
+}
+
 /** Trimmed value, or null for absent/blank. An empty stamp is "not stamped", not an empty version. */
 function read(env: NodeJS.ProcessEnv, key: string): string | null {
   const value = env[key];

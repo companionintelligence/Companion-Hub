@@ -5,7 +5,7 @@ import type { HostPortMove, SSE, Topic } from '@ci-hub/common/schemas';
 import type { AppUrn } from '@ci-hub/common/types';
 import { Observable, Subject, type Subscription, defer, interval, merge, timer } from 'rxjs';
 import { finalize, map, startWith } from 'rxjs/operators';
-import { resolveHubBuildInfo } from '../build-info/hub-build-info';
+import { resolveHubBuildInfo, runningHubVersion } from '../build-info/hub-build-info';
 import { ConfigurationService } from '../config/configuration.service';
 import { LoggerService } from '../logger/logger.service';
 
@@ -203,12 +203,13 @@ export class SSEService implements OnApplicationShutdown {
   }
 
   private hello(): MessageEvent {
-    const { version } = this.config.getConfig();
+    const version = runningHubVersion(this.config.getConfig().version);
     // While a new try is under way, how the last one ended is no news. A page would take it for the end of this one.
     const failedUpdate = this.updateUnderWay ? null : readFailedUpdate(version);
-    // `buildVersion` is the image stamp `GET /api/hub/build` serves, which image builds set to the
-    // page bundle's version, so a tab compares like with like. `version` stays the env file's, which
-    // the pending-update flow compares. An unstamped image sends no `buildVersion`.
+    // `version` is what the page's `version.current` says too (`AppService.peekLocalVersion`): the
+    // pending-update flow compares this one with the one it noted at the click. `buildVersion` is the
+    // image stamp alone, which image builds set to the page bundle's version, so a tab compares like
+    // with like. An unstamped image sends none.
     return {
       type: 'message',
       data: JSON.stringify({
