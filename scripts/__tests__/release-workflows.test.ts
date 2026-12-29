@@ -65,7 +65,7 @@ describe('desktop-release.yml', () => {
     expect(guard).toMatch(/RELEASE_TAG: \$\{\{ inputs\.tag \}\}/);
     // Read from the environment, never interpolated into the script.
     const scripts = [...guard.matchAll(/\n {8}run: (?:\|\n(?: {10}[^\n]*\n)+|[^\n]+\n)/g)].map((match) => match[0]);
-    expect(scripts).toHaveLength(2);
+    expect(scripts).toHaveLength(3);
     for (const script of scripts) expect(script).not.toContain('${{');
     expect(waitsFor('build-container', 'check-release-inputs')).toBe(true);
   });
@@ -78,6 +78,32 @@ describe('desktop-release.yml', () => {
     const step = guard.slice(guard.indexOf('- name: Check the Play release notes'));
     expect(step).toContain(condition);
     expect(step).toContain('run: node packages/mobile/scripts/play-notes.mjs "$RELEASE_TAG"');
+  });
+
+  it('asks for the release notes first, for every production release that is not a prerelease', () => {
+    // The release job puts them at the top of the GitHub Release, which is public as soon as it exists.
+    const guard = desktopReleaseJob('check-release-inputs');
+    const condition = "if: inputs.environment == 'production' && !inputs.prerelease\n";
+    const checkout = guard.slice(guard.indexOf('- name: Checkout'));
+    expect(checkout).toContain(condition);
+    expect(checkout).toMatch(/\n {12}docs\/release-notes\n/);
+    expect(checkout).toMatch(/\n {12}scripts\/release\n/);
+    const step = guard.slice(guard.indexOf('- name: Check the release notes'));
+    expect(step).toContain(condition);
+    expect(step).toContain('run: node scripts/release/release-notes.mjs check "$RELEASE_TAG"');
+  });
+
+  it('writes the release page from the notes, the downloads and the list of pull requests', () => {
+    const release = desktopReleaseJob('release');
+    const page = release.slice(release.indexOf('- name: Write the release page'), release.indexOf('- name: Create GitHub Release'));
+    expect(page).toContain(
+      'node scripts/release/release-notes.mjs page "$RELEASE_TAG" "$RELEASE_ENVIRONMENT" "$generated" "$RUNNER_TEMP/release-page.md"',
+    );
+    expect(page).toContain('releases/generate-notes');
+    const create = release.slice(release.indexOf('- name: Create GitHub Release'));
+    expect(create).toContain('\n          body_path: ${{ runner.temp }}/release-page.md\n');
+    // Either would add a second copy of the text: generate_release_notes appends GitHub's list again.
+    expect(create).not.toMatch(/\n {10}(body|generate_release_notes):/);
   });
 
   it('runs the guard as the only job with no dependency', () => {
