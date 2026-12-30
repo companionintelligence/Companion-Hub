@@ -5,13 +5,13 @@ import { DockerService } from '@/modules/docker/docker.service';
 import { repairHubDockerConfig } from '@/modules/docker/docker-credential-helpers';
 import { AppsService } from '@/modules/apps/apps.service';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
-import { mainServiceAddressOf } from '@/modules/apps/app-service-address';
 import { valuesOfAppEnv } from '@/modules/env/compose-env-text';
 import { EnvUtils } from '@/modules/env/env.utils';
 import type { AppUrn } from '@ci-hub/common/types';
 import type { ResolvedAgentConfig } from './agent-config.service';
 import type { McpToolDefinition } from '../mcp-tool-registry.service';
 import { McpStreamableHttpClient } from './mcp-streamable-http-client';
+import { McpServerAddressRefusedError, resolveMcpServerUrl } from './mcp-server-url';
 import { McpServerError, McpStdioSession, StdioSilentExitError, type StdioSpawnSpec } from './mcp-stdio-session';
 import { hostDockerEnv, McpStdioLaunchPolicy } from './mcp-stdio-launch-policy';
 
@@ -25,6 +25,8 @@ interface McpConnection {
   abortController?: AbortController;
   /** Streamable-HTTP session id returned by the upstream server, if any. */
   sessionId?: string;
+  /** The address the HTTP client is connected to. */
+  serverUrl?: string;
   /** SDK client for upstream Streamable HTTP MCP servers. */
   httpClient?: McpStreamableHttpClient;
   /** Reused stdio process for container_exec and host_docker listings. */
@@ -221,7 +223,8 @@ export class McpBridgeService implements OnModuleDestroy {
       }
       return await this.connectStdio(appUrn, conn);
     } catch (err) {
-      this.scheduleRetry(appUrn, conn);
+      // An address the Hub refuses stays refused until the listing changes, which makes a new connection.
+      if (!(err instanceof McpServerAddressRefusedError)) this.scheduleRetry(appUrn, conn);
       throw err;
     }
   }
@@ -251,17 +254,16 @@ export class McpBridgeService implements OnModuleDestroy {
    * S-AMB-1.1: Connect to an upstream Streamable HTTP MCP server via the official SDK client.
    */
   private async connectStreamableHttp(appUrn: AppUrn, conn: McpConnection): Promise<McpConnection['tools']> {
-    if (!conn.config.url) {
-      throw new Error(`No MCP URL configured for ${appUrn}`);
-    }
-
-    const url = await this.resolveTemplateUrl(conn.config.url, appUrn);
+    const url = await this.serverUrl(appUrn, conn);
     const headers = await this.buildStreamableHttpHeaders(appUrn, conn);
 
     if (!conn.httpClient) {
       conn.httpClient = new McpStreamableHttpClient();
     }
 
+    // A session belongs to the server that opened it.
+    if (conn.serverUrl !== url) conn.sessionId = undefined;
+    conn.serverUrl = url;
     await conn.httpClient.connect({ url, headers, sessionId: conn.sessionId });
     conn.sessionId = conn.httpClient.sessionId;
 
@@ -273,6 +275,13 @@ export class McpBridgeService implements OnModuleDestroy {
 
     this.logger.info(`Connected to ${appUrn} MCP server via Streamable HTTP, discovered ${tools.length} tools`);
     return tools;
+  }
+
+  private async serverUrl(appUrn: AppUrn, conn: McpConnection): Promise<string> {
+    if (!conn.config.url) {
+      throw new Error(`No MCP URL configured for ${appUrn}`);
+    }
+    return resolveMcpServerUrl(conn.config.url, appUrn, this.appFilesManager, this.dockerService);
   }
 
   private async buildStreamableHttpHeaders(appUrn: AppUrn, conn: McpConnection): Promise<Record<string, string>> {
@@ -469,11 +478,11 @@ export class McpBridgeService implements OnModuleDestroy {
     params: Record<string, unknown>,
     retried = false,
   ): Promise<unknown> {
-    if (!conn.httpClient?.connected) {
-      await this.connectStreamableHttp(appUrn, conn);
-    }
-
     try {
+      // Looked up on every call: a recreated container can come back at another address.
+      if (!conn.httpClient?.connected || conn.serverUrl !== (await this.serverUrl(appUrn, conn))) {
+        await this.connectStreamableHttp(appUrn, conn);
+      }
       const httpClient = conn.httpClient;
       if (!httpClient) {
         throw new Error('MCP HTTP client unavailable');
@@ -593,23 +602,5 @@ export class McpBridgeService implements OnModuleDestroy {
     conn.httpClient = undefined;
     conn.sessionId = undefined;
     conn.connected = false;
-  }
-
-  /**
-   * `${APP_HOST}` is the app's main service's address on the app's own network, not a name: the bridge
-   * sends the app's token along, and another app could answer for a name (see `mainServiceAddressOf`).
-   * Throws when that service is not running, so nothing is sent.
-   */
-  private async resolveTemplateUrl(url: string, appUrn: AppUrn): Promise<string> {
-    let resolved = url.replace(/\$\{APP_PORT\}/g, '');
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: the listing's own template, not a JS one
-    if (resolved.includes('${APP_HOST}')) {
-      const address = await mainServiceAddressOf(this.appFilesManager, this.dockerService, appUrn);
-      if (!address) {
-        throw new Error(`App ${appUrn} has no running main service for its MCP server`);
-      }
-      resolved = resolved.replace(/\$\{APP_HOST\}/g, address);
-    }
-    return resolved;
   }
 }

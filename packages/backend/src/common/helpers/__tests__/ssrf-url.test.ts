@@ -24,6 +24,11 @@ describe('ssrf-url', () => {
     await expect(assertSafeOutboundHttpsUrl('https://[0:0:0:0:0:0:0:1]/')).rejects.toThrow(/not allowed/i);
   });
 
+  it('rejects the unspecified addresses, which reach this machine', async () => {
+    await expect(assertSafeOutboundUrl('http://[::]:5002/')).rejects.toThrow(/not allowed/i);
+    await expect(assertSafeOutboundUrl('http://0.0.0.0:5002/')).rejects.toThrow(/not allowed/i);
+  });
+
   it('rejects IPv6-mapped localhost and private IPv4 URLs', async () => {
     const blockedUrls = [
       'https://[::ffff:127.0.0.1]/',

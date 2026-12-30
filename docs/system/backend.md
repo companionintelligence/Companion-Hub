@@ -93,8 +93,11 @@ are round-robined). An app names its own services, so:
 - The Hub reaches an app's service by its address on the app's own network, never its name
   (`DockerReadFacade.getServiceAddressOnAppNetwork`, `mainServiceAddressOf`): Companion Memory's
   gateway for the connect exchange and key checks, agent wake-ups, readiness probes, the MCP
-  bridge's `${APP_HOST}` and the MCP API proxy. Each carries a credential that another app's
-  `gateway` or `api` service used to receive.
+  bridge and the MCP API proxy. Each carries a credential that another app's `gateway` or `api`
+  service used to receive.
+- The URL of an HTTP MCP server is the listing's choice, so the bridge (`mcp-server-url.ts`) dials
+  only one of the app's own services, by its address, or a public `https` server. It refuses every
+  other host, and it does not follow a redirect to another server.
 
 ### App links
 
