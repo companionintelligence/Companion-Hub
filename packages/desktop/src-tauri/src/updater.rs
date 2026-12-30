@@ -1294,20 +1294,36 @@ fn relaunch_args(mode: PersistedLaunchMode) -> Vec<String> {
 /// An update started from the open window comes back as a window, even when a
 /// `--detached` start recorded headless while that window was open. A headless
 /// update keeps the recorded mode, except that the desktop app comes back headless
-/// where it can't open a window (`cihub update` over SSH): started there, it exits
-/// before it starts the Hub, which the update has just stopped (CI-Hub#2928).
+/// when only that brings the Hub back ([`only_headless_brings_the_hub_back`]).
 fn relaunch_mode_for_update(
     recorded: PersistedLaunchMode,
     from_open_window: bool,
-    window_can_open: bool,
+    headless_only: bool,
 ) -> PersistedLaunchMode {
     if from_open_window {
         PersistedLaunchMode::Desktop
-    } else if recorded == PersistedLaunchMode::Desktop && !window_can_open {
+    } else if recorded == PersistedLaunchMode::Desktop && headless_only {
         PersistedLaunchMode::Detached
     } else {
         recorded
     }
+}
+
+/// Whether an update has to restart the desktop app headless to bring back the Hub it stopped.
+/// That holds when all three are true:
+/// - The app can't open its window from here (`cihub update` over SSH). Started as the desktop
+///   app, it exits before it starts the Hub (CI-Hub#2928).
+/// - No window is open. An open one starts the Hub again itself (its watchdog) and offers a
+///   restart onto the new version. A headless start would also take over that window's update
+///   listener, and later updates would restart the Hub headless instead of the window.
+/// - This data folder has a Hub. Without one (the app never ran for this account, or `sudo`
+///   moved HOME to root's), a `--detached` start would set up a new Hub, and its cleanup
+///   (`compose down --remove-orphans` on the `ci-hub` project) would remove the one that runs.
+fn only_headless_brings_the_hub_back(data_dir: &Path, window_can_open: bool) -> bool {
+    // In this order: the window check takes the window lock, creating its file if it's missing.
+    !window_can_open
+        && data_dir.join(hub_manager::HUB_COMPOSE_FILENAME).exists()
+        && !hub_manager::desktop_window_is_open(data_dir)
 }
 
 /// Whether the desktop app, started from this process, could open its window. On Linux that
@@ -1403,7 +1419,7 @@ pub fn prepare_self_restart_for_update() -> Result<(), String> {
     let mode = relaunch_mode_for_update(
         hub_manager::read_launch_mode(&hub_manager::get_hub_data_dir()),
         true,
-        desktop_window_can_open(),
+        false,
     );
     let exe = respawn_target()?;
     // Keep the relaunch flag: if this (old) instance takes longer than the delay
@@ -1591,8 +1607,12 @@ fn perform_host_update_inner(
         .map_err(|e| format!("temp dir: {}", e))?;
     let outcome = InstallOutcome::on_this_platform();
     let recorded = hub_manager::read_launch_mode(&data_dir);
-    let launch_mode =
-        relaunch_mode_for_update(recorded, from_open_window, desktop_window_can_open());
+    let launch_mode = relaunch_mode_for_update(
+        recorded,
+        from_open_window,
+        !from_open_window
+            && only_headless_brings_the_hub_back(&data_dir, desktop_window_can_open()),
+    );
     let mut steps = LiveHostUpdate {
         source: &source,
         download_url,
@@ -3042,14 +3062,14 @@ mod tests {
     #[test]
     fn update_from_an_open_window_relaunches_as_desktop_even_when_recorded_detached() {
         assert_eq!(
-            relaunch_mode_for_update(PersistedLaunchMode::Detached, true, true),
+            relaunch_mode_for_update(PersistedLaunchMode::Detached, true, false),
             PersistedLaunchMode::Desktop
         );
         assert_eq!(
             relaunch_args(relaunch_mode_for_update(
                 PersistedLaunchMode::Detached,
                 true,
-                true
+                false
             )),
             vec![RELAUNCH_AFTER_UPDATE_FLAG.to_string()]
         );
@@ -3058,15 +3078,15 @@ mod tests {
     #[test]
     fn headless_update_keeps_the_recorded_mode() {
         assert_eq!(
-            relaunch_mode_for_update(PersistedLaunchMode::Detached, false, true),
+            relaunch_mode_for_update(PersistedLaunchMode::Detached, false, false),
             PersistedLaunchMode::Detached
         );
         assert_eq!(
-            relaunch_mode_for_update(PersistedLaunchMode::Desktop, false, true),
+            relaunch_mode_for_update(PersistedLaunchMode::Desktop, false, false),
             PersistedLaunchMode::Desktop
         );
         assert_eq!(
-            relaunch_mode_for_update(PersistedLaunchMode::Detached, false, false),
+            relaunch_mode_for_update(PersistedLaunchMode::Detached, false, true),
             PersistedLaunchMode::Detached
         );
     }
@@ -3075,7 +3095,7 @@ mod tests {
     /// there, so a desktop restart would leave the stopped Hub down (CI-Hub#2928).
     #[test]
     fn headless_update_without_a_display_restarts_a_desktop_hub_headless() {
-        let mode = relaunch_mode_for_update(PersistedLaunchMode::Desktop, false, false);
+        let mode = relaunch_mode_for_update(PersistedLaunchMode::Desktop, false, true);
         assert_eq!(mode, PersistedLaunchMode::Detached);
         assert_eq!(
             relaunch_args(mode),
@@ -3084,6 +3104,42 @@ mod tests {
                 DETACHED_FLAG.to_string()
             ]
         );
+    }
+
+    fn data_dir_with_a_hub() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(hub_manager::HUB_COMPOSE_FILENAME),
+            "services: {}\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn only_headless_brings_back_a_hub_that_no_window_can_restart() {
+        let dir = data_dir_with_a_hub();
+        assert!(only_headless_brings_the_hub_back(dir.path(), false));
+        assert!(!only_headless_brings_the_hub_back(dir.path(), true));
+    }
+
+    /// The open window's watchdog brings the Hub back, and its update listener stays its own.
+    #[test]
+    fn an_open_window_restarts_the_hub_itself() {
+        let dir = data_dir_with_a_hub();
+        let _window = hub_manager::try_acquire_desktop_window(dir.path()).unwrap();
+        assert!(!only_headless_brings_the_hub_back(dir.path(), false));
+    }
+
+    /// `sudo cihub update` reads root's data folder, which holds no Hub. A headless start there
+    /// would set up a new one and remove the Hub that runs.
+    #[test]
+    fn a_data_folder_without_a_hub_gets_no_headless_start() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!only_headless_brings_the_hub_back(dir.path(), false));
+        let missing = dir.path().join("never-created");
+        assert!(!only_headless_brings_the_hub_back(&missing, false));
+        assert!(!missing.exists());
     }
 
     #[test]
