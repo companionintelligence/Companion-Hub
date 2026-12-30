@@ -47,7 +47,7 @@ The first argument is `ed25519` or `slh-dsa`, the second `production` or `dev`. 
 | SLH-DSA, dev | `DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA` | `DEV_UPDATE_KEYS_SLH_DSA` |
 
 1. Add the PEM file's whole contents as the secret.
-2. Add the printed public key to the list, and to `RELEASE_SERVERS` in `packages/common/src/release/signed-release.ts`, which the Hub and `cihub` read. A test holds the two together.
+2. Add the printed public key to the list, and to `RELEASE_SERVERS` in `packages/common/src/release/signed-release.ts`, which the Hub and `cihub` read. A test holds the two together. For a production key, also add it to `core/lib/refresh-launcher-pin.sh` in CI-OS, which checks the manifest before Companion OS builds a Hub into its image. No test covers that copy.
 3. Keep an offline backup of each PEM file, then delete the local copy. A lost key means a rotation; a leaked one means a rotation now.
 
 Every build job first checks that `update_signature.rs` lists a key of each kind for its environment, so a build that could never update again fails before it compiles. `sign-desktop-manifest.mjs` refuses a key that isn't listed for the environment, so a release can't publish a manifest its own app would refuse.
@@ -59,7 +59,7 @@ Each of the four keys rotates on its own, the same way:
 1. Create the new key as above, and add its public key to the list **next to** the old one.
 2. Release, still signing with the old key.
 3. Replace the GitHub secret with the new key. The next release is signed with it, and every install that took step 2's release accepts it.
-4. A release later, remove the old public key.
+4. A release later, remove the old public key, in CI-OS too.
 
 An install older than step 2's release trusts only the old key, so it can't update past the rotation. Its user installs the new version by hand from ci.computer.
 

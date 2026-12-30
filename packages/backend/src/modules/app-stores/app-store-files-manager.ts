@@ -98,7 +98,7 @@ export class AppStoreFilesManager {
     if (signedStore.refuses) {
       const list = await readAcceptedList(this.getRepoFolder(), signedStore);
       if (!list || listedVersions(list, appName)) {
-        throw new Error(`The files of ${appUrn} were not checked against the signed app list`);
+        throw new Error(`This Hub has no checked copy of the files of ${appUrn}. Update or reinstall the app to download them again.`);
       }
     }
     return null;

@@ -278,11 +278,11 @@ describe('the signed app list', () => {
     await fs.promises.rm(path.join(scratch, 'data', 'repos', STORE, 'signed'), { recursive: true });
     await write(installed('config.json'), 'before');
 
-    await expect(manager.copyAppFromRepoToInstalled(URN)).rejects.toThrow('not checked');
+    await expect(manager.copyAppFromRepoToInstalled(URN)).rejects.toThrow('no checked copy');
     expect(await fs.promises.readFile(installed('config.json'), 'utf-8')).toBe('before');
   });
 
-  describe('while the store’s signatures are not required yet', () => {
+  describe('while a store’s signatures are not required', () => {
     beforeEach(() => {
       testStore.current = { ...store, refuses: false };
     });
@@ -317,8 +317,12 @@ describe('the signed app list', () => {
     await expect(manager.isSignedByCompanion(URN)).resolves.toBeNull();
   });
 
-  it('knows Companion Intelligence’s stores by their exact address', () => {
-    expect(realSignedStoreFor('https://hub.companionintelligence.com/api')?.environment).toBe('dev');
+  it('knows Companion Intelligence’s stores by their exact address, and refuses what fails the check in each', () => {
+    const stores = ['hub.companionintelligence.com', 'hub.companionintel.com', 'hub.ci.computer'].map((host) =>
+      realSignedStoreFor(`https://${host}/api`),
+    );
+    expect(stores.map((signed) => signed?.environment)).toEqual(['dev', 'staging', 'production']);
+    expect(stores.every((signed) => signed?.refuses)).toBe(true);
     for (const url of ['https://hub.companionintelligence.com.evil.test/api', 'https://constructor/api', 'not a url', '']) {
       expect(realSignedStoreFor(url)).toBeNull();
     }
