@@ -2,7 +2,7 @@ import { TranslatableError } from '@/common/error/translatable-error';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import type { LifecycleActor } from '@/core/portal/lifecycle-actor';
-import { backupsReadAction } from '@/core/portal/local-app-reads';
+import { BACKUPS_READ_ACTION, readsAppContext } from '@/core/portal/app-read-actions';
 import { SSEService } from '@/core/sse/sse.service';
 import { Injectable, Optional } from '@nestjs/common';
 import type { AppUrn } from '@ci-hub/common/types';
@@ -209,8 +209,8 @@ export class BackupsService {
   public async getAppBackups(params: { appUrn: AppUrn; page: number; pageSize: number; actor: LifecycleActor }) {
     const { appUrn, page, pageSize } = params;
 
-    // A custom app's backups are its owner's and admins'; MCP reaches this too (`backupsReadAction`).
-    await this.appLifecycle.assertActorMay(params.actor, appUrn, backupsReadAction(appUrn));
+    // MCP reaches this too.
+    await this.appLifecycle.assertActorMay(params.actor, appUrn, BACKUPS_READ_ACTION, readsAppContext(appUrn));
 
     const backups = await this.backupManager.listBackupsByAppId(appUrn);
 

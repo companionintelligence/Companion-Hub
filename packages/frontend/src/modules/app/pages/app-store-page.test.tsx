@@ -346,11 +346,11 @@ describe('AppStorePage — multi-store UX', () => {
     expect(vi.mocked(toast.success)).not.toHaveBeenCalled();
   });
 
-  // Only an organization owner or admin may create a custom app, so a member is not offered the button.
+  // Only an organization owner or admin may create a custom app or share a port, so a member is offered neither.
   it.each([
     ['a member', ['view']],
     ['an account with no linked Portal identity', ['view', 'start', 'stop', 'restart']],
-  ])('does not offer %s Create a custom app', (_label, actions) => {
+  ])('does not offer %s Create a custom app or Expose a port', (_label, actions) => {
     customAppActions = actions;
     setupQueries();
 
@@ -360,7 +360,7 @@ describe('AppStorePage — multi-store UX', () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole('button', { name: 'PORT_EXPOSE_SIDEBAR_LINK' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'PORT_EXPOSE_SIDEBAR_LINK' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'APP_STORE_CREATE_CUSTOM_APP' })).not.toBeInTheDocument();
   });
 

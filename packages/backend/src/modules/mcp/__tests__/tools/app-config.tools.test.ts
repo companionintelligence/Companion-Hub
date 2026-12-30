@@ -116,7 +116,7 @@ describe('AppConfigTools', () => {
     const appUrn = 'immich:ci-marketplace';
 
     const calls: Array<[string, HubAction, () => Promise<unknown>, () => unknown]> = [
-      ['hub_get_user_config', 'view', () => tools.getUserConfig({ appUrn }), () => userConfigService.getUserConfig],
+      ['hub_get_user_config', 'configure', () => tools.getUserConfig({ appUrn }), () => userConfigService.getUserConfig],
       [
         'hub_update_user_config',
         'configure',
@@ -138,7 +138,7 @@ describe('AppConfigTools', () => {
 
       // Reading an app's overrides reads values a person typed, often secrets, so another app's key needs
       // `full` for it, as it does to change them; the app's own key reads its own.
-      if (action === 'view') {
+      if (_tool === 'hub_get_user_config') {
         it.each(['read', 'write'] as const)("SECURITY: refuses a managed app's key at %s on another app", async (capability) => {
           await expect(asManagedKeyOnOtherApp(call, capability)).rejects.toThrow('MCP_SETTING_VALUES_FULL_REQUIRED');
 

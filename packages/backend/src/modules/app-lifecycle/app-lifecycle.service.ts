@@ -69,6 +69,7 @@ import { DATA_DIR } from '@/common/constants';
 import { MarketplaceWhoIsService } from '@/core/portal/marketplace-whois.service';
 import { MarketplaceEntitlementService } from '@/core/portal/marketplace-entitlement.service';
 import type { HubAction } from '@/core/portal/hub-actions';
+import { BACKUPS_READ_ACTION, SETTINGS_READ_ACTION } from '@/core/portal/app-read-actions';
 import type { ActorCheckContext, LifecycleActor, SystemLifecycleReason } from '@/core/portal/lifecycle-actor';
 import type { ApiKeyCapability } from '@/modules/api-keys/api-key.capabilities';
 import { personMayGrantFullCapability } from '@/modules/api-keys/may-grant-full';
@@ -607,7 +608,7 @@ function toStoredConfig(parsedForm: ParsedAppForm): Record<string, unknown> {
 /** Apply the same schema defaults/normalization used on save so unchanged configs compare equal. */
 /**
  * A failed command's reason as its event says it. The `app` topic reaches every signed-in session
- * whatever it may read. A container's log takes `settingsReadAction`. So when the reason quotes a
+ * whatever it may read. A container's log takes `SETTINGS_READ_ACTION`. So when the reason quotes a
  * log the event names the service and the exit code. The app page reads the rest off
  * `GET /api/apps/:urn`, which asks.
  */
@@ -4760,6 +4761,10 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
    * - `read`, and any level this does not know: view only.
    */
   private static managedKeyMayOperate(capability: ApiKeyCapability, action: HubAction, context: ActorCheckContext): boolean {
+    if (context.readsApp && (action === SETTINGS_READ_ACTION || action === BACKUPS_READ_ACTION)) {
+      return true;
+    }
+
     switch (capability) {
       case 'full':
         return true;

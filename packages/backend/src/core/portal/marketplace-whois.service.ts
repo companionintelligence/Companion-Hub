@@ -33,7 +33,8 @@ import { linksForCurrentPortal } from '@/modules/user/portal-links';
 export type GrantSurface = 'hub' | 'store';
 
 /**
- * Verbs a logged-in operator may use on a port-expose row without a Portal grant.
+ * Verbs a logged-in operator may use on a port-expose row without a Portal grant. Removing one takes the
+ * role that adding one takes ({@link MarketplaceWhoIsService.assertSessionMaySharePort}).
  *
  * `configure` stays off this list too. The exposure editor is its own route and
  * does not consult WhoIs. The shared configure routes (`update-config`, Hub
@@ -41,7 +42,7 @@ export type GrantSurface = 'hub' | 'store';
  * rewrite the row. `install`, `update`, `reset`, `restart`, `backup`, and
  * `restore` have no port-expose path and would run the catalog lifecycle.
  */
-const PORT_EXPOSE_ACTIONS: readonly HubAction[] = ['view', 'start', 'stop', 'uninstall'];
+const PORT_EXPOSE_ACTIONS: readonly HubAction[] = ['view', 'start', 'stop'];
 
 /** The app row stores config as jsonb, so `kind` is checked before it is treated as a port expose. */
 function storedConfigIsPortExpose(config: unknown): boolean {
@@ -207,6 +208,31 @@ export class MarketplaceWhoIsService {
   }
 
   /**
+   * What the person behind a request may do to each app, for deciding what a read shows them and what the
+   * UI offers. One Portal question covers every catalog app. The rest go by the role the Hub stored
+   * (`customAppActionsHint`), so no page waits on the Portal for them. Every action still asks fresh.
+   *
+   * `null` is an app whose grant could not be read. A caller that lists apps shows it, as
+   * {@link filterSessionByView} does, without what takes more than `view`.
+   */
+  async sessionAppActions(req: Request, appUrns: AppUrn[]): Promise<Map<AppUrn, HubAction[] | null>> {
+    const unique = [...new Set(appUrns)];
+    const userId = hubSessionOperatorUserId(req);
+
+    if (userId == null) {
+      const everyApp: HubAction[] | null = isGrantExemptPrincipal(req) ? [...HUB_ACTIONS] : isAppViewObserverPrincipal(req) ? ['view'] : null;
+      return new Map(unique.map((urn) => [urn, everyApp]));
+    }
+
+    const catalog = unique.filter((urn) => extractAppUrn(urn).appStoreId === CI_MARKETPLACE_STORE_SLUG);
+    const [granted, byRole] = await Promise.all([
+      catalog.length > 0 ? this.canMap(userId, catalog, 'hub', 'view') : new Map<string, HubAction[] | null>(),
+      catalog.length < unique.length ? this.customAppActionsHint(req) : [],
+    ]);
+    return new Map(unique.map((urn) => [urn, granted.has(urn) ? (granted.get(urn) ?? null) : byRole]));
+  }
+
+  /**
    * Whether the store listing for one app is shown.
    *
    * Same rule as `filterSessionByView`: an unknown grant stays visible, and a
@@ -235,7 +261,7 @@ export class MarketplaceWhoIsService {
    *
    * ⚠ A CUSTOM DOMAIN IS THE ORGANIZATION'S, NOT THE APP'S. In the portal,
    * connecting or retargeting one takes `MANAGING_ROLES`. Through the Hub it
-   * took `configure` on any one app — which `DEFAULT_GRANTS` hands every member
+   * took `configure` on any one app — which `DEFAULT_GRANTS` handed every member
    * — and the takeover "confirmation" was a form field ticked by the person
    * asking. So any member could move the org's production hostname onto an app
    * of their choosing.
@@ -647,7 +673,8 @@ export class MarketplaceWhoIsService {
    * everyone, the person who had just created the app included, out of it.
    *
    * So the Hub decides for every `_user` urn, and anyone signed in may view
-   * one. A port-expose row also gets `PORT_EXPOSE_ACTIONS`. Every other change
+   * one. A port-expose row also gets `PORT_EXPOSE_ACTIONS`, and `uninstall` for
+   * whoever may remove a custom app. Every other change
    * to a `_user` app (start, stop, uninstall, configure and the rest) takes an
    * organization owner or admin, asked of the Portal as `hasManagingRole` asks
    * it, and a role that cannot be read refuses the change. The one exception
@@ -694,11 +721,12 @@ export class MarketplaceWhoIsService {
     }
 
     const portExposeNames = new Set(rows.filter((row) => storedConfigIsPortExpose(row.config)).map((row) => row.appName));
-    const [firstCustomApp] = local.filter((urn) => !portExposeNames.has(extractAppUrn(urn).appName));
+    const [firstCustomApp] = local.filter((urn) => action === 'uninstall' || !portExposeNames.has(extractAppUrn(urn).appName));
     // The role is the organization's, not the app's, so one answer covers every custom app here.
     const customGrant = firstCustomApp === undefined ? [] : await this.customAppGrant(userId, firstCustomApp);
+    const portExposeGrant: HubAction[] = customGrant.includes('uninstall') ? [...PORT_EXPOSE_ACTIONS, 'uninstall'] : [...PORT_EXPOSE_ACTIONS];
     for (const urn of local) {
-      out.set(urn, portExposeNames.has(extractAppUrn(urn).appName) ? [...PORT_EXPOSE_ACTIONS] : [...customGrant]);
+      out.set(urn, portExposeNames.has(extractAppUrn(urn).appName) ? [...portExposeGrant] : [...customGrant]);
     }
     return out;
   }
@@ -828,6 +856,18 @@ export class MarketplaceWhoIsService {
    * organization owner or admin may, and a role that can't be read is a refusal, as it is for a change.
    */
   async assertSessionMayCreateCustomApp(req: HubPrincipalFields): Promise<void> {
+    await this.assertMayAddApps(req, 'CUSTOM_APP_CREATE_ROLE_REQUIRED');
+  }
+
+  /**
+   * The same rule for sharing one of this machine's ports, and for changing how a port is shared. It can
+   * put anything listening on the machine on the public web, with or without the Hub's sign-in.
+   */
+  async assertSessionMaySharePort(req: HubPrincipalFields): Promise<void> {
+    await this.assertMayAddApps(req, 'PORT_EXPOSE_ROLE_REQUIRED');
+  }
+
+  private async assertMayAddApps(req: HubPrincipalFields, refusal: 'CUSTOM_APP_CREATE_ROLE_REQUIRED' | 'PORT_EXPOSE_ROLE_REQUIRED'): Promise<void> {
     if ((await this.customAppActions(req)).includes('install')) {
       return;
     }
@@ -836,7 +876,7 @@ export class MarketplaceWhoIsService {
       this.logUnrecognisedPrincipal(req, 'install');
     }
 
-    throw new TranslatableError('CUSTOM_APP_CREATE_ROLE_REQUIRED', {}, HttpStatus.FORBIDDEN);
+    throw new TranslatableError(refusal, {}, HttpStatus.FORBIDDEN);
   }
 
   private async portalSubject(userId: number): Promise<string | null> {

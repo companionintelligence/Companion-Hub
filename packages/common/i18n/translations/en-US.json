@@ -1726,6 +1726,7 @@
   "APP_ACTION_VERB_CONFIGURE": "change the settings of",
   "CUSTOM_DOMAIN_ROLE_REQUIRED": "Only an organization owner or admin can change which custom domain an app uses.",
   "CUSTOM_APP_CREATE_ROLE_REQUIRED": "Only an organization owner or admin can create a custom app.",
+  "PORT_EXPOSE_ROLE_REQUIRED": "Only an organization owner or admin can share a port or change how it is shared.",
   "HUB_MANAGE_ROLE_REQUIRED": "Only an organization owner or admin can do this on this Hub.",
   "HUB_MANAGE_ROLE_UNVERIFIED": "Could not reach CI Portal to confirm your organization role. Please try again in a moment.",
   "HUB_MANAGE_KEY_REISSUE_REQUIRED": "This API key has no creator whose role can be checked, so it can't change Hub-wide settings or read the Hub log. An organization owner or admin can create a key in the Hub's Security settings to use instead.",

@@ -351,8 +351,8 @@ describe('BackupsService', () => {
       ],
       [
         'getAppBackups',
-        'view',
-        undefined,
+        'backup',
+        { readsApp: true },
         'operates',
         (actor) => service.getAppBackups({ appUrn, page: 1, pageSize: 10, actor }),
         () => expect(backupManager.listBackupsByAppId).toHaveBeenCalledWith(appUrn),
@@ -441,7 +441,7 @@ describe('BackupsService', () => {
   });
   // A custom app's backups are for whoever may take one; MCP lists them through here too.
   describe('getAppBackups on a custom app', () => {
-    it('asks the actor gate for backup rather than view', async () => {
+    it('asks for backup without the marker that lets another app’s key list a store app’s', async () => {
       appLifecycle.assertActorMay.mockResolvedValue(undefined);
       backupManager.listBackupsByAppId.mockResolvedValue([]);
 

@@ -85,7 +85,7 @@ export class BackupTools implements OnModuleInit {
       appUrn: castAppUrn(params.appUrn),
       page: params.page ?? 0,
       pageSize: params.pageSize ?? 10,
-      actor: mcpCallerLifecycleActor('view'),
+      actor: mcpCallerLifecycleActor('backup'),
     });
   }
   async deleteBackup(params: { appUrn: string; filename: string }) {

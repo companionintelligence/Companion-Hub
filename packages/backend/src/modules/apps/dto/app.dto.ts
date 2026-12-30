@@ -1,5 +1,6 @@
 import { APP_STATUS } from '@/core/database/drizzle/types';
 import { MetadataDto } from '@/modules/marketplace/dto/marketplace.dto';
+import { HUB_ACTIONS } from '@/core/portal/hub-actions';
 import { DATA_SIDES } from '../app-data-two-places';
 import { z } from 'zod';
 import { createZodDto } from '@/common/zod-dto';
@@ -117,6 +118,15 @@ export function pickGuestAppFields<T extends object>(app: T): Pick<T, Extract<ke
   return visible as Pick<T, Extract<keyof T, (typeof GUEST_APP_FIELDS)[number]>>;
 }
 
+/**
+ * An app row without the values its install form took, for a person who may see the app but not its
+ * settings. `kind` stays: it says the row is a shared port, not an app.
+ */
+export function withoutSettingValues<T extends { config?: unknown }>(row: T): T {
+  const kind = (row.config as { kind?: unknown } | null | undefined)?.kind;
+  return { ...row, config: kind === undefined ? undefined : { kind } };
+}
+
 const guestAppsSchema = z.object({
   installed: z.array(
     z.object({
@@ -160,6 +170,14 @@ const getAppSchema = z.object({
       serviceFailure: appServiceFailureSchema.optional(),
     })
     .nullable()
+    .optional(),
+  /** What the person asking may do to the app, for the page to offer. Every action is still decided when it is used. */
+  access: z
+    .object({
+      actions: z.array(z.enum(HUB_ACTIONS)),
+      /** The organization role the Hub stored for them, for saying why an action is withheld. */
+      role: z.enum(['owner', 'admin', 'member']).nullable(),
+    })
     .optional(),
   info: appInfoSchemaRef,
   metadata: metadataSchema,

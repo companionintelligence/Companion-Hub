@@ -82,6 +82,19 @@ describe('CustomAppController: creating a custom app, and what the session may d
     expect(customApps.createCustomApp).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['createPortExposeApp', (c: CustomAppController) => c.createPortExposeApp({} as never, req)],
+    ['updatePortExposeApp', (c: CustomAppController) => c.updatePortExposeApp('dev-server:_user', {} as never, req)],
+  ] as const)('SECURITY: %s changes nothing when the session may not share a port', async (method, route) => {
+    const portExpose = mock<PortExposeService>();
+    controller = new CustomAppController(customApps, portExpose, whois);
+    whois.assertSessionMaySharePort.mockRejectedValue(new TranslatableError('PORT_EXPOSE_ROLE_REQUIRED', {}, 403));
+
+    await expect(route(controller)).rejects.toMatchObject({ message: 'PORT_EXPOSE_ROLE_REQUIRED' });
+    expect(whois.assertSessionMaySharePort).toHaveBeenCalledWith(req);
+    expect(portExpose[method]).not.toHaveBeenCalled();
+  });
+
   it('answers the access question from the stored role, which the grant service reads without the Portal', async () => {
     whois.customAppActionsHint.mockResolvedValue(['view']);
 

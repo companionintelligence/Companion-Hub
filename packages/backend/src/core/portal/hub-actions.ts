@@ -24,6 +24,8 @@ export type HubAction = (typeof HUB_ACTIONS)[number];
  * that survive that are the ones whose worst outcome is an app being stopped
  * and started again; nothing that installs software, destroys data, or rewrites
  * an app's configuration belongs in a list reached by a failure.
+ *
+ * The Portal gives a member the same list by default (its `MEMBER_ACTIONS`).
  */
 export const DEFAULT_MEMBER_ACTIONS: readonly HubAction[] = ['view', 'start', 'stop', 'restart'] as const;
 

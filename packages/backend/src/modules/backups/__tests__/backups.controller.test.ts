@@ -33,7 +33,7 @@ describe('BackupsController — names the actor for every backup call', () => {
   it.each([
     ['backupApp', 'backup', (c: BackupsController) => c.backupApp(appUrn, req)],
     ['restoreApp', 'restore', (c: BackupsController) => c.restoreAppBackup(appUrn, { filename: 'immich.tar.gz' } as never, req)],
-    ['getAppBackups', 'view', (c: BackupsController) => c.getAppBackups(appUrn, {} as never, req)],
+    ['getAppBackups', 'backup', (c: BackupsController) => c.getAppBackups(appUrn, {} as never, req)],
     ['deleteAppBackup', 'backup', (c: BackupsController) => c.deleteAppBackup(appUrn, { filename: 'immich.tar.gz' } as never, req)],
   ] as const)('%s asserts the session and hands the service the actor, both for %s', async (method, action, route) => {
     await route(controller);
@@ -50,10 +50,10 @@ describe('BackupsController — names the actor for every backup call', () => {
 });
 
 /*
- * A custom app's backups are its owner's and admins'. Listing and downloading them takes `backup`,
- * the grant a member does not hold on a custom app; a catalog app keeps `view`.
+ * A backup is the app's whole data folder. Listing and downloading them takes `backup`, which a member
+ * does not hold.
  */
-describe('BackupsController: reading the backups of a custom app', () => {
+describe('BackupsController: reading the backups of an app', () => {
   const actor: LifecycleActor = { kind: 'operator', userId: 7 };
   const req = { hubPrincipal: 'session', user: { id: 7 } } as unknown as Request;
   const customApp = 'my-compose:_user';
@@ -88,9 +88,9 @@ describe('BackupsController: reading the backups of a custom app', () => {
     expect(backups.getBackupFilePath).not.toHaveBeenCalled();
   });
 
-  it('keeps view for a catalog app', async () => {
+  it('SECURITY: asks for backup on a catalog app too', async () => {
     await controller.getAppBackups('immich:ci-marketplace', {} as never, req);
 
-    expect(whois.assertSessionAction).toHaveBeenCalledWith(req, 'immich:ci-marketplace', 'view');
+    expect(whois.assertSessionAction).toHaveBeenCalledWith(req, 'immich:ci-marketplace', 'backup');
   });
 });

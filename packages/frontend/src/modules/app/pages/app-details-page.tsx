@@ -123,9 +123,9 @@ function AppDetailsSkeleton() {
 export default () => {
   const { appId, storeId } = useParams<{ appId: string; storeId: string }>();
   const appUrn = `${appId}:${storeId}`;
-  // An app from a store the operator added is decided like a custom app (by organization role), so its
-  // page asks what this person may do and shows the rest withheld. The official store's grants are the
-  // Portal's, per app, and stay with the Hub to decide when an action is used.
+  // The page shows what this person may not do as withheld. An app from a store the operator added is
+  // decided like a custom app (by organization role). The official store's grants are the Portal's, per
+  // app, and come with the app's record (`access`). The Hub decides again when an action is used.
   const fromAddedStore = Boolean(storeId) && storeId !== OFFICIAL_STORE;
   const access = useCustomAppAccess({ enabled: fromAddedStore });
   const { t } = useTranslation();
@@ -163,6 +163,9 @@ export default () => {
   });
   const installRequestPending = useInstallRequestPending(appUrn);
   const fetchedRecord = saysNoRecord(getApp.error) ? undefined : getApp.data;
+  // Unset while it is unknown (the record is loading, or a Hub that does not say), and everything is offered.
+  const allowedActions: readonly string[] | undefined = fromAddedStore ? access.actions : fetchedRecord?.access?.actions;
+  const may = (action: string) => allowedActions === undefined || allowedActions.includes(action);
   // An install still in the Hub's checks has no row yet; the page shows it as installing anyway,
   // whether this page sent it or another one did (the Hub names it in `operation`).
   const installUnderWay = installRequestPending || fetchedRecord?.operation?.command === 'install';
@@ -301,7 +304,7 @@ export default () => {
         app={app}
         dataInTwoPlaces={privateRecord?.dataInTwoPlaces}
         appDataHostPath={appDataHostPath}
-        maySwitch={!fromAddedStore || access.may('restore')}
+        maySwitch={may('restore')}
       />
       {privateRecord?.signedByCompanion === false && (
         <Alert variant="warning" data-testid="app-not-signed-notice">
@@ -411,8 +414,8 @@ export default () => {
                     runtimeHealth={runtimeHealth.data}
                     urlAvailability={urlAvailability}
                     layout="hero"
-                    allowedActions={fromAddedStore ? access.actions : undefined}
-                    accessRole={access.role}
+                    allowedActions={allowedActions}
+                    accessRole={fromAddedStore ? access.role : fetchedRecord?.access?.role}
                   />
                 )}
               </div>
@@ -436,7 +439,7 @@ export default () => {
 
       {app ? <AppLinksCard appUrn={appUrn} /> : null}
 
-      {app ? <AppBackupsCard appUrn={appUrn} appName={info.name} status={app.status} /> : null}
+      {app && may('backup') ? <AppBackupsCard appUrn={appUrn} appName={info.name} status={app.status} /> : null}
 
       {/* Main Content - two-column portal layout */}
       <AppDetailsTabs

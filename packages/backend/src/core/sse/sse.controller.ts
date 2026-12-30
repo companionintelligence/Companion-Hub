@@ -1,6 +1,6 @@
 import { TranslatableError } from '@/common/error/translatable-error';
 import { castAppUrn } from '@/common/helpers/app-helpers';
-import { settingsReadAction } from '@/core/portal/local-app-reads';
+import { SETTINGS_READ_ACTION } from '@/core/portal/app-read-actions';
 import { AuthGuard } from '@/modules/auth/auth.guard';
 import { HubManagerGuard, resolveWhoisService } from '@/modules/auth/hub-manager.guard';
 import { Controller, HttpStatus, type MessageEvent, Query, Req, Sse, UseGuards } from '@nestjs/common';
@@ -25,8 +25,7 @@ export class SSEController {
 
   /**
    * One app's container logs. They carry what its settings do (env values a container prints at
-   * start), so reading them takes the verb reading its settings takes (`settingsReadAction`):
-   * `configure` on a custom app, `view` on a catalog app, as for `compose-diff`.
+   * start), so reading them takes the verb reading its settings takes (`SETTINGS_READ_ACTION`).
    */
   @Sse('app-logs')
   async appLogsEvents(@Query() query: StreamAppLogsQueryDto, @Req() req: Request): Promise<Observable<MessageEvent>> {
@@ -35,10 +34,10 @@ export class SSEController {
     const whois = resolveWhoisService(this.moduleRef);
 
     if (!whois) {
-      throw new TranslatableError('APP_ACTION_GRANT_DENIED', { action: settingsReadAction(appUrn) }, HttpStatus.FORBIDDEN);
+      throw new TranslatableError('APP_ACTION_GRANT_DENIED', { action: SETTINGS_READ_ACTION }, HttpStatus.FORBIDDEN);
     }
 
-    await whois.assertSessionAction(req, appUrn, settingsReadAction(appUrn));
+    await whois.assertSessionAction(req, appUrn, SETTINGS_READ_ACTION);
 
     return this.sseService.getLogStreamObservable('app-logs', logStreamLines(query.maxLines), appUrn);
   }

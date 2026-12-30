@@ -1,7 +1,6 @@
 /**
- * `GET /api/apps/:urn/compose-diff` returns the app's whole docker-compose.json. A custom app keeps its
- * env values there, typed into its form, so reading it takes `configure`, which a member does not hold on
- * a custom app. A catalog app's compose is the store's template and keeps `view`.
+ * `GET /api/apps/:urn/compose-diff` returns the app's whole docker-compose.json. It holds
+ * the app's env values, so reading it takes `configure`, which a member does not hold.
  */
 import type { Request } from 'express';
 import { describe, expect, it } from 'vitest';
@@ -33,21 +32,16 @@ function controllerWith(whois = mock<MarketplaceWhoIsService>()) {
 }
 
 describe('AppsController.getAppComposeDiff', () => {
-  it('asks for configure on a custom app, and reads nothing when that is refused', async () => {
-    const { controller, read, whois } = controllerWith();
-    whois.assertSessionAction.mockRejectedValue(new Error('APP_ACTION_GRANT_DENIED'));
+  it.each(['my-compose:_user', 'immich:ci-marketplace'])(
+    'SECURITY: asks for configure on %s, and reads nothing when that is refused',
+    async (urn) => {
+      const { controller, read, whois } = controllerWith();
+      whois.assertSessionAction.mockRejectedValue(new Error('APP_ACTION_GRANT_DENIED'));
 
-    await expect(controller.getAppComposeDiff('my-compose:_user', req)).rejects.toThrow('APP_ACTION_GRANT_DENIED');
+      await expect(controller.getAppComposeDiff(urn, req)).rejects.toThrow('APP_ACTION_GRANT_DENIED');
 
-    expect(whois.assertSessionAction).toHaveBeenCalledWith(req, 'my-compose:_user', 'configure');
-    expect(read.getAppComposeDiff).not.toHaveBeenCalled();
-  });
-
-  it('keeps view for a catalog app', async () => {
-    const { controller, whois } = controllerWith();
-
-    await controller.getAppComposeDiff('immich:ci-marketplace', req);
-
-    expect(whois.assertSessionAction).toHaveBeenCalledWith(req, 'immich:ci-marketplace', 'view');
-  });
+      expect(whois.assertSessionAction).toHaveBeenCalledWith(req, urn, 'configure');
+      expect(read.getAppComposeDiff).not.toHaveBeenCalled();
+    },
+  );
 });

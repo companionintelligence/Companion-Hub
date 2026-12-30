@@ -148,8 +148,8 @@ interface IProps {
   urlAvailability: AppUrlAvailability;
   layout?: 'default' | 'hero';
   /**
-   * The Hub verbs this person holds on the app, when the page knows them (a custom app's page, and an
-   * added store's app page, read them from `useCustomAppAccess`). An action whose verb is missing shows
+   * The Hub verbs this person holds on the app, when the page knows them (from `useCustomAppAccess` for a
+   * custom app and an added store's, from the app's own record for the official store's). An action whose verb is missing shows
    * disabled, saying why on hover and on a tap, so the person sees what the app offers and that it is
    * their role that withholds it. Unset, every action is offered. Either way the Hub decides every call.
    */
@@ -172,7 +172,7 @@ const VERB_LABEL_KEYS: Record<string, string> = {
   configure: 'APP_ACTION_VERB_CONFIGURE',
 };
 
-/** The verb each action asks the Hub for. One not listed (Open, the data folder) only reads. */
+/** The verb each action asks the Hub for. One not listed (Open) only reads. */
 const ACTION_VERBS: Record<string, string> = {
   start: 'start',
   install: 'install',
@@ -885,20 +885,23 @@ export const AppActions = ({
   // Desktop shell on the Hub host: open Finder / Explorer / the file manager.
   // Browser (and phone, or desktop without a resolved host path): read-only
   // listing dialog so the action is never a silent no-op.
-  const openDataFolderButton = app ? (
-    <IconActionButton
-      key="open-data-folder"
-      icon={FolderOpen}
-      label={t('APP_ACTION_OPEN_DATA_FOLDER')}
-      onClick={() => {
-        if (canOpenFolderInFileExplorer() && appDataHostPath) {
-          void openPathInFileExplorer(appDataHostPath);
-          return;
-        }
-        appDataFolderDisclosure.open();
-      }}
-    />
-  ) : null;
+  // Left out for someone who may not read the app's data, which the Hub decides as it does for backups.
+  const mayReadData = allowedActions === undefined || allowedActions.includes('backup');
+  const openDataFolderButton =
+    app && mayReadData ? (
+      <IconActionButton
+        key="open-data-folder"
+        icon={FolderOpen}
+        label={t('APP_ACTION_OPEN_DATA_FOLDER')}
+        onClick={() => {
+          if (canOpenFolderInFileExplorer() && appDataHostPath) {
+            void openPathInFileExplorer(appDataHostPath);
+            return;
+          }
+          appDataFolderDisclosure.open();
+        }}
+      />
+    ) : null;
 
   // Companion Memory connect/disconnect, sized to match the Open button and
   // placed just before it (running case). Only for memory-consumer apps; the

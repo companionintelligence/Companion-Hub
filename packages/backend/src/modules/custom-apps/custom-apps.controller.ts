@@ -28,7 +28,8 @@ export class CustomAppController {
   @Post('port-expose')
   @UseGuards(AuthGuard)
   @ApiResponse({ type: CreateCustomAppResponseDto })
-  async createPortExposeApp(@Body() body: CreatePortExposeAppDto) {
+  async createPortExposeApp(@Body() body: CreatePortExposeAppDto, @Req() req: Request) {
+    await this.whois.assertSessionMaySharePort(req);
     const result = await this.portExposeService.createPortExposeApp(body);
     return CreateCustomAppResponseDto.parse(
       {
@@ -81,7 +82,8 @@ export class CustomAppController {
   @Patch('port-expose/:urn')
   @UseGuards(AuthGuard)
   @ApiResponse({})
-  async updatePortExposeApp(@Param('urn') appUrn: string, @Body() body: UpdatePortExposeAppDto) {
+  async updatePortExposeApp(@Param('urn') appUrn: string, @Body() body: UpdatePortExposeAppDto, @Req() req: Request) {
+    await this.whois.assertSessionMaySharePort(req);
     await this.portExposeService.updatePortExposeApp(castAppUrn(appUrn), body);
     return { success: true };
   }

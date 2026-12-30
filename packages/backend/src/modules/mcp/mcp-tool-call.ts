@@ -2,6 +2,7 @@ import { HttpStatus } from '@nestjs/common';
 import { ErrorCode, McpError, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { AppUrn } from '@ci-hub/common/types';
 import { TranslatableError } from '@/common/error/translatable-error';
+import { SETTINGS_READ_ACTION } from '@/core/portal/app-read-actions';
 import type { HubAction } from '@/core/portal/hub-actions';
 import type { ActorCheckContext, LifecycleActor } from '@/core/portal/lifecycle-actor';
 import { assertHubManageAllowed } from '@/core/portal/hub-manage-verdict';
@@ -91,6 +92,20 @@ export async function assertMcpCallerMay(
   context?: ActorCheckContext,
 ): Promise<void> {
   await lifecycle.assertActorMay(mcpCallerLifecycleActor(action), appUrn, action, context);
+}
+
+/**
+ * Whether the in-flight caller gets `appUrn`'s setting values: they may read values at all
+ * ({@link mcpCallerMayReadSettingValues}) and, when the caller is a person, may change its settings.
+ */
+export async function mcpCallerGetsSettingValues(lifecycle: Pick<AppLifecycleService, 'assertActorMay'>, appUrn: AppUrn): Promise<boolean> {
+  return (
+    mcpCallerMayReadSettingValues(appUrn) &&
+    (await assertMcpCallerMay(lifecycle, appUrn, SETTINGS_READ_ACTION).then(
+      () => true,
+      () => false,
+    ))
+  );
 }
 
 /**

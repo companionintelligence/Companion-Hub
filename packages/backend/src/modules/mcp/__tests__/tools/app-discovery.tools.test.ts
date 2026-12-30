@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { mock, type MockProxy } from 'vitest-mock-extended';
 import type { HubAction } from '@/core/portal/hub-actions';
+import type { ActorCheckContext } from '@/core/portal/lifecycle-actor';
 import {
   GRANTED_ACTOR,
   UNGRANTED_CALLERS,
@@ -161,14 +162,34 @@ describe('AppDiscoveryTools', () => {
       expect(result.apps[1]).not.toHaveProperty('port');
     });
 
-    it('returns the full stored records when asked with full: true', async () => {
+    it('returns the full stored records, less what was typed into them, when asked with full: true', async () => {
       const entries = [installedEntry()];
       appsService.getInstalledApps.mockResolvedValue(entries as any);
-      await expect(tools.listInstalledApps({ full: true })).resolves.toEqual(entries);
+      const [{ app, ...rest }] = entries as unknown as Array<{ app: Record<string, unknown> }>;
+      const { config: _config, ...columns } = app;
+      await expect(tools.listInstalledApps({ full: true })).resolves.toEqual([{ ...rest, app: columns }]);
     });
 
     describe('the values typed into an app’s settings', () => {
       const typed = { config: { ADMIN_PASSWORD: 'hunter2' } };
+
+      it('SECURITY: are left out of hub_get_app for a person who may only view the app', async () => {
+        lifecycle.assertActorMay.mockImplementation(lifecycleActorGate((_user, _urn, action) => action === 'view'));
+        appsService.getApp.mockResolvedValue(installedEntry({ app: typed }) as any);
+
+        const result = await asGrantedOperator(() => tools.getApp({ appUrn: 'ci-earth:ci-marketplace' }));
+
+        expect(JSON.stringify(result)).toContain('ci-earth');
+        expect(JSON.stringify(result)).not.toContain('hunter2');
+      });
+
+      it('SECURITY: are left out of the full records for a person too', async () => {
+        appsService.getInstalledApps.mockResolvedValue([installedEntry({ app: typed })] as any);
+
+        const result = await asGrantedOperator(() => tools.listInstalledApps({ full: true }));
+
+        expect(JSON.stringify(result)).not.toContain('hunter2');
+      });
 
       it('SECURITY: are left out of the full records for another app’s key below full', async () => {
         appsService.getInstalledApps.mockResolvedValue([installedEntry({ app: typed })] as any);
@@ -315,23 +336,38 @@ describe('AppDiscoveryTools', () => {
   describe('the actor gate', () => {
     const appUrn = 'immich:ci-marketplace';
 
-    const calls: Array<[string, HubAction, () => Promise<unknown>, () => unknown]> = [
-      ['hub_get_app', 'view', () => tools.getApp({ appUrn }), () => appsService.getApp],
-      ['hub_get_app_logs', 'view', () => tools.getAppLogs({ appUrn }), () => dockerService.getLogsStream],
-      ['hub_check_app_availability', 'view', () => tools.checkAppAvailability({ appUrn }), () => appsService.checkAppAvailability],
-      ['hub_resolve_app_availability', 'configure', () => tools.resolveAppAvailability({ appUrn }), () => appsService.resolveAppAvailability],
-      ['hub_get_compose_diff', 'view', () => tools.getComposeDiff({ appUrn }), () => appsService.getAppComposeDiff],
-      ['hub_get_config_diff', 'view', () => tools.getConfigDiff({ appUrn }), () => appsService.getAppConfigDiff],
+    /** Each tool; the check it makes, and whether a managed app's key at `write` may make it on another app. */
+    const calls: Array<[string, HubAction, 'operates' | 'changes', () => Promise<unknown>, () => unknown, ActorCheckContext?]> = [
+      ['hub_get_app', 'view', 'operates', () => tools.getApp({ appUrn }), () => appsService.getApp],
+      ['hub_get_app_logs', 'configure', 'operates', () => tools.getAppLogs({ appUrn }), () => dockerService.getLogsStream, { readsApp: true }],
+      ['hub_check_app_availability', 'view', 'operates', () => tools.checkAppAvailability({ appUrn }), () => appsService.checkAppAvailability],
+      [
+        'hub_resolve_app_availability',
+        'configure',
+        'changes',
+        () => tools.resolveAppAvailability({ appUrn }),
+        () => appsService.resolveAppAvailability,
+      ],
+      [
+        'hub_get_compose_diff',
+        'configure',
+        'operates',
+        () => tools.getComposeDiff({ appUrn }),
+        () => appsService.getAppComposeDiff,
+        { readsApp: true },
+      ],
+      ['hub_get_config_diff', 'view', 'operates', () => tools.getConfigDiff({ appUrn }), () => appsService.getAppConfigDiff],
     ];
 
     beforeEach(() => {
       // No container to stream from: the logs tool settles at once instead of on its five-second timeout.
       dockerService.getLogsStream.mockRejectedValue(new Error('no container'));
+      appsService.getApp.mockResolvedValue({ app: { status: 'running', config: {} }, info: {} } as any);
       appsService.checkAppAvailability.mockResolvedValue({ available: true, appUrl: 'http://immich' } as any);
       appsService.resolveAppAvailability.mockResolvedValue({ success: true, action: 'none', detail: '' });
     });
 
-    describe.each(calls)('%s', (_tool, action, call, service) => {
+    describe.each(calls)('%s', (tool, action, managedKey, call, service, context) => {
       it.each(UNGRANTED_CALLERS)('refuses %s, and never reaches the service', async (_label, as) => {
         await expect(as(call)).rejects.toThrow('APP_ACTION_GRANT_DENIED');
 
@@ -340,7 +376,7 @@ describe('AppDiscoveryTools', () => {
 
       // Reading an app operates it, which a managed app key may do on any app at any level; repairing it
       // changes it, which takes `full`.
-      if (action === 'view') {
+      if (managedKey === 'operates') {
         it.each(['read', 'write'] as const)("reaches the service for a managed app's key at %s on another app", async (capability) => {
           await asManagedKeyOnOtherApp(call, capability);
 
@@ -363,7 +399,11 @@ describe('AppDiscoveryTools', () => {
       it(`reaches the service for a person holding ${action}`, async () => {
         await asGrantedOperator(call);
 
-        expect(gateChecks(lifecycle.assertActorMay)).toEqual([[GRANTED_ACTOR, appUrn, action, undefined]]);
+        expect(gateChecks(lifecycle.assertActorMay)).toEqual([
+          [GRANTED_ACTOR, appUrn, action, context],
+          // Whether this person also gets what was typed into the install form.
+          ...(tool === 'hub_get_app' ? [[GRANTED_ACTOR, appUrn, 'configure', undefined]] : []),
+        ]);
         expect(service()).toHaveBeenCalled();
       });
     });

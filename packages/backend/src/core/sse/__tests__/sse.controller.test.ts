@@ -31,10 +31,10 @@ describe('SSEController app logs', () => {
     expect(sse.getLogStreamObservable).toHaveBeenCalledWith('app-logs', 50, 'log-check:_user');
   });
 
-  it('asks for view on a catalog app, as compose-diff does', async () => {
+  it('SECURITY: asks for configure on a catalog app too, as compose-diff does', async () => {
     await controller.appLogsEvents({ appUrn: 'immich:ci-marketplace' }, req);
 
-    expect(whois.assertSessionAction).toHaveBeenCalledWith(req, 'immich:ci-marketplace', 'view');
+    expect(whois.assertSessionAction).toHaveBeenCalledWith(req, 'immich:ci-marketplace', 'configure');
     expect(sse.getLogStreamObservable).toHaveBeenCalledWith('app-logs', 300, 'immich:ci-marketplace');
   });
 

@@ -1,11 +1,12 @@
-import { castAppUrn } from '@/common/helpers/app-helpers';
+import { TranslatableError } from '@/common/error/translatable-error';
+import { castAppUrn, extractAppUrn } from '@/common/helpers/app-helpers';
 // The class only, as a ModuleRef token: AppsModule does not import AppLifecycleModule.
 import { AppOperationRegistry, type OperationCommand } from '../app-lifecycle/app-operation-registry';
-import { Body, Controller, Get, Param, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpStatus, Param, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { ModuleRef } from '@nestjs/core';
 import { MarketplaceWhoIsService } from '@/core/portal/marketplace-whois.service';
-import { settingsReadAction } from '@/core/portal/local-app-reads';
+import { BACKUPS_READ_ACTION, SETTINGS_READ_ACTION } from '@/core/portal/app-read-actions';
 import { AuthGuard } from '../auth/auth.guard';
 import { GuestDashboardGuard } from '../auth/guest-dashboard.guard';
 import { ObservabilityRead, ObservabilityReadGuard } from '../auth/observability-read.guard';
@@ -29,6 +30,7 @@ import {
   MyAppsDto,
   UpdatesAvailableDto,
   pickGuestAppFields,
+  withoutSettingValues,
 } from './dto/app.dto';
 import { InstallQueueDto } from './dto/install-queue.dto';
 import { AppRuntimeHealthDto, AppRuntimeMonitorDto } from './dto/runtime-health.dto';
@@ -53,7 +55,12 @@ export class AppsController {
   @ApiResponse({ type: MyAppsDto })
   async getInstalledApps(@Req() req: Request) {
     const installed = await this.appsReadService.getInstalledApps();
-    const visible = await this.whois.filterSessionByView(req, installed, (item) => item.info?.urn, 'hub');
+    const urnOf = (item: (typeof installed)[number]) => item.info.urn as AppUrn;
+    const actions = await this.whois.sessionAppActions(req, installed.map(urnOf));
+    // An app whose grant could not be read stays listed (`filterSessionByView`), without its settings.
+    const visible = installed
+      .filter((item) => actions.get(urnOf(item))?.includes('view') ?? true)
+      .map((item) => (actions.get(urnOf(item))?.includes(SETTINGS_READ_ACTION) ? item : { ...item, app: withoutSettingValues(item.app) }));
     return MyAppsDto.parse({ installed: visible }, { reportOnly: true });
   }
 
@@ -152,12 +159,10 @@ export class AppsController {
   }
 
   /**
-   * Readable by a `qa:read` key, for an app's install status — but without `app.config`.
-   *
-   * `config` is the form the operator filled in at install: admin passwords, provider API keys,
-   * anything a manifest asks for. A test polling for `running` needs none of it, and a leaked test key
-   * must not be a way to read every app's secrets, so it is removed for that principal rather than the
-   * route being opened as it is. `failure` is left out for the same principal; see `mayReadFailure`.
+   * Anyone who may see the app reads this, and a `qa:read` key, for its install status. Only someone who
+   * may change the app's settings gets `app.config`, the form filled in at install: admin passwords,
+   * provider API keys, anything a manifest asks for. `failure` can quote the app's own log, so it takes
+   * the same (`SETTINGS_READ_ACTION`). `access` says what the page may offer this person.
    */
   @Get(':urn')
   @UseGuards(ObservabilityReadGuard)
@@ -165,32 +170,17 @@ export class AppsController {
   @ApiResponse({ type: GetAppDto })
   async getApp(@Param('urn') urn: string, @Req() req: Request) {
     const appUrn = castAppUrn(urn);
-    await this.whois.assertSessionAction(req, appUrn, 'view');
+    const actions = (await this.whois.sessionAppActions(req, [appUrn])).get(appUrn) ?? [];
+    if (!actions.includes('view')) {
+      throw new TranslatableError('APP_ACTION_GRANT_DENIED', { action: 'view', app: extractAppUrn(appUrn).appName }, HttpStatus.FORBIDDEN);
+    }
     const res = await this.appsReadService.getApp(appUrn);
     const mcpExtras = await this.buildMcpExtras(appUrn, res.info);
-    const app = req.hubPrincipal === 'qa-read' && res.app ? { ...res.app, config: undefined } : res.app;
-    const failure = res.failure && (await this.mayReadFailure(req, appUrn)) ? res.failure : null;
-    return GetAppDto.parse({ ...res, app, failure, operation: this.operationFor(appUrn), ...mcpExtras }, { reportOnly: true });
-  }
-
-  /**
-   * A failure can quote the app's own log, so reading it takes what reading that log takes
-   * (`settingsReadAction`). A member who may only see a custom app does not get it. A test key has no
-   * more business reading it than `config`.
-   */
-  private async mayReadFailure(req: Request, appUrn: AppUrn): Promise<boolean> {
-    if (req.hubPrincipal === 'qa-read') {
-      return false;
-    }
-    const action = settingsReadAction(appUrn);
-    // `getApp` has just asserted `view`.
-    if (action === 'view') {
-      return true;
-    }
-    return this.whois.assertSessionAction(req, appUrn, action).then(
-      () => true,
-      () => false,
-    );
+    const readsSettings = actions.includes(SETTINGS_READ_ACTION);
+    const app = res.app && !readsSettings ? withoutSettingValues(res.app) : res.app;
+    const failure = readsSettings ? res.failure : null;
+    const access = { actions, role: req.user?.orgRole ?? null };
+    return GetAppDto.parse({ ...res, app, failure, access, operation: this.operationFor(appUrn), ...mcpExtras }, { reportOnly: true });
   }
 
   /** What the lifecycle has under way for the app, an install still in its checks included. */
@@ -235,9 +225,8 @@ export class AppsController {
   @ApiResponse({ type: AppDataListingDto })
   async getAppDataListing(@Param('urn') urn: string, @Req() req: Request) {
     const appUrn = castAppUrn(urn);
-    // Every other `:urn` route on this controller asserts the operator's grant over
-    // the named app; this one listed any app's data tree on the AuthGuard alone.
-    await this.whois.assertSessionAction(req, appUrn, 'view');
+    // File names say what people keep in the app, so this takes what listing its backups takes.
+    await this.whois.assertSessionAction(req, appUrn, BACKUPS_READ_ACTION);
     const res = await this.appsReadService.getAppDataListing(appUrn);
     return AppDataListingDto.parse(res, { reportOnly: true });
   }
@@ -247,8 +236,8 @@ export class AppsController {
   @ApiResponse({ type: GetComposeDiffDto })
   async getAppComposeDiff(@Param('urn') urn: string, @Req() req: Request) {
     const appUrn = castAppUrn(urn);
-    // A custom app's compose holds its env values, which are its owner's and admins' (`settingsReadAction`).
-    await this.whois.assertSessionAction(req, appUrn, settingsReadAction(appUrn));
+    // The compose file holds the app's env values.
+    await this.whois.assertSessionAction(req, appUrn, SETTINGS_READ_ACTION);
     const res = await this.appsReadService.getAppComposeDiff(appUrn);
     return GetComposeDiffDto.parse(res, { reportOnly: true });
   }

@@ -116,13 +116,12 @@ describe('MarketplaceWhoIsService', () => {
     expect(DEFAULT_MEMBER_ACTIONS).not.toContain('install');
   });
 
-  it('lets a linked operator manage a local port-expose app without asking WhoIs', async () => {
+  it('lets a linked operator use a shared port without asking WhoIs', async () => {
     portExposeRows = [{ appName: 'qa-probe', config: { kind: 'port-expose' } }];
 
     await expect(service.has(USER_ID, 'qa-probe:_user' as AppUrn, 'view')).resolves.toBe(true);
     await expect(service.has(USER_ID, 'qa-probe:_user' as AppUrn, 'start')).resolves.toBe(true);
     await expect(service.has(USER_ID, 'qa-probe:_user' as AppUrn, 'stop')).resolves.toBe(true);
-    await expect(service.has(USER_ID, 'qa-probe:_user' as AppUrn, 'uninstall')).resolves.toBe(true);
     for (const action of ['configure', 'install', 'update', 'reset', 'restart', 'backup', 'restore'] as const) {
       await expect(service.has(USER_ID, 'qa-probe:_user' as AppUrn, action)).resolves.toBe(false);
     }
@@ -132,6 +131,50 @@ describe('MarketplaceWhoIsService', () => {
     });
     expect(portal.whoisApps).not.toHaveBeenCalled();
     expect(cacheRows).toEqual([]);
+  });
+
+  it.each([
+    ['owner', true],
+    ['admin', true],
+    ['member', false],
+  ])('SECURITY: an organization %s may remove a shared port: %s', async (role, may) => {
+    portExposeRows = [{ appName: 'qa-probe', config: { kind: 'port-expose' } }];
+    portal.whoisApps.mockResolvedValue({
+      status: 200,
+      body: { organizations: [{ organizationId: 'org-hub', version: 1, user: { role }, apps: [] }] },
+    } as never);
+
+    await expect(service.has(USER_ID, 'qa-probe:_user' as AppUrn, 'uninstall')).resolves.toBe(may);
+  });
+
+  describe('sessionAppActions, for what a read shows and the page offers', () => {
+    const CUSTOM = 'my-compose:_user' as AppUrn;
+    const withRole = (orgRole: string) => ({ ...sessionReq(), user: { id: USER_ID, orgRole } }) as unknown as Request;
+
+    it('gives a catalog app the verbs the Portal grants and any other app those of the stored role, in one question', async () => {
+      portal.whoisApps.mockResolvedValue({
+        status: 200,
+        body: { organizations: [{ organizationId: 'org-hub', version: 1, apps: [{ appId: 'immich', can: ['view', 'start', 'stop', 'restart'] }] }] },
+      });
+
+      const actions = await service.sessionAppActions(withRole('member'), [APP_URN, CUSTOM]);
+
+      expect(actions.get(APP_URN)).toEqual(['view', 'start', 'stop', 'restart']);
+      expect(actions.get(CUSTOM)).toEqual(['view']);
+      expect(portal.whoisApps).toHaveBeenCalledTimes(1);
+    });
+
+    it('says null, not a grant, for a catalog app when the Portal cannot be asked', async () => {
+      portal.whoisApps.mockResolvedValue({ status: 503, body: {} } as never);
+
+      expect((await service.sessionAppActions(withRole('member'), [APP_URN])).get(APP_URN)).toBeNull();
+    });
+
+    it('gives the CLI everything and an unrecognised caller nothing', async () => {
+      expect((await service.sessionAppActions(cliReq(), [APP_URN, CUSTOM])).get(CUSTOM)).toEqual([...HUB_ACTIONS]);
+      expect((await service.sessionAppActions(unknownPrincipalReq(), [APP_URN])).get(APP_URN)).toBeNull();
+      expect(portal.whoisApps).not.toHaveBeenCalled();
+    });
   });
 
   it("asks WhoIs about the paired Portal's subject, not an old Portal's, after the Hub moves (#2178)", async () => {
@@ -159,8 +202,8 @@ describe('MarketplaceWhoIsService', () => {
       },
     });
 
-    await expect(service.has(USER_ID, 'immich:_user' as AppUrn, 'uninstall')).resolves.toBe(true);
-    await expect(service.has(USER_ID, APP_URN, 'uninstall')).resolves.toBe(false);
+    await expect(service.has(USER_ID, 'immich:_user' as AppUrn, 'stop')).resolves.toBe(true);
+    await expect(service.has(USER_ID, APP_URN, 'stop')).resolves.toBe(false);
     await expect(service.has(USER_ID, APP_URN, 'view')).resolves.toBe(true);
     expect(portal.whoisApps).toHaveBeenCalledWith({
       subject: SUBJECT,
@@ -346,6 +389,7 @@ describe('MarketplaceWhoIsService', () => {
 
         await expect(service.customAppActions(sessionReq())).resolves.toEqual([...HUB_ACTIONS]);
         await expect(service.assertSessionMayCreateCustomApp(sessionReq())).resolves.toBeUndefined();
+        await expect(service.assertSessionMaySharePort(sessionReq())).resolves.toBeUndefined();
         expect(portal.whoisApps).toHaveBeenCalledWith({ subject: SUBJECT, appIds: [], surface: 'hub', organizationId: 'org-hub' });
         expect(cacheRows).toEqual([]);
       });
@@ -356,6 +400,11 @@ describe('MarketplaceWhoIsService', () => {
         await expect(service.customAppActions(sessionReq())).resolves.toEqual(['view']);
         await expect(service.assertSessionMayCreateCustomApp(sessionReq())).rejects.toMatchObject({
           message: 'CUSTOM_APP_CREATE_ROLE_REQUIRED',
+          status: HttpStatus.FORBIDDEN,
+        });
+        // A shared port can put anything on this machine on the public web.
+        await expect(service.assertSessionMaySharePort(sessionReq())).rejects.toMatchObject({
+          message: 'PORT_EXPOSE_ROLE_REQUIRED',
           status: HttpStatus.FORBIDDEN,
         });
       });
