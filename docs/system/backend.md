@@ -99,6 +99,12 @@ are round-robined). An app names its own services, so:
   only one of the app's own services, by its address, or a public `https` server. It refuses every
   other host, and it does not follow a redirect to another server.
 
+**Traefik reads its dynamic folder whole.** One value it can't read, in any file, and it takes no route
+from any of them. `apps.yml` copies what apps put in their labels, so `traefik-file-provider.ts` checks
+each middleware against Traefik's own option types and leaves out one with a bad value. The routes that
+name it answer nothing until the app is fixed. Traefik also runs each file as a Go template, so `{{` in
+a value is written as text. When raising the Traefik version, add its new middleware options there.
+
 ### App links
 
 Two apps reach each other directly only over a link network (`ci-hub-link_<hash>`, internal, a
