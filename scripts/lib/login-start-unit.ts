@@ -11,12 +11,18 @@
  * started by `cihub up` had nothing. Measured on a dev box, 2026-11-20: Docker gave up on
  * `ci-hub` and `traefik` 0.3 s before the login mounted the home folder.
  *
+ * The same happens when Docker starts before Tailscale has brought up this machine's address,
+ * which the Hub's API port is published on (`HUB_TAILNET_IP`): "failed to bind host port …:
+ * cannot assign requested address". Seen on the same dev box, 2026-12-30.
+ *
  * **What it starts.** Only containers Docker itself would have started: a Hub container (the
  * `ci-hub.managed=true` label, or the `ci-hub` compose project), with an `unless-stopped` or
- * `always` restart policy, that is not running, whose last start failed with a bind-mount
- * error, and whose missing source is there now. A Hub someone stopped (`cihub down`, the
- * desktop's Stop Hub) has no such error, so it stays stopped. `ci-hub` goes first: its own boot
- * brings back a Traefik that is still down, so the rest is usually a no-op.
+ * `always` restart policy, that is not running, and whose last start failed with one of those two
+ * errors. It waits for the missing file or address before its one start of `ci-hub`, and first
+ * puts back any network the failed boot start lost: Docker drops one at each such failure. A Hub
+ * someone stopped (`cihub down`, the desktop's Stop Hub) has no such error, so it stays stopped.
+ * `ci-hub` goes first: its own boot brings back a Traefik that is still down, so the rest is
+ * usually a no-op.
  *
  * **One copy.** The script and the unit template are `scripts/login-start/`, baked into the CLI
  * by `generate-bundled-hub-assets.ts`. The desktop's headless mode installs the same files at the
@@ -166,7 +172,7 @@ export function removeLoginStartUnit(deps: LoginStartDeps = {}): boolean {
 export function describeLoginStartOutcome(outcome: LoginStartOutcome): string | null {
   switch (outcome) {
     case 'installed':
-      return `Installed ${LOGIN_START_UNIT}: after you log in, it starts Hub containers that could not start at boot (a home folder unlocked at login). Turn it off with: systemctl --user disable ${LOGIN_START_UNIT}`;
+      return `Installed ${LOGIN_START_UNIT}: after you log in, it starts Hub containers that could not start at boot (a home folder unlocked at login, or Tailscale not up yet). Turn it off with: systemctl --user disable ${LOGIN_START_UNIT}`;
     case 'failed':
       return `Could not install ${LOGIN_START_UNIT}. If the home folder is unlocked at login, start the Hub after a reboot with: docker start ci-hub`;
     default:
