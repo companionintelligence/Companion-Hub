@@ -198,6 +198,20 @@ export function resolveCompanionHubBinary(): string {
   return 'companion-hub';
 }
 
+const HELP_ARGS = new Set(['--help', '-h', 'help']);
+
+export function hostUpdateUsage(baseCommand: string): string {
+  return [
+    `Usage: ${baseCommand} update [--check]`,
+    '',
+    '  --check  report whether a newer release is out and change nothing',
+    '',
+    'Installs the latest Companion Hub desktop app, with the cihub inside it. The Hub stops while it',
+    'installs and starts again on the new version. On a computer without the desktop app, a',
+    `standalone cihub updates itself instead, as ${baseCommand} self-update does.`,
+  ].join('\n');
+}
+
 /**
  * `cihub update` — report where the two channels stand, then move the one this binary can move.
  *
@@ -211,6 +225,15 @@ export function resolveCompanionHubBinary(): string {
  * channel this CLI really came from.
  */
 export async function runHostUpdate(args: string[]) {
+  // Answered before anything runs: an update stops the Hub, so `--help` or a mistyped flag must
+  // not start one (CI-Hub#2928).
+  if (args.some((arg) => HELP_ARGS.has(arg))) {
+    console.log(hostUpdateUsage(BASE_COMMAND));
+    return;
+  }
+  const unknown = args.find((arg) => arg !== '--check');
+  if (unknown !== undefined) usageAndExit(`Unknown argument: ${unknown}\n${hostUpdateUsage(BASE_COMMAND)}`);
+
   const checkOnly = args.includes('--check');
   const snapshot = gatherSkew();
   printMessageBox('CLI and Hub stack', snapshot.report.lines, skewBoxColor(snapshot.report));
