@@ -933,7 +933,7 @@ describe('FactoryResetService: settings the Hub holds in memory', () => {
 
     await service.execute();
 
-    expect(cloudFallback.toAppEnv()).toEqual({});
+    expect(cloudFallback.getEnabledProviders()).toEqual([]);
     expect(cloudFallback.listProviders()).toEqual([]);
     expect(configuration.getInferenceCloudProviders()).toEqual([]);
   });
@@ -1096,7 +1096,7 @@ describe('FactoryResetService: what the inference module keeps in state/', () =>
 
   it('forgets what each app was handed, which describes apps the reset removed', async () => {
     vol.writeFileSync(HANDOUT_RECORDS_PATH, JSON.stringify({ openclaw: handout }));
-    const credentials = new AppCredentialsService(mock<LoggerService>(), mock(), mock(), mock(), mock(), mock(), mock(), mock());
+    const credentials = new AppCredentialsService(mock<LoggerService>(), mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock());
     await expect(credentials.lastHandout('openclaw')).resolves.toEqual(handout);
 
     await resetWith(new Map([[AppCredentialsService, credentials]])).execute();

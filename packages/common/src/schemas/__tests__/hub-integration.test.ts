@@ -238,6 +238,18 @@ describe('hubIntegrationSchema', () => {
     });
   });
 
+  describe('cloud_ai_keys', () => {
+    it('is absent unless a listing asks', () => {
+      expect(hubIntegrationSchema.parse({})?.cloud_ai_keys).toBeUndefined();
+      expect(hubIntegrationSchema.parse({ cloud_ai_keys: ['openai'] })?.cloud_ai_keys).toEqual(['openai']);
+    });
+
+    it('accepts a provider it does not know, so a newer listing still installs', () => {
+      expect(hubIntegrationSchema.safeParse({ cloud_ai_keys: ['a-later-provider'] }).success).toBe(true);
+      expect(hubIntegrationSchema.safeParse({ cloud_ai_keys: 'openai' }).success).toBe(false);
+    });
+  });
+
   describe('readiness endpoint (CI-Hub#1556)', () => {
     it('should accept the ci-hermes descriptor and keep every field', () => {
       const result = hubIntegrationSchema.safeParse({

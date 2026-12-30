@@ -48,6 +48,7 @@ import { INFERENCE_ERROR_ENV_KEY } from '../inference/app-model-handout';
 import { ApiKeyService } from '../api-keys/api-key.service';
 import type { ApiKeyScope } from '../api-keys/api-key.scopes';
 import { isOfficialStoreApp } from './official-store.predicate';
+import { cloudKeyProvidersFor } from '../inference/cloud-key-permission';
 import { MemoryConnectionService } from '../memory-connect/memory-connection.service';
 import { GATEWAY_API_PREFIX } from '../memory-connect/memory-exchange.client';
 import { isMemoryProviderApp } from '../memory-connect/memory-provider.predicate';
@@ -565,11 +566,16 @@ export class AppHelpers {
    * an app's file against exactly what a regeneration would write rather than against a copy of the
    * mapping rules that could drift.
    */
-  async buildInferenceEnv(appName: string, config: Pick<AppInfo, 'hub_integration' | 'categories'>): Promise<InferenceEnvEntries> {
+  async buildInferenceEnv(appUrn: AppUrn, config: Pick<AppInfo, 'hub_integration' | 'categories'>): Promise<InferenceEnvEntries> {
+    const { appName } = extractAppUrn(appUrn);
     const entries = new Map<string, string>();
     // The app slug selects its requirement row — Hermes' 64K floor and tool calling — so this path
     // matches the credentials.env endpoint and never emits a model the app would refuse at startup.
-    const aiEnv = await this.inferenceEnv.resolve({ appSlug: appName, minContextLength: appMinContextLength(appName) });
+    const aiEnv = await this.inferenceEnv.resolve({
+      appSlug: appName,
+      minContextLength: appMinContextLength(appName),
+      cloudKeyProviders: cloudKeyProvidersFor({ urn: appUrn, hub_integration: config.hub_integration }),
+    });
     if (hasInferenceMapping(config)) {
       applyHubInferenceEnv({ hubIntegration: config.hub_integration, aiEnv, envMap: entries });
     }
@@ -1473,7 +1479,7 @@ export class AppHelpers {
     // Apps without this field receive no inference variables.
     if (isAiAppInfo(config)) {
       try {
-        const inference = await this.buildInferenceEnv(appName, config);
+        const inference = await this.buildInferenceEnv(appUrn, config);
         const entries = form.onlyRecreateChanged
           ? inferenceEntriesAfterHubUpdate({ config, entries: inference.entries, held: existingAppEnvMap, env: envMap })
           : inference.entries;

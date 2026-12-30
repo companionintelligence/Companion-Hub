@@ -217,6 +217,23 @@ export const hubIntegrationSchema = z
      */
     llm_base_url_strip_v1: z.boolean().optional(),
     /**
+     * The cloud AI providers whose saved keys this app asks for, among `openai`, `anthropic`,
+     * `google` and `github-copilot`. The app gets the keys the operator saved for those, as
+     * `CI_CLOUD_<PROVIDER>_*`, and may be pointed at one of them while no local AI answers.
+     *
+     * Only an app from the official store is given any (`cloudKeyProvidersFor` in the backend), and
+     * only while the Hub's cloud switch is on. An app that leaves this out gets no key.
+     *
+     * Plain strings, not an enum: a provider this Hub does not know yet is passed over, where an enum
+     * would refuse the whole app.
+     *
+     * Example in config.json:
+     * ```json
+     * "hub_integration": { "cloud_ai_keys": ["openai", "anthropic"] }
+     * ```
+     */
+    cloud_ai_keys: z.array(z.string().max(64)).max(16).optional(),
+    /**
      * Opt-in Portal OIDC issuer injection. Apps that "Sign in with CI-Portal"
      * must authenticate against the *paired* Portal IdP (CI_CLOUD_URL), not a
      * hardcoded default — otherwise an exposed app is redirected to the wrong

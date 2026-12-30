@@ -1844,7 +1844,7 @@ describe('AppHelpers', () => {
 
       // Assert — the resolver is asked to floor at Hermes' 64K minimum, and told which app it is
       // resolving for so a model Hermes would refuse is never baked into its app.env.
-      expect(inferenceEnv.resolve).toHaveBeenCalledWith({ appSlug: 'hermes-agent', minContextLength: 64_000 });
+      expect(inferenceEnv.resolve).toHaveBeenCalledWith({ appSlug: 'hermes-agent', minContextLength: 64_000, cloudKeyProviders: [] });
     });
 
     it('applies the same 64K floor to ci-hermes, the first-party listing the fleet actually installs', async () => {
@@ -1861,7 +1861,7 @@ describe('AppHelpers', () => {
 
       await appHelpers.generateEnvFile(ciHermesUrn, {});
 
-      expect(inferenceEnv.resolve).toHaveBeenCalledWith({ appSlug: 'ci-hermes', minContextLength: 64_000 });
+      expect(inferenceEnv.resolve).toHaveBeenCalledWith({ appSlug: 'ci-hermes', minContextLength: 64_000, cloudKeyProviders: [] });
     });
 
     it('writes CI_INFERENCE_ERROR into app.env when the resolver has no model the app can use', async () => {
@@ -1879,6 +1879,25 @@ describe('AppHelpers', () => {
       expect(envMap.has('APP_CHAT_MODEL')).toBe(false);
     });
 
+    it.each([
+      ['ci-marketplace', ['openai', 'anthropic']],
+      ['test-store', []],
+    ])('SECURITY: lets an app from %s that asks for cloud keys have those for %j', async (store, cloudKeyProviders) => {
+      const urn = createAppUrn('ci-openclaw', store);
+      appFilesManager.getInstalledAppInfo.mockResolvedValue({
+        ...mockAppInfo,
+        id: 'ci-openclaw',
+        // A copy in config.json is not proof of where the app came from.
+        urn: createAppUrn('ci-openclaw', 'ci-marketplace'),
+        hub_integration: { inference: { num_ctx: 'APP_NUM_CTX' }, cloud_ai_keys: ['openai', 'anthropic'] },
+      } as unknown as AppInfo);
+      inferenceEnv.resolve.mockResolvedValue({});
+
+      await appHelpers.generateEnvFile(urn, {});
+
+      expect(inferenceEnv.resolve).toHaveBeenCalledWith(expect.objectContaining({ cloudKeyProviders }));
+    });
+
     it('passes no context floor for apps without a declared minimum', async () => {
       // Arrange — an app with an inference mapping but no minimum.
       appFilesManager.getInstalledAppInfo.mockResolvedValue({
@@ -1891,7 +1910,7 @@ describe('AppHelpers', () => {
       await appHelpers.generateEnvFile(testAppUrn, {});
 
       // Assert
-      expect(inferenceEnv.resolve).toHaveBeenCalledWith({ appSlug: 'test-app', minContextLength: undefined });
+      expect(inferenceEnv.resolve).toHaveBeenCalledWith({ appSlug: 'test-app', minContextLength: undefined, cloudKeyProviders: [] });
     });
 
     it('injects llm_base_url and sets dual-provider env to ollama when Hub backend is Ollama', async () => {

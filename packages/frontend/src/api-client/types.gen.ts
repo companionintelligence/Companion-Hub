@@ -783,6 +783,7 @@ export type MyAppsDto = {
                     openai_compatible: string;
                 };
                 llm_base_url_strip_v1?: boolean;
+                cloud_ai_keys?: Array<string>;
                 oidc?: {
                     issuer_env: string;
                     issuer_path?: string;
@@ -1065,6 +1066,7 @@ export type GuestAppsDto = {
                     openai_compatible: string;
                 };
                 llm_base_url_strip_v1?: boolean;
+                cloud_ai_keys?: Array<string>;
                 oidc?: {
                     issuer_env: string;
                     issuer_path?: string;
@@ -1416,6 +1418,7 @@ export type GetAppDto = {
                 openai_compatible: string;
             };
             llm_base_url_strip_v1?: boolean;
+            cloud_ai_keys?: Array<string>;
             oidc?: {
                 issuer_env: string;
                 issuer_path?: string;

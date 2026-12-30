@@ -6,7 +6,9 @@ import { ModelRegistryService } from './model-registry.service';
 import { HardwareInspectorService } from './hardware-inspector.service';
 import { OllamaBackend } from './backends/ollama.backend';
 import { omlxAppApiKey } from './backends/omlx.backend';
-import { CloudFallbackService, isCloudFallbackAllowed } from './cloud-fallback.service';
+import { CloudFallbackService } from './cloud-fallback.service';
+import { cloudProvidersForApp } from './cloud-key-permission';
+import { buildCloudProviderEnv } from './cloud-provider-env';
 import { InferenceEndpointService } from './inference-endpoint.service';
 import { KeptChatModelsService } from './kept-chat-models.service';
 import { sameModelId } from '@/common/helpers/hub-pool';
@@ -29,7 +31,7 @@ import { appBearerFor } from './engine-credential-scope';
 import { catalogEmbedsOn, embedderEngineId, embeddingBackendFor, pickEmbeddingModel } from './embedder-handout';
 import { pickUtilityModel } from './utility-handout';
 import { installedDefaultChatModel, onboardingTier } from './default-chat-model-handout';
-import { type CuratedModel, type InferenceBackendType, sharedGraphicsLimitMb, smallestDownload } from '@ci-hub/common/types';
+import { type CloudProviderType, type CuratedModel, type InferenceBackendType, sharedGraphicsLimitMb, smallestDownload } from '@ci-hub/common/types';
 
 /**
  * Standardized AI environment variables injected into an app's `app.env` when
@@ -89,7 +91,7 @@ export interface StandardizedAiEnv {
   CI_INFERENCE_BACKEND?: string;
   /** Why no chat model was emitted, when the app declares requirements no available model meets. */
   CI_INFERENCE_ERROR?: string;
-  /** Every enabled cloud provider (CI_CLOUD_* + conventional aliases). Additive. */
+  /** The cloud providers the app may use (CI_CLOUD_* + conventional aliases). Additive. */
   cloudProviderEnv?: Record<string, string>;
 }
 
@@ -104,6 +106,11 @@ export interface InferenceEnvResolveOptions {
    * when set. Omit for apps with no minimum — the pure hardware ladder is used.
    */
   minContextLength?: number;
+  /**
+   * The cloud providers whose keys this app may be given (`cloudKeyProvidersFor`). None when omitted:
+   * the app then gets no cloud key, and is not pointed at a cloud provider while local AI is down.
+   */
+  cloudKeyProviders?: readonly CloudProviderType[];
 }
 
 /**
@@ -136,9 +143,8 @@ export class InferenceEnvResolver {
   async resolve(options?: InferenceEnvResolveOptions): Promise<StandardizedAiEnv> {
     const requirements = resolveRequirements(options);
     const appLabel = options?.appSlug || 'this app';
-    const allowCloudFallback = isCloudFallbackAllowed();
-    const cloudProviderEnv = allowCloudFallback ? this.cloudFallback.toAppEnv() : {};
-    const cloudProviders = allowCloudFallback ? this.cloudFallback.getEnabledProviders() : [];
+    const cloudProviders = cloudProvidersForApp(this.cloudFallback, options?.cloudKeyProviders ?? []);
+    const cloudProviderEnv = buildCloudProviderEnv(cloudProviders);
     const fallbackCloud = cloudProviders[0];
 
     const preferences = this.config.getInferencePreferences();
@@ -189,7 +195,7 @@ export class InferenceEnvResolver {
         );
         return env;
       }
-      this.logger.warn(`[InferenceEnvResolver] ${backendType} unavailable and no cloud provider configured; omitting AI env.`);
+      this.logger.warn(`[InferenceEnvResolver] ${backendType} unavailable and ${appLabel} has no cloud provider to use; omitting AI env.`);
       return {};
     }
 

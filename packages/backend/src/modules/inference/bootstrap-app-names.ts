@@ -1,3 +1,5 @@
+import type { AppUrn } from '@ci-hub/common/types';
+import { createAppUrn } from '@/common/helpers/app-helpers';
 import { CI_MARKETPLACE_STORE_SLUG } from '@/core/portal/portal.constants';
 import { SUPPORTED_APP_SLUGS, type AppSlug } from './app-credentials.service';
 
@@ -29,11 +31,11 @@ export function bootstrapAppNamesForSlug(slug: string): readonly string[] {
  * official store only.
  *
  * ⚠ NOT ANY STORE. The handout is the Hub's inference key and, with cloud fallback on, the cloud
- * provider's API key. A name is the manifest's to choose, so any store's `openclaw` was handed both.
+ * provider keys the app's listing asks for. A name is the manifest's to choose, so any store's `openclaw` was handed both.
  * The store half of the URN is the Hub's record of where the app came from, which no store can claim
  * for the official one (see `isOfficialStoreApp`). An app from another store gets inference the way
  * every other app does, through `hub_integration.inference`.
  */
-export function bootstrapAppUrnsForSlug(slug: string): readonly string[] {
-  return bootstrapAppNamesForSlug(slug).map((name) => `${name}:${CI_MARKETPLACE_STORE_SLUG}`);
+export function bootstrapAppUrnsForSlug(slug: string): readonly AppUrn[] {
+  return bootstrapAppNamesForSlug(slug).map((name) => createAppUrn(name, CI_MARKETPLACE_STORE_SLUG));
 }
