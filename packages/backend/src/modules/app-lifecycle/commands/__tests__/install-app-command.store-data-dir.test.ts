@@ -267,6 +267,10 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
       await fs.promises.writeFile(path.join(listing, 'config.json'), JSON.stringify({ ...config, version }));
       await fs.promises.writeFile(path.join(listing, 'docker-compose.json'), JSON.stringify(manifest));
       await fs.promises.writeFile(path.join(listing, 'data', 'config.yml'), 'seeded by Marketplace');
+      // The publisher signs for a store that lists its keys. This one lists none: only the real Marketplace deploy holds
+      // the private halves, and the Hub checks signatures only for the real stores' addresses, not a loopback Portal.
+      const signingKeys = { dev: { ed25519: [], 'slh-dsa-sha2-128s': [] } };
+      await fs.promises.writeFile(path.join(connectedCatalog, 'catalog-signing-keys.json'), JSON.stringify(signingKeys));
       const list = path.join(connectedCatalog, 'slugs.txt');
       await fs.promises.writeFile(list, 'blocky\n');
       const run = () =>
