@@ -8,6 +8,7 @@
  */
 import crypto from 'node:crypto';
 import { z } from 'zod';
+import { isOutsideListingName } from '@/core/portal/portal.constants';
 
 /** Both signatures are required: SLH-DSA rests on SHA-256 alone, so it holds if a quantum computer breaks Ed25519. */
 const ALGORITHMS = [
@@ -145,7 +146,9 @@ export type AppFilesVerdict =
  *
  * `installed` is the signed version on this Hub, if any. An app that is in the list, or was installed
  * from it, is never taken for an outside one: otherwise Portal could drop an app's signature by
- * calling it someone else's.
+ * calling it someone else's. Nor is one with a name of ours that the list does not have (see
+ * {@link isOutsideListingName}): the Hub trusts a few apps with more than others by that name, listed
+ * or not, so Portal could otherwise serve its own files under it.
  */
 export function checkAppFiles(
   list: SignedList,
@@ -155,7 +158,12 @@ export function checkAppFiles(
 ): AppFilesVerdict {
   const versions = listedVersions(list, slug);
   if (!versions) {
-    return installed ? { kind: 'refused', reason: 'the installed copy is signed, but the signed list no longer has this app' } : { kind: 'outside' };
+    if (installed) {
+      return { kind: 'refused', reason: 'the installed copy is signed, but the signed list no longer has this app' };
+    }
+    return isOutsideListingName(slug)
+      ? { kind: 'outside' }
+      : { kind: 'refused', reason: "its name is one of Companion Intelligence's own, but the signed list does not have it" };
   }
 
   const parsed = deployedFilesSchema.safeParse(deployed);
