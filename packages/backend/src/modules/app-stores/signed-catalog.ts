@@ -32,16 +32,15 @@ export type SignedStore = {
   /** Public keys, in hex. Two are listed while a key is being replaced. */
   keys: Record<(typeof ALGORITHMS)[number]['field'], readonly string[]>;
   /**
-   * Whether files that fail the check are refused. While false they are installed as before and the
-   * log says what would have been refused.
+   * Whether files that fail the check are refused. While false they are installed anyway and the log
+   * says what would have been refused, which is how a store starts out until its deploys are signed.
    */
   refuses: boolean;
 };
 
 /**
  * Companion Intelligence's stores, by host. The keys are the ones in CI-Marketplace's
- * `catalog-signing-keys.json`; a store without any is not checked yet. ADR 006 has the order: every
- * store signs before any Hub refuses.
+ * `catalog-signing-keys.json`; a store without any is not checked.
  */
 const SIGNED_STORES: Record<string, SignedStore> = {
   'hub.companionintelligence.com': {
@@ -50,7 +49,7 @@ const SIGNED_STORES: Record<string, SignedStore> = {
       ed25519: ['f1274d5689292a46686e442acfe2976e4e4c9538d274d4ed8b55cb9e6d81d981'],
       'slh-dsa-sha2-128s': ['5ed925f50fa0d2b342eb21c6d076c6a2c54e428c6250dda459fb4c8b9cc9a720'],
     },
-    refuses: false,
+    refuses: true,
   },
   'hub.companionintel.com': {
     environment: 'staging',
@@ -58,7 +57,7 @@ const SIGNED_STORES: Record<string, SignedStore> = {
       ed25519: ['723bf3a6695aecdb445e7924da015a4602add8542626088897893576a819102a'],
       'slh-dsa-sha2-128s': ['66e15ed6a0cf580ada45cdb121b647e85ac314d90745846557166cbff8567ec8'],
     },
-    refuses: false,
+    refuses: true,
   },
   'hub.ci.computer': {
     environment: 'production',
@@ -66,7 +65,7 @@ const SIGNED_STORES: Record<string, SignedStore> = {
       ed25519: ['d231de0b4f1fc2ba155b77c1e2cf71060dc438133ae9056712fba0a1d7973edb'],
       'slh-dsa-sha2-128s': ['d96fbc3dcb834ef4693dac9430949ac9bc97991a5670b39b0b4a86995f5c1920'],
     },
-    refuses: false,
+    refuses: true,
   },
 };
 

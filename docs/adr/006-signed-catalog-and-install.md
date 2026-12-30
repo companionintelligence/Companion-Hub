@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-29). Nothing refuses an unsigned app yet; see [Rollout](#rollout).
+Accepted (2026-12-29). All three stores serve signed lists, and the Hub refuses an official app that fails the check; see [Rollout](#rollout).
 
 ## Context
 
@@ -49,7 +49,7 @@ Three facts shape the design:
 
 1. Portal stores and serves the list and the original bytes. Hubs that do not know about them see no difference.
 2. The three key pairs are made, one environment at a time, dev first. From the commit that lists an environment's public keys, its deploys are signed and cannot run unsigned.
-3. The Hub carries each environment's public keys as they are made (`SIGNED_STORES` in [`signed-catalog.ts`](../../packages/backend/src/modules/app-stores/signed-catalog.ts)). It then checks that store's apps, installs the signed files when they pass, and marks apps that nobody signed. An app that fails is installed as before, with a warning in the log. When all three stores serve signed lists, a Hub release sets `refuses` for each and starts to refuse.
+3. The Hub carries each environment's public keys as they are made (`SIGNED_STORES` in [`signed-catalog.ts`](../../packages/backend/src/modules/app-stores/signed-catalog.ts)). It then checks that store's apps, installs the signed files when they pass, and marks apps that nobody signed. Up to Hub v0.3.29, an app that fails is installed as before, with a warning in the log. All three stores have served signed lists since 2026-12-29, so the release after it sets `refuses` for each and starts to refuse.
 4. Part 2 ships in a Hub release of its own. An installed `cihub` that is older updates to that release the old way, and checks every update after it.
 
 To change a key, add the new public key beside the old one in Marketplace and in the Hub, release the Hub, change the secret, and remove the old key a release later.
