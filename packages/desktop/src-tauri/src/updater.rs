@@ -1210,17 +1210,32 @@ fn install_linux_package(package: &Path) -> Result<(), String> {
         return Ok(());
     }
 
-    for args in try_commands {
-        let bin = &args[0];
-        let status = Command::new(bin)
-            .args(&args[1..])
-            .status()
-            .map_err(|e| format!("Failed to run {}: {}", bin, e))?;
-        if status.success() {
-            return Ok(());
+    run_first_install_command(&try_commands)
+}
+
+/// Runs each install command in turn until one succeeds. A program that can't be started counts
+/// as one more failed try, like one that runs and fails: a server or minimal install often has no
+/// `pkexec`, and the `sudo` after it works there (CI-Hub#2929).
+#[cfg(target_os = "linux")]
+fn run_first_install_command(commands: &[Vec<String>]) -> Result<(), String> {
+    let mut failures = Vec::new();
+    for args in commands {
+        let Some((bin, rest)) = args.split_first() else {
+            continue;
+        };
+        match Command::new(bin).args(rest).status() {
+            Ok(status) if status.success() => return Ok(()),
+            Ok(status) => failures.push(format!("{bin} ended with {status}")),
+            Err(error) => failures.push(format!("could not run {bin}: {error}")),
         }
     }
-    Err("Package installation failed".to_string())
+    if failures.is_empty() {
+        return Err("Package installation failed".to_string());
+    }
+    Err(format!(
+        "Package installation failed ({})",
+        failures.join("; ")
+    ))
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -3040,6 +3055,46 @@ mod tests {
             relaunch_mode_for_update(PersistedLaunchMode::Desktop, false),
             PersistedLaunchMode::Desktop
         );
+    }
+
+    /// No `pkexec` on the computer used to end the update at once (CI-Hub#2929).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_missing_install_program_falls_through_to_the_next_one() {
+        let commands = vec![
+            vec![
+                "/nonexistent/companion-hub-test/pkexec".to_string(),
+                "dpkg".to_string(),
+            ],
+            vec!["true".to_string()],
+        ];
+        assert_eq!(run_first_install_command(&commands), Ok(()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_install_program_that_fails_falls_through_to_the_next_one() {
+        let commands = vec![vec!["false".to_string()], vec!["true".to_string()]];
+        assert_eq!(run_first_install_command(&commands), Ok(()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_install_names_why_each_program_failed() {
+        let commands = vec![
+            vec!["/nonexistent/companion-hub-test/pkexec".to_string()],
+            vec!["false".to_string()],
+        ];
+        let error = run_first_install_command(&commands).expect_err("nothing installed");
+        assert!(
+            error.starts_with("Package installation failed ("),
+            "{error}"
+        );
+        assert!(
+            error.contains("could not run /nonexistent/companion-hub-test/pkexec"),
+            "{error}"
+        );
+        assert!(error.contains("false ended with exit status: 1"), "{error}");
     }
 
     #[test]
