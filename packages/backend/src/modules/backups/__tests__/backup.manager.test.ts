@@ -480,14 +480,35 @@ describe('BackupManager: named Docker volumes', () => {
   });
 
   it("puts the backup's app files back for the update rollback, which restores the Hub's own backup", async () => {
-    const { filename } = await manager.backupApp(appUrn);
+    const { filename, sha256 } = await manager.backupAppForRollback(appUrn);
     await fs.promises.writeFile(path.join(appInstalledDir, 'docker-compose.yml'), 'services: {updated: {}}');
     await fs.promises.writeFile(path.join(userConfigDir, 'app.env'), 'EXTRA=updated');
 
-    await manager.restoreApp(appUrn, filename, undefined, { appFiles: 'from-backup' });
+    await manager.restoreApp(appUrn, filename, undefined, { appFiles: 'from-backup', sha256 });
 
     await expect(fs.promises.readFile(path.join(appInstalledDir, 'docker-compose.yml'), 'utf8')).resolves.toBe('services: {}');
     await expect(fs.promises.readFile(path.join(userConfigDir, 'app.env'), 'utf8')).resolves.toBe('EXTRA=1');
+  });
+
+  it('refuses to go back to a file that is no longer the backup the Hub made, and changes nothing', async () => {
+    const { filename: older } = await manager.backupApp(appUrn);
+    await fs.promises.writeFile(path.join(appInstalledDir, 'docker-compose.yml'), 'services: {current: {}}');
+    const { filename, sha256 } = await manager.backupAppForRollback(appUrn);
+    await fs.promises.copyFile(path.join(backupDir, older), path.join(backupDir, filename));
+
+    await expect(manager.restoreApp(appUrn, filename, undefined, { appFiles: 'from-backup', sha256 })).rejects.toThrow('not the one the Hub made');
+
+    await expect(fs.promises.readFile(path.join(appInstalledDir, 'docker-compose.yml'), 'utf8')).resolves.toBe('services: {current: {}}');
+  });
+
+  it('never tidies away the backup an update may go back to, whatever dates the other files carry', async () => {
+    const { filename } = await manager.backupAppForRollback(appUrn);
+    await fs.promises.writeFile(path.join(backupDir, 'copied-in.tar.gz'), '');
+    await fs.promises.utimes(path.join(backupDir, 'copied-in.tar.gz'), new Date('2100-01-01'), new Date('2100-01-01'));
+
+    await manager.cleanupOldBackups(appUrn, 1, filename);
+
+    await expect(fs.promises.readdir(backupDir)).resolves.toContain(filename);
   });
 
   it('restores a backup that has no volumes without asking Docker about them', async () => {

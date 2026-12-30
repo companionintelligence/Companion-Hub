@@ -25,6 +25,7 @@ const { ArchiveService } = await import('@/core/archive/archive.service');
 const { FilesystemService } = await import('@/core/filesystem/filesystem.service');
 const { BackupManager } = await import('../backup.manager');
 const { AppCommandDeadline } = await import('@/common/helpers/app-command-deadline');
+const { sha256OfFile } = await import('@/common/helpers/file-digest');
 
 // root ignores permission bits and Windows has none to speak of; there the Hub can delete anything.
 const canEnforcePermissions = process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0;
@@ -194,7 +195,10 @@ describe.skipIf(!hasTar)('BackupManager (real filesystem and tar)', () => {
     execFileSync('tar', ['-czpf', path.join(backupDir, 'real.tar.gz'), '-C', stage, '.']);
 
     // As the update rollback restores, so the app files from the archive are put back too.
-    await manager.restoreApp(appUrn, 'real.tar.gz', undefined, { appFiles: 'from-backup' });
+    await manager.restoreApp(appUrn, 'real.tar.gz', undefined, {
+      appFiles: 'from-backup',
+      sha256: await sha256OfFile(path.join(backupDir, 'real.tar.gz')),
+    });
 
     await expect(fs.promises.readFile(path.join(appDataDir, 'nested', 'file with spaces.txt'), 'utf8')).resolves.toBe('nested-ok');
     await expect(fs.promises.readFile(path.join(appInstalledDir, 'docker-compose.json'), 'utf8')).resolves.toBe('{"from":"tar"}');

@@ -10,7 +10,7 @@ import { AgentNotifyService } from '@/modules/agent-notify/agent-notify.service'
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { AppHelpers } from '@/modules/apps/app.helpers';
 import { AppsRepository } from '@/modules/apps/apps.repository';
-import { BackupManager } from '@/modules/backups/backup.manager';
+import { BackupManager, type RollbackBackup } from '@/modules/backups/backup.manager';
 import { assertAppDataCanBePutBack, removeAppDataDirWithRootFallback } from '@/modules/docker/app-data-removal';
 import { nestedManifestMountsRefusal } from '@/modules/docker/bind-mount-guard';
 import { DockerService } from '@/modules/docker/docker.service';
@@ -142,7 +142,7 @@ export class UpdateAppCommand extends AppLifecycleCommand {
       }
     }
 
-    let backupFile: string | undefined;
+    let backup: RollbackBackup | undefined;
     let snapshotResult: Awaited<ReturnType<DockerService['createPreUpdateVolumeSnapshot']>> | undefined;
     let previousEnv: string | undefined;
 
@@ -240,9 +240,8 @@ export class UpdateAppCommand extends AppLifecycleCommand {
         report('backing_up');
         await dockerService.composeApp(appUrn, 'stop');
         // The backup's root helpers get the update's work time, not a fresh budget of their own.
-        const backupRes = await backupManager.backupApp(appUrn, ctx?.deadline?.withReserve(UPDATE_ROLLBACK_RESERVE_MS), this.showDataProgress);
-        backupFile = backupRes?.filename;
-        await this.applyBackupRetention(appUrn);
+        backup = await backupManager.backupAppForRollback(appUrn, ctx?.deadline?.withReserve(UPDATE_ROLLBACK_RESERVE_MS), this.showDataProgress);
+        await this.applyBackupRetention(appUrn, backup.filename);
       } else {
         // No backup was asked for, but the rollback still needs the data, so it is copied here. Under
         // the download's label, this step looked like a download that had stopped.
@@ -256,9 +255,9 @@ export class UpdateAppCommand extends AppLifecycleCommand {
       // copy of the app's data folder that nothing reads. The installed files are always snapshotted:
       // they are what a rollback puts back.
       // A copy of the data as root is part of the update's work, so it gets the work time like the backup.
-      snapshotResult = await withDataProgress(backupFile ? undefined : this.showDataProgress, 'copying_data', undefined, () =>
+      snapshotResult = await withDataProgress(backup ? undefined : this.showDataProgress, 'copying_data', undefined, () =>
         dockerService.createPreUpdateVolumeSnapshot(appUrn, {
-          includeData: !backupFile,
+          includeData: !backup,
           deadline: ctx?.deadline?.withReserve(UPDATE_ROLLBACK_RESERVE_MS),
         }),
       );
@@ -386,7 +385,7 @@ export class UpdateAppCommand extends AppLifecycleCommand {
       // Once the new version has been started it may have migrated the data, so putting the old files
       // back is not enough: the data comes back too. Before that, the old data was never touched.
       const rolledBack = startedNewVersion
-        ? await this.rollBackStartedVersion(appUrn, { backupFile, snapshotResult, previousEnv })
+        ? await this.rollBackStartedVersion(appUrn, { backup, snapshotResult, previousEnv })
         : await this.restorePreviousVersion(appUrn, form, { stoppedForBackup, replacingFiles, tookDown, snapshotResult, previousEnv });
 
       // The snapshot is the last copy of the previous version when a rollback has not worked. It goes
@@ -436,7 +435,7 @@ export class UpdateAppCommand extends AppLifecycleCommand {
   private async rollBackStartedVersion(
     appUrn: AppUrn,
     state: {
-      backupFile: string | undefined;
+      backup: RollbackBackup | undefined;
       snapshotResult: Awaited<ReturnType<DockerService['createPreUpdateVolumeSnapshot']>> | undefined;
       previousEnv: string | undefined;
     },
@@ -450,16 +449,17 @@ export class UpdateAppCommand extends AppLifecycleCommand {
     try {
       await dockerService.composeApp(appUrn, 'down --remove-orphans');
 
-      if (state.backupFile) {
+      if (state.backup) {
+        const { filename, sha256 } = state.backup;
         try {
           // Until the reply is due, not a fresh budget: a restore that outlasted it went on writing data
           // after the page had already shown the update as failed.
           // The backup the Hub took before this update, so its app files are the version to go back to.
-          await backupManager.restoreApp(appUrn, state.backupFile, this.deadline, { appFiles: 'from-backup', onProgress: this.showDataProgress });
+          await backupManager.restoreApp(appUrn, filename, this.deadline, { appFiles: 'from-backup', sha256, onProgress: this.showDataProgress });
           restored = true;
-          logger.info(`Restored ${appUrn} app files and data from backup ${state.backupFile}`);
+          logger.info(`Restored ${appUrn} app files and data from backup ${filename}`);
         } catch (restoreErr) {
-          logger.error(`Failed to restore ${appUrn} from backup ${state.backupFile}: ${restoreErr}. The backup file has been kept.`);
+          logger.error(`Failed to restore ${appUrn} from backup ${filename}: ${restoreErr}. The backup file has been kept.`);
         }
       } else if (state.snapshotResult?.snapshotPath || state.snapshotResult?.appFilesSnapshotPath) {
         const snapshot = state.snapshotResult;
@@ -659,7 +659,7 @@ export class UpdateAppCommand extends AppLifecycleCommand {
   }
 
   /** Apply the app's backup limit (or the global one) right after the update's backup, as a manual backup does. */
-  private async applyBackupRetention(appUrn: AppUrn): Promise<void> {
+  private async applyBackupRetention(appUrn: AppUrn, justMade: string): Promise<void> {
     const logger = this.moduleRef.get(LoggerService, { strict: false });
 
     try {
@@ -670,7 +670,7 @@ export class UpdateAppCommand extends AppLifecycleCommand {
       const app = await appsRepository.getAppByUrn(appUrn);
       const maxBackups = app?.maxBackups ?? config.get('userSettings').maxBackups;
 
-      await backupManager.cleanupOldBackups(appUrn, maxBackups);
+      await backupManager.cleanupOldBackups(appUrn, maxBackups, justMade);
     } catch (err) {
       // The backup itself succeeded; failing the update over a failed tidy-up would help nobody.
       logger.warn(`Could not apply the backup limit to ${appUrn} after its update backup: ${err}`);

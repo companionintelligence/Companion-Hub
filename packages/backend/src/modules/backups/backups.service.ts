@@ -236,7 +236,7 @@ export class BackupsService {
     // A managed app key needs `full` to delete another app's backups.
     await this.appLifecycle.assertActorMay(params.actor, appUrn, 'backup');
 
-    await this.backupManager.deleteBackup(appUrn, filename);
+    await this.changeBackups(appUrn, () => this.backupManager.deleteBackup(appUrn, filename));
   }
 
   async backupAllApps(actor: LifecycleActor) {
@@ -275,6 +275,14 @@ export class BackupsService {
       throw new TranslatableError('APP_ERROR_APP_NOT_FOUND', { id: appUrn });
     }
 
-    await this.backupManager.uploadBackup(appUrn, filename, fileBuffer);
+    await this.changeBackups(appUrn, () => this.backupManager.uploadBackup(appUrn, filename, fileBuffer));
+  }
+
+  /**
+   * Change the files in an app's backups folder with the app claimed, so refused (409) while an update, a
+   * restore or any other operation runs: an update goes back to a backup in that folder when it fails.
+   */
+  private changeBackups(appUrn: AppUrn, change: () => Promise<void>): Promise<void> {
+    return this.appLifecycle.withOperationClaim(appUrn, 'backup', change);
   }
 }

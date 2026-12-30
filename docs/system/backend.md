@@ -718,6 +718,13 @@ the status sync also uses, no longer holds the app. A force stop registers over 
 without dropping another command's claim. It still takes the per-app lock first, so it waits behind a
 command that holds it.
 
+Uploading and deleting a backup take the app the same way (`BackupsService`, 409 while anything runs). An update
+goes back to the backup it made when it fails, and that restore puts back the app's Compose file and user config
+with the data. So the update keeps the backup's name and the SHA-256 of what it wrote
+(`BackupManager.backupAppForRollback`), and `restoreApp` with `appFiles: 'from-backup'` refuses a file that no longer
+matches, before it changes anything. The update then ends as one that couldn't be rolled back, with the file kept.
+Tests: `backups.service.test.ts`, `backup.manager.test.ts`.
+
 The restarts the Hub owes an app after a settings save or a device key change
 (`RESTARTS_THAT_WAIT_FOR_THE_APP`) wait for the operation holding the app instead of taking its 409,
 and leave alone an app that operation left stopped. A credential change (a Hub access rotate, a

@@ -103,6 +103,35 @@ describe('BackupsService', () => {
     });
   });
 
+  describe('changing the files in the backups folder', () => {
+    const appUrn = 'test-app:ci-marketplace' as any;
+    const calls = [
+      ['deleteAppBackup', () => service.deleteAppBackup({ appUrn, filename: 'b.tar.gz', actor: GRANTED_ACTOR })],
+      ['uploadBackup', () => service.uploadBackup({ appUrn, filename: 'b.tar.gz', fileBuffer: Buffer.from('x') })],
+    ] as const;
+
+    beforeEach(() => {
+      appsRepository.getAppByUrn.mockResolvedValue({ id: 1, status: 'updating', config: {} } as any);
+      configService.get.mockReturnValue(false);
+    });
+
+    it.each(calls)('%s is refused while an update or a restore holds the app', async (_method, call) => {
+      const busy = Object.assign(new Error('APP_ERROR_UPDATE_IN_PROGRESS'), { status: 409 });
+      appLifecycle.withOperationClaim.mockRejectedValue(busy);
+
+      await expect(call()).rejects.toBe(busy);
+
+      expect(backupManager.deleteBackup).not.toHaveBeenCalled();
+      expect(backupManager.uploadBackup).not.toHaveBeenCalled();
+    });
+
+    it.each(calls)('%s holds the app while it works, so no update starts meanwhile', async (_method, call) => {
+      await call();
+
+      expect(appLifecycle.withOperationClaim).toHaveBeenCalledWith(appUrn, 'backup', expect.any(Function));
+    });
+  });
+
   // An event the queue refuses never reaches a worker, so nothing would settle its entry.
   it.each([
     ['backupApp', () => service.backupApp({ appUrn: 'test-app:ci-marketplace' as any, actor: GRANTED_ACTOR })],
