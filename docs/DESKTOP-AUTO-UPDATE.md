@@ -142,8 +142,12 @@ See [Keeping the CLI and the stack together](CLI.md#keeping-the-cli-and-the-stac
 - **Windows** — a detached helper script waits for the app to exit, runs
   `msiexec /qn` (or NSIS `/S`), relaunches, and cleans up. The app exits as soon
   as the helper is spawned: a Windows installer cannot replace a running binary.
-- **Linux** — `pkexec dpkg -i` / `pkexec rpm -U`, or AppImage replacement. The
-  AppImage target comes from `$APPIMAGE` (set by the AppImage runtime); the old
+- **Linux** — `pkexec dpkg -i` / `pkexec rpm -U`, or AppImage replacement. If
+  `pkexec` is missing or fails, the updater tries the same command with `sudo`.
+  `sudo` asks for a password only when the update runs from a terminal
+  (`cihub update`). From the window or the update listener it runs as
+  `sudo -n`, which fails at once where a password is needed.
+  The AppImage target comes from `$APPIMAGE` (set by the AppImage runtime); the old
   file is unlinked before copying to avoid `ETXTBSY`.
 
 The Hub keeps running while the update downloads and installs. It stops only

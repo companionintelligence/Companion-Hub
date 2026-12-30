@@ -1151,7 +1151,7 @@ fn spawn_detached_cmd(script: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn install_linux_package(package: &Path) -> Result<(), String> {
+fn install_linux_package(package: &Path, from_terminal: bool) -> Result<(), String> {
     set_progress("install", "Installing update (may require elevation)…");
     let ext = package
         .extension()
@@ -1167,12 +1167,11 @@ fn install_linux_package(package: &Path) -> Result<(), String> {
             "-i".into(),
             package.to_string_lossy().into_owned(),
         ]);
-        try_commands.push(vec![
-            "sudo".into(),
-            "dpkg".into(),
-            "-i".into(),
-            package.to_string_lossy().into_owned(),
-        ]);
+        try_commands.push(sudo_install_command(
+            &["dpkg", "-i"],
+            package,
+            from_terminal,
+        ));
     } else if ext == "rpm" {
         try_commands.push(vec![
             "pkexec".into(),
@@ -1180,12 +1179,7 @@ fn install_linux_package(package: &Path) -> Result<(), String> {
             "-U".into(),
             package.to_string_lossy().into_owned(),
         ]);
-        try_commands.push(vec![
-            "sudo".into(),
-            "rpm".into(),
-            "-U".into(),
-            package.to_string_lossy().into_owned(),
-        ]);
+        try_commands.push(sudo_install_command(&["rpm", "-U"], package, from_terminal));
     } else if ext == "appimage" || package.to_string_lossy().ends_with(".AppImage") {
         let target = resolve_linux_appimage_target()?;
         if let Some(parent) = target.parent() {
@@ -1210,17 +1204,48 @@ fn install_linux_package(package: &Path) -> Result<(), String> {
         return Ok(());
     }
 
-    for args in try_commands {
-        let bin = &args[0];
-        let status = Command::new(bin)
-            .args(&args[1..])
-            .status()
-            .map_err(|e| format!("Failed to run {}: {}", bin, e))?;
-        if status.success() {
-            return Ok(());
+    run_first_install_command(&try_commands)
+}
+
+/// The `sudo` try for a package install. `sudo` asks for the password on the terminal only for
+/// `companion-hub update` run from one (`from_terminal`). From the window or the update listener
+/// it runs with `-n`, which fails at once where a password is needed: nobody answers a prompt
+/// there, and one on the terminal the app was started from would leave the update waiting with
+/// every other update blocked (CI-Hub#1760).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn sudo_install_command(install: &[&str], package: &Path, from_terminal: bool) -> Vec<String> {
+    let mut command = vec!["sudo".to_string()];
+    if !from_terminal {
+        command.push("-n".to_string());
+    }
+    command.extend(install.iter().map(|arg| arg.to_string()));
+    command.push(package.to_string_lossy().into_owned());
+    command
+}
+
+/// Runs each install command in turn until one succeeds. A program that can't be started counts
+/// as one more failed try, like one that runs and fails: a server or minimal install often has no
+/// `pkexec`, and the `sudo` after it works there (CI-Hub#2929).
+#[cfg(target_os = "linux")]
+fn run_first_install_command(commands: &[Vec<String>]) -> Result<(), String> {
+    let mut failures = Vec::new();
+    for args in commands {
+        let Some((bin, rest)) = args.split_first() else {
+            continue;
+        };
+        match Command::new(bin).args(rest).status() {
+            Ok(status) if status.success() => return Ok(()),
+            Ok(status) => failures.push(format!("{bin} ended with {status}")),
+            Err(error) => failures.push(format!("could not run {bin}: {error}")),
         }
     }
-    Err("Package installation failed".to_string())
+    if failures.is_empty() {
+        return Err("Package installation failed".to_string());
+    }
+    Err(format!(
+        "Package installation failed ({})",
+        failures.join("; ")
+    ))
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -1252,7 +1277,11 @@ fn resolve_linux_appimage_target() -> Result<PathBuf, String> {
 }
 
 /// Installs in place, or on Windows starts the detached helper: see [`InstallOutcome`].
-fn install_artifact(path: &Path, launch_mode: PersistedLaunchMode) -> Result<(), String> {
+fn install_artifact(
+    path: &Path,
+    launch_mode: PersistedLaunchMode,
+    from_terminal: bool,
+) -> Result<(), String> {
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -1260,6 +1289,8 @@ fn install_artifact(path: &Path, launch_mode: PersistedLaunchMode) -> Result<(),
         .to_lowercase();
     #[cfg(not(target_os = "windows"))]
     let _ = launch_mode;
+    #[cfg(not(target_os = "linux"))]
+    let _ = from_terminal;
 
     #[cfg(target_os = "macos")]
     {
@@ -1276,7 +1307,7 @@ fn install_artifact(path: &Path, launch_mode: PersistedLaunchMode) -> Result<(),
     #[cfg(target_os = "linux")]
     {
         if name.ends_with(".deb") || name.ends_with(".rpm") || name.ends_with(".appimage") {
-            return install_linux_package(path);
+            return install_linux_package(path, from_terminal);
         }
     }
 
@@ -1444,13 +1475,15 @@ pub fn prepare_restart_onto_installed_app() -> Result<(), String> {
     spawn_detached_respawn(&exe, &relaunch_args(PersistedLaunchMode::Desktop), 2)
 }
 
+/// `companion-hub update` (also what `cihub update` runs), from a terminal where `sudo` may ask
+/// for the password.
 pub fn perform_host_update(
     download_url: &str,
     expected_size: Option<u64>,
     expected_sha256: Option<&str>,
 ) -> Result<(), String> {
     let _guard = HostUpdateGuard::acquire()?;
-    perform_host_update_inner(download_url, expected_size, expected_sha256, false)
+    perform_host_update_inner(download_url, expected_size, expected_sha256, false, true)
 }
 
 /// Settings → Update, from the open window. Relaunches with a window whatever
@@ -1461,7 +1494,7 @@ pub fn perform_host_update_from_open_window(
     expected_sha256: Option<&str>,
 ) -> Result<(), String> {
     let _guard = HostUpdateGuard::acquire()?;
-    perform_host_update_inner(download_url, expected_size, expected_sha256, true)
+    perform_host_update_inner(download_url, expected_size, expected_sha256, true, false)
 }
 
 /// The parts of a desktop app update that act on this computer. [`run_host_update`] decides their
@@ -1545,6 +1578,8 @@ struct LiveHostUpdate<'a> {
     expected_sha256: Option<&'a str>,
     installer: PathBuf,
     launch_mode: PersistedLaunchMode,
+    /// `companion-hub update` in a terminal, where `sudo` may ask for the password.
+    from_terminal: bool,
     compose_path: PathBuf,
     env_path: PathBuf,
     data_dir: PathBuf,
@@ -1558,7 +1593,7 @@ impl HostUpdateSteps for LiveHostUpdate<'_> {
     }
 
     fn install(&mut self) -> Result<(), String> {
-        install_artifact(&self.installer, self.launch_mode)
+        install_artifact(&self.installer, self.launch_mode, self.from_terminal)
     }
 
     fn stop_hub(&mut self) -> Result<(), String> {
@@ -1589,6 +1624,7 @@ fn perform_host_update_inner(
     expected_size: Option<u64>,
     expected_sha256: Option<&str>,
     from_open_window: bool,
+    from_terminal: bool,
 ) -> Result<(), String> {
     let source = UpdateSource::resolve();
     if !source.is_trusted(download_url) {
@@ -1620,6 +1656,7 @@ fn perform_host_update_inner(
         expected_sha256,
         installer: staging.path().join(suffix),
         launch_mode,
+        from_terminal,
         compose_path: data_dir.join(hub_manager::HUB_COMPOSE_FILENAME),
         env_path: hub_manager::hub_env_path_for(&data_dir),
         data_dir,
@@ -1942,6 +1979,7 @@ fn check_and_trigger_update_from_listener() -> Result<String, String> {
             &download_url,
             expected_size,
             expected_sha256.as_deref(),
+            false,
             false,
         ) {
             set_progress("error", &err);
@@ -3140,6 +3178,71 @@ mod tests {
         let missing = dir.path().join("never-created");
         assert!(!only_headless_brings_the_hub_back(&missing, false));
         assert!(!missing.exists());
+    }
+
+    /// No `pkexec` on the computer used to end the update at once (CI-Hub#2929).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_missing_install_program_falls_through_to_the_next_one() {
+        let commands = vec![
+            vec![
+                "/nonexistent/companion-hub-test/pkexec".to_string(),
+                "dpkg".to_string(),
+            ],
+            vec!["/bin/true".to_string()],
+        ];
+        assert_eq!(run_first_install_command(&commands), Ok(()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_install_program_that_fails_falls_through_to_the_next_one() {
+        let commands = vec![
+            vec!["/bin/false".to_string()],
+            vec!["/bin/true".to_string()],
+        ];
+        assert_eq!(run_first_install_command(&commands), Ok(()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_install_names_why_each_program_failed() {
+        let commands = vec![
+            vec!["/nonexistent/companion-hub-test/pkexec".to_string()],
+            vec!["/bin/false".to_string()],
+        ];
+        let error = run_first_install_command(&commands).expect_err("nothing installed");
+        assert!(
+            error.starts_with("Package installation failed ("),
+            "{error}"
+        );
+        assert!(
+            error.contains("could not run /nonexistent/companion-hub-test/pkexec"),
+            "{error}"
+        );
+        assert!(
+            error.contains("/bin/false ended with exit status: 1"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn sudo_asks_for_a_password_only_on_a_terminal() {
+        let package = Path::new("/tmp/companion-hub-update-x/hub.deb");
+        assert_eq!(
+            sudo_install_command(&["dpkg", "-i"], package, true),
+            ["sudo", "dpkg", "-i", "/tmp/companion-hub-update-x/hub.deb"]
+        );
+        assert_eq!(
+            sudo_install_command(&["rpm", "-U"], package, false),
+            [
+                "sudo",
+                "-n",
+                "rpm",
+                "-U",
+                "/tmp/companion-hub-update-x/hub.deb"
+            ]
+        );
     }
 
     #[test]
