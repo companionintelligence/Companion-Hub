@@ -161,7 +161,14 @@ export function toDesktopRedirectPath(redirectUrl: string | null | undefined, hu
 }
 
 export type PortalSsoErrorCode =
-  'callback_error' | 'state_expired' | 'account_mismatch' | 'not_configured' | 'not_org_member' | 'org_check_unavailable' | 'portal_rejected';
+  | 'callback_error'
+  | 'state_expired'
+  | 'account_mismatch'
+  | 'not_configured'
+  | 'not_org_member'
+  | 'org_check_unavailable'
+  | 'portal_rejected'
+  | 'email_in_use';
 
 /** True when Hub OIDC was initiated from a local loopback origin (stack-dev / local desktop). */
 export function isLoopbackHubOrigin(hubOrigin: string): boolean {

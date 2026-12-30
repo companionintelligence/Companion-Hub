@@ -34,7 +34,7 @@ import { SessionUserCache } from '@/core/cache/session-user.cache';
 import { TotpAuthenticator } from './utils/totp-authenticator';
 import { BearerOrgMembershipCache } from './bearer-org-membership.cache';
 import type { User } from '@/core/database/drizzle/types';
-import { linksForCurrentPortal } from '@/modules/user/portal-links';
+import { linksForCurrentPortal, linksOfSomebodyElse } from '@/modules/user/portal-links';
 import { REGISTRATION_STATUS_READER, type RegistrationStatusReader } from '@/modules/registration/registration-state';
 
 /** How long a password-verified sign-in waits for its 2FA code before it must start over. */
@@ -399,7 +399,7 @@ export class AuthService {
           emailVerified: params.emailVerified,
           neverClaim: options.neverClaim,
         });
-        return this.applyOnlineMembership(linkedUser, subject);
+        return this.followPortalEmail(await this.applyOnlineMembership(linkedUser, subject), { ...params, issuer, subject });
       }
     }
 
@@ -482,7 +482,9 @@ export class AuthService {
       const registration = preferred ?? (await this.deviceRegistration.getFirstDeviceRegistration());
       return Boolean(registration?.id);
     } catch (error) {
-      this.logger.warn(`Device registration read failed while admitting a first operator: ${error instanceof Error ? error.message : String(error)}`);
+      this.logger.warn(
+        `Device registration read failed while checking whether this Hub is paired: ${error instanceof Error ? error.message : String(error)}`,
+      );
       return true;
     }
   }
@@ -713,6 +715,73 @@ export class AuthService {
     return { sessionId };
   }
 
+  /**
+   * On a paired Hub a person's username is their confirmed Portal email, so a changed one is taken over at their next
+   * sign-in. Best effort: the person is already admitted, by their link and not by their email.
+   */
+  private async followPortalEmail(user: User, person: { issuer: string; subject: string; email: string; emailVerified: boolean }): Promise<User> {
+    const email = normalizeUsername(person.email);
+    if (!person.emailVerified || !validator.isEmail(email) || email === user.username || !(await this.isPairedToAnOrganization())) {
+      return user;
+    }
+
+    try {
+      await this.freeEmailForItsHolder(email, person);
+      if (await this.userRepository.getUserByUsername(email)) {
+        // An operator with no Portal link holds it. Two people's rows are never merged here.
+        this.logger.warn(`Operator ${user.id} keeps their old username: another operator already has their CI Account email`);
+        return user;
+      }
+      const updated = await this.userRepository.updateUser(user.id, { username: email });
+      this.sessionUserCache.invalidate(user.id);
+      return updated ? { ...user, ...updated } : user;
+    } catch (error) {
+      this.logger.warn(`Operator ${user.id} keeps their old username: ${error instanceof Error ? error.message : String(error)}`);
+      return user;
+    }
+  }
+
+  /**
+   * ⚠ A NEW PORTAL PERSON IS NEVER ATTACHED TO SOMEBODY ELSE'S ROW, WHATEVER EMAIL THE ROW CARRIES.
+   *
+   * A first sign-in is matched by email. When the operator with that email is already linked to another person of the
+   * same Portal, attaching the newcomer would make two people one: the same apps, the same data, each with their own
+   * sign-in. So the row's own person is asked about first:
+   *
+   *  - no longer in this Hub's organization (they left, or deleted the account that had this address): their row gives
+   *    the address up and keeps everything else, and the newcomer gets a row of their own;
+   *  - still a member, or Portal could not say: refused.
+   *
+   * A row with no link from this Portal is left alone. The device-key claim makes one, and so did an earlier Portal.
+   */
+  private async freeEmailForItsHolder(email: string, person: { issuer: string; subject: string }): Promise<void> {
+    const holder = await this.userRepository.getUserByUsername(email);
+    if (!holder) {
+      return;
+    }
+
+    const others = linksOfSomebodyElse(await this.federatedIdentityRepository.findByUserId(holder.id), person, this.config.get('ciCloudUrl'));
+    if (others.length === 0) {
+      return;
+    }
+
+    for (const link of others) {
+      const detail = await this.resolvePairedOrgMembershipDetail(link.subject);
+      if (detail.membership !== 'not-member' || detail.unpaired) {
+        this.logger.warn(`Sign-in refused: operator ${holder.id} has this email and is linked to another CI Account (${detail.membership})`);
+        throw new TranslatableError('AUTH_ERROR_EMAIL_BELONGS_TO_ANOTHER_OPERATOR', {}, HttpStatus.CONFLICT);
+      }
+    }
+
+    if (holder.accessStatus !== 'revoked') {
+      await this.revokeOperator(holder.id);
+    }
+    // Still an email address, as every username is, under a domain that can never exist (RFC 2606).
+    await this.userRepository.updateUser(holder.id, { username: `${email}.removed-${holder.id}.invalid` });
+    this.sessionUserCache.invalidate(holder.id);
+    this.logger.warn(`Operator ${holder.id} is no longer in this organization and gave up their email to the person who has it now`);
+  }
+
   private async ensureLocalCompanionUser(rawEmail: string, options?: { allowCreateAdditionalOperator?: boolean; neverClaim?: boolean }) {
     // Normalize before the INSERT, not just before the lookup: `getUserByUsername` lowercases what
     // it is given and compares it to the stored value, so a row created from a mixed-case Portal
@@ -833,6 +902,7 @@ export class AuthService {
 
     // First login for this subject: match or provision the local user by email,
     // then bind (iss, sub) so subsequent logins are email-independent.
+    await this.freeEmailForItsHolder(email, { issuer, subject });
     const localUser = await this.ensureLocalCompanionUser(email, {
       allowCreateAdditionalOperator: params.allowCreateAdditionalOperator,
       neverClaim: params.neverClaim,
@@ -1206,7 +1276,9 @@ export class AuthService {
   }
 
   /**
-   * Change the username of the currently logged in user.
+   * Change the username of the currently logged in user, on a Hub that is not paired. A paired Hub refuses: there the
+   * username is the person's confirmed Portal email. A first sign-in is matched by it and apps such as Memory know
+   * people by it, so an address nobody proved would let one person stand in for another.
    */
   public changeUsername = async (params: { password: string; userId: number; newUsername: string }) => {
     if (this.config.get('demoMode')) {
@@ -1214,6 +1286,10 @@ export class AuthService {
     }
 
     const { newUsername, password, userId } = params;
+
+    if (await this.isPairedToAnOrganization()) {
+      throw new TranslatableError('AUTH_ERROR_USERNAME_COMES_FROM_PORTAL', {}, HttpStatus.FORBIDDEN);
+    }
 
     const user = await this.userRepository.getUserById(userId);
 

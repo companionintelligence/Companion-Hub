@@ -403,7 +403,7 @@ describe('POST /api/pool-access/key', () => {
     await exchange(await hubToken('ada'), 'Scan on the laptop');
     await exchange(await hubToken('ada', { claims: { email: 'Ada.New@Example.com' } }), 'Scan on the desk');
 
-    expect(db.users.map((user) => user.username)).toEqual(['owner@example.com', 'ada@example.com']);
+    expect(db.users.map((user) => user.username)).toEqual(['owner@example.com', 'ada.new@example.com']);
     expect(db.links).toHaveLength(1);
     expect(db.keys.map((key) => key.createdByUserId)).toEqual([2, 2, 2]);
   });

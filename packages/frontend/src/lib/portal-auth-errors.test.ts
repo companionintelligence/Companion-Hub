@@ -12,6 +12,7 @@ describe('portalErrorTranslationKey', () => {
     expect(portalErrorTranslationKey('state_expired')).toBe('AUTH_PORTAL_ERROR_STATE_EXPIRED');
     expect(portalErrorTranslationKey('not_configured')).toBe('AUTH_PORTAL_ERROR_NOT_CONFIGURED');
     expect(portalErrorTranslationKey('org_check_unavailable')).toBe('AUTH_PORTAL_ERROR_ORG_CHECK_UNAVAILABLE');
+    expect(portalErrorTranslationKey('email_in_use')).toBe('AUTH_ERROR_EMAIL_BELONGS_TO_ANOTHER_OPERATOR');
   });
 
   it('keeps a Portal outage distinct from a genuine non-member', () => {
@@ -35,6 +36,7 @@ describe('hubWordedSignInRefusal', () => {
     expect(hubWordedSignInRefusal('AUTH_ERROR_PORTAL_REJECTED_HUB')).toBe('AUTH_ERROR_PORTAL_REJECTED_HUB');
     expect(hubWordedSignInRefusal('AUTH_ERROR_ORG_CHECK_UNAVAILABLE')).toBe('AUTH_ERROR_ORG_CHECK_UNAVAILABLE');
     expect(hubWordedSignInRefusal('AUTH_ERROR_NOT_ORG_MEMBER')).toBe('AUTH_ERROR_NOT_ORG_MEMBER');
+    expect(hubWordedSignInRefusal('AUTH_ERROR_EMAIL_BELONGS_TO_ANOTHER_OPERATOR')).toBe('AUTH_ERROR_EMAIL_BELONGS_TO_ANOTHER_OPERATOR');
   });
 
   it('passes on nothing else, so no other text from a response body becomes a translation key', () => {

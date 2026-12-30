@@ -80,8 +80,8 @@ export class ForwardAuthIdentityResolver {
    * Bearer path then names the caller by their Portal claims, as before.
    *
    * Naming the Hub person rather than the Portal email is what makes one person one identity to
-   * every app behind Traefik, whichever client they use: a Portal email change does not touch the
-   * Hub username, so the two drift apart, and the cookie path has always signed the username.
+   * every app behind Traefik, whichever client they use: a Portal email change reaches the
+   * Hub username only at their next sign-in, so the two can differ, and the cookie path has always signed the username.
    */
   public async personForPortalSubject(
     portalIssuer: string,

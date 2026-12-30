@@ -872,6 +872,139 @@ describe('AuthService', () => {
     });
   });
 
+  describe('one Hub row per Portal person', () => {
+    const issuer = 'https://portal.example.com';
+    const newcomer = { issuer, subject: 'bob', email: 'bob@example.com', emailVerified: true };
+    /** Alice's row, which carries Bob's email: she renamed herself, or it was hers before it was his. */
+    const row = { id: 3, username: 'bob@example.com', operator: true, accessStatus: 'active' };
+    let rows: Array<{ id: number; username: string; accessStatus?: string }>;
+    const portalSays = (answers: Record<string, 'member' | 'not-member' | 'down'>) =>
+      portal.whoisApps.mockImplementation(async ({ subject }) => {
+        const answer = answers[subject as string];
+        if (answer === 'down') return { status: 503, body: null } as never;
+        const organizations = answer === 'member' ? [{ organizationId: 'org-1', user: { role: 'member' } }] : [];
+        return { status: 200, body: { organizations } } as never;
+      });
+
+    beforeEach(() => {
+      rows = [{ ...row }];
+      configurationService.get.mockImplementation((key) => (key === 'ciCloudUrl' ? issuer : undefined) as never);
+      deviceRegistration.getFirstDeviceRegistration.mockResolvedValue({ id: 'org-1' } as never);
+      userRepository.getOperators.mockImplementation(async () => rows as never);
+      userRepository.getUserByUsername.mockImplementation(async (name) => rows.find((r) => r.username === name) as never);
+      userRepository.getUserById.mockImplementation(async (id) => rows.find((r) => r.id === id) as never);
+      userRepository.updateUser.mockImplementation(async (id, data) => Object.assign(rows.find((r) => r.id === id) as object, data) as never);
+      userRepository.createUser.mockImplementation(async (data) => {
+        const created = { id: 9, ...data };
+        rows.push(created as never);
+        return created as never;
+      });
+      federatedIdentityRepository.findByUserId.mockImplementation(async (id) => (id === 3 ? [{ userId: 3, issuer, subject: 'alice' }] : []) as never);
+    });
+
+    it('refuses a new person whose email is on the row of somebody still in the organization', async () => {
+      portalSays({ alice: 'member', bob: 'member' });
+
+      await expect(authService.admitHubPerson(newcomer)).rejects.toMatchObject({
+        message: 'AUTH_ERROR_EMAIL_BELONGS_TO_ANOTHER_OPERATOR',
+        status: 409,
+      });
+      expect(federatedIdentityRepository.create).not.toHaveBeenCalled();
+      expect(rows).toEqual([row]);
+    });
+
+    it('refuses when Portal cannot say whether that somebody is still in the organization', async () => {
+      portalSays({ alice: 'down', bob: 'member' });
+
+      await expect(authService.admitHubPerson(newcomer)).rejects.toMatchObject({ message: 'AUTH_ERROR_EMAIL_BELONGS_TO_ANOTHER_OPERATOR' });
+      expect(federatedIdentityRepository.create).not.toHaveBeenCalled();
+      expect(rows).toEqual([row]);
+    });
+
+    it('gives the new person a row of their own once that somebody has left', async () => {
+      portalSays({ alice: 'not-member', bob: 'member' });
+
+      const admitted = await authService.admitHubPerson(newcomer);
+
+      expect(admitted.id).toBe(9);
+      expect(federatedIdentityRepository.create).toHaveBeenCalledWith(expect.objectContaining({ userId: 9, subject: 'bob' }));
+      expect(rows[0]).toMatchObject({ id: 3, username: 'bob@example.com.removed-3.invalid', accessStatus: 'revoked' });
+      expect(rows[1]).toMatchObject({ id: 9, username: 'bob@example.com' });
+      expect(sessionManager.destroyAllSessionsByUserId).toHaveBeenCalledWith(3);
+      expect(sessionManager.destroyAllSessionsByUserId).not.toHaveBeenCalledWith(9);
+    });
+
+    it.each([
+      ['no link', []],
+      ['a link from an earlier Portal', [{ issuer: 'https://old.example.com', subject: 'old-bob' }]],
+      ['a DID', [{ issuer: 'did:key', subject: 'did:key:z6Mk' }]],
+    ])('still matches a row that has %s by its email', async (_what, links) => {
+      portalSays({ bob: 'member' });
+      federatedIdentityRepository.findByUserId.mockResolvedValue(links as never);
+
+      expect((await authService.admitHubPerson(newcomer)).id).toBe(3);
+      expect(federatedIdentityRepository.create).toHaveBeenCalledWith(expect.objectContaining({ userId: 3, subject: 'bob' }));
+    });
+
+    describe('a person who has signed in before', () => {
+      const alice = { issuer, subject: 'alice', email: 'Alice@Example.com', emailVerified: true };
+
+      beforeEach(() => {
+        portalSays({ alice: 'member', bob: 'member' });
+        federatedIdentityRepository.findByIssuerSubject.mockImplementation(
+          async (_issuer, subject) => (subject === 'alice' ? { id: 1, userId: 3 } : undefined) as never,
+        );
+      });
+
+      it('gets their Portal email back as their username, which frees the one they had taken', async () => {
+        expect(await authService.admitHubPerson(alice)).toMatchObject({ id: 3, username: 'alice@example.com' });
+        expect(rows[0]?.username).toBe('alice@example.com');
+
+        expect((await authService.admitHubPerson(newcomer)).id).toBe(9);
+      });
+
+      it.each([
+        ['the email is not confirmed', { ...alice, emailVerified: false }],
+        ['the email is not one', { ...alice, email: 'alice' }],
+      ])('keeps their username when %s', async (_why, person) => {
+        expect((await authService.admitHubPerson(person)).username).toBe('bob@example.com');
+      });
+
+      it('keeps their username on an unpaired Hub, where it is theirs to choose', async () => {
+        deviceRegistration.getFirstDeviceRegistration.mockResolvedValue(null as never);
+
+        expect((await authService.admitHubPerson(alice)).username).toBe('bob@example.com');
+      });
+
+      it.each([
+        ['an operator with no Portal link', []],
+        ['another person in the organization', [{ issuer, subject: 'bob' }]],
+      ])('is still signed in, under the old username, when %s has the email', async (_who, links) => {
+        rows.push({ id: 4, username: 'alice@example.com' });
+        federatedIdentityRepository.findByUserId.mockImplementation(async (id) => (id === 4 ? links : []) as never);
+
+        expect(await authService.admitHubPerson(alice)).toMatchObject({ id: 3, username: 'bob@example.com' });
+        expect(rows[1]).toEqual({ id: 4, username: 'alice@example.com' });
+      });
+    });
+  });
+
+  describe('changeUsername on a paired Hub', () => {
+    it.each([
+      ['is paired', () => deviceRegistration.getFirstDeviceRegistration.mockResolvedValue({ id: 'org-1' } as never)],
+      ['cannot tell', () => deviceRegistration.getFirstDeviceRegistration.mockRejectedValue(new Error('down'))],
+    ])('is refused when the Hub %s, before the password is looked at', async (_state, arrange) => {
+      arrange();
+
+      await expect(authService.changeUsername({ userId: 7, password: 'right', newUsername: 'bob@example.com' })).rejects.toMatchObject({
+        message: 'AUTH_ERROR_USERNAME_COMES_FROM_PORTAL',
+        status: 403,
+      });
+      expect(passwordService.verify).not.toHaveBeenCalled();
+      expect(userRepository.updateUser).not.toHaveBeenCalled();
+    });
+  });
+
   describe('admitHubPerson', () => {
     const issuer = 'https://hub.example.com';
 

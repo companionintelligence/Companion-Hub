@@ -29,7 +29,7 @@ test('should see security settings', async ({ page }) => {
     await expect(page.getByRole('tab', { name: 'Security' })).toHaveAttribute('aria-selected', 'true');
   }).toPass({ timeout: 30000 });
 
-  await expect(page.getByRole('heading', { name: 'Change username' })).toBeVisible({ timeout: 30000 });
+  await expect(page.getByRole('heading', { name: /^(Change username|Username)$/ })).toBeVisible({ timeout: 30000 });
   await expect(page.getByRole('heading', { name: 'Change password' })).toBeVisible({ timeout: 30000 });
   await expect(page.getByRole('heading', { name: 'Two-factor authentication' })).toBeVisible({ timeout: 30000 });
 });
