@@ -78,7 +78,7 @@ export type SystemLifecycleReason =
 
 /**
  * What a check is for, where its verb cannot say. A person is still checked on the verb alone: only a
- * managed app key with `write` capability, on an app that is not its own, reads this
+ * managed app key, on an app that is not its own, reads this
  * (`AppLifecycleService.actorMay`).
  *
  * Only the call such a key may make is marked. A check that leaves the marker off is refused that key
@@ -89,6 +89,12 @@ export interface ActorCheckContext {
   appCall?: true;
   /** Stopping the app. Cancelling its operation is `stop` to a person too, and is not marked. */
   stopsApp?: true;
+  /**
+   * Reading the app's log, its compose or the list of its backups, `configure` or `backup` to a person.
+   * An agent app looks after its neighbours by reading these, without the values a person typed into
+   * them (`mcpCallerMayReadSettingValues`).
+   */
+  readsApp?: true;
 }
 
 /**

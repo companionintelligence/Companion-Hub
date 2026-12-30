@@ -13,6 +13,7 @@ import { openExternal } from '@/lib/helpers/open-external';
 import { getServeStatusOptions } from '@/api-client/@tanstack/react-query.gen';
 import { AppAccessPoints, buildAppAccessPoints, buildTailscaleServedPortSet } from '@/modules/app/components/app-access-points/app-access-points';
 import { AppHeaderStat } from '@/modules/app/components/app-header-stat/app-header-stat';
+import { useCustomAppAccess } from '@/modules/app/helpers/use-custom-app-access';
 import { UninstallDialog } from '@/modules/app/components/dialogs/uninstall-dialog/uninstall-dialog';
 import { PortExposeSettingsDialog } from '@/modules/app/components/port-expose-settings-dialog/port-expose-settings-dialog';
 import { PORT_EXPOSE_OPEN_TO_COPY, portExposeOpenTo } from '@/modules/app/helpers/port-expose-open-to';
@@ -60,6 +61,8 @@ interface Props {
 
 export const PortExposeDetailsView = ({ app, info }: Props) => {
   const { t } = useTranslation();
+  // Changing how a port is shared, and removing it, are an owner's or admin's, as adding one is.
+  const access = useCustomAppAccess();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [removeOpen, setRemoveOpen] = useState(false);
   const { userSettings, cloudflareAvailable, tailscaleAvailable, tailscaleNodeFqdn, tailscaleHttpsEnabled } = useAppContext();
@@ -133,34 +136,36 @@ export const PortExposeDetailsView = ({ app, info }: Props) => {
           </div>
 
           <div data-testid="app-header-actions-row" className={clsx('flex flex-wrap items-start gap-2', 'hero-actions-layout')}>
-            <div className="hero-action-bar">
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label={t('COMMON_SETTINGS')}
-                data-testid="icon-action-settings"
-                data-tooltip-id="port-expose-actions-tooltip"
-                data-tooltip-content={t('COMMON_SETTINGS')}
-                className="hero-action-icon"
-                onClick={() => setSettingsOpen(true)}
-              >
-                <Settings size={16} />
-              </Button>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label={t('COMMON_REMOVE')}
-                data-testid="icon-action-remove"
-                data-tooltip-id="port-expose-actions-tooltip"
-                data-tooltip-content={t('COMMON_REMOVE')}
-                className="hero-action-icon text-destructive hover:text-destructive"
-                onClick={() => setRemoveOpen(true)}
-              >
-                <Trash size={16} />
-              </Button>
-            </div>
+            {access.may('install') ? (
+              <div className="hero-action-bar">
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('COMMON_SETTINGS')}
+                  data-testid="icon-action-settings"
+                  data-tooltip-id="port-expose-actions-tooltip"
+                  data-tooltip-content={t('COMMON_SETTINGS')}
+                  className="hero-action-icon"
+                  onClick={() => setSettingsOpen(true)}
+                >
+                  <Settings size={16} />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('COMMON_REMOVE')}
+                  data-testid="icon-action-remove"
+                  data-tooltip-id="port-expose-actions-tooltip"
+                  data-tooltip-content={t('COMMON_REMOVE')}
+                  className="hero-action-icon text-destructive hover:text-destructive"
+                  onClick={() => setRemoveOpen(true)}
+                >
+                  <Trash size={16} />
+                </Button>
+              </div>
+            ) : null}
 
             <Button
               data-testid="action-open"

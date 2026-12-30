@@ -183,6 +183,25 @@ describe('AppDetailsPage', () => {
     expect(actions).toHaveAttribute('data-role', 'member');
   });
 
+  // The official store's apps are decided by the Portal, whose answer comes with the app's record.
+  it.each([
+    ['a member', { actions: ['view', 'start', 'stop', 'restart'], role: 'member' }, 'view,start,stop,restart', false],
+    ['an admin', { actions: ['view', 'start', 'backup', 'configure'], role: 'admin' }, 'view,start,backup,configure', true],
+    ['an unknown role', undefined, 'unset', true],
+  ])('shows %s the actions and backups of an official app that they may use', (_who, access, allowed, seesBackups) => {
+    routeParams.current = { appId: 'test-app', storeId: 'ci-marketplace' };
+    const answer = useQuery.getMockImplementation() as (options: { queryKey?: readonly unknown[] }) => { data: object };
+    useQuery.mockImplementation((options: { queryKey?: readonly unknown[] }) => {
+      const { data, ...rest } = answer(options);
+      return { ...rest, data: { ...data, access } };
+    });
+
+    render(<AppDetailsPage />);
+
+    expect(screen.getByTestId('app-actions')).toHaveAttribute('data-allowed', allowed);
+    expect(screen.queryAllByTestId('app-backups-card')).toHaveLength(seesBackups ? 1 : 0);
+  });
+
   it('says when the app’s data was found in two places, with the button for whom the Hub lets restore', () => {
     const answer = useQuery.getMockImplementation() as (options: { queryKey?: readonly unknown[] }) => { data: object };
     useQuery.mockImplementation((options: { queryKey?: readonly unknown[] }) => {
@@ -193,7 +212,7 @@ describe('AppDetailsPage', () => {
     expect(screen.getByTestId('app-data-two-places-notice')).toHaveTextContent('older-data-2026-12-24:false');
     unmount();
 
-    // For an app of the official store the Portal decides when the button is pressed.
+    // An official app whose record does not say what this person may do: the Hub decides when it is pressed.
     routeParams.current = { appId: 'test-app', storeId: 'ci-marketplace' };
     render(<AppDetailsPage />);
     expect(screen.getByTestId('app-data-two-places-notice')).toHaveTextContent('older-data-2026-12-24:true');

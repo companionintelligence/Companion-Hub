@@ -5,8 +5,8 @@ import { AppsService } from '@/modules/apps/apps.service';
 import { DockerService } from '@/modules/docker/docker.service';
 import { hasUpdateAvailable } from '@ci-hub/common/validation';
 import { castAppUrn, createAppUrn } from '@/common/helpers/app-helpers';
-import { settingsReadAction } from '@/core/portal/local-app-reads';
-import { assertMcpCallerMay, mcpCallerMayReadSettingValues } from '../mcp-tool-call';
+import { readsAppContext, SETTINGS_READ_ACTION } from '@/core/portal/app-read-actions';
+import { assertMcpCallerMay, mcpCallerGetsSettingValues } from '../mcp-tool-call';
 import { McpToolRegistry } from '../mcp-tool-registry.service';
 
 @Injectable()
@@ -120,7 +120,8 @@ export class AppDiscoveryTools implements OnModuleInit {
   async listInstalledApps(params: { full?: boolean } = {}) {
     const entries = await this.appsService.getInstalledApps();
     if (params.full === true) {
-      return entries.map((entry) => withoutSettingValuesFor(createAppUrn(entry.app.appName, entry.app.appStoreSlug), entry));
+      // Never the values people typed into the install forms: `hub_get_app` asks whether the caller may have one app's.
+      return entries.map(({ app: { config: _config, ...app }, ...entry }) => ({ ...entry, app }));
     }
 
     return { count: entries.length, apps: entries.map(summarizeInstalledApp) };
@@ -128,19 +129,25 @@ export class AppDiscoveryTools implements OnModuleInit {
 
   /*
    * Each call on one app asks the lifecycle's actor gate first (`assertMcpCallerMay`): `view` to read
-   * it, `configure` to repair it — the verbs the app routes assert. The gate cannot sit in
+   * it, `configure` to read its log or settings or to repair it — the verbs the app routes assert. The gate cannot sit in
    * `AppsService` or `DockerService`, which the lifecycle module itself depends on (CI-Hub#1397).
    */
   async getApp(params: { appUrn: string }) {
     const appUrn = castAppUrn(params.appUrn);
     await assertMcpCallerMay(this.appLifecycleService, appUrn, 'view');
-    return withoutSettingValuesFor(appUrn, await this.appsService.getApp(appUrn));
+    const entry = await this.appsService.getApp(appUrn);
+    // What a person typed into the install form holds passwords and API keys.
+    if (!entry.app || (await mcpCallerGetsSettingValues(this.appLifecycleService, appUrn))) {
+      return entry;
+    }
+    const { config: _config, ...app } = entry.app;
+    return { ...entry, app };
   }
 
   async getAppLogs(params: { appUrn: string; maxLines?: number }): Promise<{ lines: string[] }> {
     const maxLines = Math.max(1, Math.min(params.maxLines ?? 100, 1000));
     const appUrn = castAppUrn(params.appUrn) as AppUrn;
-    await assertMcpCallerMay(this.appLifecycleService, appUrn, 'view');
+    await assertMcpCallerMay(this.appLifecycleService, appUrn, SETTINGS_READ_ACTION, { readsApp: true });
 
     return new Promise((resolve) => {
       const lines: string[] = [];
@@ -200,8 +207,8 @@ export class AppDiscoveryTools implements OnModuleInit {
 
   async getComposeDiff(params: { appUrn: string }) {
     const appUrn = castAppUrn(params.appUrn);
-    // A custom app's compose holds its env values, which are its owner's and admins' (`settingsReadAction`).
-    await assertMcpCallerMay(this.appLifecycleService, appUrn, settingsReadAction(appUrn));
+    // The compose file holds the app's env values. A custom app's stay from another app's key.
+    await assertMcpCallerMay(this.appLifecycleService, appUrn, SETTINGS_READ_ACTION, readsAppContext(appUrn));
     return this.appsService.getAppComposeDiff(appUrn);
   }
 
@@ -213,20 +220,6 @@ export class AppDiscoveryTools implements OnModuleInit {
 }
 
 type InstalledAppEntry = Awaited<ReturnType<AppsService['getInstalledApps']>>[number];
-
-/**
- * An app's record without the values a person typed into its install form (`app.config`), for a
- * caller that may look after the app but not read them (`mcpCallerMayReadSettingValues`): another
- * app's MCP key below `full`. Those values hold passwords and API keys; what the app is, where it
- * runs and how it is doing stay.
- */
-export function withoutSettingValuesFor<T extends { app: { config?: unknown } | null }>(appUrn: AppUrn, entry: T): T {
-  if (!entry?.app || mcpCallerMayReadSettingValues(appUrn)) {
-    return entry;
-  }
-  const { config: _config, ...app } = entry.app;
-  return { ...entry, app };
-}
 
 /**
  * One installed app as `hub_list_installed_apps` reports it by default. The full entry carries the

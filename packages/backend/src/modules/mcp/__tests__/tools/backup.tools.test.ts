@@ -91,7 +91,7 @@ describe('BackupTools', () => {
     const calls = [
       ['hub_backup_app', 'backup', () => tools.backupApp({ appUrn }), () => backupsService.backupApp],
       ['hub_restore_app_backup', 'restore', () => tools.restoreAppBackup({ appUrn, filename }), () => backupsService.restoreApp],
-      ['hub_list_app_backups', 'view', () => tools.listAppBackups({ appUrn }), () => backupsService.getAppBackups],
+      ['hub_list_app_backups', 'backup', () => tools.listAppBackups({ appUrn }), () => backupsService.getAppBackups],
       ['hub_delete_backup', 'backup', () => tools.deleteBackup({ appUrn, filename }), () => backupsService.deleteAppBackup],
     ] as const;
 

@@ -27,7 +27,9 @@ function controllerWith(registry: AppOperationRegistry) {
   } as never);
   const moduleRef = mock<ModuleRef>();
   moduleRef.get.mockImplementation(((token: unknown) => (token === AppOperationRegistry ? registry : undefined)) as never);
-  return new AppsController(read, mock<AppsService>(), mock<AppRuntimeMonitorService>(), moduleRef, mock<MarketplaceWhoIsService>());
+  const whois = mock<MarketplaceWhoIsService>();
+  whois.sessionAppActions.mockResolvedValue(new Map([[APP_URN, ['view']]]));
+  return new AppsController(read, mock<AppsService>(), mock<AppRuntimeMonitorService>(), moduleRef, whois);
 }
 
 describe('AppsController.getApp reports the operation under way', () => {

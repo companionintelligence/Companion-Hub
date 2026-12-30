@@ -13296,6 +13296,44 @@
             ],
             "additionalProperties": false
           },
+          "access": {
+            "type": "object",
+            "properties": {
+              "actions": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "view",
+                    "start",
+                    "stop",
+                    "restart",
+                    "install",
+                    "update",
+                    "uninstall",
+                    "reset",
+                    "backup",
+                    "restore",
+                    "configure"
+                  ]
+                }
+              },
+              "role": {
+                "nullable": true,
+                "type": "string",
+                "enum": [
+                  "owner",
+                  "admin",
+                  "member"
+                ]
+              }
+            },
+            "required": [
+              "actions",
+              "role"
+            ],
+            "additionalProperties": false
+          },
           "info": {
             "type": "object",
             "properties": {

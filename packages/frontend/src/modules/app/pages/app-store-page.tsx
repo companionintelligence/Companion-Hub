@@ -254,10 +254,12 @@ export default () => {
           ) : null}
         </div>
         <div className="flex w-full flex-wrap gap-2 sm:w-auto sm:justify-end">
-          <Button variant="outline" size="sm" className="w-full sm:w-auto" onClick={() => navigate('/apps/expose')}>
-            {t('PORT_EXPOSE_SIDEBAR_LINK')}
-          </Button>
-          {/* Only an organization owner or admin may create a custom app. */}
+          {customAppAccess.may('install') ? (
+            <Button variant="outline" size="sm" className="w-full sm:w-auto" onClick={() => navigate('/apps/expose')}>
+              {t('PORT_EXPOSE_SIDEBAR_LINK')}
+            </Button>
+          ) : null}
+          {/* Only an organization owner or admin may share a port or create a custom app. */}
           {customAppAccess.may('install') ? (
             <Button variant="outline" size="sm" className="w-full sm:w-auto" onClick={() => navigate('/apps/create')}>
               {t('APP_STORE_CREATE_CUSTOM_APP')}

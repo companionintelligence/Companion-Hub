@@ -79,7 +79,7 @@ describe('UserConfigController', () => {
    */
   describe('the grant each route asserts', () => {
     const routes = [
-      ['getUserConfig', 'view', (c: UserConfigController, urn: string) => c.getUserConfig(urn, req)],
+      ['getUserConfig', 'configure', (c: UserConfigController, urn: string) => c.getUserConfig(urn, req)],
       [
         'updateUserConfig',
         'configure',

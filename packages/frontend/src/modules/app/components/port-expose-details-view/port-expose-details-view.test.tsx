@@ -1,10 +1,15 @@
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppDetails, AppInfo } from '@/types/app.types';
 import { PortExposeDetailsView } from './port-expose-details-view';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+const access = vi.hoisted(() => ({ actions: ['view', 'install'] }));
+vi.mock('@/modules/app/helpers/use-custom-app-access', () => ({
+  useCustomAppAccess: () => ({ actions: access.actions, may: (action: string) => access.actions.includes(action) }),
 }));
 
 vi.mock('@tanstack/react-query', () => ({
@@ -49,6 +54,23 @@ const renderView = (exposureMode: 'local' | 'cloudflare' | 'tailscale', enableAu
   );
 
 describe('PortExposeDetailsView', () => {
+  afterEach(() => {
+    access.actions = ['view', 'install'];
+  });
+
+  it('offers changing and removing the port to an owner or admin, and only Open to a member', () => {
+    const { unmount } = renderView('local');
+    expect(screen.getByTestId('icon-action-settings')).toBeInTheDocument();
+    expect(screen.getByTestId('icon-action-remove')).toBeInTheDocument();
+    unmount();
+
+    access.actions = ['view'];
+    renderView('local');
+    expect(screen.queryByTestId('icon-action-settings')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('icon-action-remove')).not.toBeInTheDocument();
+    expect(screen.getByTestId('action-open')).toBeInTheDocument();
+  });
+
   it('reminds beside its mode that a port on Public web opens for anyone with no Hub sign-in', () => {
     renderView('cloudflare');
 
