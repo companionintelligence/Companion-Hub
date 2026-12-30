@@ -18,6 +18,7 @@ import { RegistrationService } from '@/modules/registration/registration.service
 import { FederatedIdentityRepository } from '@/modules/user/federated-identity.repository';
 import { UserRepository } from '@/modules/user/user.repository';
 import { AuthController } from '../auth.controller';
+import { ProxyTrustService } from '@/modules/network/proxy-trust.service';
 import { AuthRateLimiter } from '../auth-rate-limiter';
 import { AuthService } from '../auth.service';
 import { BearerOrgMembershipCache } from '../bearer-org-membership.cache';
@@ -60,6 +61,7 @@ describe('AuthController rate limiting', () => {
         { provide: ForwardAuthIdentityResolver, useValue: mock<ForwardAuthIdentityResolver>() },
         { provide: MemoryApiKeyCheck, useValue: mock<MemoryApiKeyCheck>() },
         AuthRateLimiter,
+        { provide: ProxyTrustService, useValue: mock<ProxyTrustService>() },
       ],
     }).compile();
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AuthRateLimiter, authClientKey, clientAddress } from '../auth-rate-limiter';
+import { AuthRateLimiter, authClientKey } from '../auth-rate-limiter';
 
 vi.mock('@/common/helpers/this-host-address', async (importOriginal) =>
   (await import('@/tests/utils/appliance-host-address')).onAppliance(await importOriginal()),
@@ -7,9 +7,10 @@ vi.mock('@/common/helpers/this-host-address', async (importOriginal) =>
 
 const CLIENT = '203.0.113.7';
 const GATEWAY = '172.18.0.1';
+const CONNECTOR = '10.128.0.19';
 
 function limiterAt(clock: { now: number }) {
-  const limiter = new AuthRateLimiter();
+  const limiter = new AuthRateLimiter({ isTunnelConnector: (ip: string) => ip === CONNECTOR } as never);
   limiter.now = () => clock.now;
   return limiter;
 }
@@ -235,6 +236,23 @@ describe('AuthRateLimiter', () => {
 });
 
 describe('AuthRateLimiter.admitRequest', () => {
+  it('tells visitors apart when the connector dials the Hub over its private bridge', () => {
+    const limiter = limiterAt({ now: 1_000_000 });
+
+    for (let i = 0; i < 10; i++) limiter.admitRequest('login', tunnelled(CLIENT, CONNECTOR));
+
+    expect(() => limiter.admitRequest('login', tunnelled(CLIENT, CONNECTOR))).toThrow('AUTH_ERROR_RATE_LIMITED');
+    expect(() => limiter.admitRequest('login', tunnelled('198.51.100.20', CONNECTOR))).not.toThrow();
+  });
+
+  it('caps the visitors the connector names together too', () => {
+    const limiter = limiterAt({ now: 1_000_000 });
+
+    for (let i = 0; i < 100; i++) limiter.admitRequest('login', tunnelled(`198.51.100.${i + 1}`, CONNECTOR));
+
+    expect(() => limiter.admitRequest('login', tunnelled('203.0.113.200', CONNECTOR))).toThrow('AUTH_ERROR_RATE_LIMITED');
+  });
+
   it('gives each visitor through the tunnel their own budget, and leaves the machine out of it', () => {
     const limiter = limiterAt({ now: 1_000_000 });
 
@@ -382,7 +400,15 @@ describe('authClientKey', () => {
   });
 });
 
-describe('clientAddress', () => {
+describe('AuthRateLimiter.clientAddress', () => {
+  const limiter = limiterAt({ now: 1_000_000 });
+  const clientAddress = limiter.clientAddress.bind(limiter);
+
+  it('names a visitor the connector passed on, so CI Portal counts them apart too', () => {
+    expect(clientAddress(tunnelled('198.51.100.20', CONNECTOR))).toBe('198.51.100.20');
+    expect(clientAddress({ ...tunnelled('', CONNECTOR), headers: {} })).toBe(CONNECTOR);
+  });
+
   it('names a visitor through the tunnel by the address Cloudflare saw', () => {
     expect(clientAddress(tunnelled('198.51.100.20'))).toBe('198.51.100.20');
     expect(clientAddress(tunnelled('2001:db8:aaaa:bbbb::1%eth0'))).toBe('2001:db8:aaaa:bbbb::1');

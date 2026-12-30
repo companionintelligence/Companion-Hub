@@ -1,7 +1,11 @@
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { mock } from 'vitest-mock-extended';
 import YAML from 'yaml';
+import type { LoggerService } from '../core/logger/logger.service';
+import { AuthRateLimiter } from '../modules/auth/auth-rate-limiter';
 import { legacyOriginOverlay, originMode } from '../modules/docker/tunnel-origin';
+import { ProxyTrustService } from '../modules/network/proxy-trust.service';
 
 // The shared test setup mocks `fs`; these assertions are ABOUT the real files on disk.
 const { readFileSync } = await vi.importActual<typeof import('node:fs')>('node:fs');
@@ -128,6 +132,64 @@ describe.each(COMPOSE_COPIES)('%s edge network', (relativePath) => {
     expect(environment.HUB_EDGE_CLOUDFLARED_IP).toBe('${HUB_EDGE_CLOUDFLARED_IP:-10.128.0.3}');
     expect(environment.HUB_EDGE_TAILSCALE_IP).toBe('${HUB_EDGE_TAILSCALE_IP:-10.128.0.4}');
   });
+});
+
+/*
+ * The sign-in limit believes a visitor's address only from where the connector dials the Hub. When the stack file moved
+ * the connector to its own bridge and the limit was not told, every visitor of the public address became one client, and
+ * ten wrong passwords a minute refused sign-in to all of them. So the route is read from the file here, not repeated.
+ */
+describe('the sign-in limit tells visitors of the public address apart', () => {
+  type Addressed = {
+    services: Record<string, { networks: Record<string, { ipv4_address?: string } | null>; extra_hosts?: string[] | Record<string, string> }>;
+    networks: Record<string, { name?: string } | null>;
+  };
+  const withDefaults = (value: string | undefined) => value?.replace(/\$\{\w+:-([^}]*)\}/g, '$1');
+
+  const read = (file: string) => YAML.parse(readFileSync(path.join(REPO_ROOT, file), 'utf-8')) as Addressed;
+  /** An installed file from before the bridge, with what the Hub merges into it. */
+  const upgraded = (): Addressed => {
+    const { services, networks } = read(COMPOSE_COPIES[0]);
+    const { ci_hub_origin: _bridge, ...older } = services.cloudflared.networks;
+    const overlay = legacyOriginOverlay as unknown as Addressed;
+    const cloudflared = { ...overlay.services.cloudflared, networks: { ...older, ...overlay.services.cloudflared.networks } };
+    return { services: { ...services, cloudflared }, networks: { ...networks, ...overlay.networks } };
+  };
+
+  it.each([...COMPOSE_COPIES.map((file) => [file, () => read(file)] as const), ['an older file and the overlay', upgraded] as const])(
+    'in %s',
+    async (_name, stack) => {
+      const { services, networks } = stack();
+      const hosts = services.cloudflared.extra_hosts ?? {};
+      const dialled = withDefaults(
+        Array.isArray(hosts) ? hosts.find((host) => host.startsWith('host.docker.internal:'))?.split(/:(.*)/)[1] : hosts['host.docker.internal'],
+      );
+      const [bridge] = Object.entries(services['ci-hub'].networks).find(([, at]) => withDefaults(at?.ipv4_address) === dialled) ?? [];
+      const arrivesFrom = withDefaults(services.cloudflared.networks[bridge ?? '']?.ipv4_address);
+      expect(arrivesFrom).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+
+      const addresses = Object.entries(services.cloudflared.networks).map(([key, at]) => [
+        networks[key]?.name ?? key,
+        { IPAddress: withDefaults(at?.ipv4_address) },
+      ]);
+      const docker = {
+        getNetwork: () => ({ inspect: async () => ({}) }),
+        getContainer: (name: string) => ({
+          inspect: async () => ({ NetworkSettings: { Networks: name === 'cloudflared' ? Object.fromEntries(addresses) : {} } }),
+        }),
+      };
+      const proxies = new ProxyTrustService(docker as never, mock<LoggerService>());
+      await proxies.refresh();
+      const limiter = new AuthRateLimiter(proxies);
+      const visit = (visitor: string) =>
+        limiter.admitRequest('login', { ip: arrivesFrom, socket: { remoteAddress: arrivesFrom }, headers: { 'cf-connecting-ip': visitor } });
+
+      for (let i = 0; i < 10; i++) visit('203.0.113.7');
+
+      expect(() => visit('203.0.113.7')).toThrow('AUTH_ERROR_RATE_LIMITED');
+      expect(() => visit('198.51.100.20')).not.toThrow();
+    },
+  );
 });
 
 describe('defaultRouteNetwork', () => {

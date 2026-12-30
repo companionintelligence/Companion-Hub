@@ -39,6 +39,16 @@ export const DEFAULT_HUB_EDGE_TRAEFIK_IP = '10.128.0.2';
 export const DEFAULT_HUB_EDGE_CLOUDFLARED_IP = '10.128.0.3';
 export const DEFAULT_HUB_EDGE_TAILSCALE_IP = '10.128.0.4';
 
+/**
+ * The private bridge that only the Hub and its Cloudflare connector are on. Portal's route for the Hub's own hostname
+ * reaches the Hub over it (docs/portal-check-in.md), so every visitor of that hostname arrives from the connector's
+ * address there.
+ */
+export const HUB_ORIGIN_NETWORK_NAME = 'ci-hub_origin';
+
+/** Container name of the Cloudflare connector the prod compose runs. */
+export const CLOUDFLARED_CONTAINER_NAME = 'cloudflared';
+
 /** Container name of the Traefik instance the prod compose runs. */
 export const TRAEFIK_CONTAINER_NAME = 'traefik';
 

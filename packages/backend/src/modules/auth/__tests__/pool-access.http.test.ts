@@ -54,6 +54,7 @@ import { FederatedIdentityRepository } from '@/modules/user/federated-identity.r
 import { UserRepository } from '@/modules/user/user.repository';
 import { AuthMiddleware } from '../auth.middleware';
 import { AuthModule } from '../auth.module';
+import { ProxyTrustService } from '@/modules/network/proxy-trust.service';
 import { AuthRateLimiter } from '../auth-rate-limiter';
 import { AuthService } from '../auth.service';
 import { BearerOrgMembershipCache } from '../bearer-org-membership.cache';
@@ -217,6 +218,7 @@ const logger = mock<LoggerService>();
     PoolAccessService,
     AuthService,
     AuthRateLimiter,
+    { provide: ProxyTrustService, useValue: mock<ProxyTrustService>() },
     ApiKeyService,
     AuthMiddleware,
     { provide: ApiKeyRepository, useValue: keyStore },
