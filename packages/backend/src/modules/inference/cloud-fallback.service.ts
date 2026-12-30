@@ -3,7 +3,6 @@ import { BadRequestException, Injectable, type OnModuleInit } from '@nestjs/comm
 import { LoggerService } from '@/core/logger/logger.service';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import type { CloudProviderConfig, CloudProviderType } from '@ci-hub/common/types';
-import { buildCloudProviderEnv } from './cloud-provider-env';
 import { isSameServer, serverIdentity } from './engine-credential-scope';
 import { isMaskedApiKey } from './inference.dto';
 import { BUDGET_SETTINGS_HINT, postStreamUnderHeaderDeadline } from './upstream-stream';
@@ -67,7 +66,7 @@ function loggableBaseUrl(url: string | undefined): string {
  *
  * It persists the operator's cloud-provider configuration (base URL / API key / default model) to
  * settings.json. It makes HTTP calls to the cloud APIs, but forwards requests only while
- * CI_HUB_ALLOW_CLOUD_FALLBACK is true. It also hands those credentials to AI apps through `toAppEnv`.
+ * CI_HUB_ALLOW_CLOUD_FALLBACK is true. Which app is given which key is decided in `cloud-key-permission`.
  */
 @Injectable()
 export class CloudFallbackService implements OnModuleInit {
@@ -216,11 +215,6 @@ export class CloudFallbackService implements OnModuleInit {
   /** Check if any cloud provider is available */
   hasCloudFallback(): boolean {
     return this.getEnabledProviders().length > 0;
-  }
-
-  /** Env vars for every enabled provider — additive, does not replace local inference. */
-  toAppEnv(): Record<string, string> {
-    return buildCloudProviderEnv(this.getEnabledProviders());
   }
 
   /**

@@ -112,14 +112,13 @@ function hub(profile: HardwareProfile, installed: string[] = []) {
   const puller = new ModelPullerService(logger, registry, hardware, memory, metrics, backends);
   const cloud = mock<CloudFallbackService>();
   cloud.getEnabledProviders.mockReturnValue([]);
-  cloud.toAppEnv.mockReturnValue({});
   const config = mock<ConfigurationService>();
   config.getInferencePreferences.mockReturnValue({ preferredBackend: null, preferredModel: null, maxNumCtx: null } as never);
   config.getHubPoolPreferences.mockReturnValue({ poolRouteAppsAlways: false } as never);
   const peers = mock<HubPoolPeerService>();
   peers.hasConnectedPeers.mockResolvedValue(false);
   const endpoints = new InferenceEndpointService(logger, backends, ollama as never, peers, config);
-  const apps = new AppCredentialsService(logger, hardware, registry, puller, cloud, ollama as never, config, endpoints, memory);
+  const apps = new AppCredentialsService(logger, hardware, registry, puller, cloud, ollama as never, config, endpoints, mock(), mock(), memory);
   const router = new InferenceRouterService(logger, hardware, registry, memory, cloud, backends, puller, config);
 
   return {

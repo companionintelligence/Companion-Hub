@@ -1,5 +1,5 @@
 import { Test, type TestingModule } from '@nestjs/testing';
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mock, type MockProxy } from 'vitest-mock-extended';
 import axios from 'axios';
 import { LoggerService } from '@/core/logger/logger.service';
@@ -169,7 +169,6 @@ describe('InferenceEnvResolver', () => {
     ollamaBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [] });
     ollamaBackend.getBaseUrl.mockReturnValue(OLLAMA_BASE_URL);
     cloudFallback.getEnabledProviders.mockReturnValue([]);
-    cloudFallback.toAppEnv.mockReturnValue({});
     modelRegistry.getRecommendedModelsForHardware.mockReturnValue([makeLlm('hermes4-70b', 'hermes4:70b')]);
     modelRegistry.getRecommendedEmbeddingModel.mockReturnValue(makeEmbedding('nomic-embed-text', 'nomic-embed-text'));
     modelRegistry.getRecommendedVisionModel.mockReturnValue(makeLlm('gemma4-27b', 'gemma4:27b', true));
@@ -298,18 +297,13 @@ describe('InferenceEnvResolver', () => {
     };
     ollamaBackend.healthCheck.mockResolvedValue({ running: false, healthy: false, modelsLoaded: [] });
     cloudFallback.getEnabledProviders.mockReturnValue([provider]);
-    cloudFallback.toAppEnv.mockReturnValue({
-      CI_CLOUD_OPENAI_API_KEY: 'sk-test',
-      CI_CLOUD_OPENAI_BASE_URL: 'https://api.openai.com/v1',
-      CI_CLOUD_OPENAI_MODEL: 'gpt-4o',
-    });
 
     // Fail-closed by default when CI_HUB_ALLOW_CLOUD_FALLBACK is not 'true'
-    expect(await service.resolve()).toEqual({});
+    expect(await service.resolve({ cloudKeyProviders: ['openai'] })).toEqual({});
 
     process.env.CI_HUB_ALLOW_CLOUD_FALLBACK = 'true';
     try {
-      const env = await service.resolve();
+      const env = await service.resolve({ cloudKeyProviders: ['openai', 'anthropic'] });
 
       expect(env).toMatchObject({
         CI_LLM_BASE_URL: 'https://api.openai.com/v1',
@@ -338,16 +332,10 @@ describe('InferenceEnvResolver', () => {
       defaultModel: 'claude-opus-4',
     };
     cloudFallback.getEnabledProviders.mockReturnValue([provider]);
-    cloudFallback.toAppEnv.mockReturnValue({
-      CI_CLOUD_ANTHROPIC_API_KEY: 'sk-ant',
-      CI_CLOUD_ANTHROPIC_BASE_URL: 'https://api.anthropic.com/v1',
-      CI_CLOUD_ANTHROPIC_MODEL: 'claude-opus-4',
-      ANTHROPIC_API_KEY: 'sk-ant',
-    });
 
     process.env.CI_HUB_ALLOW_CLOUD_FALLBACK = 'true';
     try {
-      const env = await service.resolve();
+      const env = await service.resolve({ cloudKeyProviders: ['openai', 'anthropic'] });
 
       expect(env.CI_INFERENCE_BACKEND).toBe('ollama');
       expect(env.CI_LLM_API_KEY).toBe('ollama');
@@ -360,6 +348,56 @@ describe('InferenceEnvResolver', () => {
     } finally {
       delete process.env.CI_HUB_ALLOW_CLOUD_FALLBACK;
     }
+  });
+
+  describe('an app that may not have the saved cloud keys', () => {
+    const openai: CloudProviderConfig = {
+      provider: 'openai',
+      enabled: true,
+      apiKey: 'sk-oai-secret',
+      baseUrl: 'https://api.openai.com/v1',
+      defaultModel: 'gpt-4o',
+    };
+    const anthropic: CloudProviderConfig = {
+      provider: 'anthropic',
+      enabled: true,
+      apiKey: 'sk-ant-secret',
+      baseUrl: 'https://api.anthropic.com/v1',
+      defaultModel: 'claude-opus-4',
+    };
+
+    beforeEach(() => {
+      process.env.CI_HUB_ALLOW_CLOUD_FALLBACK = 'true';
+      cloudFallback.getEnabledProviders.mockReturnValue([openai, anthropic]);
+    });
+    afterEach(() => {
+      delete process.env.CI_HUB_ALLOW_CLOUD_FALLBACK;
+    });
+
+    it('gets local AI and no key when it asks for none', async () => {
+      const env = await service.resolve({ appSlug: 'open-webui' });
+
+      expect(env.CI_INFERENCE_BACKEND).toBe('ollama');
+      expect(env.cloudProviderEnv).toBeUndefined();
+      expect(JSON.stringify(env)).not.toContain('secret');
+    });
+
+    it('is not pointed at a cloud provider, key and all, while local AI is down', async () => {
+      ollamaBackend.healthCheck.mockResolvedValue({ running: false, healthy: false, modelsLoaded: [] });
+
+      expect(await service.resolve({ appSlug: 'open-webui' })).toEqual({});
+    });
+
+    it('gets only the provider it asks for, also as its main one while local AI is down', async () => {
+      const up = await service.resolve({ cloudKeyProviders: ['anthropic'] });
+      expect(up.cloudProviderEnv).toMatchObject({ CI_CLOUD_ANTHROPIC_API_KEY: 'sk-ant-secret' });
+      expect(JSON.stringify(up)).not.toContain('sk-oai');
+
+      ollamaBackend.healthCheck.mockResolvedValue({ running: false, healthy: false, modelsLoaded: [] });
+      const down = await service.resolve({ cloudKeyProviders: ['anthropic'] });
+      expect(down).toMatchObject({ CI_INFERENCE_BACKEND: 'cloud', CI_LLM_API_KEY: 'sk-ant-secret' });
+      expect(JSON.stringify(down)).not.toContain('sk-oai');
+    });
   });
 
   it('prefers an installed recommended model over an unpulled higher-ranked one', async () => {
@@ -971,16 +1009,15 @@ describe('InferenceEnvResolver', () => {
         defaultModel: 'gpt-4o',
       };
       cloudFallback.getEnabledProviders.mockReturnValue([provider]);
-      cloudFallback.toAppEnv.mockReturnValue({ CI_CLOUD_OPENAI_API_KEY: 'sk-test' });
 
       process.env.CI_HUB_ALLOW_CLOUD_FALLBACK = 'true';
       try {
-        const env = await service.resolve();
+        const env = await service.resolve({ cloudKeyProviders: ['openai', 'anthropic'] });
 
         expect(env.CI_INFERENCE_BACKEND).toBe('ollama');
         expect(env.CI_LLM_BASE_URL).toBe(`${OLLAMA_BASE_URL}/v1`);
         // Cloud stays attached as a secondary; it just stops being primary.
-        expect(env.cloudProviderEnv).toEqual({ CI_CLOUD_OPENAI_API_KEY: 'sk-test' });
+        expect(env.cloudProviderEnv).toMatchObject({ CI_CLOUD_OPENAI_API_KEY: 'sk-test' });
       } finally {
         delete process.env.CI_HUB_ALLOW_CLOUD_FALLBACK;
       }
@@ -1008,7 +1045,7 @@ describe('InferenceEnvResolver', () => {
 
       process.env.CI_HUB_ALLOW_CLOUD_FALLBACK = 'true';
       try {
-        const env = await service.resolve();
+        const env = await service.resolve({ cloudKeyProviders: ['openai', 'anthropic'] });
 
         expect(env.CI_INFERENCE_BACKEND).toBe('cloud');
         expect(env.CI_LLM_BASE_URL).toBe('https://api.openai.com/v1');

@@ -6,16 +6,27 @@ import { ConfigurationService } from '@/core/config/configuration.service';
 import { HardwareInspectorService } from './hardware-inspector.service';
 import { ModelRegistryService } from './model-registry.service';
 import { ModelPullerService } from './model-puller.service';
-import { CloudFallbackService, isCloudFallbackAllowed } from './cloud-fallback.service';
+import { CloudFallbackService } from './cloud-fallback.service';
+import { cloudKeyProvidersFor, cloudProvidersForApp } from './cloud-key-permission';
+import { bootstrapAppUrnsForSlug } from './bootstrap-app-names';
+import { AppFilesManager } from '@/modules/apps/app-files-manager';
+import { AppsRepository } from '@/modules/apps/apps.repository';
 import { OllamaBackend } from './backends/ollama.backend';
 import { omlxAppApiKey } from './backends/omlx.backend';
 import { InferenceEndpointService } from './inference-endpoint.service';
 import { KeptChatModelsService } from './kept-chat-models.service';
 import { sameModelId } from '@/common/helpers/hub-pool';
-import { type CuratedModel, type HardwareProfile, type HardwareTier, type InferenceBackendType, smallestDownload } from '@ci-hub/common/types';
+import {
+  type CloudProviderType,
+  type CuratedModel,
+  type HardwareProfile,
+  type HardwareTier,
+  type InferenceBackendType,
+  smallestDownload,
+} from '@ci-hub/common/types';
 import { handoutIdForCatalogModel, isCatalogModelInstalled, isServedModelForCatalog, trackedPullCounts } from './model-availability.util';
 import { appBearerFor } from './engine-credential-scope';
-import { cloudProviderManagedKeys } from './cloud-provider-env';
+import { buildCloudProviderEnv, cloudProviderManagedKeys } from './cloud-provider-env';
 import { appInferenceRequirements, checkModelRequirements, type AppInferenceRequirements } from './app-inference-requirements';
 import {
   capHandoutAtServedWindow,
@@ -163,6 +174,8 @@ export class AppCredentialsService implements OnApplicationShutdown {
     private readonly ollamaBackend: OllamaBackend,
     private readonly configurationService: ConfigurationService,
     private readonly endpoints: InferenceEndpointService,
+    private readonly appsRepository: AppsRepository,
+    private readonly appFilesManager: AppFilesManager,
     // Optional and last, as in InferenceEnvResolver: it only contributes what a model was measured
     // occupying here (see `probeLocalSizing`), and a service built without it sizes from the catalog.
     @Optional() private readonly memoryManager?: MemoryManagerService,
@@ -200,7 +213,10 @@ export class AppCredentialsService implements OnApplicationShutdown {
       throw new NotFoundException(`Unknown app slug: ${slug}. Supported: ${SUPPORTED_APP_SLUGS.join(', ')}`);
     }
 
-    const cacheKey = `${slug}:${apiVersion}`;
+    // Part of the key, so an app updated to a listing that asks for more or fewer providers is not
+    // answered from what its older listing allowed.
+    const cloudKeyProviders = await this.cloudKeyProviders(slug);
+    const cacheKey = `${slug}:${apiVersion}:${cloudKeyProviders.join(',')}`;
     const cached = this.cache.get(cacheKey);
     const now = Date.now();
     if (cached && cached.expiresAt > now) {
@@ -215,7 +231,7 @@ export class AppCredentialsService implements OnApplicationShutdown {
     let config: AppCredentialsConfig;
     do {
       generation = this.generation;
-      config = await this.resolveCredentials(slug, apiVersion);
+      config = await this.resolveCredentials(slug, apiVersion, cloudKeyProviders);
     } while (generation !== this.generation);
     for (const decision of config.prePull) {
       this.logger.info(
@@ -240,7 +256,7 @@ export class AppCredentialsService implements OnApplicationShutdown {
     if (!this.isSupported(slug)) {
       throw new NotFoundException(`Unknown app slug: ${slug}. Supported: ${SUPPORTED_APP_SLUGS.join(', ')}`);
     }
-    return this.resolveCredentials(slug, apiVersion);
+    return this.resolveCredentials(slug, apiVersion, await this.cloudKeyProviders(slug));
   }
 
   /** The handout `slug` last received from this Hub, including before its last restart, or null when there is no record. */
@@ -308,7 +324,30 @@ export class AppCredentialsService implements OnApplicationShutdown {
     return this.handoutsLoaded;
   }
 
-  private async resolveCredentials(slug: AppSlug, apiVersion: ApiVersion): Promise<AppCredentialsConfig> {
+  /**
+   * The cloud providers whose keys `slug`'s handout may hold (`cloudKeyProvidersFor`).
+   *
+   * One slug can name two installed apps (`openclaw` and `ci-openclaw`), and they are answered alike,
+   * so with both installed it is what both listings ask for. An app whose listing cannot be read
+   * asked for nothing.
+   */
+  private async cloudKeyProviders(slug: AppSlug): Promise<CloudProviderType[]> {
+    const asked: CloudProviderType[][] = [];
+    for (const urn of bootstrapAppUrnsForSlug(slug)) {
+      if (await this.appsRepository.getAppByUrn(urn)) {
+        const info = await this.appFilesManager.getInstalledAppInfo(urn);
+        asked.push(info ? cloudKeyProvidersFor(info) : []);
+      }
+    }
+    const [first = [], ...others] = asked;
+    return first.filter((provider) => others.every((list) => list.includes(provider)));
+  }
+
+  private async resolveCredentials(
+    slug: AppSlug,
+    apiVersion: ApiVersion,
+    cloudKeyProviders: readonly CloudProviderType[],
+  ): Promise<AppCredentialsConfig> {
     const profile = await this.hardwareInspector.getProfile();
     const preferences = this.configurationService.getInferencePreferences();
     const requirements = appInferenceRequirements(slug);
@@ -401,9 +440,8 @@ export class AppCredentialsService implements OnApplicationShutdown {
 
     // A pool that serves the app is local inference too — peers this operator paired, over the
     // tailnet — so cloud only becomes primary when neither this node nor the pool can serve chat
-    // AND automatic cloud fallback is explicitly allowed.
-    const allowCloudFallback = isCloudFallbackAllowed();
-    const cloudProviders = allowCloudFallback ? this.cloudFallback.getEnabledProviders() : [];
+    // AND automatic cloud fallback is explicitly allowed AND the app's listing asks for the provider.
+    const cloudProviders = cloudProvidersForApp(this.cloudFallback, cloudKeyProviders);
     const cloudProvider = endpointReady || poolServesChat ? undefined : cloudProviders[0];
 
     const keys = APP_ENV_KEYS[slug];
@@ -515,7 +553,7 @@ export class AppCredentialsService implements OnApplicationShutdown {
       [keys.baseUrl]: endpointUrl,
       [keys.apiKey]: apiKey,
       CI_INFERENCE_BACKEND: provider,
-      ...(allowCloudFallback ? this.cloudFallback.toAppEnv() : {}),
+      ...buildCloudProviderEnv(cloudProviders),
     };
     if (chatModelId) {
       env[keys.model] = chatModelId;

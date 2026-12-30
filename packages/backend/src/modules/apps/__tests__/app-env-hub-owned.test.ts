@@ -179,7 +179,7 @@ describe('AppHelpers.generateEnvFile keeps the values the Hub sets for the app',
   // The staleness check compares the keys the inference block owns with app.env. One it can never
   // write would read as stale on every check.
   it('leaves the values it keeps out of the keys the inference block owns', async () => {
-    const inference = await appHelpers.buildInferenceEnv('app', {
+    const inference = await appHelpers.buildInferenceEnv('app:store' as AppUrn, {
       categories: ['ai'],
       hub_integration: fromPartial({
         inference: { chat_model: 'APP_ID', embedding_model: 'EMBED_MODEL' },
@@ -369,7 +369,7 @@ describe('AppHelpers.generateEnvFile keeps the values the Hub sets for the app',
     });
 
     it('leaves it out of the keys the inference block owns and of what an app inherits', async () => {
-      const inference = await appHelpers.buildInferenceEnv('app', {
+      const inference = await appHelpers.buildInferenceEnv('app:store' as AppUrn, {
         categories: ['ai'],
         hub_integration: fromPartial({ inference: { llm_base_url: 'APP_BASE_URL', chat_model: 'LLM_MODEL' } }),
       });

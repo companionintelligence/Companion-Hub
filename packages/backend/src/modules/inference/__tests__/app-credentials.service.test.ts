@@ -2,6 +2,8 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import { mock, type MockProxy } from 'vitest-mock-extended';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { AppFilesManager } from '@/modules/apps/app-files-manager';
+import { AppsRepository } from '@/modules/apps/apps.repository';
 import { AppCredentialsService } from '../app-credentials.service';
 import { HardwareInspectorService } from '../hardware-inspector.service';
 import { ModelRegistryService } from '../model-registry.service';
@@ -144,6 +146,8 @@ const cardOf = (budgetMb: number): HardwareProfile => ({
   effectiveInferenceMemoryMb: budgetMb + 512,
 });
 
+const openAiKey = (apiKey: string): CloudProviderConfig => ({ provider: 'openai', apiKey, enabled: true, defaultModel: 'gpt-4o' });
+
 describe('AppCredentialsService', () => {
   let service: AppCredentialsService;
   let logger: MockProxy<LoggerService>;
@@ -158,6 +162,10 @@ describe('AppCredentialsService', () => {
   let configurationService: MockProxy<ConfigurationService>;
   let hubPoolPeerService: MockProxy<HubPoolPeerService>;
   let kept: KeptChatModelsService;
+  let appsRepository: MockProxy<AppsRepository>;
+  let appFilesManager: MockProxy<AppFilesManager>;
+  /** Installed apps, and the cloud providers each listing asks for (null: its listing cannot be read). */
+  let listings: Map<string, string[] | null>;
   let testingModule: TestingModule;
 
   beforeEach(async () => {
@@ -173,6 +181,8 @@ describe('AppCredentialsService', () => {
     configurationService = mock<ConfigurationService>();
     hubPoolPeerService = mock<HubPoolPeerService>();
     kept = new KeptChatModelsService(configurationService);
+    appsRepository = mock<AppsRepository>();
+    appFilesManager = mock<AppFilesManager>();
     // No connected peers by default — every existing case asserts the direct-backend shape, so the
     // pool override must be a no-op unless a test opts in explicitly. The always-on routing switch
     // is pinned OFF for the same reason; its own cases below turn it on.
@@ -212,7 +222,16 @@ describe('AppCredentialsService', () => {
     modelPuller.startPull.mockResolvedValue({ catalogId: 'hermes4-70b', status: 'queued' });
     modelPuller.waitForPullCompletion.mockResolvedValue(undefined);
     cloudFallback.getEnabledProviders.mockReturnValue([]);
-    cloudFallback.toAppEnv.mockReturnValue({});
+    // The official-store copies are installed, and their listings ask for the OpenAI key.
+    listings = new Map([
+      ['openclaw:ci-marketplace', ['openai']],
+      ['hermes-agent:ci-marketplace', ['openai']],
+    ]);
+    appsRepository.getAppByUrn.mockImplementation(async (urn) => (listings.has(urn) ? ({ appName: urn } as never) : undefined));
+    appFilesManager.getInstalledAppInfo.mockImplementation(async (urn) => {
+      const asked = listings.get(urn);
+      return asked ? ({ urn, hub_integration: { cloud_ai_keys: asked } } as never) : null;
+    });
 
     testingModule = await Test.createTestingModule({
       providers: [
@@ -234,6 +253,8 @@ describe('AppCredentialsService', () => {
         // covering the backend/pool decisions at all.
         InferenceEndpointService,
         { provide: KeptChatModelsService, useFactory: () => kept },
+        { provide: AppsRepository, useValue: appsRepository },
+        { provide: AppFilesManager, useValue: appFilesManager },
       ],
     }).compile();
 
@@ -1035,15 +1056,9 @@ describe('AppCredentialsService', () => {
       baseUrl: 'https://api.openai.com/v1',
       defaultModel: 'gpt-4o',
     };
-    const cloudEnv = {
-      CI_CLOUD_OPENAI_API_KEY: 'sk-operator-key',
-      CI_CLOUD_OPENAI_BASE_URL: 'https://api.openai.com/v1',
-      CI_CLOUD_OPENAI_MODEL: 'gpt-4o',
-    };
 
     it('keeps the local backend as primary and attaches cloud provider env only when CI_HUB_ALLOW_CLOUD_FALLBACK=true', async () => {
       cloudFallback.getEnabledProviders.mockReturnValue([cloudProvider]);
-      cloudFallback.toAppEnv.mockReturnValue(cloudEnv);
 
       const defaultConfig = await service.getCredentials('hermes-agent');
       expect(defaultConfig.provider).toBe('ollama');
@@ -1067,7 +1082,6 @@ describe('AppCredentialsService', () => {
     it('uses the first cloud provider as primary when the local backend is down and CI_HUB_ALLOW_CLOUD_FALLBACK=true', async () => {
       ollamaBackend.healthCheck.mockResolvedValue({ running: false, healthy: false, modelsLoaded: [] });
       cloudFallback.getEnabledProviders.mockReturnValue([cloudProvider]);
-      cloudFallback.toAppEnv.mockReturnValue(cloudEnv);
 
       const defaultConfig = await service.getCredentials('openclaw');
       expect(defaultConfig.provider).toBe('ollama');
@@ -1086,6 +1100,81 @@ describe('AppCredentialsService', () => {
       } finally {
         delete process.env.CI_HUB_ALLOW_CLOUD_FALLBACK;
       }
+    });
+
+    describe('which keys an app is given', () => {
+      const anthropic: CloudProviderConfig = {
+        provider: 'anthropic',
+        apiKey: 'sk-ant-secret',
+        enabled: true,
+        baseUrl: 'https://api.anthropic.com/v1',
+        defaultModel: 'claude-opus-4',
+      };
+      const cloudKeysOf = (env: Record<string, string>) => Object.keys(env).filter((key) => key.endsWith('_API_KEY') && env[key]?.startsWith('sk-'));
+
+      beforeEach(() => {
+        process.env.CI_HUB_ALLOW_CLOUD_FALLBACK = 'true';
+        cloudFallback.getEnabledProviders.mockReturnValue([cloudProvider, anthropic]);
+      });
+      afterEach(() => {
+        delete process.env.CI_HUB_ALLOW_CLOUD_FALLBACK;
+      });
+
+      it('gives none to an app whose listing asks for none, and keeps it on local AI when that is down', async () => {
+        listings.set('hermes-agent:ci-marketplace', []);
+        expect(cloudKeysOf((await service.getCredentials('hermes-agent')).env)).toEqual([]);
+
+        service.invalidateCache();
+        ollamaBackend.healthCheck.mockResolvedValue({ running: false, healthy: false, modelsLoaded: [] });
+        const down = await service.getCredentials('hermes-agent');
+        expect(down.provider).toBe('ollama');
+        expect(cloudKeysOf(down.env)).toEqual([]);
+      });
+
+      it('gives only the providers the listing names', async () => {
+        listings.set('openclaw:ci-marketplace', ['anthropic']);
+        ollamaBackend.healthCheck.mockResolvedValue({ running: false, healthy: false, modelsLoaded: [] });
+
+        const config = await service.getCredentials('openclaw');
+
+        expect(config.env.OPENAI_API_KEY).toBe('sk-ant-secret');
+        expect(JSON.stringify(config)).not.toContain('sk-operator-key');
+      });
+
+      it('still names the cloud variables as managed, so an app drops a key it held before', async () => {
+        listings.set('openclaw:ci-marketplace', []);
+
+        expect((await service.getCredentials('openclaw')).managedKeys).toEqual(
+          expect.arrayContaining(['CI_CLOUD_OPENAI_API_KEY', 'ANTHROPIC_API_KEY']),
+        );
+      });
+
+      it.each([
+        ['cannot be read', null],
+        ['asks for none', [] as string[]],
+      ])('gives none when a second copy is installed under the same slug and its listing %s', async (_label, second) => {
+        listings.set('ci-openclaw:ci-marketplace', second);
+
+        expect(cloudKeysOf((await service.getCredentials('openclaw')).env)).toEqual([]);
+      });
+
+      it('gives none while no copy from the official store is installed', async () => {
+        listings.clear();
+        listings.set('openclaw:someone-else', ['openai']);
+
+        expect(cloudKeysOf((await service.getCredentials('openclaw')).env)).toEqual([]);
+      });
+
+      it('answers an updated listing at once, not from what the older one allowed', async () => {
+        // A finished pre-pull empties the cache, which would hide an answer kept from the older listing.
+        modelPuller.waitForPullCompletion.mockReturnValue(new Promise(() => undefined));
+        expect(cloudKeysOf((await service.getCredentials('openclaw')).env)).toEqual(['CI_CLOUD_OPENAI_API_KEY']);
+
+        listings.set('openclaw:ci-marketplace', []);
+
+        expect(cloudKeysOf((await service.getCredentials('openclaw')).env)).toEqual([]);
+        expect(cloudKeysOf((await service.previewCredentials('openclaw')).env)).toEqual([]);
+      });
     });
   });
 
@@ -1471,7 +1560,7 @@ describe('AppCredentialsService', () => {
       // refresh restarted it for nothing.
       process.env.CI_HUB_ALLOW_CLOUD_FALLBACK = 'true';
       try {
-        cloudFallback.toAppEnv.mockReturnValue({ CI_CLOUD_OPENAI_API_KEY: 'sk-operator-secret' });
+        cloudFallback.getEnabledProviders.mockReturnValue([openAiKey('sk-operator-secret')]);
         const served = await service.getCredentials('openclaw');
         await service.onApplicationShutdown();
 
@@ -1484,6 +1573,8 @@ describe('AppCredentialsService', () => {
           ollamaBackend,
           configurationService,
           testingModule.get(InferenceEndpointService),
+          appsRepository,
+          appFilesManager,
         );
         const record = await restarted.lastHandout('openclaw');
 
@@ -1491,7 +1582,7 @@ describe('AppCredentialsService', () => {
         expect(differingHandoutKeys(record as RecordedHandout, await restarted.previewCredentials('openclaw'))).toEqual([]);
         expect(await fs.promises.readFile(HANDOUT_RECORDS_PATH, 'utf8')).not.toContain('sk-operator-secret');
 
-        cloudFallback.toAppEnv.mockReturnValue({ CI_CLOUD_OPENAI_API_KEY: 'sk-rotated' });
+        cloudFallback.getEnabledProviders.mockReturnValue([openAiKey('sk-rotated')]);
         expect(differingHandoutKeys(record as RecordedHandout, await restarted.previewCredentials('openclaw'))).toEqual(['CI_CLOUD_OPENAI_API_KEY']);
       } finally {
         delete process.env.CI_HUB_ALLOW_CLOUD_FALLBACK;
@@ -1502,7 +1593,7 @@ describe('AppCredentialsService', () => {
     it('forgets every record (in memory and on disk) with the credentials it cached', async () => {
       process.env.CI_HUB_ALLOW_CLOUD_FALLBACK = 'true';
       try {
-        cloudFallback.toAppEnv.mockReturnValue({ CI_CLOUD_OPENAI_API_KEY: 'sk-before-the-reset' });
+        cloudFallback.getEnabledProviders.mockReturnValue([openAiKey('sk-before-the-reset')]);
         await service.getCredentials('openclaw');
         expect((await service.getCredentials('hermes-agent')).env).toHaveProperty('CI_CLOUD_OPENAI_API_KEY', 'sk-before-the-reset');
         await service.onApplicationShutdown();
@@ -1514,7 +1605,7 @@ describe('AppCredentialsService', () => {
         expect(fs.existsSync(HANDOUT_RECORDS_PATH)).toBe(false);
 
         // Resolved again rather than served from the cache, which held the key from before the reset.
-        cloudFallback.toAppEnv.mockReturnValue({});
+        cloudFallback.getEnabledProviders.mockReturnValue([]);
         expect((await service.getCredentials('hermes-agent')).env).not.toHaveProperty('CI_CLOUD_OPENAI_API_KEY');
         await service.onApplicationShutdown();
         expect(Object.keys(JSON.parse(await fs.promises.readFile(HANDOUT_RECORDS_PATH, 'utf8')))).toEqual(['hermes-agent']);
@@ -1532,7 +1623,7 @@ describe('AppCredentialsService', () => {
             release = () => resolve(baseProfile);
           }),
       );
-      cloudFallback.toAppEnv.mockReturnValueOnce({ CI_CLOUD_OPENAI_API_KEY: 'sk-before-the-reset' }).mockReturnValue({});
+      cloudFallback.getEnabledProviders.mockReturnValueOnce([openAiKey('sk-before-the-reset')]).mockReturnValue([]);
       const fetching = service.getCredentials('openclaw');
 
       await service.forgetHandouts();
@@ -1606,7 +1697,6 @@ describe('AppCredentialsService', () => {
       cloudFallback.getEnabledProviders.mockReturnValue([
         { provider: 'openai', apiKey: 'sk-operator-key', enabled: true, baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-4o' },
       ] as CloudProviderConfig[]);
-      cloudFallback.toAppEnv.mockReturnValue({ CI_CLOUD_OPENAI_API_KEY: 'sk-operator-key' });
       service.invalidateCache();
 
       process.env.CI_HUB_ALLOW_CLOUD_FALLBACK = 'true';
@@ -1776,6 +1866,8 @@ describe('AppCredentialsService', () => {
 
   describe('caching', () => {
     it('returns the cached value on a second call within TTL without re-querying hardware', async () => {
+      // A finished pre-pull empties the cache, so this one stays under way.
+      modelPuller.waitForPullCompletion.mockReturnValue(new Promise(() => undefined));
       await service.getCredentials('openclaw');
       await service.getCredentials('openclaw');
       expect(hardwareInspector.getProfile).toHaveBeenCalledTimes(1);
@@ -2099,7 +2191,6 @@ describe('AppCredentialsService', () => {
       cloudFallback.getEnabledProviders.mockReturnValue([
         { provider: 'openai', apiKey: 'sk-test', enabled: true, defaultModel: 'gpt-4o', baseUrl: 'https://api.openai.com/v1' },
       ] as CloudProviderConfig[]);
-      cloudFallback.toAppEnv.mockReturnValue({ CI_CLOUD_OPENAI_API_KEY: 'sk-test' });
       service.invalidateCache();
       await service.getCredentials('openclaw');
       await new Promise((resolve) => setImmediate(resolve));

@@ -5,6 +5,7 @@ import { BadRequestException, InternalServerErrorException } from '@nestjs/commo
 import axios from 'axios';
 import type { CloudProviderConfig } from '@ci-hub/common/types';
 import { CloudFallbackService, isCloudFallbackAllowed } from '../cloud-fallback.service';
+import { buildCloudProviderEnv } from '../cloud-provider-env';
 import { MASKED_API_KEY } from '../inference.dto';
 import { LoggerService } from '@/core/logger/logger.service';
 import { ConfigurationService } from '@/core/config/configuration.service';
@@ -92,7 +93,7 @@ describe('CloudFallbackService.setProvider', () => {
       expect(provider?.apiKey).toBeUndefined();
       // Not configured, so no fallback and no app env. settings.json no longer holds the key either.
       expect(service.hasCloudFallback()).toBe(false);
-      expect(service.toAppEnv()).toEqual({});
+      expect(buildCloudProviderEnv(service.getEnabledProviders())).toEqual({});
       const saved = configuration.setInferenceCloudProviders.mock.lastCall?.[0];
       expect(saved?.map((p) => [p.provider, p.apiKey])).toEqual([['openai', undefined]]);
     });
@@ -281,7 +282,7 @@ describe('CloudFallbackService.setProvider', () => {
     service.setProvider({ provider: 'anthropic', apiKey: 'sk-ant', enabled: true, defaultModel: 'claude-opus-4' });
     service.setProvider({ provider: 'google', apiKey: 'g-key', enabled: false, defaultModel: 'gemini-2.5-pro' });
 
-    expect(service.toAppEnv()).toEqual({
+    expect(buildCloudProviderEnv(service.getEnabledProviders())).toEqual({
       CI_CLOUD_OPENAI_API_KEY: 'sk-oai',
       CI_CLOUD_OPENAI_BASE_URL: 'https://api.openai.com/v1',
       CI_CLOUD_OPENAI_MODEL: 'gpt-4o',
@@ -315,7 +316,7 @@ describe('CloudFallbackService.removeProvider', () => {
 
     expect(service.getProvider('openai')).toBeUndefined();
     expect(service.hasCloudFallback()).toBe(false);
-    expect(service.toAppEnv()).toEqual({});
+    expect(buildCloudProviderEnv(service.getEnabledProviders())).toEqual({});
     expect(service.resolveProvider('no-such-model')).toBeUndefined();
     expect(configuration.setInferenceCloudProviders).toHaveBeenLastCalledWith([]);
   });
@@ -395,7 +396,7 @@ describe('CloudFallbackService.forgetProviders', () => {
     service.forgetProviders();
 
     expect(service.listProviders()).toEqual([]);
-    expect(service.toAppEnv()).toEqual({});
+    expect(buildCloudProviderEnv(service.getEnabledProviders())).toEqual({});
     expect(configuration.setInferenceCloudProviders).not.toHaveBeenCalled();
 
     await service.setProvider({ provider: 'google', apiKey: 'g-key', enabled: true, defaultModel: 'gemini-2.5-pro' });

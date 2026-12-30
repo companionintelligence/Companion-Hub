@@ -142,7 +142,7 @@ describe('InferenceEnvStalenessService', () => {
       expect(result.reasons).toEqual(['routing: direct -> pool', 'chat model: gemma3:1b -> qwen3-coder:30b']);
       expect(result.differences).toEqual(['HERMES_DEFAULT_MODEL', 'HERMES_NUM_CTX', 'HERMES_OPENAI_BASE_URL', 'OLLAMA_HOST']);
       // Resolved for this app, so its requirements applied to the "current" side as they would on regeneration.
-      expect(inferenceEnv.resolve).toHaveBeenCalledWith({ appSlug: 'hermes-agent', minContextLength: 64_000 });
+      expect(inferenceEnv.resolve).toHaveBeenCalledWith({ appSlug: 'hermes-agent', minContextLength: 64_000, cloudKeyProviders: [] });
     });
 
     it('reports the app current when a regeneration would write the same values', async () => {

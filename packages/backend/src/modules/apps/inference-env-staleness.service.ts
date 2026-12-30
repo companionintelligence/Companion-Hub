@@ -104,7 +104,7 @@ export class InferenceEnvStalenessService {
     // ── app.env: what generateEnvFile wrote, against what it would write now ──
     const [{ content }, inference, baseEnv] = await Promise.all([
       this.appFilesManager.getAppEnv(appUrn),
-      this.appHelpers.buildInferenceEnv(appName, info),
+      this.appHelpers.buildInferenceEnv(appUrn, info),
       this.readBaseEnv(),
     ]);
     const onDisk = this.envUtils.envStringToMap(content);

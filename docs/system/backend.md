@@ -1013,17 +1013,27 @@ On save the Hub:
 2. Requests an AI app refresh, which `AiAppInferenceRefreshService` debounces (1.5 s) so four
    provider POSTs + a preferences PATCH produce one sweep. See
    [App inference handout](#app-inference-handout).
-3. Injects **all** enabled providers additively. Local Ollama/vLLM stays `CI_LLM_*` /
-   `OPENAI_API_*` / `CI_INFERENCE_BACKEND`. Cloud keys are `CI_CLOUD_<PROVIDER>_*` plus
-   conventional aliases (`ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`). Cloud becomes
+3. Gives each app the enabled providers it may have (below), additively. Local Ollama/vLLM stays
+   `CI_LLM_*` / `OPENAI_API_*` / `CI_INFERENCE_BACKEND`. Cloud keys are `CI_CLOUD_<PROVIDER>_*` plus
+   conventional aliases (`ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`). One of them becomes
    the primary `CI_LLM_*` only when neither the local backend nor a connected pool peer can serve
    chat.
 4. OpenClaw's entrypoint writes each Hub-managed provider into `openclaw.json`
    (`models.providers.openai|anthropic|google|github-copilot`). Schema-safe fields
    only — do not write `hubManaged` (unknown keys quarantine the whole file).
 
-AI apps that want these tokens must read the `CI_CLOUD_*` contract (or `hub_integration.inference`
-plus the extra env). See the tracking issue on marketplace / OpenClaw / Hermes.
+An app is given a key only when both hold (`cloudKeyProvidersFor` in `inference/cloud-key-permission.ts`):
+
+- Its listing names the provider in `hub_integration.cloud_ai_keys`, a list of `openai`, `anthropic`,
+  `google` and `github-copilot`. The app then reads the `CI_CLOUD_*` contract.
+- It came from the official store, by the store the Hub recorded at install. The field does nothing in
+  another store's app or a custom app.
+
+This covers `app.env`, the `bootstrap.env` handout and the cloud primary. An app without permission has
+no AI while neither the local backend nor the pool can serve it. It can still use a key typed into its
+own settings. Two installed apps that share a `bootstrap.env` slug (`openclaw` and `ci-openclaw`) get
+what both listings name. An app that held a key it may no longer have loses it when its env is next
+written, which the check after a Hub update brings about.
 
 `GET /api/inference/cloud-providers` and the MCP tool `hub_get_cloud_providers` report `configured`
 in place of a key. They report a provider's `baseUrl` only when that names another server than the
