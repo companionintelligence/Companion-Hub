@@ -576,7 +576,6 @@ $ROOT_FOLDER_HOST/
 │   ├── ci-app-store/
 │   │   ├── nextcloud/
 │   │   │   ├── docker-compose.yml
-│   │   │   ├── app.env
 │   │   │   └── config.json
 │   │   └── jellyfin/
 │   │       └── ...
@@ -594,6 +593,8 @@ $ROOT_FOLDER_HOST/
 │       ├── apps/
 │       └── ...
 ├── state/
+│   ├── app-env/                    Each app's app.env, outside every folder an app can write
+│   │   └── ci-app-store/nextcloud/app.env
 │   ├── traefik/
 │   │   ├── config/traefik.yml      Static Traefik config
 │   │   ├── dynamic/                Dynamic route YAML files

@@ -1,6 +1,6 @@
 import type { AppInfo } from '@ci-hub/common/schemas';
 import { extractAppUrn } from '@/common/helpers/app-helpers';
-import { CI_MARKETPLACE_STORE_SLUG } from '@/core/portal/portal.constants';
+import { CI_MARKETPLACE_STORE_SLUG, isOutsideListingName } from '@/core/portal/portal.constants';
 
 /**
  * Whether an installed app came from the official CI-Marketplace cloud store — the first-party
@@ -15,10 +15,15 @@ import { CI_MARKETPLACE_STORE_SLUG } from '@/core/portal/portal.constants';
  * the `ci-marketplace` store slug — the official cloud store occupies that slug on every boot
  * (force-converting any squatter to the first-party type, see app-store.service reserved slugs),
  * so a copycat app installs under `<name>:<their-slug>` and fails this check.
+ *
+ * The official store also serves outside developers' apps, which nobody at Companion Intelligence
+ * builds or signs. They are told apart by name (`isOutsideListingName`) and fail this check too. An
+ * app that has one of our names passed the signature check at install (`checkAppFiles`).
  */
 export function isOfficialStoreApp(info: Pick<AppInfo, 'urn'>): boolean {
   try {
-    return extractAppUrn(info.urn).appStoreId === CI_MARKETPLACE_STORE_SLUG;
+    const { appName, appStoreId } = extractAppUrn(info.urn);
+    return appStoreId === CI_MARKETPLACE_STORE_SLUG && !isOutsideListingName(appName);
   } catch {
     // Malformed / missing URN → no provenance → not trusted.
     return false;

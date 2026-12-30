@@ -4,6 +4,7 @@ import type { ConfigurationService } from '@/core/config/configuration.service';
 import type { AppStore } from '@/core/database/drizzle/types';
 import type { FilesystemService } from '@/core/filesystem/filesystem.service';
 import type { LoggerService } from '@/core/logger/logger.service';
+import { isOutsideListingName } from '@/core/portal/portal.constants';
 import { warnHubOwnedEnvLeftOut } from '@/modules/apps/app-files-manager';
 import { APP_CATEGORIES, appInfoSchema, parseInstalledAppInfo } from '@ci-hub/common/schemas';
 import type { AppUrn } from '@ci-hub/common/types';
@@ -83,7 +84,7 @@ export class AppStoreFilesManager {
 
   /**
    * The folder of files that passed the signature check at the app's last download, or null when none
-   * did. Where the store's signatures are required, an app that has one is refused without them.
+   * did. Where the store's signatures are required, only an outside developer's app installs without one.
    */
   private async findSignedBundle(appUrn: AppUrn): Promise<string | null> {
     const signedStore = this.getSignedStore();
@@ -97,7 +98,7 @@ export class AppStoreFilesManager {
     }
     if (signedStore.refuses) {
       const list = await readAcceptedList(this.getRepoFolder(), signedStore);
-      if (!list || listedVersions(list, appName)) {
+      if (!list || listedVersions(list, appName) || !isOutsideListingName(appName)) {
         throw new Error(`This Hub has no checked copy of the files of ${appUrn}. Update or reinstall the app to download them again.`);
       }
     }

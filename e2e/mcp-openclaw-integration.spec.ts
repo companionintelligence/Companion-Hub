@@ -438,7 +438,6 @@ test.describe('Full OpenClaw install with GitHub Copilot provider', () => {
   const APP_URN = 'openclaw:_user';
   const STORE_SLUG = '_user';
   const DATA_DIR = process.env.CI_HUB_DATA_DIR || '/tmp/ci-hub-e2e';
-  const APP_DATA_DIR = process.env.CI_HUB_APP_DATA_DIR || `${DATA_DIR}/app-data`;
 
   test.beforeAll(async () => {
     // Docker is required — fail loudly
@@ -553,7 +552,7 @@ test.describe('Full OpenClaw install with GitHub Copilot provider', () => {
     const { readFileSync, existsSync } = await import('node:fs');
     const { join } = await import('node:path');
 
-    const envPath = join(APP_DATA_DIR, STORE_SLUG, 'openclaw', 'app.env');
+    const envPath = join(DATA_DIR, 'state', 'app-env', STORE_SLUG, 'openclaw', 'app.env');
     expect(existsSync(envPath), `app.env should exist at ${envPath}`).toBeTruthy();
 
     const envContent = readFileSync(envPath, 'utf-8');

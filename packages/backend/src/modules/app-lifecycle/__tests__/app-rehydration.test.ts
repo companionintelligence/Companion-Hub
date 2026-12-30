@@ -24,16 +24,19 @@ describe('app-rehydration', () => {
     vol.fromJSON({
       '/app-data/official/nextcloud/data/.keep': '',
       '/app-data/official/immich/app.env': 'DEVICE_ID=abc',
+      '/app-data/official/jellyfin/library/.keep': '',
+      '/data/state/app-env/official/jellyfin/app.env': 'DEVICE_ID=abc',
     });
 
-    const entries = scanLocalAppData('/app-data');
-    expect(entries).toHaveLength(2);
+    const entries = scanLocalAppData('/app-data', '/data/state/app-env');
+    expect(entries).toHaveLength(3);
 
     const nextcloud = entries.find((entry) => entry.appName === 'nextcloud');
     expect(nextcloud).toMatchObject({ storeId: 'official', hasDataDir: true, hasAppEnv: false });
 
     const immich = entries.find((entry) => entry.appName === 'immich');
     expect(immich).toMatchObject({ storeId: 'official', hasDataDir: false, hasAppEnv: true });
+    expect(entries.find((entry) => entry.appName === 'jellyfin')).toMatchObject({ hasDataDir: false, hasAppEnv: true });
   });
 
   it('slugMatchesPortalApp accepts bare name and store-suffixed subdomain', () => {

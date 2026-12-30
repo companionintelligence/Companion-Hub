@@ -178,10 +178,6 @@ function customAppHostPathRefusal(hostPath: string, grants?: AppSecurityGrants):
   return null;
 }
 
-function isDeniedCustomAppHostPath(hostPath: string, grants?: AppSecurityGrants): boolean {
-  return customAppHostPathRefusal(hostPath, grants) !== null;
-}
-
 /** Whether `path` is `root`, sits inside it, or holds it. */
 const sameOrNested = (path: string, root: string) => path === root || path.startsWith(`${root}/`) || root.startsWith(`${path}/`);
 
@@ -649,32 +645,52 @@ function isKnownNetworkMode(networkMode: string): boolean {
 }
 
 /**
- * Host devices no app may pass through without a grant.
+ * The devices a store listing may pass through without a grant: the VPN tunnel, the GPU and
+ * hardware virtualization. An allow-list, because a disk can go by any name: LVM makes
+ * `/dev/<volume group>/<volume>`, udev rules add more, and Docker follows those links to the disk
+ * itself. These four are the kernel's own names. Anything else a listing needs is a grant
+ * ({@link TRUSTED_APP_SECURITY_ALLOWLIST}).
+ */
+const LISTING_DEVICE_PATTERNS = [/^\/dev\/net\/tun$/, /^\/dev\/dri(\/(card|renderD)\d+)?$/, /^\/dev\/kfd$/, /^\/dev\/kvm$/];
+
+/**
+ * Host devices nobody's own app may pass through either (a custom app, or an override of a store app).
  *
- * Deliberately narrower than the host-path reject-list. `/dev` is on that list, but passing a single
- * character device through is ordinary for a self-hosted app — a Zigbee dongle (`/dev/ttyUSB0`), a
- * GPU (`/dev/dri`, `/dev/kfd`), a capture card (`/dev/video0`) — so refusing all of them would break
- * real installs and buy nothing. The escape is a device that IS the host: the tree itself, the
- * memory and port devices, and any block device, including the aliases that reach one under another
- * name (`/dev/disk/by-id/*`, `/dev/block/*`, `/dev/mapper/*`, `/dev/root`).
+ * A deny-list here, because which device the operator owns cannot be known: a Zigbee dongle
+ * (`/dev/ttyUSB0`, or a name of their own udev rule), a GPU, a capture card (`/dev/video0`).
+ * The escape is a device that IS the host: the tree itself, memory and ports, and any block device,
+ * including the aliases that reach one under another name (`/dev/block/*`, `/dev/root`).
  *
  * Also the devices that reach the same things another way, or the person at the host:
- * - `/dev/sg*` (SCSI generic): raw commands to a disk, behind the block-device refusal above.
- * - `/dev/uinput`: makes a virtual keyboard and mouse, so the app types into the host's session.
+ * - `/dev/sg*` (SCSI generic) and `/dev/ng*` (NVMe generic): raw commands to a disk.
+ * - `/dev/zfs`, `/dev/btrfs-control` and `/dev/snapshot`: the host's pools, and its memory image.
+ * - `/dev/uinput` and `/dev/uhid`: a virtual keyboard and mouse, so the app types into the host's session.
  * - `/dev/input/*` and `/dev/hidraw*`: the host's keyboards, mice and security keys, keystrokes included.
  * - `/dev/bus/usb/*`: raw access to every USB device on the host (those same keyboards and keys, a
  *   phone, a disk), below any driver. One dongle is `/dev/ttyUSB0` or `/dev/ttyACM0`, which stay open.
+ * - `/dev/tty1`, `/dev/console` and `/dev/vcs*`: the host's own screen and keyboard.
+ * - `/dev/tpm*`, `/dev/ipmi*`, `/dev/watchdog*`, `/dev/kmsg`: its keys, its power and its log.
  * Sunshine streams games and needs `/dev/uinput`, by a grant ({@link TRUSTED_APP_SECURITY_ALLOWLIST}).
  */
 const DENIED_DEVICE_PATTERNS = [
   /^\/dev\/?$/,
   /^\/dev\/(sd|nvme|vd|hd|xvd|loop|dm-|md|mmcblk|nbd|zd|ram|sr|pmem|dasd)/i,
-  /^\/dev\/(disk|block|mapper)(\/|$)/i,
-  /^\/dev\/(mem|kmem|port|root)$/i,
-  /^\/dev\/(sg\d*|bsg)(\/|$)/i,
-  /^\/dev\/(uinput|input|hidraw\d*)(\/|$)/i,
-  /^\/dev\/bus(\/|$)/i,
+  /^\/dev\/(zram|bcache|rbd|drbd|ublk|mtd|ubi|mspblk|pktcdvd|cdrom|cdrw|dvd)/i,
+  /^\/dev\/(mem|kmem|port|root|core|nvram|kmsg|snapshot|zfs|btrfs-control)$/i,
+  /^\/dev\/(sg\d*|bsg|ng\d.*|raw.*|fd\d*)$/i,
+  /^\/dev\/(uinput|uhid|input|hidraw\d*)$/i,
+  /^\/dev\/(tty\d*|console|vcs[asu]?\d*|tpm.*|ipmi.*|watchdog\d*)$/i,
+  /^\/dev\/(disk|block|mapper|char|bus|cpu|vfio)$/i,
 ];
+
+/**
+ * The only folders of `/dev` a device may be in. Every other one is refused, because LVM makes one
+ * for each volume group, by whatever name it was given. Of `/dev/usb`, only printers.
+ */
+const DEVICE_FOLDER = /^\/dev\/((accel|dma_heap|dri|dvb|infiniband|net|nvidia-caps|serial|snd|v4l)\/.+|usb\/lp\d+)$/;
+
+/** `nvidia.com/gpu=all`: a device by the name its vendor's CDI file gives it, not a path. */
+const CDI_DEVICE_NAME = /^[a-z0-9][\w.-]*\/[a-z0-9][\w.-]*=[\w.-]+$/i;
 
 function isDeniedDeviceHostPath(hostHalf: string, grants?: AppSecurityGrants): boolean {
   if (hasUnresolvableHostPathSyntax(hostHalf)) {
@@ -683,13 +699,18 @@ function isDeniedDeviceHostPath(hostHalf: string, grants?: AppSecurityGrants): b
 
   const normalized = normalizeCustomAppHostPath(hostHalf);
 
-  if (DENIED_DEVICE_PATTERNS.some((pattern) => pattern.test(normalized))) {
-    return true;
+  if (grants?.hostBindAuthor === 'listing') {
+    return !LISTING_DEVICE_PATTERNS.some((pattern) => pattern.test(normalized));
   }
 
-  // Anything OUTSIDE `/dev` is an ordinary host path and is held to the ordinary
-  // reject-list: `devices` must not become a second way to mount `/etc`.
-  return !normalized.startsWith('/dev/') && isDeniedCustomAppHostPath(hostHalf, grants);
+  // Outside `/dev` there are no devices but those someone made, and an app can make one: root in a
+  // container may create the host disk's node in the app's own data folder, and only this list opens it.
+  if (!normalized.startsWith('/dev/')) {
+    return !CDI_DEVICE_NAME.test(hostHalf);
+  }
+
+  const inFolder = normalized.slice('/dev/'.length).includes('/');
+  return inFolder ? !DEVICE_FOLDER.test(normalized) : DENIED_DEVICE_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
 /**

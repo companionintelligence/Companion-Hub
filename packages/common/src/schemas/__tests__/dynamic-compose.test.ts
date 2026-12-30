@@ -1371,6 +1371,61 @@ describe('collectServiceSecurityViolations (install-sink app sandbox)', () => {
     ).toHaveLength(0);
   });
 
+  // Docker follows an alias to the device behind it, and LVM names a folder of `/dev` after each volume group.
+  it.each([
+    '/dev/ubuntu-vg/ubuntu-lv',
+    '/dev/vg0/root',
+    '/dev/char/8:0',
+    '/dev/ng0n1',
+    '/dev/zram0',
+    '/dev/bcache0',
+    '/dev/rbd0',
+    '/dev/cdrom',
+    '/dev/core',
+    '/dev/zfs',
+    '/dev/uhid',
+    '/dev/usb/hiddev0',
+    '/dev/tty1',
+    '/dev/console',
+    '/dev/vcs1',
+    '/dev/tpmrm0',
+    '/dev/cpu/0/msr',
+    '/dev/vfio/1',
+    '${APP_DATA_DIR}/disk',
+    '/mnt/media/disk',
+  ])('flags %s, for a custom app too', (device) => {
+    for (const hostBindAuthor of ['listing', 'operator'] as const) {
+      expect(collectServiceSecurityViolations({ devices: [`${device}:/dev/x`] }, { hostBindAuthor }).map((v) => v.message)).toEqual([
+        'CUSTOM_APP_ERROR_DEVICE_NOT_ALLOWED',
+      ]);
+    }
+  });
+
+  it.each([
+    '/dev/ttyUSB0',
+    '/dev/ttyS0',
+    '/dev/zigbee',
+    '/dev/serial/by-id/usb-dongle',
+    '/dev/video0',
+    '/dev/snd',
+    '/dev/dvb/adapter0',
+    '/dev/usb/lp0',
+    '/dev/nvidia0',
+  ])("lets a custom app use %s, but a store's app only with a grant", (device) => {
+    const devices = [`${device}:${device}`];
+    expect(collectServiceSecurityViolations({ devices }, { hostBindAuthor: 'operator' })).toHaveLength(0);
+    expect(collectServiceSecurityViolations({ devices }, { hostBindAuthor: 'listing' })).toHaveLength(1);
+    expect(collectServiceSecurityViolations({ devices }, { hostBindAuthor: 'listing', devices: [device] })).toHaveLength(0);
+  });
+
+  it("lets a store's app use the VPN tunnel, the GPU and hardware virtualization", () => {
+    const devices = ['/dev/net/tun', '/dev/dri:/dev/dri', '/dev/dri/renderD128', '/dev/kfd:/dev/kfd', '/dev/kvm:/dev/kvm:rw'];
+    expect(collectServiceSecurityViolations({ devices }, { hostBindAuthor: 'listing' })).toHaveLength(0);
+    expect(collectServiceSecurityViolations({ devices: ['/dev/dri/../sda', '/dev/kvm2', '/dev/net'] }, { hostBindAuthor: 'listing' })).toHaveLength(
+      3,
+    );
+  });
+
   it('does not let devices become a second way to mount a denied directory', () => {
     expect(collectServiceSecurityViolations({ devices: ['/etc:/host-etc'] }).map((v) => v.message)).toContain('CUSTOM_APP_ERROR_DEVICE_NOT_ALLOWED');
     expect(collectServiceSecurityViolations({ devices: ['/dev/sda:/dev/sda'] }, { devices: ['/dev/sda'] })).toHaveLength(0);

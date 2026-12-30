@@ -134,10 +134,10 @@ describe('DockerComposeBuilder', () => {
       name: 'service',
       image: 'image',
       internalPort: 80,
-      // Ordinary passthroughs. `/dev/sda` used to be here, and the sandbox now
+      // Devices any store app may use. `/dev/sda` used to be here, and the sandbox now
       // refuses it for an app with no grant — this test is about FORMATTING, so
       // the security case has its own vectors in `dynamic-compose.test.ts`.
-      devices: ['/dev/ttyUSB0:/dev/ttyUSB0', '/dev/ttyACM0:/dev/xvda:rwm'],
+      devices: ['/dev/dri:/dev/dri', '/dev/kfd:/dev/xvda:rwm'],
     };
 
     const compose = await composeBuilder.getDockerCompose([service], {}, urn, subnet);

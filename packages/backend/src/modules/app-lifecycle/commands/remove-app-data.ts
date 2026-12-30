@@ -45,7 +45,7 @@ export async function removeAppDataWithPrivilegedFallback(
   appUrn: AppUrn,
   deadline?: AppCommandDeadline,
 ): Promise<{ removed: boolean; hostPath?: string }> {
-  return removeWithPrivilegedFallback(logger, appUrn, {
+  const outcome = await removeWithPrivilegedFallback(logger, appUrn, {
     what: 'app-data',
     remove: () => appFilesManager.deleteAppDataDirDetailed(appUrn),
     // getAppDataHostDir throws on a non-absolute ROOT_FOLDER_HOST; that gives the generic remnant warning.
@@ -53,6 +53,11 @@ export async function removeAppDataWithPrivilegedFallback(
     emptyAsRoot: () => dockerService.removeAppDataDirAsRoot(appUrn, deadline),
     removeEmptied: () => appFilesManager.deleteAppDataDir(appUrn),
   });
+  // Its settings go with its data. They stay while any data does: they hold the password of its database.
+  if (outcome.removed && (await appFilesManager.deleteAppEnv(appUrn)) === false) {
+    logger.warn(`App ${appUrn}: its data is gone, but its settings file could not be removed`);
+  }
+  return outcome;
 }
 
 /**

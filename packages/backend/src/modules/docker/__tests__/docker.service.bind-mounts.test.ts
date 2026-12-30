@@ -28,10 +28,12 @@ function guardFor(
 ) {
   const service = Object.create(DockerService.prototype) as DockerService & Record<string, unknown>;
   const dataDirOf = (urn: AppUrn) => (urn === APP ? appDataDir : `/hub/app-data/${urn}`);
-  service.appFilesManager = { getAppPaths: (urn: AppUrn) => ({ appDataDir: dataDirOf(urn), appInstalledDir: '/unused' }) };
+  service.appFilesManager = {
+    getAppPaths: (urn: AppUrn) => ({ appDataDir: dataDirOf(urn), appInstalledDir: '/unused' }),
+    // Every app has an app.env but the ones never started.
+    getAppEnv: async (urn: AppUrn) => ({ path: '/unused/app.env', content: neverStarted.includes(urn) ? '' : 'APP_PORT=8080' }),
+  };
   service.appsRepository = { getApps: vi.fn().mockResolvedValue(installed) };
-  // Every app has an app.env but the ones never started.
-  service.filesystem = { pathExists: async (file: string) => !neverStarted.some((urn) => file === path.join(dataDirOf(urn as AppUrn), 'app.env')) };
   // Compose projects are named by URN here; only the apps in `withContainers` have any, stopped ones counted.
   service.dockerReadFacade = { getComposeProjectName: (urn: AppUrn) => urn };
   service.logger = { warn: vi.fn() };

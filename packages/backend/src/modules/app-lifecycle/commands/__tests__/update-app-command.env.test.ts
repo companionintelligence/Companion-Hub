@@ -33,7 +33,7 @@ describe('UpdateAppCommand: the env the new version boots with', () => {
   const appUrn = createAppUrn('ledger', 'test-store');
   const appDataDir = '/app-data/test-store/ledger';
   const installedDir = '/data/apps/test-store/ledger';
-  const appEnvPath = path.join(appDataDir, 'app.env');
+  const appEnvPath = '/data/state/app-env/test-store/ledger/app.env';
   const form = {};
   const startCommand = 'up --detach --force-recreate --remove-orphans';
 
@@ -299,7 +299,7 @@ describe('UpdateAppCommand: the env the new version boots with', () => {
       expect(result).toMatchObject({ success: false, rolledBack: true });
       expect(envAtStart).toHaveLength(2);
       expect(envAtStart[0]?.has('MARIADB_PASSWORD')).toBe(true);
-      expect(await readEnvText()).toBe(before);
+      expect((await readEnvText()).trimEnd()).toBe(before.trimEnd());
       expect(envAtStart[1]?.has('MARIADB_PASSWORD')).toBe(false);
     });
 

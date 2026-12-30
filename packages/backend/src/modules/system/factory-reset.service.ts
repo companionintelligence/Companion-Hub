@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { appEnvRoot } from '@/common/helpers/app-env-file';
 import { createAppUrn } from '@/common/helpers/app-helpers';
 import { removeLeftoverTemporaries } from '@/common/helpers/bind-mount-helpers';
 import { removeSettingsJsonCopies, writeSettingsJsonFile } from '@/common/helpers/env-helpers';
@@ -577,6 +578,7 @@ export class FactoryResetService {
       { dir: path.join(dataDir, 'backups'), name: 'backups' },
       // Per-app env and compose overrides, which a reinstalled app would pick up again.
       { dir: path.join(dataDir, 'user-config'), name: 'user-config' },
+      { dir: appEnvRoot(dataDir), name: 'app-env' },
     ].map((folder) => ({ ...folder, mountPoint: toMountPoint(folder.dir), names: [folder.name, path.basename(folder.dir)] }));
   }
 

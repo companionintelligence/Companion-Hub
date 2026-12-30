@@ -16,6 +16,10 @@ describe('isOfficialStoreApp', () => {
     expect(isOfficialStoreApp({ urn: 'ci-memory:local' })).toBe(false);
   });
 
+  it("rejects an outside developer's app that the official store serves", () => {
+    expect(isOfficialStoreApp({ urn: 'falco_acme:ci-marketplace' })).toBe(false);
+  });
+
   it('rejects malformed or missing URNs instead of throwing', () => {
     expect(isOfficialStoreApp({ urn: 'no-store-segment' as never })).toBe(false);
     expect(isOfficialStoreApp({ urn: '' as never })).toBe(false);

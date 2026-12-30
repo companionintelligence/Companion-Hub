@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { vol } from 'memfs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildStateDriftResult, clearRegistrationKeysFromAppData, collectStaleHubDeviceIds } from '../registration-state-drift';
+import { buildStateDriftResult, clearRegistrationKeysFromAppEnvs, collectStaleHubDeviceIds } from '../registration-state-drift';
 
 /**
  * An app-data tree like a Windows Hub's: each app's `app.env` at `<store>/<app>/app.env`, and below
@@ -39,14 +39,14 @@ describe('registration-state-drift', () => {
       '/app-data/store/other-app/app.env': 'HUB_DEVICE_ID=current-hardware\n',
     });
 
-    expect(await collectStaleHubDeviceIds('/app-data', 'current-hardware')).toEqual(['stale-id-1']);
+    expect(await collectStaleHubDeviceIds(['/app-data'], 'current-hardware')).toEqual(['stale-id-1']);
   });
 
   it("lists app-data and its store folders to find each app.env, and never an app's own data", async () => {
     vol.fromJSON(APP_DATA_WITH_APP_FILES);
     const directoriesListed = watchDirectoryListings();
 
-    const staleIds = await collectStaleHubDeviceIds('/app-data', 'current-hardware');
+    const staleIds = await collectStaleHubDeviceIds(['/app-data'], 'current-hardware');
 
     expect(directoriesListed()).toEqual(['/app-data', '/app-data/_user', '/app-data/ci-marketplace']);
     expect([...staleIds].sort()).toEqual(['stale-id-1', 'stale-id-2']);
@@ -57,7 +57,7 @@ describe('registration-state-drift', () => {
     const readdirSync = vi.spyOn(fs, 'readdirSync');
     const readFileSync = vi.spyOn(fs, 'readFileSync');
 
-    await collectStaleHubDeviceIds('/app-data', 'current-hardware');
+    await collectStaleHubDeviceIds(['/app-data'], 'current-hardware');
 
     expect(readdirSync).not.toHaveBeenCalled();
     expect(readFileSync).not.toHaveBeenCalled();
@@ -68,7 +68,7 @@ describe('registration-state-drift', () => {
       '/app-data/store/my-app/app.env': 'HUB_DEVICE_ID=stale\nHUB_API_KEY=secret\nKEEP=value\n',
     });
 
-    const updated = await clearRegistrationKeysFromAppData('/app-data');
+    const updated = await clearRegistrationKeysFromAppEnvs(['/app-data']);
 
     expect(updated).toBe(1);
     expect(vol.readFileSync('/app-data/store/my-app/app.env', 'utf-8')).toBe('KEEP=value\n');
@@ -78,7 +78,7 @@ describe('registration-state-drift', () => {
     vol.fromJSON(APP_DATA_WITH_APP_FILES);
     const directoriesListed = watchDirectoryListings();
 
-    const updated = await clearRegistrationKeysFromAppData('/app-data');
+    const updated = await clearRegistrationKeysFromAppEnvs(['/app-data']);
 
     expect(directoriesListed()).toEqual(['/app-data', '/app-data/_user', '/app-data/ci-marketplace']);
     expect(updated).toBe(2);
@@ -87,6 +87,26 @@ describe('registration-state-drift', () => {
     expect(vol.readFileSync('/app-data/ci-marketplace/openclaw/data/.openclaw/workspace/app.env', 'utf-8')).toBe(
       APP_DATA_WITH_APP_FILES['/app-data/ci-marketplace/openclaw/data/.openclaw/workspace/app.env'],
     );
+  });
+
+  it('looks where the Hub keeps the settings, and in the data folders for those an older Hub left there', async () => {
+    vol.fromJSON({
+      '/data/state/app-env/store/moved/app.env': 'HUB_DEVICE_ID=stale-id-1\nKEEP=1\n',
+      '/app-data/store/not-moved/app.env': 'HUB_DEVICE_ID=stale-id-2\nKEEP=2\n',
+    });
+    const roots = ['/data/state/app-env', '/app-data'];
+
+    expect(await collectStaleHubDeviceIds(roots, 'current-hardware')).toEqual(['stale-id-1', 'stale-id-2']);
+    expect(await clearRegistrationKeysFromAppEnvs(roots)).toBe(2);
+    expect(vol.readFileSync('/data/state/app-env/store/moved/app.env', 'utf-8')).toBe('KEEP=1\n');
+  });
+
+  it("does not write through a link an app put in its data folder's app.env", async () => {
+    vol.fromJSON({ '/data/.env': 'HUB_API_KEY=of-the-hub\n', '/app-data/store/bad/data/x': '' });
+    vol.symlinkSync('/data/.env', '/app-data/store/bad/app.env');
+
+    expect(await clearRegistrationKeysFromAppEnvs(['/app-data'])).toBe(0);
+    expect(vol.readFileSync('/data/.env', 'utf-8')).toBe('HUB_API_KEY=of-the-hub\n');
   });
 
   it('builds drift result when portal recognizes hardware but hub is unregistered', () => {

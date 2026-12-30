@@ -120,15 +120,12 @@ describe.skipIf(process.platform === 'win32')('prepareAppComposeDir on a custom 
     expect(stat.uid).toBe(process.getuid?.());
   });
 
-  // Start prepares the folder, then writes app.env. A folder made at app.env first failed every Start.
-  it('leaves app.env for the Hub to write when the app mounts it', async () => {
+  // An older Hub's app.env is still to be taken over from there, which a folder in its place would stop.
+  it('makes no folder at the old place of app.env when the app mounts it', async () => {
     const docker = { pruneContainers: vi.fn().mockResolvedValue({ ContainersDeleted: [], SpaceReclaimed: 0 }) } as unknown as Dockerode;
 
     await prepareAppComposeDir(moduleRef, docker, appUrn, { openPort: true, exposureMode: 'local' } as unknown as AppEventFormInput);
-    await appFilesManager.writeAppEnv(appUrn, 'APP_PORT=8080\n');
 
-    const appEnv = path.join(appDataRoot, '_user', 'notes', 'app.env');
-    expect((await fs.promises.lstat(appEnv)).isFile()).toBe(true);
-    await expect(fs.promises.readFile(appEnv, 'utf8')).resolves.toContain('APP_PORT=8080');
+    await expect(fs.promises.lstat(path.join(appDataRoot, '_user', 'notes', 'app.env'))).rejects.toThrow();
   });
 });

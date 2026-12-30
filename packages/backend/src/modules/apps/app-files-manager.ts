@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getAppDataHostPath, isAbsoluteHostPath, joinHostPath } from '@/common/helpers/app-data-path.helper';
 import { mergeArchitectureOverrides, oneShotServiceNames } from '@/common/helpers/compose-helpers';
+import { appEnvPath, appEnvRoot, readUntrustedAppEnv, trustedAppEnv } from '@/common/helpers/app-env-file';
 import { extractAppUrn } from '@/common/helpers/app-helpers';
 import { supportsPosixPermissions } from '@/common/helpers/bind-mount-helpers';
 import { execAsync } from '@/common/helpers/exec-helpers';
@@ -113,6 +114,7 @@ export function buildPermissionsCommand(appDataDir: string, excluded: readonly s
 @Injectable()
 export class AppFilesManager {
   private readonly pulledImagesMutex = new AsyncMutex();
+  private readonly appEnvMutex = new AsyncMutex();
 
   constructor(
     private readonly configuration: ConfigurationService,
@@ -456,8 +458,12 @@ export class AppFilesManager {
   /**
    * Whether the app has data on disk. An uninstall with Delete all data off leaves it for a later install to pick up.
    * A folder the Hub cannot read counts, because `pathExists` and `listFiles` report that one as missing or empty.
+   * So do its settings, which stay with the data: they hold the password of its database.
    */
   public async hasAppData(appUrn: AppUrn): Promise<boolean> {
+    if (await this.filesystem.pathExists(this.getAppEnvPath(appUrn))) {
+      return true;
+    }
     const { appDataDir } = this.getAppPaths(appUrn);
     if ((await this.filesystem.findUnreadable(appDataDir, { maxEntries: 1, maxFound: 1 })).length > 0) {
       return true;
@@ -591,9 +597,8 @@ export class AppFilesManager {
    * (`data/nginx/nginx.conf`). A path outside the app's data folder is ignored, and a `private: true`
    * one starts at 700 (see {@link setAppDataDirPermissions}).
    *
-   * Nothing is made at or below the app's own `app.env`. Restart, reset and update reach this through
-   * prepareAppComposeDir before generateEnvFile writes that file (a start writes it first), so a folder
-   * in its place would fail every compose up of an app that mounts it.
+   * Nothing is made at or below `app.env`, where older Hubs kept the app's settings: a folder in the
+   * place of that file would stop the Hub from taking them over.
    */
   public async createVolumeHostDirs(appUrn: AppUrn): Promise<void> {
     const { appDataDir } = this.getAppPaths(appUrn);
@@ -757,36 +762,125 @@ export class AppFilesManager {
     }
   }
 
+  /** The app's `app.env`, which the Hub alone writes (see `appEnvPath`), and where it is. */
   public async getAppEnv(appUrn: AppUrn) {
-    const { appDataDir } = this.getAppPaths(appUrn);
+    const envPath = this.getAppEnvPath(appUrn);
+    const content = (await this.readAppEnv(envPath)) || (await this.adoptAppEnvFromDataDir(appUrn));
 
-    const envPath = path.join(appDataDir, 'app.env');
-
-    let env = '';
-    if (await this.filesystem.pathExists(envPath)) {
-      env = (await this.filesystem.readTextFile(envPath)) ?? '';
-    }
-
-    return { path: envPath, content: env };
+    return { path: envPath, content };
   }
 
-  public async writeAppEnv(appUrn: AppUrn, env: string) {
-    const { appDataDir } = this.getAppPaths(appUrn);
+  private getAppEnvPath(appUrn: AppUrn): string {
+    const { appStoreId, appName } = extractAppUrn(appUrn);
+    return appEnvPath(this.configuration.getConfig().directories.dataDir, appStoreId, appName);
+  }
 
-    const envPath = path.join(appDataDir, 'app.env');
+  private async readAppEnv(envPath: string): Promise<string> {
+    return (await this.filesystem.pathExists(envPath)) ? ((await this.filesystem.readTextFile(envPath)) ?? '') : '';
+  }
 
-    await this.filesystem.writeTextFile(envPath, env);
-    // Credentials, read by the Hub and compose only — never by a container.
-    // `setAppDataDirPermissions` keeps it out of the a+rwx sweep; this makes a
-    // freshly written file private from the start rather than after the next
-    // sweep.
-    if (process.platform !== 'win32') {
-      try {
-        await fs.promises.chmod(envPath, 0o600);
-      } catch (error) {
-        this.logger.debug(`Could not set mode 600 on ${envPath}: ${error instanceof Error ? error.message : String(error)}`);
-      }
+  /**
+   * Takes over an `app.env` that an older Hub left in the app's data folder, once: its passwords are
+   * the ones the app's database has. It is gone from there afterwards. Empty when there is none.
+   */
+  private async adoptAppEnvFromDataDir(appUrn: AppUrn): Promise<string> {
+    const oldPath = path.join(this.getAppPaths(appUrn).appDataDir, 'app.env');
+    // Most calls end here: a new install has no old file.
+    if ((await readUntrustedAppEnv(oldPath)) === null) {
+      return '';
     }
+    const release = await this.appEnvMutex.acquire(appUrn);
+    try {
+      // Read again in turn: another caller may have moved it, or written a newer one, since.
+      const current = await this.readAppEnv(this.getAppEnvPath(appUrn));
+      const old = current ? null : await readUntrustedAppEnv(oldPath);
+      if (old === null) {
+        return current;
+      }
+      const content = trustedAppEnv(old, this.hubOwnedAppEnv(appUrn));
+      await this.writeAppEnvFile(appUrn, content);
+      await this.pointComposeAtAppEnv(appUrn);
+      await fs.promises.unlink(oldPath).catch((error: unknown) => {
+        this.logger.warn(`Could not remove the old ${oldPath}, which is no longer used: ${error instanceof Error ? error.message : String(error)}`);
+      });
+      this.logger.info(`Moved the settings of ${appUrn} out of its data folder`);
+      return content;
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Makes the `app.env` of a restored backup the app's, with what the Hub decides put in again: a
+   * backup can be uploaded, or come from another computer.
+   */
+  public async adoptAppEnvFromBackup(appUrn: AppUrn, content: string): Promise<void> {
+    await this.writeAppEnv(appUrn, trustedAppEnv(content, this.hubOwnedAppEnv(appUrn)));
+    await this.pointComposeAtAppEnv(appUrn);
+  }
+
+  /**
+   * An installed `docker-compose.yml` from before the move names the old file as its `env_file` until
+   * the app's next start writes it again. Compose can't read it once that file is gone.
+   */
+  private async pointComposeAtAppEnv(appUrn: AppUrn): Promise<void> {
+    const oldPath = path.join(this.getAppPaths(appUrn).appDataDir, 'app.env');
+    const { content } = await this.getDockerComposeYaml(appUrn);
+    if (content?.includes(oldPath)) {
+      await this.writeDockerComposeYml(appUrn, content.replaceAll(oldPath, this.getAppEnvPath(appUrn)));
+    }
+  }
+
+  /** What an `app.env` the app could have written may not decide: which app it is, and which folders are its own. */
+  private hubOwnedAppEnv(appUrn: AppUrn): Record<string, string> {
+    const { appStoreId, appName } = extractAppUrn(appUrn);
+    return {
+      APP_URN: appUrn,
+      APP_ID: `${appName}-${appStoreId}`,
+      APP_NAME: appName,
+      APP_STORE_ID: appStoreId,
+      APP_DATA_DIR: this.getAppDataHostDir(appUrn),
+      ROOT_FOLDER_HOST: this.configuration.getConfig().rootFolderHost,
+    };
+  }
+
+  /** Throws when it can't be written: the app would otherwise start with the settings it had before. */
+  public async writeAppEnv(appUrn: AppUrn, env: string) {
+    const release = await this.appEnvMutex.acquire(appUrn);
+    try {
+      await this.writeAppEnvFile(appUrn, env);
+    } finally {
+      release();
+    }
+  }
+
+  private async writeAppEnvFile(appUrn: AppUrn, env: string): Promise<void> {
+    const envPath = this.getAppEnvPath(appUrn);
+    // Credentials, read by the Hub and Compose only. The folders are closed first, so the file is
+    // private from the start.
+    await this.closeToOthers(appEnvRoot(this.configuration.getConfig().directories.dataDir), 0o700, { create: true });
+    if ((await this.filesystem.writeTextFile(envPath, env)) === false) {
+      throw new Error(`Could not write the settings of ${appUrn} to ${envPath}`);
+    }
+    await this.closeToOthers(envPath, 0o600);
+  }
+
+  private async closeToOthers(target: string, mode: number, { create = false } = {}): Promise<void> {
+    try {
+      if (create) {
+        await fs.promises.mkdir(target, { recursive: true, mode });
+      }
+      if (process.platform !== 'win32') {
+        await fs.promises.chmod(target, mode);
+      }
+    } catch (error) {
+      this.logger.debug(`Could not set mode ${mode.toString(8)} on ${target}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Forgets the app's settings, its generated passwords included, once the data they belong to is gone. */
+  public async deleteAppEnv(appUrn: AppUrn): Promise<boolean> {
+    return this.filesystem.removeDirectory(path.dirname(this.getAppEnvPath(appUrn)));
   }
 
   /**

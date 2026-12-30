@@ -2381,9 +2381,8 @@ describe('DockerService', () => {
             `( while kill -0 "$pid" 2>/dev/null; do r=$(sed -n "s/^rchar: //p" "/proc/$pid/io" 2>/dev/null) || r=""; if [ -n "$r" ]; then echo "$r $3" > "/p/progress.tmp" && mv -f "/p/progress.tmp" "/p/progress"; fi; sleep 2; done ) >/dev/null 2>&1 & wait "$pid"; status=$?; ` +
             'find /x/app-data \\( -type b -o -type c -o -type p -o -type s \\) -delete || status=1; ' +
             'find /x/app-data -type f \\( -perm -4000 -o -perm -2000 \\) -exec chmod ug-s {} + || status=1; ' +
-            // The folder and app.env are the Hub's, whatever uid the archive gave them.
+            // The folder is the Hub's, whatever uid the archive gave it.
             'chown "$2" /x/app-data || status=1; ' +
-            'if [ -f /x/app-data/app.env ] && [ ! -L /x/app-data/app.env ]; then chown "$2" /x/app-data/app.env || status=1; fi; ' +
             'exit $status',
           'sh',
           './app-data',

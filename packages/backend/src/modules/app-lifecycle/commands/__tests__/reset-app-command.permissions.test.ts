@@ -50,6 +50,7 @@ describe.skipIf(!canEnforcePermissions)('ResetAppCommand on data the Hub cannot 
   let marketplace: ReturnType<typeof mock<MarketplaceService>>;
   let appHelpers: ReturnType<typeof mock<AppHelpers>>;
   let command: InstanceType<typeof ResetAppCommand>;
+  let appFilesManager: InstanceType<typeof AppFilesManager>;
 
   const kumaDb = () => path.join(appDataDir, 'data', 'kuma.db');
 
@@ -68,7 +69,7 @@ describe.skipIf(!canEnforcePermissions)('ResetAppCommand on data the Hub cannot 
       directories: { dataDir: path.join(scratch, 'data'), appDataDir: path.join(scratch, 'app-data') },
     } as never);
     const filesystem = new FilesystemService(logger);
-    const appFilesManager = new AppFilesManager(configuration, filesystem, logger);
+    appFilesManager = new AppFilesManager(configuration, filesystem, logger);
     docker = mock<DockerService>();
     marketplace = mock<MarketplaceService>();
     appHelpers = mock<AppHelpers>();
@@ -198,7 +199,13 @@ describe.skipIf(!canEnforcePermissions)('ResetAppCommand on data the Hub cannot 
 
   it('does not call the helper when the Hub can delete the data itself', async () => {
     await loosen(appDataDir);
-    appHelpers.generateEnvFile.mockImplementation(() => fs.promises.writeFile(path.join(appDataDir, 'app.env'), "API_KEY='s3$cret #1'\n"));
+    // As the real one: a password the app has is kept.
+    appHelpers.generateEnvFile.mockImplementation(async () => {
+      const { content } = await appFilesManager.getAppEnv(appUrn);
+      if (!content) await appFilesManager.writeAppEnv(appUrn, "API_KEY='s3$cret #1'");
+      return [];
+    });
+    await appFilesManager.writeAppEnv(appUrn, 'API_KEY=of-the-deleted-data');
 
     const result = await command.execute(appUrn, {});
 

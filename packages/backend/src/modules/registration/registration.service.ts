@@ -10,6 +10,7 @@ import { entitlementCache, whoisCache } from '@/core/database/drizzle/schema';
 import { scrubString } from '@/core/error-reporting/sentry-scrubber';
 import { LoggerService } from '@/core/logger/logger.service';
 import { APP_DATA_DIR, DATA_DIR, TUNNEL_DIR, tunnelUserClearedMarkerPath } from '@/common/constants';
+import { appEnvRoot } from '@/common/helpers/app-env-file';
 import { redactSecretsForLog } from '@/common/helpers/log-privacy';
 import { buildPortalAxiosConfig, readPortalInternalUrlOverride, withPortalAxiosHeaders } from '@/common/helpers/portal-url';
 import { describeNetworkError } from '@/common/helpers/network-error';
@@ -46,7 +47,7 @@ import {
 } from './registration-state';
 import {
   buildStateDriftResult,
-  clearRegistrationKeysFromAppData,
+  clearRegistrationKeysFromAppEnvs,
   collectStaleHubDeviceIds,
   type RegistrationStateDrift,
 } from './registration-state-drift';
@@ -1777,7 +1778,7 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
 
     const localRegistered = status.registered;
 
-    const staleAppEnvDeviceIds = await collectStaleHubDeviceIds(APP_DATA_DIR, hardwareDeviceId);
+    const staleAppEnvDeviceIds = await collectStaleHubDeviceIds([appEnvRoot(DATA_DIR), APP_DATA_DIR], hardwareDeviceId);
     // Boot removes a leftover token and records it in `leftover.json`, which must
     // still offer to reconnect this Hub.
     const hasStaleTunnelToken = !localRegistered && (this.hasTunnelToken() || hasTunnelLeftoverMarker());
@@ -1996,7 +1997,7 @@ export class RegistrationService implements OnApplicationBootstrap, OnApplicatio
     clearRegisteredDeviceId(DATA_DIR);
     this.deviceIdPromise = undefined;
     this.deviceIdHostBinding = undefined;
-    const clearedAppEnvFiles = await clearRegistrationKeysFromAppData(APP_DATA_DIR);
+    const clearedAppEnvFiles = await clearRegistrationKeysFromAppEnvs([appEnvRoot(DATA_DIR), APP_DATA_DIR]);
     await clearRegistrationRecoveryArtifacts();
     try {
       await removeTunnelLeftoverMarker();

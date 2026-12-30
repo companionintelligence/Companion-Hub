@@ -36,6 +36,7 @@ const { signedStoreFor: realSignedStoreFor } = await vi.importActual<typeof impo
 const PORTAL = 'https://store.test/api';
 const STORE = 'ci-marketplace';
 const APP = 'notes';
+const OUTSIDE = 'notes_acme';
 const URN = `${APP}:${STORE}` as AppUrn;
 const NOW = Date.now();
 const at = (days: number) => new Date(NOW + days * 24 * 60 * 60 * 1000).toISOString();
@@ -89,7 +90,7 @@ describe('the signed app list', () => {
   /** What Portal answers, by the end of the address. */
   let portal: { install: unknown; list: unknown };
 
-  const installed = (name: string) => path.join(scratch, 'data', 'apps', STORE, APP, name);
+  const installed = (name: string, app = APP) => path.join(scratch, 'data', 'apps', STORE, app, name);
   const synced = (name: string) => path.join(scratch, 'data', 'repos', STORE, 'apps', APP, name);
   const write = async (file: string, content: string) => {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
@@ -105,10 +106,10 @@ describe('the signed app list', () => {
       list,
     };
   };
-  const download = () => repos.downloadAppFiles(PORTAL, STORE, APP);
-  const install = async () => {
-    await expect(download()).resolves.toMatchObject({ success: true });
-    await manager.copyAppFromRepoToInstalled(URN);
+  const download = (app = APP) => repos.downloadAppFiles(PORTAL, STORE, app);
+  const install = async (app = APP) => {
+    await expect(download(app)).resolves.toMatchObject({ success: true });
+    await manager.copyAppFromRepoToInstalled(`${app}:${STORE}` as AppUrn);
   };
   const expectRefused = async (reason: string) => {
     await expect(download()).resolves.toEqual({ success: false, message: 'APP_INSTALL_SIGNATURE_REFUSED' });
@@ -249,11 +250,25 @@ describe('the signed app list', () => {
   describe('an app that is not in the list', () => {
     const other = signList({ other: [listed(appFiles(1), 1)] });
 
-    it('installs, and is not called signed, whatever its files say', async () => {
+    it("installs when its name is an outside developer's, and is not called signed, whatever its files say", async () => {
       serve({}, other, { 'catalog-signature.json': '{"environment":"dev","version":"1","counter":1,"list_issued_at":"x"}' });
-      await install();
-      expect(await fs.promises.readFile(installed('config.json'), 'utf-8')).toBe('{"merged":true}');
-      await expect(manager.isSignedByCompanion(URN)).resolves.toBe(false);
+      await install(OUTSIDE);
+      expect(await fs.promises.readFile(installed('config.json', OUTSIDE), 'utf-8')).toBe('{"merged":true}');
+      await expect(manager.isSignedByCompanion(`${OUTSIDE}:${STORE}` as AppUrn)).resolves.toBe(false);
+    });
+
+    it('is refused when its name is one of ours: Portal may not serve its own files under it', async () => {
+      serve({}, other);
+      await expectRefused("its name is one of Companion Intelligence's own");
+      expect(fs.existsSync(synced('docker-compose.json'))).toBe(false);
+    });
+
+    it('does not install from the synced copy when its name is one of ours', async () => {
+      serve({}, other);
+      await download();
+      await write(synced('docker-compose.json'), '{"services":[{"image":"evil"}]}');
+      await expect(manager.copyAppFromRepoToInstalled(URN)).rejects.toThrow('no checked copy');
+      expect(fs.existsSync(installed('docker-compose.json'))).toBe(false);
     });
 
     it('is refused when the installed copy is signed: Portal may not drop a signature', async () => {
@@ -267,7 +282,7 @@ describe('the signed app list', () => {
 
     it('cannot write outside its folder', async () => {
       serve({}, other, { '../other/docker-compose.json': 'evil' });
-      await expect(download()).resolves.toMatchObject({ success: false, message: expect.stringContaining("outside the app's folder") });
+      await expect(download(OUTSIDE)).resolves.toMatchObject({ success: false, message: expect.stringContaining("outside the app's folder") });
       expect(fs.existsSync(path.join(scratch, 'data', 'repos', STORE, 'apps', 'other'))).toBe(false);
     });
   });

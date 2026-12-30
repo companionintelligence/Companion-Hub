@@ -3,6 +3,7 @@ import path from 'node:path';
 import { resolveBackupFilePath } from './backup-path';
 import {
   appDataMemberWithOwners,
+  BACKUP_APP_ENV,
   BACKUP_OWNERS_MARKER,
   readVolumeArchiveKeys,
   UnsafeBackupError,
@@ -10,6 +11,7 @@ import {
   validateRestoreArchiveEntries,
   validateRestoreDirectory,
 } from './restore-validation';
+import { readUntrustedAppEnv } from '@/common/helpers/app-env-file';
 import { isAbsoluteHostPath, joinHostPath } from '@/common/helpers/app-data-path.helper';
 import { extractAppUrn } from '@/common/helpers/app-helpers';
 import { ArchiveService } from '@/core/archive/archive.service';
@@ -114,6 +116,8 @@ export class BackupManager implements OnApplicationShutdown {
       const { appDataDir, appInstalledDir } = this.appFilesManager.getAppPaths(appUrn);
       const userConfigDir = path.join(dataDir, 'user-config', appStoreId, appName);
 
+      // Before the data: this takes over an app.env an older Hub left in there.
+      const { content: appEnv } = await this.appFilesManager.getAppEnv(appUrn);
       const data = await this.copyAppDataForBackup(appDataDir, path.join(tempDir, 'app-data'), onProgress);
 
       // Where the rest of the backup is put together: the temp folder, or a staging folder root can read.
@@ -146,6 +150,10 @@ export class BackupManager implements OnApplicationShutdown {
 
       if (!(await this.filesystem.copyDirectory(appInstalledDir, path.join(assembly, 'app')))) {
         throw new Error('Failed to copy the app files for the backup');
+      }
+
+      if (appEnv && !(await this.filesystem.writeTextFile(path.join(assembly, BACKUP_APP_ENV), appEnv))) {
+        throw new Error('Failed to copy the app settings for the backup');
       }
 
       if (await this.filesystem.pathExists(userConfigDir)) {
@@ -485,8 +493,8 @@ export class BackupManager implements OnApplicationShutdown {
       }
 
       // The checks above count against the budget too, and on a big backup they can use all of it. A root
-      // helper would then refuse to start, after the Hub had already deleted its own part of the data
-      // (app.env first), so the restore stops here instead, with the data as it was.
+      // helper would then refuse to start, after the Hub had already deleted its own part of the data, so
+      // the restore stops here instead, with the data as it was.
       if (needsRoot && deadline.expired) {
         throw this.outOfTime('Restoring', appUrn, deadline, 'Nothing was changed.');
       }
@@ -664,8 +672,31 @@ export class BackupManager implements OnApplicationShutdown {
         : new Error('Failed to restore the backup files');
     }
 
+    await this.restoreAppEnv(appUrn, restoreDir, appDataDir);
+
     // A backup taken before a folder existed does not bring it back, and Docker would create it as root.
     await this.appFilesManager.createVolumeHostDirs(appUrn);
+  }
+
+  /**
+   * Give the app the settings its restored data was made with: the password its database has. A backup
+   * from before the Hub kept them outside the data has them in it, and they don't stay there. One with
+   * neither is of an app that had none, so the app keeps those it has.
+   */
+  private async restoreAppEnv(appUrn: AppUrn, restoreDir: string, appDataDir: string) {
+    const appEnv = await readUntrustedAppEnv(path.join(restoreDir, BACKUP_APP_ENV));
+
+    if (appEnv !== null) {
+      await this.appFilesManager.adoptAppEnvFromBackup(appUrn, appEnv);
+      return;
+    }
+
+    const appEnvInData = await readUntrustedAppEnv(path.join(restoreDir, 'app-data', 'app.env'));
+
+    if (appEnvInData !== null) {
+      await this.appFilesManager.adoptAppEnvFromBackup(appUrn, appEnvInData);
+      await this.filesystem.removeFile(path.join(appDataDir, 'app.env'));
+    }
   }
 
   /**

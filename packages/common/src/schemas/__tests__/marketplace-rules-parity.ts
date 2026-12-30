@@ -176,6 +176,18 @@ const SERVICE_CASES: Record<string, unknown>[] = [
   { devices: ['/dev/input/event0'] },
   { devices: ['/dev/bus/usb/001/002'] },
   { devices: ['/dev/ttyUSB0'] },
+  { devices: ['/dev/ubuntu-vg/ubuntu-lv'] },
+  { devices: ['/dev/net/tun:/dev/net/tun'] },
+  { devices: ['/dev/dri/renderD128'] },
+  { devices: ['/dev/kfd'] },
+  { devices: ['/dev/kvm'] },
+  { devices: ['/dev/snd'] },
+  { devices: ['/dev/video0'] },
+  { devices: ['/dev/nvidia0'] },
+  { devices: ['/dev/myalias'] },
+  { devices: ['nvidia.com/gpu=all'] },
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a compose expansion, matched literally
+  { devices: ['${APP_DATA_DIR}/disk'] },
   { devices: ['/dev/mem'] },
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a compose expansion, matched literally
   { volumes: [{ hostPath: '${APP_DATA_DIR}/data' }] },
