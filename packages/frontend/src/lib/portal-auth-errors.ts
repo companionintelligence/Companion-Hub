@@ -8,6 +8,7 @@ import { PORTAL_RE_PAIR_COMMAND } from '@/lib/registration-status';
  */
 export const HUB_WORDED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set([
   'AUTH_ERROR_NOT_ORG_MEMBER',
+  'AUTH_ERROR_EMAIL_BELONGS_TO_ANOTHER_OPERATOR',
   'AUTH_ERROR_ORG_CHECK_UNAVAILABLE',
   'AUTH_ERROR_PORTAL_REJECTED_HUB',
 ]);
@@ -52,6 +53,8 @@ export function portalErrorTranslationKey(portalError: string): string {
       return 'AUTH_PORTAL_ERROR_ACCOUNT_MISMATCH';
     case 'not_org_member':
       return 'AUTH_PORTAL_ERROR_NOT_ORG_MEMBER';
+    case 'email_in_use':
+      return 'AUTH_ERROR_EMAIL_BELONGS_TO_ANOTHER_OPERATOR';
     case 'org_check_unavailable':
       return 'AUTH_PORTAL_ERROR_ORG_CHECK_UNAVAILABLE';
     // Portal has gone on refusing this Hub's device key: no retry helps, so say what does.

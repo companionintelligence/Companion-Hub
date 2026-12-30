@@ -1,5 +1,7 @@
 import { Key, Lock, User } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { Input } from '@/components/ui/Input';
+import { useRegistrationStatus } from '@/lib/hooks/use-registration-status';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { ChangePasswordForm } from '../components/change-password-form/change-password-form';
 import { ChangeUsernameForm } from '../components/change-username-form/change-username-form';
@@ -12,6 +14,9 @@ import { OperatorsList } from '../components/operators-list/operators-list';
 export const SecurityContainer = (props: { totpEnabled: boolean; username?: string; manageHub?: boolean }) => {
   const { totpEnabled, username, manageHub = true } = props;
   const { t } = useTranslation();
+  const { data: registration } = useRegistrationStatus();
+  // Only a Hub that says it is unpaired offers a change. A paired one refuses it (`AuthService.changeUsername`).
+  const canChangeUsername = registration?.phase === 'unregistered';
 
   return (
     <div className="space-y-6">
@@ -19,12 +24,18 @@ export const SecurityContainer = (props: { totpEnabled: boolean; username?: stri
         <CardHeader>
           <div className="flex items-center gap-2">
             <User className="h-5 w-5 shrink-0 text-muted-foreground" />
-            <CardTitle className="text-xl">{t('COMMON_CHANGE_USERNAME')}</CardTitle>
+            <CardTitle className="text-xl">{t(canChangeUsername ? 'COMMON_CHANGE_USERNAME' : 'COMMON_USERNAME')}</CardTitle>
           </div>
-          <CardDescription>{t('SETTINGS_SECURITY_CHANGE_USERNAME_SUBTITLE')}</CardDescription>
+          <CardDescription>
+            {t(canChangeUsername ? 'SETTINGS_SECURITY_CHANGE_USERNAME_SUBTITLE' : 'SETTINGS_SECURITY_USERNAME_FROM_PORTAL')}
+          </CardDescription>
         </CardHeader>
         <CardContent>
-          <ChangeUsernameForm username={username} />
+          {canChangeUsername ? (
+            <ChangeUsernameForm username={username} />
+          ) : (
+            <Input disabled type="email" value={username ?? ''} aria-label={t('COMMON_USERNAME')} />
+          )}
         </CardContent>
       </Card>
 

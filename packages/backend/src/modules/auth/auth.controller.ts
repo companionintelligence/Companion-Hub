@@ -1478,6 +1478,12 @@ export class AuthController {
           });
           return redirectError(hubOrigin, 'portal_rejected');
         }
+        if (code === 'AUTH_ERROR_EMAIL_BELONGS_TO_ANOTHER_OPERATOR') {
+          this.logger.warn('Portal login blocked: another operator of this Hub has this email', {
+            portalEmailHash: hashEmailForLog(email),
+          });
+          return redirectError(hubOrigin, 'email_in_use');
+        }
         if (code === 'AUTH_ERROR_USER_NOT_FOUND' || code === 'AUTH_ERROR_INVALID_CREDENTIALS') {
           this.logger.warn('Portal login blocked: no Hub person for this identity', {
             portalEmailHash: hashEmailForLog(email),
@@ -2634,7 +2640,7 @@ export class AuthController {
         if (bridgeHost) return res.status(200).send();
         // The Hub person this subject is, when there is one: their username and stable id, so a
         // machine client arrives at every app as the same person its owner's browser does. A
-        // Portal email change never reaches the Hub username, so the claims alone drift from it.
+        // Portal email change reaches the Hub username only at a sign-in, so the claims can differ from it.
         const person = await this.forwardAuthIdentities.personForPortalSubject(portalBase.trim(), claims.sub.trim());
         // With no bound person the claims name the caller, so an address its holder has not proved
         // would be signed as X-CI-Hub-User. Refused here as portal-sso.ts, the mobile session and

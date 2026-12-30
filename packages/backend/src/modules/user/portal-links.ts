@@ -61,6 +61,27 @@ export function linksForCurrentPortal<T extends { issuer?: string | null }>(
   return fromCurrentPortal.length > 0 ? fromCurrentPortal : [...links];
 }
 
+/**
+ * Whether a person already belongs to somebody else at the Portal `issuer` names: they have a link from that Portal
+ * (or from the one this Hub is paired with), and none of those links is for `subject`.
+ *
+ * A link from another Portal says nothing here. A Hub moved to another Portal meets every person again under a new
+ * subject, and matches them by their email as at a first sign-in.
+ */
+export function linksOfSomebodyElse<T extends { issuer?: string | null; subject: string }>(
+  allLinks: readonly T[],
+  person: { issuer: string; subject: string },
+  portalUrl: string | null | undefined,
+  issuerOverride: string | null | undefined = process.env.PORTAL_OIDC_ISSUER,
+): T[] {
+  const origins = new Set([portalOrigin(person.issuer), portalOrigin(portalUrl), portalOrigin(issuerOverride)]);
+  const links = allLinks.filter((link) => {
+    const origin = isDidIssuer(link.issuer) ? null : portalOrigin(link.issuer);
+    return origin !== null && origins.has(origin);
+  });
+  return links.some((link) => link.subject === person.subject) ? [] : links;
+}
+
 /** An issuer that is a DID method (`did:key`), as the DID sign-in stores one, rather than a Portal URL. */
 function isDidIssuer(issuer: string | null | undefined): boolean {
   return typeof issuer === 'string' && issuer.trim().toLowerCase().startsWith('did:');
