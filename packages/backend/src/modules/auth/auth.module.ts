@@ -7,6 +7,7 @@ import { PortalModule } from '@/core/portal/portal.module';
 import { RegistrationModule } from '@/modules/registration/registration.module';
 import { UserModule } from '@/modules/user/user.module';
 import { Module, forwardRef } from '@nestjs/common';
+import { AppViewGate } from './app-view-gate';
 import { AuthController } from './auth.controller';
 import { OobiController } from './oobi.controller';
 import { PoolAccessController } from './pool-access.controller';
@@ -41,6 +42,7 @@ import { SessionManager } from './session.manager';
     ForwardAuthSecretResolver,
     ForwardAuthIdentityResolver,
     BearerOrgMembershipCache,
+    AppViewGate,
     MemoryProviderResolver,
     MemoryExchangeClient,
     MemoryApiKeyCheck,

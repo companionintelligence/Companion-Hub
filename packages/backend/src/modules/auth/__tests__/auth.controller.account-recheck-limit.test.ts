@@ -23,6 +23,8 @@ import { AuthService } from '../auth.service';
 import { BearerOrgMembershipCache } from '../bearer-org-membership.cache';
 import { ForwardAuthIdentityResolver } from '../forward-auth-identity.resolver';
 import { MemoryApiKeyCheck } from '../memory-api-key.check';
+import { AppViewGate } from '../app-view-gate';
+import { AppStartingPageService } from '@/modules/apps/app-starting-page.service';
 import { ForwardAuthSecretResolver } from '../forward-auth-secret.resolver';
 import { SessionManager } from '../session.manager';
 
@@ -61,6 +63,8 @@ describe('AuthController account re-check limit', () => {
         { provide: SessionUserCache, useValue: mock<SessionUserCache>() },
         { provide: ForwardAuthIdentityResolver, useValue: mock<ForwardAuthIdentityResolver>() },
         { provide: MemoryApiKeyCheck, useValue: mock<MemoryApiKeyCheck>() },
+        { provide: AppViewGate, useValue: mock<AppViewGate>() },
+        { provide: AppStartingPageService, useValue: mock<AppStartingPageService>() },
         AuthRateLimiter,
       ],
     }).compile();

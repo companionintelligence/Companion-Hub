@@ -61,6 +61,8 @@ import { DID_AUTH_FLAG, DidAuthService } from '../did-auth.service';
 import { ForwardAuthIdentityResolver } from '../forward-auth-identity.resolver';
 import { ForwardAuthSecretResolver } from '../forward-auth-secret.resolver';
 import { MemoryApiKeyCheck } from '../memory-api-key.check';
+import { AppViewGate } from '../app-view-gate';
+import { AppStartingPageService } from '@/modules/apps/app-starting-page.service';
 import { SessionManager } from '../session.manager';
 import { didKeyFromPublicKey } from '../utils/did-key';
 
@@ -233,6 +235,8 @@ const FAKES = [
   { provide: RegistrationService, useValue: mock<RegistrationService>() },
   { provide: BearerOrgMembershipCache, useValue: mock<BearerOrgMembershipCache>() },
   { provide: MemoryApiKeyCheck, useValue: mock<MemoryApiKeyCheck>() },
+  { provide: AppViewGate, useValue: mock<AppViewGate>() },
+  { provide: AppStartingPageService, useValue: mock<AppStartingPageService>() },
   { provide: EncryptionService, useValue: mock<EncryptionService>() },
   { provide: FilesystemService, useValue: mock<FilesystemService>() },
   { provide: PasswordService, useValue: mock<PasswordService>() },

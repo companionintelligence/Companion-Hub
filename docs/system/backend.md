@@ -1466,6 +1466,19 @@ Routes that read or mutate one app assert the operator's Portal grant through
 `filterSessionByView` to trim a list. Both asserts no-op when the request carries no Hub session, so
 API-key callers such as the `cihub` CLI are unaffected.
 
+The Hub's sign-in in front of an app (`GET /api/auth/traefik`) asks for `view` too, for a Hub session, an app
+session and a Portal token alike, so an app hidden from someone in the Hub doesn't open by its address either.
+Someone without it gets a 403: a page that says so in a browser, the bare status for anything else, never a
+redirect. `AppViewGate` keeps the answers in memory, since every request an app serves passes here. A yes counts
+for a minute and is then asked again in the background. After five minutes without a request, the next one waits
+for the Portal, for at most three seconds. A no is asked again after ten seconds. So a changed grant takes about a
+minute to count. When the Portal can't say, the last answer stands, the one in `whois_cache` included. With none,
+the person gets in. That is also so on a Hub that isn't paired, for a person with no linked Portal identity, and for an app the
+organization has no licence for, where the Portal's empty grant is everyone's. Not asked: the CLI, the
+host-local key and the Portal push (no person behind them), Memory's own API keys and public paths, the glasses
+bridge (owner only), an app without the Hub's sign-in, an address the Hub knows no app for, and an app's own port
+on the network. A WebSocket already open stays open. Tests: `app-view-gate.test.ts`, `auth.controller.test.ts`.
+
 Apps in the `_user` store (custom apps and port exposes) exist only on this Hub, so their grants are
 not read from WhoIs and nothing is cached for them. Anyone signed in may view one. A port-expose row
 also gets `start`, `stop` and `uninstall`. Any other change to a `_user` app, starting or removing a

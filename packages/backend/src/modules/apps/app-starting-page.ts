@@ -57,7 +57,8 @@ export const STOPPED_STATUSES: ReadonlySet<AppStatus> = new Set(['stopped', 'sto
  */
 export const ADDRESS_KEPT_STATUSES: ReadonlySet<AppStatus> = new Set<AppStatus>(['running', ...COMING_BACK_STATUSES, ...STOPPED_STATUSES]);
 
-export type AppStartingPageState = 'starting' | 'stopped' | 'not_responding' | 'unknown';
+/** `no_access` is forward auth's own: a signed-in person without the app's `view` grant gets it as a 403. */
+export type AppStartingPageState = 'starting' | 'stopped' | 'not_responding' | 'no_access' | 'unknown';
 
 export interface AppStartingPage {
   state: AppStartingPageState;
@@ -83,7 +84,7 @@ export function classifyApp(input: {
   hubStartedAtMs: number;
   nowMs: number;
   hubStartsIt: boolean;
-}): Exclude<AppStartingPageState, 'unknown'> {
+}): Exclude<AppStartingPageState, 'no_access' | 'unknown'> {
   if (COMING_BACK_STATUSES.has(input.status)) {
     return 'starting';
   }
@@ -182,6 +183,13 @@ function copyFor(page: AppStartingPage): PageCopy {
         title: `${name} isn't responding`,
         body: "It didn't answer this time. Check on it in Companion Hub, then reload this page.",
         button: `Open ${name} in Companion Hub`,
+        reload: false,
+      };
+    case 'no_access':
+      return {
+        title: `You don't have access to ${name}`,
+        body: 'An owner or admin of your organization can give it to you in Companion Portal. It can take a minute to work here.',
+        button: 'Open Companion Hub',
         reload: false,
       };
     default:

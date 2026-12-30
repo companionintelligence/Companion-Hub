@@ -116,6 +116,66 @@ describe('MarketplaceWhoIsService', () => {
     expect(DEFAULT_MEMBER_ACTIONS).not.toContain('install');
   });
 
+  describe('appView, for forward auth', () => {
+    const portalAnswers = (app: object, role = 'member') =>
+      portal.whoisApps.mockResolvedValue({
+        status: 200,
+        body: { organizations: [{ organizationId: 'org-hub', user: { role }, version: 3, apps: [{ appId: 'immich', entitled: true, ...app }] }] },
+      } as never);
+    const viewer = { userId: USER_ID };
+
+    it('follows the view grant, for a Hub person and for a bare Portal subject', async () => {
+      portalAnswers({ can: ['view', 'start'] });
+      await expect(service.appView(viewer, APP_URN)).resolves.toBe('allowed');
+      await expect(service.appView({ subject: 'someone' }, APP_URN)).resolves.toBe('allowed');
+      expect(portal.whoisApps).toHaveBeenLastCalledWith({ subject: 'someone', appIds: ['immich'], surface: 'hub', organizationId: 'org-hub' });
+
+      portalAnswers({ can: [] });
+      await expect(service.appView(viewer, APP_URN)).resolves.toBe('refused');
+    });
+
+    it('asks nothing about an app that is not from the official store', async () => {
+      await expect(service.appView(viewer, 'immich:community' as AppUrn)).resolves.toBe('allowed');
+      await expect(service.appView(viewer, 'mine:_user' as AppUrn)).resolves.toBe('allowed');
+      expect(portal.whoisApps).not.toHaveBeenCalled();
+    });
+
+    it('allows someone with no linked Portal identity, as the app routes do', async () => {
+      federatedIdentities.findByUserId.mockResolvedValue([]);
+      await expect(service.appView(viewer, APP_URN)).resolves.toBe('allowed');
+    });
+
+    it('does not take a missing licence for a missing grant', async () => {
+      portalAnswers({ can: [], entitled: false }, 'owner');
+      await expect(service.appView(viewer, APP_URN)).resolves.toBe('unknown');
+    });
+
+    it('cannot say on a Hub that is not paired', async () => {
+      registration.getDeviceRegistrationInfo.mockResolvedValue(null as never);
+      await expect(service.appView(viewer, APP_URN)).resolves.toBe('unknown');
+    });
+
+    it("refuses on the Portal's own 403 and not on a proxy's", async () => {
+      portal.whoisApps.mockResolvedValue({ status: 403, body: {}, code: 'GRANT_DENIED' } as never);
+      await expect(service.appView(viewer, APP_URN)).resolves.toBe('refused');
+      portal.whoisApps.mockResolvedValue({ status: 403, body: null } as never);
+      await expect(service.appView(viewer, APP_URN)).resolves.toBe('unknown');
+    });
+
+    it('goes by the stored no in an outage, however old, but not for an owner', async () => {
+      cacheRows = [{ subject: SUBJECT, appId: 'immich', canJson: '[]', version: 1, cachedAt: '2020-01-01T00:00:00.000Z' }];
+      portal.whoisApps.mockRejectedValue(axiosEveryAddressFailed());
+
+      users.getUserDtoById.mockResolvedValue({ orgRole: 'member' } as never);
+      await expect(service.appView(viewer, APP_URN)).resolves.toBe('refused');
+      users.getUserDtoById.mockResolvedValue({ orgRole: 'owner' } as never);
+      await expect(service.appView(viewer, APP_URN)).resolves.toBe('unknown');
+
+      cacheRows = [{ subject: SUBJECT, appId: 'immich', canJson: '["view"]', version: 1, cachedAt: '2020-01-01T00:00:00.000Z' }];
+      await expect(service.appView(viewer, APP_URN)).resolves.toBe('unknown');
+    });
+  });
+
   it('lets a linked operator use a shared port without asking WhoIs', async () => {
     portExposeRows = [{ appName: 'qa-probe', config: { kind: 'port-expose' } }];
 

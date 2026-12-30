@@ -91,6 +91,13 @@ export class AppStartingPageService {
     }
   }
 
+  /** The page for a signed-in person who may not open this app. Its button goes to the Hub's home: the app's page there refuses them too. */
+  async describeNoAccess(appUrn: AppUrn): Promise<AppStartingPage> {
+    const nowMs = Date.now();
+    const [facts, hubOrigin] = await Promise.all([this.appFacts(appUrn, nowMs).catch(() => null), this.hubOrigin(nowMs).catch(() => null)]);
+    return { state: 'no_access', appName: facts?.name, hubUrl: hubOrigin };
+  }
+
   /**
    * The same host-to-app map forward auth signs with: platform, tunnel-origin (also the LAN name),
    * and custom-domain hostnames. Through `ModuleRef` because AuthModule imports AppsModule.

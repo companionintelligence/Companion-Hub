@@ -32,6 +32,8 @@ import { ForwardAuthIdentityResolver } from '../forward-auth-identity.resolver';
 import { ForwardAuthSecretResolver } from '../forward-auth-secret.resolver';
 import { HubSessionGuard } from '../hub-session.guard';
 import { MemoryApiKeyCheck } from '../memory-api-key.check';
+import { AppViewGate } from '../app-view-gate';
+import { AppStartingPageService } from '@/modules/apps/app-starting-page.service';
 import { SessionManager } from '../session.manager';
 import { mintSessionToken } from '../session-token';
 
@@ -129,6 +131,8 @@ describe('AuthController — sign in with a DID', () => {
         { provide: SessionUserCache, useValue: mock<SessionUserCache>() },
         { provide: ForwardAuthIdentityResolver, useValue: mock<ForwardAuthIdentityResolver>() },
         { provide: MemoryApiKeyCheck, useValue: mock<MemoryApiKeyCheck>() },
+        { provide: AppViewGate, useValue: mock<AppViewGate>() },
+        { provide: AppStartingPageService, useValue: mock<AppStartingPageService>() },
         AuthRateLimiter,
         ...(provideDidAuth ? [{ provide: DidAuthService, useValue: didAuth }] : []),
       ],
