@@ -398,7 +398,16 @@ export class AppsReadService {
       this.logger.debug(`Could not look for the data of ${appUrn} in two places: ${err}`);
     }
 
-    return { app: app ?? null, info, metadata, allocatedPort, appDataHostPath, dataInTwoPlaces, failure: await this.lastFailure(appUrn, app) };
+    return {
+      app: app ?? null,
+      info,
+      metadata,
+      allocatedPort,
+      appDataHostPath,
+      dataInTwoPlaces,
+      signedByCompanion: await this.marketplaceService.isSignedByCompanion(appUrn),
+      failure: await this.lastFailure(appUrn, app),
+    };
   }
 
   /**

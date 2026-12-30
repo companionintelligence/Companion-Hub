@@ -67,7 +67,7 @@ Each app rolls out on its own release schedule; neither waits for the other.
 - **The first install.** Someone downloading an app from the website for the first time is protected by the platform's code signature on macOS and Windows, and by nothing on Linux. This change protects updates after that.
 - **The platform signatures.** Apple Developer ID and Microsoft Authenticode are classical. Their post-quantum plans are Apple's and Microsoft's to make.
 - **The download connection.** `dl.ci.computer` is served by Cloudflare, which already uses post-quantum key exchange. That protects privacy in transit, not the release's authenticity, which the manifest signature provides.
-- **`cihub` self-update and Hub image updates.** Neither checks a publisher signature at all today. They trust GitHub and GHCR over TLS. That is a larger gap than which signature algorithm to use, and needs a decision of its own. Memory Desktop's server images are not in this gap: its signed manifest names them.
+- **`cihub` self-update and Hub image updates.** Neither checked a publisher signature when this was decided. They trusted GitHub and GHCR over TLS. [ADR 006](006-signed-catalog-and-install.md) closes that, with the manifest that this decision signs. Memory Desktop's server images are not in this gap: its signed manifest names them.
 
 ## Consequences
 

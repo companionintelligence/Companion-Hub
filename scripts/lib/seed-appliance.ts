@@ -21,6 +21,7 @@ import { packageVersion } from './cli-compose-env.js';
 import { BASE_COMMAND } from './cli-types.js';
 import { classifyCliInstall, isVersionTag, normalizeVersion, parseImageTag } from './cli-version-skew.js';
 import { compareCihubVersions } from './fleet-cihub-binary.js';
+import { hubTailnetIp } from './hub-api-publish.js';
 import { applianceEnvFilePaths } from './paths.js';
 
 export const HUB_COMPOSE_FILENAME = 'docker-compose.prod.yml';
@@ -715,6 +716,7 @@ export function renderApplianceEnvContent(input: {
     '',
     '# Derived (recomputed for this CLI seed)',
     'INTERNAL_IP=0.0.0.0',
+    `HUB_TAILNET_IP=${hubTailnetIp()}`,
     // A placeholder, the same for every Portal: the desktop's dev and prod builds both start from
     // companionintelligence.com, and registration replaces it with the zone Portal assigns this
     // organization (ConfigurationService.setDomain, from registration.service). Deriving it from the

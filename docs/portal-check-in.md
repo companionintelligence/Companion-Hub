@@ -2,6 +2,18 @@
 
 A registered Hub checks in with Companion Portal to confirm that Portal still accepts its device key. This page covers when the check-in runs, how the Hub reads Portal's answer, how to look at registration health without sending a check-in, and what to do when Portal rejects a Hub.
 
+## How the public address reaches the Hub
+
+Pair the Hub with Portal to enable its Cloudflare tunnel. The connector reaches the Hub on port 5002 over a private Docker bridge called `ci-hub_origin`. Only the connector maps `host.docker.internal` to that private Hub address. Traefik still serves application hostnames over the edge network. You can leave port 5002 closed to the LAN.
+
+A new desktop or CLI installation publishes the API on loopback. On Linux with a local Docker engine and an active Tailscale interface, it also publishes on that interface's IPv4 address. Changing the host port does not change the tunnel's internal port.
+
+When a paired Hub starts with an older stack file, it can update just the connector and attach the running Hub to the private bridge. The host installer controls existing published ports. Updating only a container image leaves the host's bindings in place. Use the current desktop app or the current installed `cihub up` with the new image to migrate the original wildcard binding. Custom mappings remain the operator's responsibility. If the private subnet overlaps another network, set the four `HUB_ORIGIN_*` values together in the stack environment and recreate the Hub and connector.
+
+Check the public hostname at `/api/health/live` and `/api/registration/phase`. Portal records the most recent phase the Hub sent, so a successful public probe can appear on the next check-in. An unpaired Hub stays private.
+
+Coverage includes [the installed stack definitions](../packages/backend/src/tests/edge-network-compose.test.ts), [connector upgrades](../packages/backend/src/modules/docker/__tests__/tunnel-origin.test.ts) and [host bindings](../scripts/__tests__/hub-api-publish.test.ts).
+
 ## When a Hub checks in
 
 The Hub sends `POST /api/devices/check-in` with its device key in `x-device-key`:

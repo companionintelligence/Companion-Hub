@@ -10,6 +10,7 @@ import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { MarketplaceWhoIsService } from '@/core/portal/marketplace-whois.service';
 import * as semver from 'semver';
+import { readSignedRelease, RELEASE_SERVERS, type SignedRelease } from '@ci-hub/common/release';
 
 /** How long successful tag lists are reused (avoids hammering Companion Portal on every UI version check). */
 const TAGS_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -49,6 +50,9 @@ const RETRY_DELAY_MS = 500;
  */
 export type ReleaseLookup = { tags: string[]; error: string | null };
 
+/** The signed manifest of a release, or null when there is none: it does not exist, or is still being published. */
+type SignedReleaseRead = { release: SignedRelease | null; expiresAt: number };
+
 type TagsRead = { tags: string[]; error: string | null };
 type FeedRead = { version: string | null; error: string | null };
 
@@ -81,6 +85,7 @@ export class RegistryService {
    * then at debug until a read works again: a Hub with no internet asks once a minute while a page is open.
    */
   private readonly failingSources = new Set<string>();
+  private readonly signedReleases = new Map<string, SignedReleaseRead>();
   private registryTokenCache: CachedRegistryToken | null = null;
   /**
    * `timeout` closes a pooled socket after 5 s idle, as Node's global agent does. Without it a socket
@@ -151,6 +156,41 @@ export class RegistryService {
       return { tags: [], error: listed.error ? `${listed.error}; ${feedError}` : feedError };
     }
     return { tags: semver.gt(latestFromFeed.version, currentVersion) ? [latestFromFeed.version] : [], error: null };
+  }
+
+  /**
+   * What Companion Intelligence published as Hub `version`, from the release's signed manifest, or null
+   * when no manifest is there. The Portal lists a version as soon as its image is pushed, an hour or so
+   * before the release is complete, and the manifest goes up last.
+   *
+   * Always the production server: only production releases get an image with a version tag, and the
+   * updater moves no other kind of Hub.
+   *
+   * @throws when the manifest can't be read, or doesn't carry both signatures.
+   */
+  public async getSignedHubRelease(version: string): Promise<SignedRelease | null> {
+    const cached = this.signedReleases.get(version);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.release;
+    }
+    const deadline = Date.now() + RELEASE_LOOKUP_BUDGET_MS;
+    const release = await readSignedRelease(version, RELEASE_SERVERS.production, async (url) => {
+      try {
+        // No redirects: these files come from this server or not at all.
+        const { data } = await this.withOneRetry(
+          (attempt) => this.httpService.get<Buffer>(url, { ...attempt, responseType: 'arraybuffer', maxRedirects: 0 }),
+          deadline,
+        );
+        return Buffer.from(data);
+      } catch (error) {
+        if (axios.isAxiosError(error) && error.response?.status === 404) {
+          return null;
+        }
+        throw new Error(`Could not read ${url}: ${describeNetworkError(error)}`, { cause: error });
+      }
+    });
+    this.signedReleases.set(version, { release, expiresAt: Date.now() + (release ? TAGS_CACHE_TTL_MS : FAILURE_RETRY_AFTER_MS) });
+    return release;
   }
 
   private getLatestHubVersionFromFeed(deadline: number): Promise<FeedRead> {

@@ -113,9 +113,9 @@ describe('decideHubHello', () => {
     });
   });
 
-  // Image builds give the bundle version and the build stamp the same value; `version` comes from the
-  // install's env file. Comparing the bundle with `version` would reload every new tab on a channel
-  // image and on any install whose env file names another release.
+  // Image builds give the bundle version and the build stamp the same value; on an unstamped
+  // image `version` comes from the install's env file. Comparing the bundle with that would reload every
+  // new tab on any install whose env file names another release.
   it('leaves a channel image alone, whose bundle and stamp both name the channel', () => {
     expect(
       decideHubHello({ helloVersion: '0.2.77', helloBuildVersion: 'dev', bundleVersion: 'dev', pending: null, sameOriginBundle: true, now: NOW }),

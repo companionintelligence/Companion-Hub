@@ -18,7 +18,7 @@ Runtime code accepts the legacy `RUNTIPI_*` / `TIPI_*` environment aliases and t
 > name that matters is the `RUNTIPI_*` / `TIPI_*` one. Do not "tidy up" by dropping it.
 >
 > **This does not apply to every `CIHUB_*` variable.** `CIHUB_POSTGRES_PASSWORD`,
-> `CIHUB_CLAIM_EMAIL`, `CIHUB_BUILD_VERSION` and `CIHUB_BUILD_REVISION` are current,
+> `CIHUB_CLAIM_EMAIL`, `CIHUB_BUILD_VERSION`, `CIHUB_BUILD_REVISION` and `CIHUB_BUILD_ENVIRONMENT` are current,
 > deliberately chosen names introduced after the rename — they are read throughout the CLI and
 > documented in [`docs/CLI.md`](../docs/CLI.md). Leave them alone.
 

@@ -241,6 +241,10 @@ function buildStandaloneCli(options = {}) {
       [
         'build',
         '--compile',
+        // Otherwise the program loads .env, .env.local and bunfig.toml from the folder it is run from, and
+        // those values beat the Hub's own env file.
+        '--no-compile-autoload-dotenv',
+        '--no-compile-autoload-bunfig',
         `--target=${bunTarget}`,
         '--outfile',
         outfile,
@@ -248,6 +252,9 @@ function buildStandaloneCli(options = {}) {
         `CIHUB_BUILD_VERSION=${JSON.stringify(version)}`,
         '--define',
         `CIHUB_BUILD_REVISION=${JSON.stringify(revision)}`,
+        '--define',
+        // Which release keys it trusts (scripts/lib/signed-cihub.ts). Desktop Release sets it for every build.
+        `CIHUB_BUILD_ENVIRONMENT=${JSON.stringify((process.env.CI_HUB_ENVIRONMENT || '').trim())}`,
         ENTRYPOINT,
       ],
       {

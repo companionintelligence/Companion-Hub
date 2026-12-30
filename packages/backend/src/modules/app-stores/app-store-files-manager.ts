@@ -7,6 +7,8 @@ import type { LoggerService } from '@/core/logger/logger.service';
 import { warnHubOwnedEnvLeftOut } from '@/modules/apps/app-files-manager';
 import { APP_CATEGORIES, appInfoSchema, parseInstalledAppInfo } from '@ci-hub/common/schemas';
 import type { AppUrn } from '@ci-hub/common/types';
+import { readAcceptedList, readSignatureRecord, SIGNATURE_RECORD_FILE, signedBundlePath } from './signed-bundle';
+import { listedVersions, signedStoreFor } from './signed-catalog';
 
 const KNOWN_APP_CATEGORIES = new Set<string>(APP_CATEGORIES);
 
@@ -41,9 +43,65 @@ export class AppStoreFilesManager {
     return path.join(directories.dataDir, 'apps');
   }
 
-  private getAppStoreFolder() {
+  private getRepoFolder() {
     const { directories } = this.configuration.getConfig();
-    return path.join(directories.dataDir, 'repos', this.storeConfig.slug, 'apps');
+    return path.join(directories.dataDir, 'repos', this.storeConfig.slug);
+  }
+
+  private getAppStoreFolder() {
+    return path.join(this.getRepoFolder(), 'apps');
+  }
+
+  /** The store's signing keys, when Companion Intelligence signs what this store serves. */
+  private getSignedStore() {
+    return this.storeConfig.type === 'ci_cloud_api' ? signedStoreFor(this.storeConfig.url) : null;
+  }
+
+  /**
+   * Whether Companion Intelligence signed the app: for an installed one, its files; for any other, the
+   * version the store lists. Null when this Hub can't tell, such as for an app it installed before it
+   * checked signatures.
+   */
+  public async isSignedByCompanion(appUrn: AppUrn): Promise<boolean | null> {
+    const signedStore = this.getSignedStore();
+    if (!signedStore) {
+      return null;
+    }
+    const { appInstalledDir } = this.getAppPaths(appUrn);
+    if (await readSignatureRecord(appInstalledDir)) {
+      return true;
+    }
+    const list = await readAcceptedList(this.getRepoFolder(), signedStore);
+    if (!list) {
+      return null;
+    }
+    if (!listedVersions(list, extractAppUrn(appUrn).appName)) {
+      return false;
+    }
+    return (await this.filesystem.pathExists(appInstalledDir)) ? null : true;
+  }
+
+  /**
+   * The folder of files that passed the signature check at the app's last download, or null when none
+   * did. Where the store's signatures are required, an app that has one is refused without them.
+   */
+  private async findSignedBundle(appUrn: AppUrn): Promise<string | null> {
+    const signedStore = this.getSignedStore();
+    if (!signedStore) {
+      return null;
+    }
+    const { appName } = extractAppUrn(appUrn);
+    const bundlePath = signedBundlePath(this.getRepoFolder(), appName);
+    if ((await readSignatureRecord(bundlePath))?.environment === signedStore.environment) {
+      return bundlePath;
+    }
+    if (signedStore.refuses) {
+      const list = await readAcceptedList(this.getRepoFolder(), signedStore);
+      if (!list || listedVersions(list, appName)) {
+        throw new Error(`This Hub has no checked copy of the files of ${appUrn}. Update or reinstall the app to download them again.`);
+      }
+    }
+    return null;
   }
 
   public getAppPaths(appUrn: AppUrn) {
@@ -212,6 +270,9 @@ export class AppStoreFilesManager {
       throw new Error(`App ${appUrn} not found in repo ${this.storeConfig.slug}`);
     }
 
+    // Before anything is deleted.
+    const signedBundle = await this.findSignedBundle(appUrn);
+
     // Each step below reports failure by returning false (ENOSPC, EACCES), never by throwing. They
     // used to be ignored, so a full disk produced a half-copied app folder and an update that went
     // on to run it; the first thing to notice was a container failing to start.
@@ -229,7 +290,22 @@ export class AppStoreFilesManager {
 
     // Copy app folder from repo
     this.logger.info(`Copying app ${appUrn} from repo ${this.storeConfig.slug}`);
-    const copied = await this.filesystem.copyDirectory(appRepoDir, appInstalledDir, { verbatimSymlinks: true });
+    let copied: boolean;
+    if (signedBundle) {
+      // The store's own copy gives only its pictures and description: the rest of it was not checked.
+      const metadataDir = path.join(appRepoDir, 'metadata');
+      copied =
+        (!(await this.filesystem.pathExists(metadataDir)) ||
+          (await this.filesystem.copyDirectory(metadataDir, path.join(appInstalledDir, 'metadata'), { verbatimSymlinks: true }))) &&
+        (await this.filesystem.copyDirectory(signedBundle, appInstalledDir, { verbatimSymlinks: true }));
+    } else {
+      // Files that nobody checked must not bring a record saying that they were.
+      const forgedRecord = path.join(appRepoDir, SIGNATURE_RECORD_FILE);
+      copied = await this.filesystem.copyDirectory(appRepoDir, appInstalledDir, {
+        verbatimSymlinks: true,
+        filter: (source) => source !== forgedRecord,
+      });
+    }
 
     if (removed === false || createdApp === false || createdData === false || copied === false) {
       throw new Error(`Could not copy ${appUrn} from repo ${this.storeConfig.slug} into the installed apps folder`);

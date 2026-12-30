@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { BadRequestException, ConflictException, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, ConflictException, InternalServerErrorException, ServiceUnavailableException } from '@nestjs/common';
 import { HUB_STACK_IMAGE_REPO, HUB_STACK_REGISTRY_REPO } from '@/common/constants';
 import { resolveHostListenerBaseUrl, SystemUpdateService } from '../system-update.service';
 import { ENV_RESTORE_VARIABLE } from '../stack-updater';
@@ -51,6 +51,11 @@ vi.mock('node:fs', () => ({
 const RELEASE_PIN = `${HUB_STACK_IMAGE_REPO}:0.2.70`;
 const DEV_CHANNEL = `${HUB_STACK_IMAGE_REPO}:dev`;
 const PINNED_ENV = `JWT_SECRET=secret\nCI_HUB_IMAGE=${RELEASE_PIN}\nCI_HUB_VERSION=0.2.70\n`;
+
+const DIGEST = `sha256:${'d'.repeat(64)}`;
+/** The image a release was signed with: what the updater downloads, whatever the version tag names by now. */
+const SIGNED_IMAGE = `${HUB_STACK_IMAGE_REPO}@${DIGEST}`;
+const signedRelease = (version: string) => ({ version, cihub: new Map(), image: { repository: HUB_STACK_IMAGE_REPO, digest: DIGEST } });
 
 /** What the updater leaves when it gave up on 0.2.71. */
 const DID_NOT_WORK: FailedUpdate = { version: '0.2.71', reason: 'The new version kept restarting.', tried: true };
@@ -126,7 +131,7 @@ function withListenerToken() {
 
 describe('SystemUpdateService', () => {
   let service: SystemUpdateService;
-  let mockRegistryService: { getTagsSinceWithHubFallback: ReturnType<typeof vi.fn> };
+  let mockRegistryService: Record<'getTagsSinceWithHubFallback' | 'getSignedHubRelease', ReturnType<typeof vi.fn>>;
   let mockConfig: { getConfig: ReturnType<typeof vi.fn>; get: ReturnType<typeof vi.fn> };
   let mockLogger: Record<'info' | 'debug' | 'error' | 'warn', ReturnType<typeof vi.fn>>;
 
@@ -148,7 +153,11 @@ describe('SystemUpdateService', () => {
           : { dataDir: '/data' },
       ),
     };
-    mockRegistryService = { getTagsSinceWithHubFallback: vi.fn().mockResolvedValue({ tags: [], error: null }) };
+    mockRegistryService = {
+      getTagsSinceWithHubFallback: vi.fn().mockResolvedValue({ tags: [], error: null }),
+      // Every version is a complete, signed release unless a test says otherwise.
+      getSignedHubRelease: vi.fn(async (version: string) => signedRelease(version)),
+    };
     service = new SystemUpdateService(mockLogger as never, mockConfig as never, mockRegistryService as never);
     vi.stubEnv('CI_HUB_VERSION', 'v0.2.22');
     vi.stubEnv('DOCKER_CONFIG', '/data/.docker');
@@ -184,6 +193,31 @@ describe('SystemUpdateService', () => {
       const result = await service.checkForUpdates();
 
       expect(result).toMatchObject({ current: '0.2.70', latest: 'unknown', releases: [], updateAvailable: false, latestLookupError: error });
+    });
+
+    it('does not offer a version whose release is still being published, and offers the one below it', async () => {
+      insideHubContainer(PINNED_ENV);
+      await installDocker(core6Appliance(RELEASE_PIN));
+      mockRegistryService.getTagsSinceWithHubFallback.mockResolvedValue({ tags: ['0.2.72', '0.2.71'], error: null });
+      mockRegistryService.getSignedHubRelease.mockImplementation(async (version: string) => (version === '0.2.72' ? null : signedRelease(version)));
+
+      expect(await service.checkForUpdates()).toMatchObject({ latest: '0.2.71', updateAvailable: true, releases: [{ version: '0.2.71' }] });
+
+      mockRegistryService.getSignedHubRelease.mockResolvedValue(null);
+      expect(await service.checkForUpdates()).toMatchObject({ latest: '0.2.70', updateAvailable: false, latestLookupError: null });
+    });
+
+    it('offers nothing and says why when the newest release does not carry the signatures', async () => {
+      insideHubContainer(PINNED_ENV);
+      await installDocker(core6Appliance(RELEASE_PIN));
+      mockRegistryService.getTagsSinceWithHubFallback.mockResolvedValue({ tags: ['0.2.71'], error: null });
+      mockRegistryService.getSignedHubRelease.mockRejectedValue(new Error('The manifest of release 0.2.71 was refused'));
+
+      expect(await service.checkForUpdates()).toMatchObject({
+        latest: 'unknown',
+        updateAvailable: false,
+        latestLookupError: 'The manifest of release 0.2.71 was refused',
+      });
     });
 
     it('reports no lookup error when the lookup worked and nothing is newer', async () => {
@@ -510,9 +544,11 @@ describe('SystemUpdateService', () => {
       const result = await service.performUpdate('v0.2.71');
 
       expect(result).toEqual({ success: true, message: 'Update initiated, hub will restart shortly', stack: 'updating', host: 'unavailable' });
-      expect(calls.map((call) => call[1][0])).toEqual(['inspect', 'image', 'ps', 'pull', 'rm', 'run']);
-      expect(calls[3]?.[1]).toEqual(['pull', `${HUB_STACK_IMAGE_REPO}:0.2.71`]);
-      expect(calls[4]?.[1]).toEqual(['rm', 'ci-os-hub-stack-updater']);
+      expect(calls.map((call) => call[1][0])).toEqual(['inspect', 'image', 'ps', 'pull', 'tag', 'rm', 'run']);
+      expect(calls[3]?.[1]).toEqual(['pull', SIGNED_IMAGE]);
+      // The version tag is this computer's own name for the signed image; GHCR is not asked what it names.
+      expect(calls[4]?.[1]).toEqual(['tag', SIGNED_IMAGE, `${HUB_STACK_IMAGE_REPO}:0.2.71`]);
+      expect(calls[5]?.[1]).toEqual(['rm', 'ci-os-hub-stack-updater']);
 
       const written = vi.mocked(fs.writeFileSync).mock.calls.at(-1)?.[1] as string;
       expect(written).toContain(`CI_HUB_IMAGE=${HUB_STACK_IMAGE_REPO}:0.2.71`);
@@ -522,7 +558,7 @@ describe('SystemUpdateService', () => {
       expect(pullOrder).toBeDefined();
       expect(vi.mocked(fs.writeFileSync).mock.invocationCallOrder[0]).toBeGreaterThan(pullOrder as number);
 
-      const [, runArgs, runOpts] = calls[5] as SpawnCall;
+      const [, runArgs, runOpts] = calls[6] as SpawnCall;
       expect(runArgs.slice(0, 9)).toEqual([
         'run',
         '-d',
@@ -547,7 +583,7 @@ describe('SystemUpdateService', () => {
       expect(script).toContain(
         "'--project-name' 'ci-hub' '--project-directory' '/home/ci/devel/CI-Hub' '-f' '/home/ci/devel/CI-Hub/docker-compose.prod.yml' '--env-file' '/home/ci/devel/CI-Hub/.env.prod'",
       );
-      expect(script).toContain("up -d --no-deps --force-recreate --no-build 'ci-os-hub'");
+      expect(script).toContain("up -d --no-deps --force-recreate --no-build --pull missing 'ci-os-hub'");
       expect(script).not.toContain('ci-os-hub-queue');
       expect(script).not.toContain('--remove-orphans');
       expect(script).not.toContain('.internal/.env');
@@ -662,19 +698,52 @@ describe('SystemUpdateService', () => {
       insideHubContainer(PINNED_ENV);
       const calls = await installDocker(core6Appliance(RELEASE_PIN));
       const mayRestart = vi.fn(() => {
-        expect(calls.at(-1)?.[1]).toEqual(['pull', `${HUB_STACK_IMAGE_REPO}:0.2.71`]);
+        expect(calls.at(-2)?.[1]).toEqual(['pull', SIGNED_IMAGE]);
         return false;
       });
 
       await expect(service.performUpdate('0.2.71', { includeDesktopApp: false, mayRestart })).resolves.toMatchObject({ stack: 'skipped' });
 
       expect(mayRestart).toHaveBeenCalledOnce();
-      expect(calls.at(-1)?.[1][0]).toBe('pull');
+      expect(calls.at(-1)?.[1][0]).toBe('tag');
       expect(fs.writeFileSync).not.toHaveBeenCalled();
       expect(fs.appendFileSync).not.toHaveBeenCalled();
     });
 
     // Refused, the Hub stayed on its release for good: the fix could only have come as another update.
+    it('refuses a release that Companion Intelligence did not sign, before touching anything', async () => {
+      insideHubContainer(PINNED_ENV);
+      const calls = await installDocker(core6Appliance(RELEASE_PIN));
+      const refusals: [unknown, typeof ConflictException | typeof ServiceUnavailableException, RegExp][] = [
+        [null, ConflictException, /no signed release of Hub 0\.2\.71/],
+        [{ ...signedRelease('0.2.71'), image: null }, ConflictException, /before releases were signed with their image/],
+        [{ ...signedRelease('0.2.71'), image: { repository: 'ghcr.io/somebody/ci-hub', digest: DIGEST } }, ConflictException, /can't install it/],
+        [new Error('its Ed25519 signature is missing'), ServiceUnavailableException, /was not updated\. its Ed25519 signature is missing/],
+      ];
+      for (const [answer, type, message] of refusals) {
+        mockRegistryService.getSignedHubRelease.mockImplementation(async () => {
+          if (answer instanceof Error) throw answer;
+          return answer;
+        });
+        const refusal = await service.performUpdate('0.2.71').catch((error: unknown) => error);
+        expect(refusal).toBeInstanceOf(type);
+        expect(String(refusal)).toMatch(message);
+      }
+      expect(calls.some(([, args]) => ['pull', 'tag', 'run'].includes(args[0] as string))).toBe(false);
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('does not ask the desktop app to install a release that nobody signed', async () => {
+      insideHubContainer(PINNED_ENV);
+      withListenerToken();
+      vi.mocked(axios.get).mockResolvedValue({ status: 200 });
+      await installDocker(core6Appliance(RELEASE_PIN));
+      mockRegistryService.getSignedHubRelease.mockResolvedValue(null);
+
+      await expect(service.performUpdate('0.2.71')).rejects.toBeInstanceOf(ConflictException);
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
     it('updates although the Docker config names a credential helper the image does not have', async () => {
       insideHubContainer(PINNED_ENV);
       const calls = await installDocker(core6Appliance(RELEASE_PIN), { noPullWith: '/data/.docker' });
@@ -697,7 +766,7 @@ describe('SystemUpdateService', () => {
 
       await service.performUpdate();
 
-      expect(calls[3]?.[1]).toEqual(['pull', `${HUB_STACK_IMAGE_REPO}:0.2.72`]);
+      expect(calls[3]?.[1]).toEqual(['pull', SIGNED_IMAGE]);
     });
 
     // Before, a failed lookup "updated" the Hub to the release it already runs and said it had started.
@@ -1229,8 +1298,8 @@ describe('SystemUpdateService', () => {
         host: 'skipped',
       });
       // The stack update ran: pull, then the helper that recreates the Hub.
-      expect(calls.map((call) => call[1][0])).toEqual(['inspect', 'image', 'inspect', 'image', 'ps', 'pull', 'rm', 'run']);
-      expect(calls[5]?.[1]).toEqual(['pull', `${HUB_STACK_IMAGE_REPO}:0.2.71`]);
+      expect(calls.map((call) => call[1][0])).toEqual(['inspect', 'image', 'inspect', 'image', 'ps', 'pull', 'tag', 'rm', 'run']);
+      expect(calls[5]?.[1]).toEqual(['pull', SIGNED_IMAGE]);
       expect(vi.mocked(fs.writeFileSync).mock.calls.at(-1)?.[1]).toContain(`CI_HUB_IMAGE=${HUB_STACK_IMAGE_REPO}:0.2.71`);
       expect(mockLogger.info).toHaveBeenCalledWith(expect.stringMatching(/^Auto-update: updating the Hub image only, .*offered in Settings$/));
       expect(mockLogger.error).not.toHaveBeenCalled();

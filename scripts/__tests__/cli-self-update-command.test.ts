@@ -35,7 +35,6 @@ vi.mock('../lib/cli-ui.js', async (importOriginal) => ({
 
 const { runSelfUpdateCommand } = await import('../lib/cli-update.js');
 const { printMessageBox } = await import('../lib/cli-ui.js');
-const { GitHubRequestError } = await import('../lib/fleet-cihub-binary.js');
 
 type Snapshot = NonNullable<Parameters<typeof runSelfUpdateCommand>[1]>;
 const snapshot = { stack: { version: '0.3.6' } } as unknown as Snapshot;
@@ -110,36 +109,44 @@ describe.skipIf(process.platform === 'win32')('cihub self-update output', () => 
     process.exitCode = undefined;
   });
 
-  const downloaded = (digest: 'matched' | 'not-published') =>
+  const downloaded = (tag: string) =>
     mocks.downloadReleaseAsset.mockReset().mockImplementation(async (input: { cacheDir?: string; assetName: string }) => {
-      const assetPath = path.join(input.cacheDir as string, `v0.3.6-${input.assetName}`);
+      const assetPath = path.join(input.cacheDir as string, `${tag}-${input.assetName}`);
       writeFileSync(assetPath, 'downloaded-bytes');
-      return { path: assetPath, tag: 'v0.3.6', sha256: 'x', digest };
+      return { path: assetPath, tag, sha256: 'x' };
     });
 
-  it('says the download matched the sha256 GitHub publishes', async () => {
-    downloaded('matched');
+  it('says what the download was held to', async () => {
+    downloaded('v0.3.6');
     await runSelfUpdateCommand([], snapshot);
-    expect(lastBox()[1]).toContain('Release v0.3.6: its sha256 matches the one GitHub publishes for the asset.');
+    expect(lastBox()[1]).toContain('Release v0.3.6: its sha256 is the one Companion Intelligence signed for the release.');
   });
 
-  it('says so when GitHub publishes no digest and installs anyway', async () => {
-    downloaded('not-published');
-    await runSelfUpdateCommand([], snapshot);
-    expect(mocks.installBinaryOverSelf).toHaveBeenCalled();
-    expect(lastBox()[1]).toContain('Release v0.3.6: GitHub publishes no sha256 for this asset, so only TLS vouches for the download.');
+  it('does not go back to an older release because the download server calls it the newest, only when it is named', async () => {
+    vi.stubEnv('CIHUB_BUILD_VERSION', '0.3.28');
+    downloaded('v0.3.27');
+
+    // A stack that names no release, so the target is the newest one.
+    await runSelfUpdateCommand([], { stack: { version: null } } as unknown as Snapshot);
+    expect(mocks.installBinaryOverSelf).not.toHaveBeenCalled();
+    expect(lastBox()[1].join('\n')).toMatch(/names v0\.3\.27 as the newest release, which is older than this cihub \(0\.3\.28\)/);
+    expect(process.exitCode).toBe(1);
+
+    process.exitCode = undefined;
+    await runSelfUpdateCommand(['--to', '0.3.27'], snapshot);
+    expect(mocks.installBinaryOverSelf).toHaveBeenCalledOnce();
+    vi.unstubAllEnvs();
   });
 
-  it("answers a rate limit with the limit and self-update's own way round it", async () => {
-    mocks.downloadReleaseAsset.mockReset().mockRejectedValue(new GitHubRequestError('GitHub release lookup failed: HTTP 403', 403));
+  it("answers a failed download with self-update's own way round it", async () => {
+    mocks.downloadReleaseAsset.mockReset().mockRejectedValue(new Error('could not reach github.com: Unable to connect'));
     await runSelfUpdateCommand([], snapshot);
     const [title, lines] = lastBox();
     expect(title).toBe('Self-update failed');
     const text = lines.join('\n');
-    expect(text).toMatch(/60 API requests an hour without a token: wait for the limit to reset/);
     expect(text).toMatch(
       /download cihub-\S+ from https:\/\/github\.com\/companionintelligence\/Companion-Hub\/releases and replace \/usr\/local\/bin\/cihub by hand/,
     );
-    expect(text).not.toMatch(/--cihub-binary|release exists/);
+    expect(text).not.toMatch(/--cihub-binary/);
   });
 });

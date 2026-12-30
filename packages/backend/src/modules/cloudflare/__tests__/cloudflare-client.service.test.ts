@@ -76,6 +76,7 @@ describe('CloudflareClientService', () => {
     }).compile();
 
     service = module.get<CloudflareClientService>(CloudflareClientService);
+    vi.spyOn(service as any, 'runsInsideHubContainer').mockReturnValue(false);
   });
 
   afterEach(() => {
@@ -827,6 +828,14 @@ describe('CloudflareClientService', () => {
       (service as any).tunnelToken = 'tok';
       dockerReadFacade = mock<DockerReadFacade>();
       moduleRef.get.mockImplementation(((token: unknown) => (token === DockerReadFacade ? dockerReadFacade : dockerService)) as any);
+    });
+
+    it('checks a registered appliance for a legacy connector even when it is running', async () => {
+      vi.spyOn(service as any, 'runsInsideHubContainer').mockReturnValue(true);
+      dockerReadFacade.isContainerRunning.mockResolvedValue(true);
+      await expect(service.ensureCloudflaredRunning()).resolves.toBe(true);
+      expect(dockerService.ensureHubTunnel).toHaveBeenCalledWith(path.join(DATA_DIR, 'docker-compose.yml'), true, false);
+      expect(dockerService.restartContainer).not.toHaveBeenCalled();
     });
 
     it('leaves a running cloudflared alone, so a Hub boot does not drop every public hostname', async () => {

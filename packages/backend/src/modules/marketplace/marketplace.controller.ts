@@ -91,7 +91,8 @@ export class MarketplaceController {
   @ApiResponse({ type: AppListingDto })
   async getAppListing(@Param('urn') urn: string, @Req() req: Request) {
     const appUrn = castAppUrn(urn);
-    const info = await this.loadCatalogInfo(appUrn);
+    // An installed app keeps its page when its store lists it no longer, or has no catalog here.
+    const info = (await this.loadCatalogInfo(appUrn)) ?? (await this.loadInstalledInfo(appUrn));
 
     if (!info) {
       throw new TranslatableError('APP_ERROR_APP_NOT_FOUND', { id: appUrn }, HttpStatus.NOT_FOUND);
@@ -312,6 +313,14 @@ export class MarketplaceController {
   private async loadCatalogInfo(appUrn: AppUrn) {
     try {
       return await this.marketplaceService.getAppInfoFromAppStore(appUrn);
+    } catch {
+      return null;
+    }
+  }
+
+  private async loadInstalledInfo(appUrn: AppUrn) {
+    try {
+      return await this.marketplaceService.getAppInfoFromAppStoreOrInstalled(appUrn);
     } catch {
       return null;
     }

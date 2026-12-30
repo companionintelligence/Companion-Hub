@@ -523,8 +523,24 @@ export class HubPoolController {
   @UseGuards(InferenceAccessGuard)
   @UseInterceptors(TunnelErrorStatusInterceptor)
   @Post('v1/chat/completions')
-  async proxyChatCompletions(@Body() body: Record<string, unknown>, @Res() res: Response, @Headers(POOL_SESSION_HEADER) session?: string | string[]) {
-    await this.proxyToPool('/v1/chat/completions', body, res, session);
+  async proxyChatCompletions(
+    @Body() body: Record<string, unknown>,
+    @Res() res: Response,
+    @Headers(POOL_SESSION_HEADER) session?: string | string[],
+    @Headers('x-hub-pool-timeout-ms') timeout?: string | string[],
+  ) {
+    // A duration, never a timestamp. Do not let a malformed or duplicate header silently buy five minutes.
+    let callerBudgetMs: number | undefined;
+    if (body?.stream !== true && timeout !== undefined) {
+      if (typeof timeout !== 'string' || !/^[1-9][0-9]{0,4}$/.test(timeout) || Number(timeout) > 90_000) {
+        res.status(400).json({
+          error: { code: 'invalid_caller_deadline', message: 'X-Hub-Pool-Timeout-Ms must be an integer from 1 to 90000.' },
+        });
+        return;
+      }
+      callerBudgetMs = Number(timeout);
+    }
+    await this.proxyToPool('/v1/chat/completions', body, res, session, callerBudgetMs);
   }
 
   @UseGuards(InferenceAccessGuard)
@@ -617,13 +633,19 @@ export class HubPoolController {
    * names its session gets prefix affinity for it (see `hub-pool-prefix-affinity.ts`). Passed through
    * untouched — the proxy normalises it — and ignored on a route affinity does not judge.
    */
-  private async proxyToPool(path: string, body: Record<string, unknown>, res: Response, session?: string | string[]): Promise<void> {
+  private async proxyToPool(
+    path: string,
+    body: Record<string, unknown>,
+    res: Response,
+    session?: string | string[],
+    callerBudgetMs?: number,
+  ): Promise<void> {
     const model = typeof body?.model === 'string' ? body.model : undefined;
     if (!model) {
       res.status(400).json({ error: 'Request body must include a "model" field' });
       return;
     }
-    await this.proxyService.proxyRequest({ path, method: 'POST', body, model, res, sessionHeader: session });
+    await this.proxyService.proxyRequest({ path, method: 'POST', body, model, res, sessionHeader: session, callerBudgetMs });
   }
 
   // ── Peer-facing local forward (PoolPeerGuard: paired peers only, never re-selects candidates) ──

@@ -199,6 +199,27 @@ describe('AppDetailsPage', () => {
     expect(screen.getByTestId('app-data-two-places-notice')).toHaveTextContent('older-data-2026-12-24:true');
   });
 
+  it('says before an install that nobody at Companion Intelligence signed the app, and only then', () => {
+    const answer = useQuery.getMockImplementation() as (options: { queryKey?: readonly unknown[] }) => { data: object };
+    const renderSigned = (signedByCompanion: boolean | null) => {
+      useQuery.mockImplementation((options: { queryKey?: readonly unknown[] }) => {
+        const { data, ...rest } = answer(options);
+        return { ...rest, data: { ...data, app: null, signedByCompanion } };
+      });
+      return render(<AppDetailsPage />);
+    };
+
+    const { unmount } = renderSigned(false);
+    expect(screen.getByTestId('app-not-signed-notice')).toBeInTheDocument();
+    unmount();
+
+    for (const signed of [true, null]) {
+      const { unmount: unmountSigned } = renderSigned(signed);
+      expect(screen.queryByTestId('app-not-signed-notice')).not.toBeInTheDocument();
+      unmountSigned();
+    }
+  });
+
   it('leaves the official store’s app to the Hub to decide per action, asking nothing up front', () => {
     routeParams.current = { appId: 'test-app', storeId: 'ci-marketplace' };
 

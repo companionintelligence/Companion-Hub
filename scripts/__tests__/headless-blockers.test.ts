@@ -122,7 +122,7 @@ describe('appliance pool update', () => {
   });
 
   it('pulls the image directly when no overlay can override the policy', () => {
-    expect(src).toMatch(/run\('docker', \['pull', image\]/);
+    expect(src).toContain('pullPlannedHubImage(plan, {}, ctx.cwd)');
   });
 });
 

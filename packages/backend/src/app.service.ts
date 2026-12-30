@@ -12,7 +12,7 @@ import { fillHubContainerName } from './common/helpers/traefik-hub-address';
 import { withTimeout } from './common/helpers/with-timeout';
 import { detectHubContainer } from './modules/inference/backends/host-url.util';
 import { CacheService, ONE_DAY_IN_SECONDS } from './core/cache/cache.service';
-import { resolveHubBuildInfo } from './core/build-info/hub-build-info';
+import { resolveHubBuildInfo, runningHubVersion } from './core/build-info/hub-build-info';
 import { ConfigurationService, newHubLocalKey } from './core/config/configuration.service';
 import { DatabaseService } from './core/database/database.service';
 import { FilesystemService } from './core/filesystem/filesystem.service';
@@ -273,9 +273,9 @@ export class AppService implements OnApplicationShutdown {
   } | null = null;
   private versionInFlight: Promise<{ current: string; latest: string; body: string; releases: { version: string; body: string }[] }> | null = null;
 
-  /** Current version from config plus any already-fetched latest. Never hits the network. */
+  /** The running version plus any already-fetched latest. Never hits the network. */
   public peekLocalVersion() {
-    const { version: currentVersion } = this.configuration.getConfig();
+    const currentVersion = runningHubVersion(this.configuration.getConfig().version);
     if (this.versionCache) {
       return { ...this.versionCache.value, current: currentVersion };
     }

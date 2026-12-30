@@ -637,6 +637,31 @@ describe('HubPoolController', () => {
       expect(proxyService.proxyRequest).toHaveBeenCalledWith(expect.objectContaining({ path, method: 'POST', model: 'llama3.2:3b' }));
     });
 
+    it.each(['1', '89500', '90000'])('caps non-streaming chat at the requested %s ms across the candidate walk', async (timeout) => {
+      const body = { model: 'llama3.2:3b' };
+      await controller.proxyChatCompletions(body, mockResponse(), 'room', timeout);
+      expect(proxyService.proxyRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ callerBudgetMs: Number(timeout), sessionHeader: 'room', body }),
+      );
+    });
+
+    it.each(['', '0', '-1', '1.5', '90s', '1e3', '90001', '100000', '10, 20', ['10', '20']])(
+      'rejects an ambiguous or invalid chat timeout %j before dispatch',
+      async (timeout) => {
+        const res = mockResponse();
+        await controller.proxyChatCompletions({ model: 'llama3.2:3b' }, res, undefined, timeout);
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(proxyService.proxyRequest).not.toHaveBeenCalled();
+      },
+    );
+
+    it('keeps existing budgets for streaming and for clients which do not opt in', async () => {
+      await controller.proxyChatCompletions({ model: 'llama3.2:3b', stream: true }, mockResponse(), undefined, '5');
+      await controller.proxyChatCompletions({ model: 'llama3.2:3b', stream: false }, mockResponse());
+      expect(proxyService.proxyRequest).toHaveBeenCalledTimes(2);
+      for (const [request] of proxyService.proxyRequest.mock.calls) expect(request.callerBudgetMs).toBeUndefined();
+    });
+
     it('400s a body with no model instead of ranking candidates for undefined', async () => {
       const res = mockResponse();
 

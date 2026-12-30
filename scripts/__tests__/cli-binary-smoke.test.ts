@@ -322,7 +322,8 @@ describe('compiled cihub binary', () => {
    */
   it.skipIf(skipSuite)('runs `pool update` past the drifted-stack log that crashed v0.2.67', () => {
     const args = ['pool', 'update'];
-    const { output } = runCli(args);
+    // A release would be looked up on the download server first, and nothing here leaves the machine.
+    const { output } = runCli(args, { env: { CI_HUB_IMAGE: 'ghcr.io/companionintelligence/ci-hub:dev' } });
 
     expectNoCrash(args, output);
     expect(output).toContain('using the running stack: container ci-hub, project companion-hub');
@@ -330,6 +331,32 @@ describe('compiled cihub binary', () => {
     // loosely because whether the CLI reaches for `docker pull` or `docker compose ... pull`
     // depends on the pull-image overlay, which is not what this test is about.
     expect(output).toMatch(/\[stub docker\].*pull/);
+  });
+
+  /**
+   * Bun compiles in a loader for `.env`, `.env.local` and `bunfig.toml` of the folder a program is run
+   * from. What it loads counts as set by the operator, so it beats the Hub's own env file: on 2026-12-29
+   * a checkout's old `.env.local` gave a Hub another data path, domain and Portal, and it could not start.
+   */
+  it.skipIf(skipSuite)('takes nothing from the .env files or bunfig.toml of the folder it is run from', () => {
+    const stubDir = join(workspace, 'environment-bin');
+    mkdirSync(stubDir);
+    writeFileSync(join(stubDir, 'docker'), '#!/bin/sh\necho "leaked=[$LEAKED_ENV$LEAKED_ENV_LOCAL]" >&2\nexit 1\n', { mode: 0o755 });
+    symlinkSync(join(stubBin, 'git'), join(stubDir, 'git'));
+    const files = {
+      '.env': 'LEAKED_ENV=yes\n',
+      '.env.local': 'LEAKED_ENV_LOCAL=yes\n',
+      'bunfig.toml': 'preload = ["./preloaded.js"]\n',
+      'preloaded.js': 'console.log("preloaded a file from this folder");\n',
+    };
+    for (const [name, body] of Object.entries(files)) writeFileSync(join(workspace, name), body);
+    try {
+      const { output } = runCli(['pool', 'update'], { stubDir, env: { CI_HUB_IMAGE: 'ghcr.io/companionintelligence/ci-hub:dev' } });
+      expect(output).toContain('leaked=[]');
+      expect(output).not.toMatch(/leaked=\[yes|preloaded a file/);
+    } finally {
+      for (const name of Object.keys(files)) rmSync(join(workspace, name));
+    }
   });
 
   /**

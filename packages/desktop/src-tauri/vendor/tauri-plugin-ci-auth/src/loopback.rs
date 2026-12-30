@@ -52,21 +52,21 @@ const SUCCESS_PAGE_BODY: &str = r#"</title>
 <style>
 :root {
   color-scheme: dark light;
-  --bg: #041620;
-  --card: #0c323c;
+  --bg: #020f18;
+  --card: #051f26;
   --fg: #e8f2f4;
-  --muted: #a3babf;
-  --border: #154550;
-  --accent: #c5e8dc;
-  --accent-soft: rgba(197, 232, 220, 0.12);
+  --muted: #b6ced3;
+  --border: #00080c;
+  --accent: #3ae7ba;
+  --accent-soft: rgba(58, 231, 186, 0.12);
 }
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #f3faf7;
-    --card: #ffffff;
+    --bg: #e1e8e5;
+    --card: #f6f8f7;
     --fg: #0a222e;
     --muted: #3a524b;
-    --border: #dfece6;
+    --border: #dfe6e3;
     --accent: #0a6358;
     --accent-soft: rgba(10, 99, 88, 0.1);
   }

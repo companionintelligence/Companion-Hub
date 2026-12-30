@@ -69,7 +69,7 @@ function downloads(tag, environment) {
     '| **macOS (Intel)** | `.dmg` | Older Intel-based Macs |',
     '| **Linux (x64)** | `.deb` or `.rpm` | Ubuntu/Debian or Fedora/RHEL |',
     '| **Linux (ARM64)** | `.deb` or `.rpm` | Raspberry Pi, ARM servers |',
-    '| **Command line only** | `cihub-<os>-<arch>` | The `cihub` tool on its own, for servers and machines without the desktop app. `scripts/install.sh` and `cihub fleet install` download these; most people want an installer above |',
+    `| **Command line only** | \`cihub-<os>-<arch>\` | The \`cihub\` tool on its own, for servers and machines without the desktop app. This release's \`install.sh\` (${environment === 'production' ? 'https://dl.ci.computer' : 'https://dl-dev.ci.computer'}/${tag}/install.sh) and \`cihub fleet install\` download these; most people want an installer above |`,
     '',
     '### Requirements',
     '',

@@ -10,6 +10,10 @@
 
 ---
 
+## Public Hub access
+
+The bundled stack binds the Hub API to loopback and optionally to a verified local Linux Tailscale address. Desktop startup recomputes the address. See [the network tests](../../packages/backend/src/tests/edge-network-compose.test.ts) and [public access](../portal-check-in.md#how-the-public-address-reaches-the-hub).
+
 ## Layout
 
 ```

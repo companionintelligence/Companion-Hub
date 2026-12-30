@@ -9,7 +9,7 @@
  * The data dir is a real temporary folder. Docker is a fake that records each call; the engine
  * overrides are a stand-in for envOverridesForContext, whose own tests are in hub-context.test.ts.
  */
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -50,6 +50,8 @@ vi.mock('../lib/cli-proc.js', () => ({
     if (!state.upOk) throw new Error('process.exit');
   }),
 }));
+const ensureHubImage = vi.hoisted(() => vi.fn(async (_envFile: string, _options: { refresh: boolean }) => true));
+vi.mock('../lib/hub-image.js', () => ({ ensureHubImage }));
 vi.mock('../lib/cli-repo-context.js', () => ({ isApplianceMode: () => true }));
 vi.mock('../lib/hub-context.js', () => ({
   envOverridesForContext: vi.fn(() => ENGINE_OVERRIDES),
@@ -124,10 +126,68 @@ describe('cihub compose refresh', () => {
       expect.stringMatching(/^bestEffort: .* config --quiet$/),
       'bestEffort: up -d --no-deps --force-recreate --no-build ci-hub',
     ]);
-    for (const call of state.calls) expect(call.env).toEqual(ENGINE_OVERRIDES);
+    for (const call of state.calls) expect(call.env).toEqual({ ...ENGINE_OVERRIDES, HUB_TAILNET_IP: '127.0.0.1' });
     for (const call of state.calls) expect(call.cwd).toBe(state.dataDir);
     expect(readFileSync(composePath(), 'utf8')).toBe(BUNDLED_HUB_COMPOSE);
+    expect(readFileSync(path.join(state.dataDir, '.env'), 'utf8')).toContain('HUB_TAILNET_IP=127.0.0.1');
     expect(process.exitCode).toBeUndefined();
+  });
+
+  function registerTunnel() {
+    const tunnel = path.join(state.dataDir, 'tunnel');
+    mkdirSync(tunnel);
+    writeFileSync(path.join(tunnel, 'token'), 'fixture');
+    writeFileSync(path.join(tunnel, 'registration.json'), '{}');
+    return tunnel;
+  }
+
+  it('recreates the registered connector with the pinned Hub on the private origin bridge', async () => {
+    install({ desktop: false });
+    registerTunnel();
+    await runComposeRefreshCommand(['--execute']);
+    expect(state.calls.at(-1)?.args.slice(-7)).toEqual(['up', '-d', '--no-deps', '--force-recreate', '--no-build', 'ci-hub', 'cloudflared']);
+    expect(readFileSync(composePath(), 'utf8')).toBe(BUNDLED_HUB_COMPOSE);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it('does not start a stale connector when a token is left behind after unpairing', async () => {
+    install({ desktop: false });
+    rmSync(path.join(registerTunnel(), 'registration.json'));
+    await runComposeRefreshCommand(['--execute']);
+    expect(state.calls.at(-1)?.args.slice(-2)).toEqual(['--no-build', 'ci-hub']);
+    expect(state.calls.flatMap(({ args }) => args)).not.toContain('cloudflared');
+  });
+
+  it('refreshes the registered connector alongside a pinned Hub and restores both on rollback', async () => {
+    const old = `${OLD_COMPOSE}  cloudflared:\n    image: cloudflare/cloudflared:test\n`;
+    install({ desktop: false }, old);
+    registerTunnel();
+    state.upOk = false;
+    await runComposeRefreshCommand(['--execute']);
+
+    expect(readFileSync(composePath(), 'utf8')).toBe(old);
+    expect(state.calls.map(({ args }) => args.slice(args.indexOf('--profile')).join(' '))).toEqual([
+      '--profile cloudflare config --quiet',
+      '--profile cloudflare up -d --no-deps --force-recreate --no-build ci-hub cloudflared',
+      '--profile cloudflare up -d --no-deps --no-build ci-hub cloudflared',
+    ]);
+    expect(boxText()).toContain('the Hub and connector are running on the old file');
+  });
+
+  it('leaves the connector off when the operator cleared the token, even with stale registration files', async () => {
+    install({ desktop: false });
+    writeFileSync(path.join(registerTunnel(), '.user-cleared-token'), '1');
+    await runComposeRefreshCommand(['--execute']);
+    expect(state.calls.at(-1)?.args.slice(-2)).toEqual(['--no-build', 'ci-hub']);
+    expect(state.calls.flatMap(({ args }) => args)).not.toContain('cloudflared');
+  });
+
+  it('leaves both registered containers alone with --no-recreate', async () => {
+    install({ desktop: false });
+    registerTunnel();
+    await runComposeRefreshCommand(['--execute', '--no-recreate']);
+    expect(state.calls.map(({ args }) => args.slice(-2))).toEqual([['config', '--quiet']]);
+    expect(boxText()).toContain('the Hub and its Cloudflare connector');
   });
 
   it('puts the old file back and exits 1 when the recreate fails', async () => {
@@ -155,7 +215,7 @@ describe('cihub compose refresh', () => {
       'up -d --no-deps --force-recreate --no-build ci-hub',
       'up -d --no-deps --no-build ci-hub',
     ]);
-    expect(state.calls.at(-1)?.env).toEqual(ENGINE_OVERRIDES);
+    expect(state.calls.at(-1)?.env).toEqual({ ...ENGINE_OVERRIDES, HUB_TAILNET_IP: '127.0.0.1' });
     expect(boxText()).toContain('the Hub is running on the old file');
     expect(process.exitCode).toBe(1);
   });
@@ -169,6 +229,19 @@ describe('cihub compose refresh', () => {
 
     expect(readFileSync(composePath(), 'utf8')).toBe(OLD_COMPOSE);
     expect(boxText()).toMatch(/did not start on the old file either\. \S+ restart starts the whole stack on it\./);
+    expect(process.exitCode).toBe(1);
+  });
+
+  // The recreate runs the image the env file names, which need not be the one that runs now.
+  it('touches nothing when the image the env file names is not here and nobody signed it', async () => {
+    install({ desktop: false });
+    ensureHubImage.mockResolvedValueOnce(false);
+
+    await runComposeRefreshCommand(['--execute']);
+
+    expect(ensureHubImage).toHaveBeenLastCalledWith(path.join(state.dataDir, '.env'), { refresh: false, env: ENGINE_OVERRIDES, cwd: state.dataDir });
+    expect(readFileSync(composePath(), 'utf8')).toBe(OLD_COMPOSE);
+    expect(state.calls).toEqual([]);
     expect(process.exitCode).toBe(1);
   });
 

@@ -4,14 +4,15 @@ The desktop release workflow keeps macOS signing/notarization as-is and now sign
 
 ## Update manifest signing
 
-The desktop app installs an update only from a `manifest.json` signed by keys it pins in `packages/desktop/src-tauri/src/update_signature.rs`. The manifest is signed twice, with Ed25519 and with SLH-DSA-SHA2-128s, a post-quantum algorithm whose security rests on SHA-256 alone, and the app needs both ([ADR 003](adr/003-post-quantum-update-signing.md)). Without both valid signatures it downloads nothing. The manifest lists each installer's URL, size and SHA-256. It comes from the same R2 bucket as the installers, and the same upload token writes both. So the hashes alone prove nothing about who published them: whoever can write to the bucket can swap the installers and the hashes together.
+The desktop app installs an update only from a `manifest.json` signed by keys it pins in `packages/desktop/src-tauri/src/update_signature.rs`. The manifest is signed twice, with Ed25519 and with SLH-DSA-SHA2-128s, a post-quantum algorithm whose security rests on SHA-256 alone, and the app needs both ([ADR 003](adr/003-post-quantum-update-signing.md)). Without both valid signatures it downloads nothing. The manifest lists each installer's URL, size and SHA-256. It also lists the standalone `cihub` programs, the release's `install.sh`, and the Hub image by digest, which `cihub self-update`, `cihub fleet install` and the Hub's own update hold their downloads to ([ADR 006](adr/006-signed-catalog-and-install.md)). It comes from the same R2 bucket as the installers, and the same upload token writes both. So the hashes alone prove nothing about who published them: whoever can write to the bucket can swap the installers and the hashes together.
 
 Desktop Release splits the two powers between two jobs:
 
 - **`sign-manifest`** has the signing keys (`DESKTOP_UPDATE_SIGNING_KEY` and `DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA`) and no R2 token. It builds the manifest from the release artifacts (`.github/scripts/build-desktop-manifest.mjs`) and signs it (`.github/scripts/sign-desktop-manifest.mjs`), on Node 26, the first Node that makes SLH-DSA signatures:
   - Ed25519 over `companion-hub desktop update manifest v1\n` followed by the manifest's exact bytes, written to `manifest.json.sig` as 128 hex characters. Installs from before the second signature read only this one.
   - SLH-DSA-SHA2-128s (empty context) over `companion-hub desktop update manifest slh-dsa-sha2-128s v1\n` followed by the manifest's exact bytes, written to `manifest.json.slh-dsa.sig` as 15,712 hex characters.
-- **`upload-r2`** has the R2 token and no key. It checks that the manifest describes the files it is uploading, then uploads the installers, the two signatures and the manifest as they are.
+  It also writes the release's `install.sh`: `scripts/install.sh` with the version and the SHA-256 of the Linux `cihub` programs filled in. The image's digest comes from the `build-container` job, and without it no manifest is made.
+- **`upload-r2`** has the R2 token and no key. It checks that the manifest describes the files it is uploading, then uploads the installers, `install.sh`, the two signatures and the manifest as they are. When the release becomes the newest one, its `install.sh` also goes to `https://dl.ci.computer/install.sh`, just before `latest.json`.
 
 The two jobs run in different GitHub Environments: `sign-manifest` in `production-update-signing` (or `dev-update-signing`), which holds only the two signing keys, and `upload-r2` in `production` (or `dev`), which holds the R2 token. Give each environment its own protection rules (required reviewers) in the repository settings, so neither approval releases both powers.
 
@@ -46,7 +47,7 @@ The first argument is `ed25519` or `slh-dsa`, the second `production` or `dev`. 
 | SLH-DSA, dev | `DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA` | `DEV_UPDATE_KEYS_SLH_DSA` |
 
 1. Add the PEM file's whole contents as the secret.
-2. Add the printed public key to the list.
+2. Add the printed public key to the list, and to `RELEASE_SERVERS` in `packages/common/src/release/signed-release.ts`, which the Hub and `cihub` read. A test holds the two together. For a production key, also add it to `core/lib/refresh-launcher-pin.sh` in CI-OS, which checks the manifest before Companion OS builds a Hub into its image. No test covers that copy.
 3. Keep an offline backup of each PEM file, then delete the local copy. A lost key means a rotation; a leaked one means a rotation now.
 
 Every build job first checks that `update_signature.rs` lists a key of each kind for its environment, so a build that could never update again fails before it compiles. `sign-desktop-manifest.mjs` refuses a key that isn't listed for the environment, so a release can't publish a manifest its own app would refuse.
@@ -58,7 +59,7 @@ Each of the four keys rotates on its own, the same way:
 1. Create the new key as above, and add its public key to the list **next to** the old one.
 2. Release, still signing with the old key.
 3. Replace the GitHub secret with the new key. The next release is signed with it, and every install that took step 2's release accepts it.
-4. A release later, remove the old public key.
+4. A release later, remove the old public key, in CI-OS too.
 
 An install older than step 2's release trusts only the old key, so it can't update past the rotation. Its user installs the new version by hand from ci.computer.
 

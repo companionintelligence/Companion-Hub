@@ -584,6 +584,11 @@ export class MarketplaceService implements OnModuleInit {
     return parseCatalogWithdrawnSlugs(await this.filesystem.readJsonFile(markPath), storeUrl).includes(appName);
   }
 
+  /** Whether Companion Intelligence signed the app (`AppStoreFilesManager.isSignedByCompanion`), or null when that is not known. */
+  public async isSignedByCompanion(appUrn: AppUrn): Promise<boolean | null> {
+    return (await this.getStoreFromUrn(appUrn).store?.isSignedByCompanion(appUrn)) ?? null;
+  }
+
   public async copyAppFromRepoToInstalled(appUrn: AppUrn) {
     const { store } = this.getStoreFromUrn(appUrn);
     if (!store) throw new Error(`Store not found for ${appUrn}`);

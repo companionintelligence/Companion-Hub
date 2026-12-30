@@ -120,6 +120,7 @@ describe('AppService', () => {
     // The tests below end on vi.useRealTimers(), which a failed expectation skips.
     afterEach(() => {
       vi.useRealTimers();
+      vi.unstubAllEnvs();
     });
 
     it('should return current version when no newer tags exist', async () => {
@@ -159,6 +160,15 @@ describe('AppService', () => {
 
       expect(result).toEqual({ current: '1.0.0', latest: '1.0.0', body: '', releases: [] });
       expect(registryService.getTagsSinceWithHubFallback).not.toHaveBeenCalled();
+    });
+
+    it('names the version the image was built as, not the one in the env file', async () => {
+      vi.stubEnv('CI_HUB_BUILD_VERSION', 'v0.3.29');
+      configurationService.getConfig.mockReturnValue(fromPartial({ version: '0.2.27' }));
+      registryService.getTagsSinceWithHubFallback.mockResolvedValueOnce({ tags: [], error: null });
+
+      expect(await appService.getVersion()).toMatchObject({ current: '0.3.29', latest: '0.3.29', releases: [] });
+      expect(registryService.getTagsSinceWithHubFallback).toHaveBeenCalledWith(HUB_STACK_REGISTRY_REPO, '0.3.29');
     });
 
     it('returns the local version when the registry lookup times out', async () => {

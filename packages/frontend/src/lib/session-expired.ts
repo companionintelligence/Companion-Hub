@@ -1,6 +1,6 @@
 import { userContextQueryKey } from '@/api-client/@tanstack/react-query.gen';
 import type { QueryClient } from '@tanstack/react-query';
-import { clearStaleTauriSession } from '@/lib/api-fetch';
+import { clearStaleTauriSession, getTauriSessionId } from '@/lib/api-fetch';
 
 let queryClientRef: QueryClient | null = null;
 let handlingExpiry = false;
@@ -35,10 +35,22 @@ export function bindSessionExpiredQueryClient(client: QueryClient): void {
   queryClientRef = client;
 }
 
-/** Clear client session state and send the user to login after a 401. */
-export async function handleSessionExpired(): Promise<void> {
+/**
+ * Clear client session state and send the user to login after a 401.
+ *
+ * `refused` is the session the refused request carried, null for none. When the page has another one by
+ * now, from a sign-in or a renewal in this tab or another, the refusal says nothing about that one.
+ */
+export async function handleSessionExpired(refused?: string | null): Promise<void> {
   if (handlingExpiry || pageHolds > 0 || typeof window === 'undefined') {
     return;
+  }
+
+  if (refused !== undefined) {
+    const current = getTauriSessionId();
+    if (current && current !== refused) {
+      return;
+    }
   }
 
   handlingExpiry = true;

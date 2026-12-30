@@ -20,6 +20,12 @@ const mocks = vi.hoisted(() => ({
   reRegisterPortalDevice: vi.fn(),
 }));
 
+// Which release `latest` is comes from the download server. Nothing here needs one, so it isn't asked.
+vi.mock('../lib/signed-cihub.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/signed-cihub.js')>()),
+  findSignedRelease: vi.fn(async () => Promise.reject(new Error('not asked in this test'))),
+}));
+
 vi.mock('../lib/fleet-roster.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/fleet-roster.js')>()),
   loadFleetRoster: () => ({ nodes: [{ name: 'beta-max', ip: '10.0.0.7' }], source: 'test-roster', dropped: [] }),
@@ -48,7 +54,6 @@ type InstallOpts = import('../lib/fleet-install.js').InstallOptions;
 
 let configHome: string;
 const savedXdg = process.env.XDG_CONFIG_HOME;
-const savedTokens = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
 const storePath = () => join(configHome, 'cihub', 'fleet-pending-pairing-codes.json');
 const readStore = () =>
   JSON.parse(readFileSync(storePath(), 'utf8')) as { codes: Record<string, { pairingCode: string }>; reRegistered: Record<string, unknown> };
@@ -76,8 +81,6 @@ beforeEach(() => {
   configHome = mkdtempSync(join(tmpdir(), 'cihub-xdg-'));
   process.env.XDG_CONFIG_HOME = configHome;
   process.env.CIHUB_POSTGRES_PASSWORD = 'a-long-enough-password';
-  delete process.env.GH_TOKEN;
-  delete process.env.GITHUB_TOKEN;
   process.exitCode = undefined;
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -92,10 +95,6 @@ afterEach(() => {
   delete process.env.CIHUB_POSTGRES_PASSWORD;
   if (savedXdg === undefined) delete process.env.XDG_CONFIG_HOME;
   else process.env.XDG_CONFIG_HOME = savedXdg;
-  for (const [name, value] of Object.entries(savedTokens)) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
   rmSync(configHome, { recursive: true, force: true });
   vi.restoreAllMocks();
 });

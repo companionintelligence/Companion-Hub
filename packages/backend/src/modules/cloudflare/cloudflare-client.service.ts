@@ -327,15 +327,8 @@ export class CloudflareClientService {
 
         this.logger.log('Ensuring cloudflared container is running...');
         const dockerService = this.moduleRef.get(DockerService, { strict: false });
-        const composeFile = await this.getComposeFile();
         // The token file was just rewritten and cloudflared reads it only at startup.
-        await dockerService.ensureContainerRunning('cloudflared', {
-          composeFile,
-          profile: 'cloudflare',
-          forceRecreate: true,
-        });
-        // cloudflared is on the edge network only; a Traefik from before it must join it too.
-        await dockerService.ensureTraefikOnEdgeNetwork();
+        await this.startConnector(dockerService, false, true);
         this.logger.log('Cloudflared container is running.');
 
         this.logger.log(`Tunnel configured successfully: ${this.tunnelId}`);
@@ -986,7 +979,7 @@ export class CloudflareClientService {
    * the Hub hashes the core-3/beta-max definition as e65e7ff…, and the host's 5.x compose hashes
    * the same definition as 53b859b…. `cihub up` includes the `cloudflare` profile, so every
    * roll would have recreated the tunnel twice, once per compose, and dropped every public app
-   * hostname twice. Definition changes to a running tunnel are the host tooling's job.
+   * hostname twice. Only migrate a running connector if its private Hub origin is missing or stale.
    *
    * `forceRestart` recreates the container after the token was recovered, because the
    * definition is unchanged and cloudflared reads the token only at startup.
@@ -1004,11 +997,6 @@ export class CloudflareClientService {
     try {
       const dockerReadFacade = this.moduleRef.get(DockerReadFacade, { strict: false });
       const alreadyRunning = dockerReadFacade ? await dockerReadFacade.isContainerRunning('cloudflared') : false;
-      if (alreadyRunning && !options.forceRestart) {
-        this.logger.debug('ensureCloudflaredRunning: cloudflared is running; leaving it alone');
-        return true;
-      }
-
       const dockerService = this.moduleRef.get(DockerService, { strict: false });
       if (!dockerService) {
         this.logger.warn('ensureCloudflaredRunning: DockerService unavailable');
@@ -1018,19 +1006,22 @@ export class CloudflareClientService {
       if (options.forceRestart) {
         this.logger.warn('ensureCloudflaredRunning: recreating cloudflared after tunnel credential recovery...');
       }
-      await dockerService.ensureContainerRunning('cloudflared', {
-        composeFile: this.getComposeFile(),
-        profile: 'cloudflare',
-        forceRecreate: options.forceRestart === true,
-      });
-      // cloudflared is on the edge network only; a Traefik from before it must join it too.
-      await dockerService.ensureTraefikOnEdgeNetwork();
-      this.logger.log('Cloudflared container is up to date with the compose file and running.');
+      await this.startConnector(dockerService, alreadyRunning, options.forceRestart === true);
       return true;
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       this.logger.error(`Failed to ensure cloudflared is running: ${msg}`);
       return false;
+    }
+  }
+
+  private async startConnector(docker: DockerService, running: boolean, forceRecreate: boolean): Promise<void> {
+    const composeFile = this.getComposeFile();
+    if (this.runsInsideHubContainer() && path.basename(composeFile) === 'docker-compose.yml') {
+      await docker.ensureHubTunnel(composeFile, running, forceRecreate);
+    } else if (!running || forceRecreate) {
+      await docker.ensureContainerRunning('cloudflared', { composeFile, profile: 'cloudflare', forceRecreate });
+      await docker.ensureTraefikOnEdgeNetwork();
     }
   }
 

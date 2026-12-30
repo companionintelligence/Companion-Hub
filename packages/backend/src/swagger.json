@@ -14512,6 +14512,10 @@
             ],
             "additionalProperties": false
           },
+          "signedByCompanion": {
+            "nullable": true,
+            "type": "boolean"
+          },
           "mcpInstallSchema": {
             "nullable": true,
             "type": "object",

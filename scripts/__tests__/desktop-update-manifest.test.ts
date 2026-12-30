@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ALGORITHMS, listedKeys, publicKeyHex, signManifest } from '../../.github/scripts/sign-desktop-manifest.mjs';
+import { openSignedRelease, RELEASE_SERVERS } from '../../packages/common/src/release/signed-release.js';
 
 const repoRoot = path.resolve(import.meta.dirname, '../..');
 const BUILD = path.join(repoRoot, '.github/scripts/build-desktop-manifest.mjs');
@@ -23,6 +24,7 @@ const PREFIX = 'companion-hub desktop update manifest v1\n';
 const SLH_DSA_PREFIX = 'companion-hub desktop update manifest slh-dsa-sha2-128s v1\n';
 /** The SLH-DSA test vector, a signature `signManifest` made; update_signature.rs checks it too. */
 const SLH_DSA_VECTOR = path.join(repoRoot, 'packages/desktop/src-tauri/testdata/update-manifest-vector.slh-dsa.sig');
+const IMAGE = { repository: 'ghcr.io/companionintelligence/ci-hub', digest: `sha256:${'d'.repeat(64)}` };
 const VECTOR_MANIFEST = '{"version":"0.3.14","platforms":{}}';
 
 const canSignSlhDsa = (() => {
@@ -94,11 +96,23 @@ function writeArtifact(relative: string, contents: string) {
   return crypto.createHash('sha256').update(contents).digest('hex');
 }
 
-function buildManifest() {
-  const result = spawnSync('node', [BUILD, path.join(dir, 'artifacts'), path.join(dir, 'manifest.json')], {
-    env: { ...process.env, RELEASE_TAG: 'v0.3.14', DOWNLOAD_BASE_URL: 'https://dl.ci.computer/', DATE: '2026-11-18T00:00:00Z' },
+function runBuild(env: Record<string, string> = {}) {
+  return spawnSync('node', [BUILD, path.join(dir, 'artifacts'), path.join(dir, 'manifest.json')], {
+    env: {
+      ...process.env,
+      RELEASE_TAG: 'v0.3.14',
+      DOWNLOAD_BASE_URL: 'https://dl.ci.computer/',
+      HUB_IMAGE_REPO: IMAGE.repository,
+      HUB_IMAGE_DIGEST: IMAGE.digest,
+      DATE: '2026-11-18T00:00:00Z',
+      ...env,
+    },
     encoding: 'utf8',
   });
+}
+
+function buildManifest() {
+  const result = runBuild();
   expect(result.status, result.stderr).toBe(0);
   return path.join(dir, 'manifest.json');
 }
@@ -139,6 +153,45 @@ describe('build-desktop-manifest.mjs', () => {
       size: 9,
       sha256: msi,
     });
+    expect(manifest.image).toEqual(IMAGE);
+    expect(manifest.cihub).toEqual({});
+    // No Linux programs, so there is nothing for an install script to install.
+    expect(fs.existsSync(path.join(dir, 'install.sh'))).toBe(false);
+  });
+
+  it('lists every cihub program, and writes the install script of this release', () => {
+    const x64 = writeArtifact('release-x86_64-unknown-linux-gnu/cihub-linux-x64', 'x64 program');
+    const arm64 = writeArtifact('release-aarch64-unknown-linux-gnu/cihub-linux-arm64', 'arm64 program');
+    writeArtifact('release-x86_64-pc-windows-msvc/cihub-windows-x64.exe', 'windows program');
+
+    const manifest = JSON.parse(fs.readFileSync(buildManifest(), 'utf8'));
+
+    expect(Object.keys(manifest.cihub).sort()).toEqual(['cihub-linux-arm64', 'cihub-linux-x64', 'cihub-windows-x64.exe']);
+    expect(manifest.cihub['cihub-linux-x64']).toEqual({
+      url: 'https://github.com/companionintelligence/Companion-Hub/releases/download/v0.3.14/cihub-linux-x64',
+      size: 11,
+      sha256: x64,
+    });
+    // The program is not an installer.
+    expect(manifest.platforms['windows-x86_64']).toBeUndefined();
+    const script = fs.readFileSync(path.join(dir, 'install.sh'), 'utf8');
+    expect(script).toContain('\nRELEASE_TAG="v0.3.14"\nDOWNLOAD_BASE_URL="https://dl.ci.computer"\n');
+    expect(script).toContain(`\nCIHUB_LINUX_X64_SHA256="${x64}"\nCIHUB_LINUX_ARM64_SHA256="${arm64}"\n`);
+    expect(manifest.install_script).toEqual({
+      url: 'https://dl.ci.computer/v0.3.14/install.sh',
+      size: Buffer.byteLength(script),
+      sha256: crypto.createHash('sha256').update(script).digest('hex'),
+    });
+  });
+
+  it('refuses to describe a release without its image by digest, as when the image job reports none', () => {
+    writeArtifact('release-x86_64-unknown-linux-gnu/hub.deb', 'deb bytes');
+    for (const env of [{ HUB_IMAGE_DIGEST: '' }, { HUB_IMAGE_DIGEST: 'latest' }, { HUB_IMAGE_REPO: '' }] as Record<string, string>[]) {
+      const result = runBuild(env);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('must name the Hub image by digest');
+    }
+    expect(fs.existsSync(path.join(dir, 'manifest.json'))).toBe(false);
   });
 });
 
@@ -182,6 +235,13 @@ describe.runIf(canSignSlhDsa)('sign-desktop-manifest.mjs', () => {
     const slhDsaSignature = fs.readFileSync(`${manifest}.slh-dsa.sig`, 'utf8');
     expect(slhDsaSignature).toMatch(/^[0-9a-f]{15712}\n$/);
     expect(verifySlhDsa(bytes, slhDsaSignature.trim(), publicKeyHex(slhDsa))).toBe(true);
+    // The Hub and cihub check it with code of their own.
+    const server = { base: '', ed25519: [publicKeyHex(ed25519)], slhDsa: [publicKeyHex(slhDsa)] };
+    expect(openSignedRelease(bytes, { ed25519: signature, slhDsa: slhDsaSignature }, server)).toEqual({
+      version: '0.3.14',
+      cihub: new Map(),
+      image: IMAGE,
+    });
     // Neither is valid as the other's message.
     expect(verify(bytes, slhDsaSignature.trim(), publicKeyHex(ed25519))).toBe(false);
   });
@@ -246,6 +306,14 @@ describe('sign-desktop-manifest.mjs key lists and the Ed25519 vector', () => {
       for (const list of Object.values(lists)) {
         expect(listedKeys(source, list), list).toHaveLength(1);
       }
+    }
+  });
+
+  it('gives the Hub and cihub the same keys as the desktop app', () => {
+    const source = fs.readFileSync(KEYS_FILE, 'utf8');
+    for (const environment of ['production', 'dev'] as const) {
+      const [ed25519, slhDsa] = ALGORITHMS.map(({ lists }) => listedKeys(source, lists[environment]));
+      expect(RELEASE_SERVERS[environment]).toMatchObject({ ed25519, slhDsa });
     }
   });
 
@@ -354,6 +422,29 @@ echo '{"success":true,"result":{"id":"${TOKEN_ID}","status":"${verifyStatus}"}}'
     expect(mismatched.result.status).toBe(1);
     expect(mismatched.result.stderr).toContain('not among the artifacts');
     expect(mismatched.paths).toEqual([]);
+  });
+
+  it('uploads install.sh for its release and as the newest one, and refuses one the manifest does not name', () => {
+    writeArtifact('release-x86_64-unknown-linux-gnu/cihub-linux-x64', 'x64 program');
+    const manifest = buildManifest();
+    fs.writeFileSync(`${manifest}.sig`, `${'ab'.repeat(64)}\n`);
+    fs.writeFileSync(`${manifest}.slh-dsa.sig`, `${'ab'.repeat(7856)}\n`);
+
+    const { result, paths } = upload();
+    expect(result.status, result.stderr).toBe(0);
+    expect(paths).toContain('dl-dev/v0.3.14/install.sh');
+    expect(paths.slice(-2)).toEqual(['dl-dev/install.sh', 'dl-dev/latest.json']);
+
+    // A production run without every platform leaves the newest release as it is.
+    const partial = upload({ R2_BUCKET: 'dl-prod' });
+    expect(partial.paths).toContain('dl-prod/v0.3.14/install.sh');
+    expect(partial.paths).not.toContain('dl-prod/install.sh');
+
+    fs.appendFileSync(path.join(dir, 'install.sh'), 'echo changed\n');
+    const changed = upload();
+    expect(changed.result.status).toBe(1);
+    expect(changed.result.stderr).toContain('names install.sh');
+    expect(changed.paths).toEqual([]);
   });
 
   it("writes through R2's S3 endpoint with the token's S3 credentials, its secret masked", () => {

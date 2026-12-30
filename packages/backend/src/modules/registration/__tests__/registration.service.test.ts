@@ -3022,6 +3022,15 @@ describe('RegistrationService', () => {
         await vi.waitFor(() => expect(mockedProbe).toHaveBeenCalledWith(HUB_HOSTNAME));
       });
 
+      it('checks the connector for drift after the public route stops responding', async () => {
+        mockedProbe.mockResolvedValue(UNREACHABLE);
+        const reconcile = vi.spyOn(service as any, 'syncTunnelWithRegistration').mockResolvedValue(undefined);
+        await (service as any).checkPublicReachability();
+        expect(reconcile).not.toHaveBeenCalled();
+        await (service as any).retryPendingTunnelCheck();
+        expect(reconcile).toHaveBeenCalledOnce();
+      });
+
       it('reports tunnel_unreachable once the public URL has failed for ten minutes, and not on the first failure', async () => {
         mockedProbe.mockResolvedValue(UNREACHABLE);
 
@@ -3204,6 +3213,17 @@ describe('RegistrationService', () => {
       expect(cloudflareClientService.stopTunnel).toHaveBeenCalledOnce();
       expect(vol.existsSync(TOKEN_PATH)).toBe(false);
       expect(readJson(LEFTOVER_MARKER_PATH).tunnelId).toBe('tunnel-unknown');
+    });
+
+    it('retries a failed connector migration at the next registration check and stops retrying once connected', async () => {
+      vol.writeFileSync(TOKEN_PATH, 'registered-token');
+      deviceRegistrationRepository.getFirstDeviceRegistration.mockResolvedValue(registeredRow as any);
+      cloudflareClientService.ensureCloudflaredRunning.mockResolvedValueOnce(false).mockResolvedValue(true);
+      await (service as any).syncTunnelWithRegistration();
+      await (service as any).retryPendingTunnelCheck();
+      await (service as any).retryPendingTunnelCheck();
+      expect(cloudflareClientService.ensureCloudflaredRunning).toHaveBeenCalledTimes(2);
+      expect(cloudflareClientService.stopTunnel).not.toHaveBeenCalled();
     });
 
     it('starts the tunnel of a registered Hub whose boot-time read failed at its next validation', async () => {

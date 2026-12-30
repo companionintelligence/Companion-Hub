@@ -303,6 +303,8 @@ jobs:
       - name: Install Bun
         if: env.BUILD_ENABLED
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .tool-versions
       - name: Install dependencies
         if: env.BUILD_ENABLED
         run: pnpm install --frozen-lockfile
@@ -940,7 +942,7 @@ jobs:
   # gate signing apart from the upload. It signs twice, Ed25519 and SLH-DSA, and the app needs both
   # (docs/adr/003-post-quantum-update-signing.md). Node 26 is the first that makes SLH-DSA signatures.
   sign-manifest:
-    needs: release
+    needs: [release, build-container]
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}-update-signing
     permissions:
@@ -965,6 +967,8 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           DOWNLOAD_BASE_URL: ${{ inputs.environment == 'production' && 'https://dl.ci.computer' || 'https://dl-dev.ci.computer' }}
+          HUB_IMAGE_REPO: ${{ needs.build-container.outputs.image_repo }}
+          HUB_IMAGE_DIGEST: ${{ needs.build-container.outputs.image_digest }}
           DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.DESKTOP_UPDATE_SIGNING_KEY }}
           DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA: ${{ secrets.DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA }}
         run: |

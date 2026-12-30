@@ -177,6 +177,11 @@ const getAppSchema = z.object({
     })
     .nullable()
     .optional(),
+  /**
+   * Whether Companion Intelligence signed the app's files. `false` for an outside developer's app, and
+   * `null` when the Hub can't tell or the app is from another store.
+   */
+  signedByCompanion: z.boolean().nullable().optional(),
   mcpInstallSchema: z
     .object({
       transport: z.enum(['stdio', 'http']).optional(),

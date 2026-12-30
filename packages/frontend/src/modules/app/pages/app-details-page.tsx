@@ -1,6 +1,7 @@
 import { getAppOptions } from '@/api-client/@tanstack/react-query.gen';
 import { client } from '@/api-client/client.gen';
 import type { AppInfo } from '@/types/app.types';
+import { Alert, AlertDescription, AlertHeading, AlertIcon } from '@/components/ui/Alert/Alert';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent } from '@/components/ui/Card/Card';
 import { useAppContext } from '@/context/app-context';
@@ -16,7 +17,7 @@ import { Skeleton } from '@/components/ui/Skeleton/Skeleton';
 import { fetchAppRuntimeHealth } from '@/lib/app-runtime-monitor';
 import { getMarketplaceAppImageUrl } from '@/lib/marketplace-image-url';
 import { paidSurfacesVisible } from '@/lib/paid-surfaces';
-import { HardDrive, Star } from 'lucide-react';
+import { HardDrive, ShieldAlert, Star } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getCategoryLabel } from '../helpers/category-label';
 import { AppMediaGallery } from '../components/app-media-gallery/app-media-gallery';
@@ -302,6 +303,17 @@ export default () => {
         appDataHostPath={appDataHostPath}
         maySwitch={!fromAddedStore || access.may('restore')}
       />
+      {privateRecord?.signedByCompanion === false && (
+        <Alert variant="warning" data-testid="app-not-signed-notice">
+          <AlertIcon>
+            <ShieldAlert strokeWidth={2} />
+          </AlertIcon>
+          <div>
+            <AlertHeading>{t('APP_NOT_SIGNED_TITLE')}</AlertHeading>
+            <AlertDescription>{t('APP_NOT_SIGNED_DESCRIPTION')}</AlertDescription>
+          </div>
+        </Alert>
+      )}
       <Card className="overflow-hidden border-border/60 bg-card/80 shadow-sm">
         <CardContent className="space-y-4 p-3 sm:space-y-6 sm:p-6">
           <div className="space-y-4 sm:space-y-6">

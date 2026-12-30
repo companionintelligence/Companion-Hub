@@ -100,6 +100,8 @@ const APP_CONFIG_PATTERNS: ReadonlyArray<{ pattern: RegExp; errorClass: string }
   { pattern: /invalid dynamic compose schema/i, errorClass: 'invalid-compose-schema' },
   // The catalog this Hub reads has no entry for the app: a catalog gap, not a Hub defect.
   { pattern: /Store not found for|App \S+ not found|APP_ERROR_WITHDRAWN_FROM_MARKETPLACE/i, errorClass: 'app-not-in-catalog' },
+  // Portal served files that are not the ones Marketplace signed (docs/adr/006-signed-catalog-and-install.md).
+  { pattern: /APP_INSTALL_SIGNATURE_REFUSED/, errorClass: 'signature-refused' },
   // A compose file or port the app's manifest (a custom app's, in practice) cannot turn into containers.
   { pattern: /Error generating docker-compose\.yml|invalid containerPort/i, errorClass: 'invalid-app-manifest' },
   // The image reference names a tag or repository that does not exist.

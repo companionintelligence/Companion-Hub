@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * order. Compose is never invoked. The one assertion that matters: init-traefik runs, rooted at the
  * data dir, before anything that could hand compose a `state/traefik/…` file bind mount to resolve.
  */
-const calls = vi.hoisted(() => ({ scripts: [] as string[], runs: [] as string[][], compose: [] as string[][], bestEffort: [] as string[][] }));
-const ctxState = vi.hoisted(() => ({ envFile: '/data/companion-hub/.env.dev', image: undefined as string | undefined }));
+const calls = vi.hoisted(() => ({ scripts: [] as string[], runs: [] as string[][], compose: [] as string[][] }));
+const ctxState = vi.hoisted(() => ({ envFile: '/data/companion-hub/.env.dev' }));
 /** The engine's form of the data dir and env file, as envOverridesForContext hands them to compose. */
 const enginePaths = vi.hoisted(() => ({ dataDir: '/mnt/c/data/companion-hub', envFile: '/mnt/c/data/companion-hub/.env.dev' }));
 
@@ -40,15 +40,12 @@ vi.mock('../lib/cli-proc.js', () => ({
   run: vi.fn((cmd: string, args: string[]) => {
     calls.runs.push([cmd, ...args]);
   }),
-  runBestEffort: vi.fn((cmd: string, args: string[]) => {
-    calls.bestEffort.push([cmd, ...args]);
-    return true;
-  }),
   runScript: vi.fn(async (label: string, fn: () => unknown) => {
     calls.scripts.push(label);
     return await fn();
   }),
 }));
+vi.mock('../lib/hub-image.js', () => ({ ensureHubImage: vi.fn(async () => true) }));
 vi.mock('../lib/postgres-version.js', () => ({ settlePostgresVersion: vi.fn(() => ({ CI_HUB_POSTGRES_VERSION: '17' })) }));
 vi.mock('../lib/hub-context.js', () => ({
   buildComposeBaseArgs: (envFile: string, files: string[]) => ['compose', '--env-file', envFile, ...files.flatMap((f) => ['-f', f])],
@@ -58,7 +55,6 @@ vi.mock('../lib/hub-context.js', () => ({
     ENV_FILE_NATIVE: ctxState.envFile,
     ROOT_FOLDER_HOST: enginePaths.dataDir,
     DOCKER_HOST: 'unix:///pinned/docker.sock',
-    ...(ctxState.image ? { CI_HUB_IMAGE: ctxState.image } : {}),
   }),
   resolveHubContext: () => ({
     env: 'prod',
@@ -74,6 +70,7 @@ const { startHub } = await import('../lib/cli-lifecycle');
 const { initTraefik } = await import('../init-traefik.js');
 const { run, runScript } = await import('../lib/cli-proc.js');
 const { requireDockerForHubStack, requireHubEngineAnswers } = await import('../lib/docker-versions.js');
+const { ensureHubImage } = await import('../lib/hub-image.js');
 const { settlePostgresVersion } = await import('../lib/postgres-version.js');
 const { healHubPortsBeforeStartup } = await import('../heal-hub-ports.js');
 const { runDockerComposeUpOnce } = await import('../compose-up.js');
@@ -84,8 +81,6 @@ describe('cihub up on an appliance', () => {
     calls.scripts.length = 0;
     calls.runs.length = 0;
     calls.compose.length = 0;
-    calls.bestEffort.length = 0;
-    ctxState.image = undefined;
     vi.mocked(initTraefik).mockClear();
     vi.mocked(runScript).mockClear();
   });
@@ -141,16 +136,30 @@ describe('cihub up on an appliance', () => {
     expect(initHubDataDirs).toHaveBeenCalledWith({ appliance: true });
   });
 
-  it('pulls a floating Hub image before compose, so `pull_policy: if_not_present` cannot keep a stale :latest', async () => {
-    // A freshly reinstalled node ran a release image seven days old on 2026-09-18: the seeded
-    // compose only pulls when the tag is absent locally, and it was not.
-    ctxState.image = 'ghcr.io/companionintelligence/ci-hub:latest';
+  // What it does with the image is in hub-image.test.ts.
+  it('renews the Hub image on the pinned engine before anything touches the running Hub', async () => {
     await startHub('detached', 'prod');
-    expect(calls.bestEffort).toEqual([
-      ['docker', 'compose', '--env-file', ctxState.envFile, '-f', '/data/companion-hub/docker-compose.prod.yml', 'pull', 'ci-hub'],
-    ]);
-    // …and before compose up, which is the point.
-    expect(calls.compose.length).toBe(1);
+    expect(ensureHubImage).toHaveBeenCalledWith(ctxState.envFile, {
+      refresh: true,
+      env: expect.objectContaining({ DOCKER_HOST: 'unix:///pinned/docker.sock' }),
+      cwd: '/data/companion-hub',
+    });
+    const [renewedAt = Number.POSITIVE_INFINITY] = vi.mocked(ensureHubImage).mock.invocationCallOrder;
+    const [preparedAt = 0] = vi.mocked(healHubPortsBeforeStartup).mock.invocationCallOrder;
+    expect(renewedAt).toBeLessThan(preparedAt);
+  });
+
+  it('leaves the running Hub alone when there is no image that may run', async () => {
+    vi.mocked(ensureHubImage).mockResolvedValueOnce(false);
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('process.exit');
+    });
+    await expect(startHub('detached', 'prod')).rejects.toThrow('process.exit');
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(healHubPortsBeforeStartup).not.toHaveBeenCalled();
+    expect(calls.runs).toEqual([]);
+    expect(calls.compose).toEqual([]);
+    exit.mockRestore();
   });
 
   // PostgreSQL does not start on files another major version made, and compose makes the database's
@@ -222,11 +231,5 @@ describe('cihub up on an appliance', () => {
     expect(calls.scripts).toEqual([]);
     expect(calls.runs).toEqual([]);
     expect(calls.compose).toEqual([]);
-  });
-
-  it('does not pull a digest-pinned image: a digest cannot move', async () => {
-    ctxState.image = 'ghcr.io/companionintelligence/ci-hub@sha256:90f8eda420682b7c2879d50de1b8f589c963deb6b116f1d3536564f8b7bf8166';
-    await startHub('detached', 'prod');
-    expect(calls.bestEffort).toEqual([]);
   });
 });

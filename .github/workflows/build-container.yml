@@ -61,6 +61,13 @@ on:
         required: false
         default: ''
         type: string
+    # The image this run pushed, for the release manifest, which names it by digest. `ci-local restore`
+    # swaps this block out too, so copy it across with the secrets.
+    outputs:
+      image_repo:
+        value: ${{ jobs.deploy.outputs.image_repo }}
+      image_digest:
+        value: ${{ jobs.deploy.outputs.image_digest }}
     # A caller passes these by name, and a called workflow accepts only the secrets it declares. They are
     # `required: false` so a missing one fails in the step that needs it, with that step's message, not at
     # startup; the Sentry ones are optional by design. `ci-local restore` swaps this `on:` block for the
@@ -96,6 +103,7 @@ jobs:
       channel_tag: ${{ steps.tags.outputs.channel_tag }}
       version: ${{ steps.tags.outputs.version }}
       desktop_ref: ${{ steps.tags.outputs.desktop_ref }}
+      image_digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       deployments: write
@@ -208,6 +216,7 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Build and push Docker image
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -363,6 +372,7 @@ jobs:
           CHANNEL_REF: ${{ needs.deploy.outputs.image_repo }}:${{ needs.deploy.outputs.channel_tag }}
           IMAGE_REPO: ${{ needs.deploy.outputs.image_repo }}
           VERSION: ${{ needs.deploy.outputs.version }}
+          IMAGE_DIGEST: ${{ needs.deploy.outputs.image_digest }}
         run: |
           set -euo pipefail
 
@@ -395,6 +405,12 @@ jobs:
           REFS="${DESKTOP_REF}"
           if [ "${CHANNEL_REF}" != "${DESKTOP_REF}" ]; then
             REFS="${REFS} ${CHANNEL_REF}"
+          fi
+
+          # A Hub pulls its next version by this digest, from the signed release manifest.
+          if ! crane manifest "${IMAGE_REPO}@${IMAGE_DIGEST}" >/dev/null; then
+            echo "::error::${IMAGE_REPO}@${IMAGE_DIGEST} is not anonymously pullable, so no Hub could update to it."
+            exit 1
           fi
 
           FAILED=0
