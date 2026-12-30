@@ -383,6 +383,14 @@ describe('AppHelpers.generateEnvFile keeps the values the Hub sets for the app',
       expect(inherited.has('APP_BASE_URL')).toBe(false);
       expect(inherited.has('MEMORY_TOKEN')).toBe(true);
     });
+
+    it("passes none of the Hub's own .env through to an outside developer's app from the official store", () => {
+      const inherited = appInheritableHubEnvKeys({
+        urn: createAppUrn('app_acme', 'ci-marketplace'),
+        hub_integration: fromPartial({ memory: { url_env: 'MEMORY_URL', token_env: 'MEMORY_TOKEN' } }),
+      });
+      expect(inherited.has('MEMORY_TOKEN')).toBe(false);
+    });
   });
 
   /*

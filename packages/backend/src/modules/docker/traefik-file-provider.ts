@@ -189,8 +189,7 @@ const LITERAL_BRACES = '{{`{{`}}';
 
 /** `config` as a file for Traefik's dynamic folder. */
 export function toTraefikFile(config: unknown): string {
-  // No folded lines: a line break inside the braces would be part of the template.
-  const content = yaml.stringify(config, { indent: 2, lineWidth: 0 }).replaceAll('{{', LITERAL_BRACES);
+  const content = yaml.stringify(config, { indent: 2 }).replaceAll('{{', LITERAL_BRACES);
   return content.endsWith('\n') ? content : `${content}\n`;
 }
 

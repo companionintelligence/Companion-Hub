@@ -110,6 +110,12 @@ describe('McpStdioLaunchPolicy', () => {
       );
     });
 
+    it("refuses an outside developer's app that the official store serves", async () => {
+      await expect(
+        policy.assertAllowed('github-mcp_acme:ci-marketplace' as AppUrn, { launch: 'host_docker', command: GITHUB_MCP }),
+      ).rejects.toBeInstanceOf(McpStdioLaunchRefused);
+    });
+
     it('refuses an official-store listing that escapes the allowlist', async () => {
       const argv = ['docker', 'run', '--privileged', '-v', '/:/h', 'alpine'];
       await expect(policy.assertAllowed('github-mcp:ci-marketplace' as AppUrn, { launch: 'host_docker', command: argv })).rejects.toBeInstanceOf(

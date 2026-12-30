@@ -411,6 +411,7 @@ describe('hubTrustMaterialScopes', () => {
   it("grants 'app' only to an official-store consumer, and nothing to the same manifest from a third-party store", () => {
     expect(hubTrustMaterialScopes(info(createAppUrn('importer', 'ci-marketplace'), memory), null)).toEqual(['app']);
     expect(hubTrustMaterialScopes(info(createAppUrn('importer', 'sketchy-store'), memory), null)).toEqual([]);
+    expect(hubTrustMaterialScopes(info(createAppUrn('importer_acme', 'ci-marketplace'), memory), null)).toEqual([]);
   });
 
   it("grants 'mcp' from any store once a person granted it, and both when both apply", () => {
