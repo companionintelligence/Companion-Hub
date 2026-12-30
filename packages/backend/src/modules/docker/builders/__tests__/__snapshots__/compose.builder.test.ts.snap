@@ -271,8 +271,8 @@ exports[`DockerComposeBuilder > should correctly format devices 1`] = `
       ci-os-hub.managed: true
       ci-os-hub.appurn: nginx:store-id
     devices:
-      - /dev/ttyUSB0:/dev/ttyUSB0
-      - /dev/ttyACM0:/dev/xvda:rwm
+      - /dev/dri:/dev/dri
+      - /dev/kfd:/dev/xvda:rwm
 networks:
   nginx_store-id_network:
     name: nginx_store-id_network
