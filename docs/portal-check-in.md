@@ -4,7 +4,7 @@ A registered Hub checks in with Companion Portal to confirm that Portal still ac
 
 ## How the public address reaches the Hub
 
-Pair the Hub with Portal to enable its Cloudflare tunnel. The connector reaches the Hub on port 5002 over a private Docker bridge called `ci-hub_origin`. Only the connector maps `host.docker.internal` to that private Hub address. Traefik still serves application hostnames over the edge network. You can leave port 5002 closed to the LAN.
+Pair the Hub with Portal to enable its Cloudflare tunnel. The connector reaches the Hub on port 5002 over a private Docker bridge called `ci-hub_origin`. Only the connector maps `host.docker.internal` to that private Hub address. Traefik still serves application hostnames over the edge network. The Hub's sign-in limit tells visitors apart by the address Cloudflare names, which it believes from the connector's address on that bridge. You can leave port 5002 closed to the LAN.
 
 A new desktop or CLI installation publishes the API on loopback. On Linux with a local Docker engine and an active Tailscale interface, it also publishes on that interface's IPv4 address. Changing the host port does not change the tunnel's internal port.
 

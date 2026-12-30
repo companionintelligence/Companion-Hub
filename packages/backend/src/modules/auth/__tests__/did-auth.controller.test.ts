@@ -23,6 +23,7 @@ import { FederatedIdentityRepository } from '@/modules/user/federated-identity.r
 import { UserRepository } from '@/modules/user/user.repository';
 import { AuthController } from '../auth.controller';
 import { AuthGuard } from '../auth.guard';
+import { ProxyTrustService } from '@/modules/network/proxy-trust.service';
 import { AuthRateLimiter } from '../auth-rate-limiter';
 import { AuthService } from '../auth.service';
 import { BearerOrgMembershipCache } from '../bearer-org-membership.cache';
@@ -130,6 +131,7 @@ describe('AuthController — sign in with a DID', () => {
         { provide: ForwardAuthIdentityResolver, useValue: mock<ForwardAuthIdentityResolver>() },
         { provide: MemoryApiKeyCheck, useValue: mock<MemoryApiKeyCheck>() },
         AuthRateLimiter,
+        { provide: ProxyTrustService, useValue: mock<ProxyTrustService>() },
         ...(provideDidAuth ? [{ provide: DidAuthService, useValue: didAuth }] : []),
       ],
     }).compile();

@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type Dockerode from 'dockerode';
 import { Document, isSeq, parse } from 'yaml';
+import { CLOUDFLARED_CONTAINER_NAME, HUB_ORIGIN_NETWORK_NAME } from '@/modules/network/network-constants';
 
-const ORIGIN = 'ci-hub_origin';
+const ORIGIN = HUB_ORIGIN_NETWORK_NAME;
 const ALIAS = 'host.docker.internal';
 // Let Compose resolve each override from the same env file as the main stack.
 const originSetting = (key: string, fallback: string) => `\${HUB_ORIGIN_${key}:-${fallback}}`;
@@ -86,7 +87,7 @@ export async function ensureTunnelOrigin(
     if (!running) await start();
     return;
   }
-  const connector = docker.getContainer('cloudflared');
+  const connector = docker.getContainer(CLOUDFLARED_CONTAINER_NAME);
   const hub = await docker.getContainer(hubName).inspect();
   const existing = running ? await connector.inspect() : undefined;
   const attached = existing?.NetworkSettings.Networks[ORIGIN];

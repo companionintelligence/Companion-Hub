@@ -54,6 +54,7 @@ import { FederatedIdentityRepository } from '@/modules/user/federated-identity.r
 import { UserRepository } from '@/modules/user/user.repository';
 import { AuthController } from '../auth.controller';
 import { AuthMiddleware } from '../auth.middleware';
+import { ProxyTrustService } from '@/modules/network/proxy-trust.service';
 import { AuthRateLimiter } from '../auth-rate-limiter';
 import { AuthService } from '../auth.service';
 import { BearerOrgMembershipCache } from '../bearer-org-membership.cache';
@@ -247,7 +248,14 @@ const APP_WIDE = [
 
 @Module({
   controllers: [AuthController],
-  providers: [...APP_WIDE, ...FAKES, AuthService, AuthRateLimiter, DidAuthService],
+  providers: [
+    ...APP_WIDE,
+    ...FAKES,
+    AuthService,
+    AuthRateLimiter,
+    { provide: ProxyTrustService, useValue: { isTunnelConnector: () => false } },
+    DidAuthService,
+  ],
 })
 class HubModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {

@@ -184,6 +184,44 @@ describe('ProxyTrustService', () => {
     expect(service.appTrustedProxyCidrs(null)).toEqual(['10.128.0.3/32', '10.128.0.4/32']);
   });
 
+  describe('the Cloudflare connector on the private origin bridge', () => {
+    const connector = (ip: string) => ({
+      NetworkSettings: { Networks: { 'ci-hub_edge': { IPAddress: '10.128.0.3' }, 'ci-hub_origin': { IPAddress: ip } } },
+    });
+
+    it('is recognised at the address it holds there, and is not a trusted hop', async () => {
+      expect(service.isTunnelConnector('10.128.0.19')).toBe(false);
+      networkInspect.mockResolvedValue(edgeNetwork);
+      containerInspect.mockResolvedValue(connector('10.128.0.19'));
+
+      await service.refresh();
+
+      expect(service.isTunnelConnector('10.128.0.19')).toBe(true);
+      expect(service.isTunnelConnector('::ffff:10.128.0.19')).toBe(true);
+      expect(service.isTrustedProxy('10.128.0.19')).toBe(false);
+      for (const other of ['10.128.0.3', '10.128.0.17', '10.128.0.18', '192.168.1.50', '', undefined]) {
+        expect(service.isTunnelConnector(other)).toBe(false);
+      }
+    });
+
+    it('is forgotten when it stops, and nothing is mistaken for it', async () => {
+      containerInspect.mockResolvedValue(connector('10.128.0.19'));
+      await service.refresh();
+
+      containerInspect.mockResolvedValue(connector(''));
+      await service.refresh();
+      expect(service.isTunnelConnector('10.128.0.19')).toBe(false);
+      expect(service.isTunnelConnector('')).toBe(false);
+
+      containerInspect.mockResolvedValue(connector('10.128.0.19'));
+      await service.refresh();
+      containerInspect.mockRejectedValue(new Error('no such container'));
+      await service.refresh();
+      expect(service.isTunnelConnector('10.128.0.19')).toBe(false);
+      expect(service.isTunnelConnector(undefined)).toBe(false);
+    });
+  });
+
   // A stopped or removed Traefik releases its Hub-network address to the next container that asks;
   // waiting for the minute's poll would leave that container trusted meanwhile.
   describe('Traefik container events', () => {
@@ -206,7 +244,7 @@ describe('ProxyTrustService', () => {
       await watched.onModuleInit();
       await vi.waitFor(() => expect(stream.listenerCount('data')).toBe(1));
       expect(getEvents).toHaveBeenCalledWith({
-        filters: { type: ['container'], container: ['traefik'], event: ['start', 'die', 'destroy'] },
+        filters: { type: ['container'], container: ['traefik', 'cloudflared'], event: ['start', 'die', 'destroy'] },
       });
       expect(watched.isTrustedProxy('172.19.0.7')).toBe(true);
 

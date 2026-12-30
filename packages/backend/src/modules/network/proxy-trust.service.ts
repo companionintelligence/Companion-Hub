@@ -7,7 +7,13 @@ import { DOCKERODE } from '../docker/constants';
 import { parseIpv4Cidr } from './cidr-overlap';
 import { traefikAddressOnAppSubnet } from './app-network-addresses';
 import { resolveEdgeHopAddress, resolveEdgeHops } from './edge-hops';
-import { DEFAULT_HUB_EDGE_TRAEFIK_IP, HUB_EDGE_NETWORK_NAME, TRAEFIK_CONTAINER_NAME } from './network-constants';
+import {
+  CLOUDFLARED_CONTAINER_NAME,
+  DEFAULT_HUB_EDGE_TRAEFIK_IP,
+  HUB_EDGE_NETWORK_NAME,
+  HUB_ORIGIN_NETWORK_NAME,
+  TRAEFIK_CONTAINER_NAME,
+} from './network-constants';
 
 /** How often the resolved hops are re-read from Docker. */
 const REFRESH_INTERVAL_MS = 60_000;
@@ -82,15 +88,18 @@ export interface ProxyTrustSnapshot {
  * matches, since Docker gives a freed address to the next container that asks.
  *
  * Not every public path runs through Traefik. Portal routes the Hub's OWN
- * hostname to `host.docker.internal:{port}`, and `tailscale serve` targets the
- * Hub's port or an app container directly; those reach their target through
- * the host or from a bridge address that is in neither set, so their
- * forwarded headers are ignored and the peer is named as it was before.
+ * hostname to `host.docker.internal:{port}`, which the connector resolves to the
+ * Hub's address on {@link HUB_ORIGIN_NETWORK_NAME}, and `tailscale serve` targets
+ * the Hub's port or an app container directly; those reach their target from a
+ * bridge address that is in neither set (or, on an older stack, through the
+ * host), so their forwarded headers are ignored and the peer is named as it was
+ * before.
  * A narrower answer, never a spoofable one. The only readers of the visitor's
  * Cloudflare header on that route are the sign-in rate limit
  * (`AuthRateLimiter.admitRequest`) and the address a sign-in names to CI
- * Portal for its own limit (`clientAddress`). Both need a key to count under,
- * not an identity.
+ * Portal for its own limit (`AuthRateLimiter.clientAddress`). Both need a key to
+ * count under, not an identity. They believe it from the connector's address on
+ * that private bridge ({@link isTunnelConnector}).
  *
  * Two consumers: `main.ts` hands Express a `trust proxy` function backed by
  * {@link isTrustedProxy}, and `AppHelpers.generateEnvFile` passes
@@ -101,6 +110,8 @@ export class ProxyTrustService implements OnModuleInit, OnModuleDestroy {
   private ranges: Range[] = [];
   /** The edge hops an app trusts: cloudflared and the Tailscale sidecar, not Traefik's edge address. */
   private appEdgeRanges: Range[] = [];
+  /** The connector's address on the private origin bridge. Kept out of {@link ranges}: it is not a trusted hop. */
+  private connectorAddress: string | null = null;
   private timer: NodeJS.Timeout | null = null;
   private resolving: Promise<string[]> | null = null;
   private readonly listeners = new Set<(snapshot: ProxyTrustSnapshot) => void>();
@@ -119,7 +130,7 @@ export class ProxyTrustService implements OnModuleInit, OnModuleDestroy {
       void this.refresh();
     }, REFRESH_INTERVAL_MS);
     this.timer.unref();
-    this.watchTraefik();
+    this.watchContainers();
   }
 
   onModuleDestroy(): void {
@@ -138,15 +149,16 @@ export class ProxyTrustService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Re-reads the hops the moment Traefik starts or stops, rather than at the next minute.
+   * Re-reads the hops the moment Traefik or the connector starts or stops, rather than at the next minute.
    *
    * A stopped or removed Traefik releases its address on the Hub network, and Docker gives it to the
    * next container that asks. Until the next read that container would be trusted to name any
    * client it liked, to the Hub (`req.ip`, which AppContainerOriginGuard matches against app
    * containers) and, through `onResolved`, to the apps. The minute's poll stays as the fallback for
-   * a stream that is down.
+   * a stream that is down. The Cloudflare connector is watched for the same reason, and so that its
+   * visitors are told apart as soon as it starts.
    */
-  private watchTraefik(): void {
+  private watchContainers(): void {
     if (this.destroyed || typeof this.docker.getEvents !== 'function') {
       return;
     }
@@ -155,7 +167,7 @@ export class ProxyTrustService implements OnModuleInit, OnModuleDestroy {
       if (!this.destroyed && !this.eventsRetry) {
         this.eventsRetry = setTimeout(() => {
           this.eventsRetry = null;
-          this.watchTraefik();
+          this.watchContainers();
         }, EVENTS_RETRY_MS);
         this.eventsRetry.unref();
       }
@@ -164,7 +176,7 @@ export class ProxyTrustService implements OnModuleInit, OnModuleDestroy {
     Promise.resolve()
       .then(() =>
         this.docker.getEvents({
-          filters: { type: ['container'], container: [TRAEFIK_CONTAINER_NAME], event: ['start', 'die', 'destroy'] },
+          filters: { type: ['container'], container: [TRAEFIK_CONTAINER_NAME, CLOUDFLARED_CONTAINER_NAME], event: ['start', 'die', 'destroy'] },
         } as Dockerode.GetEventsOptions),
       )
       .then((stream) => {
@@ -187,7 +199,7 @@ export class ProxyTrustService implements OnModuleInit, OnModuleDestroy {
         stream.on('end', retry);
       })
       .catch((error) => {
-        this.logger.debug(`Traefik events not readable: ${error instanceof Error ? error.message : String(error)}`);
+        this.logger.debug(`Traefik and cloudflared events not readable: ${error instanceof Error ? error.message : String(error)}`);
         retry();
       });
   }
@@ -233,6 +245,15 @@ export class ProxyTrustService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Whether `ip` is the Cloudflare connector on the private origin bridge, so that `CF-Connecting-IP`
+   * on the request was written by Cloudflare. Not a trusted hop: nothing else about the request is
+   * believed.
+   */
+  isTunnelConnector(ip: string | undefined | null): boolean {
+    return this.connectorAddress !== null && normalizeIpLiteral(ip) === this.connectorAddress;
+  }
+
+  /**
    * Re-read the hops from Docker. Concurrent callers share one in-flight read.
    * A lookup that fails drops what it would have vouched for until the next
    * read: not seeing Docker can narrow trust, never widen it.
@@ -260,6 +281,8 @@ export class ProxyTrustService implements OnModuleInit, OnModuleDestroy {
     if (traefik && !next.some((range) => range.cidr === traefik.cidr)) {
       next.push(traefik);
     }
+
+    this.connectorAddress = await this.readConnectorAddress();
 
     const before = this.trustedProxyCidrs().join(',');
     this.ranges = next;
@@ -347,6 +370,21 @@ export class ProxyTrustService implements OnModuleInit, OnModuleDestroy {
 
     this.logger.warn(`Edge network ${HUB_EDGE_NETWORK_NAME} has no IPv4 subnet; its hops are untrusted`);
     return [];
+  }
+
+  /**
+   * The address the running connector holds on the origin bridge. Read from the container rather than
+   * from HUB_ORIGIN_CLOUDFLARED_IP, which the stack file does not pass to the Hub. Null on a stack
+   * without that bridge, where the tunnel arrives from the host's gateway (`isThisHostAddress`).
+   */
+  private async readConnectorAddress(): Promise<string | null> {
+    try {
+      const info = await this.docker.getContainer(CLOUDFLARED_CONTAINER_NAME).inspect();
+      return normalizeIpLiteral(info.NetworkSettings?.Networks?.[HUB_ORIGIN_NETWORK_NAME]?.IPAddress);
+    } catch (error) {
+      this.logger.debug(`cloudflared container not readable: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
   }
 
   private async traefikAddress(): Promise<Range | null> {

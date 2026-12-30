@@ -2,6 +2,7 @@ import { isIP, isIPv6 } from 'node:net';
 import { TranslatableError } from '@/common/error/translatable-error';
 import { isPrivateOrLocalIp, normalizeIpLiteral } from '@/common/helpers/ip-address';
 import { isThisHostAddress } from '@/common/helpers/this-host-address';
+import { ProxyTrustService } from '@/modules/network/proxy-trust.service';
 import { HttpStatus, Injectable } from '@nestjs/common';
 
 /**
@@ -75,9 +76,9 @@ const MAX_TRACKED_KEYS = 10_000;
  *
  * The address is whatever Express resolved through the Hub's trusted-proxy configuration, so it is
  * the real client behind Traefik, not the proxy's own. The Hub's own public hostname does NOT come
- * through Traefik: Portal points that tunnel route at the published port, so it arrives from a
- * Docker bridge gateway like `localhost` does, and {@link admitRequest} names the visitor from
- * Cloudflare's header instead. Where a caller reaches the Hub through a hop the Hub does not vouch
+ * through Traefik: the tunnel's connector dials the Hub over a private bridge, so every visitor
+ * arrives from the connector's one address there (on an older stack, from the Docker bridge gateway
+ * like `localhost` does), and {@link admitRequest} names the visitor from Cloudflare's header instead. Where a caller reaches the Hub through a hop the Hub does not vouch
  * for (a Docker Desktop port mapping, an operator's own proxy without `HUB_TRUST_PROXY`), every
  * caller shares the proxy's address and therefore one budget.
  */
@@ -85,19 +86,22 @@ const MAX_TRACKED_KEYS = 10_000;
 export class AuthRateLimiter {
   private readonly hits = new Map<string, number[]>();
 
-  /** The clock. A field rather than a constructor argument so Nest has nothing to inject; tests replace it. */
+  /** The clock. A field rather than a constructor argument so Nest need not provide it; tests replace it. */
   public now: () => number = Date.now;
+
+  constructor(private readonly proxies: ProxyTrustService) {}
 
   /**
    * {@link admit} for an incoming request, keyed on who sent it.
    *
-   * A request that arrives from the host's bridge gateway and carries `CF-Connecting-IP` is limited
+   * A request that arrives from the tunnel's connector or the host's bridge gateway and carries `CF-Connecting-IP` is limited
    * as the address in that header, so a stranger on the public address spends their own budget and
    * not the budget of `localhost`, the owner's, or the next visitor's. Cloudflare sets that header
    * itself and refuses a visitor's own copy (error 1000), which is why this one and no other: a
    * visitor's `X-Forwarded-For` entries and `True-Client-IP` arrive at the Hub intact.
    *
-   * ⚠ Only for this limiter, and only from the gateway (or loopback, see `isThisHostAddress`). From
+   * ⚠ Only for this limiter, and only from the connector (`ProxyTrustService.isTunnelConnector`) or the
+   * gateway (or loopback, see `isThisHostAddress`). From
    * anywhere else the header is ignored, or anyone on the LAN could name themselves after someone
    * else. From the gateway a caller on the machine can still write it (an app container that dials
    * the host arrives from there too), so it chooses which tunnel visitor's budget it spends but not
@@ -107,7 +111,7 @@ export class AuthRateLimiter {
    * is, not who someone is.
    */
   public admitRequest(scope: AuthRateScope, request: AuthClientRequest): () => void {
-    const visitor = tunnelVisitor(request);
+    const visitor = this.tunnelVisitor(request);
 
     return visitor ? this.admit(scope, `${TUNNEL_POOL}:${addressKey(visitor)}`, TUNNEL_POOL) : this.admit(scope, authClientKey(request));
   }
@@ -158,6 +162,46 @@ export class AuthRateLimiter {
         }
       }
     };
+  }
+
+  /**
+   * The address of whoever sent `request`, as {@link admitRequest} tells callers apart: a visitor
+   * through the tunnel by `CF-Connecting-IP`, anyone else by the address Express resolved.
+   * `undefined` when the request carries no address.
+   *
+   * A sign-in the Hub passes on to CI Portal names its sender with this, so Portal can count each
+   * visitor's attempts apart from everyone else's on this Hub. It is only as trustworthy as the
+   * limiter's key, since a caller on the machine can choose it. Portal caps what one Hub may send for
+   * that reason. So this decides whose budget a sign-in spends there, never who someone is.
+   *
+   * ⚠ A PRIVATE OR LOOPBACK ADDRESS IN THE HEADER NAMES THE PEER INSTEAD. Portal keeps one budget per
+   * address a Hub names, so unlike the limiter it cannot hold a tunnel visitor apart from a LAN device
+   * with the same address. Cloudflare names a visitor by the public address it connected from, so such
+   * a header was written on this machine. Believed, it would let an app container spend a LAN device's
+   * sign-ins at Portal. Were Cloudflare ever to send one, that visitor would share the peer's budget
+   * there, as every visitor through a Hub did before.
+   */
+  public clientAddress(request: AuthClientRequest): string | undefined {
+    const visitor = this.tunnelVisitor(request);
+    const named = visitor && !isPrivateOrLocalIp(visitor, { includeUnspecified: true }) ? visitor : undefined;
+    const address = named ?? normalizeIpLiteral(request.ip ?? request.socket?.remoteAddress);
+
+    return address && isIP(address) ? address : undefined;
+  }
+
+  /** The address in `CF-Connecting-IP` when {@link admitRequest} should believe it, otherwise `undefined`. */
+  private tunnelVisitor(request: AuthClientRequest): string | undefined {
+    // The socket's peer and not `req.ip`, which `HUB_TRUST_PROXY` lets a header rewrite.
+    const peer = request.socket?.remoteAddress;
+    if (!this.proxies.isTunnelConnector(peer) && !isThisHostAddress(peer)) {
+      return undefined;
+    }
+
+    const header = request.headers?.['cf-connecting-ip'];
+    // Normalized so the key is the address alone: `isIP` also accepts a zone suffix of any length.
+    const address = typeof header === 'string' ? normalizeIpLiteral(header) : null;
+
+    return address && isIP(address) ? address : undefined;
   }
 
   private refuseIfSpent(key: string, limit: number, windowMs: number): void {
@@ -253,45 +297,6 @@ export class AuthRateLimiter {
       }
     }
   }
-}
-
-/** The address in `CF-Connecting-IP` when {@link AuthRateLimiter.admitRequest} should believe it, otherwise `undefined`. */
-function tunnelVisitor(request: AuthClientRequest): string | undefined {
-  // The socket's peer and not `req.ip`, which `HUB_TRUST_PROXY` lets a header rewrite.
-  if (!isThisHostAddress(request.socket?.remoteAddress)) {
-    return undefined;
-  }
-
-  const header = request.headers?.['cf-connecting-ip'];
-  // Normalized so the key is the address alone: `isIP` also accepts a zone suffix of any length.
-  const address = typeof header === 'string' ? normalizeIpLiteral(header) : null;
-
-  return address && isIP(address) ? address : undefined;
-}
-
-/**
- * The address of whoever sent `request`, as {@link AuthRateLimiter.admitRequest} tells callers apart:
- * a visitor through the tunnel by `CF-Connecting-IP`, anyone else by the address Express resolved.
- * `undefined` when the request carries no address.
- *
- * A sign-in the Hub passes on to CI Portal names its sender with this, so Portal can count each
- * visitor's attempts apart from everyone else's on this Hub. It is only as trustworthy as the
- * limiter's key, since a caller on the machine can choose it. Portal caps what one Hub may send for
- * that reason. So this decides whose budget a sign-in spends there, never who someone is.
- *
- * ⚠ A PRIVATE OR LOOPBACK ADDRESS IN THE HEADER NAMES THE PEER INSTEAD. Portal keeps one budget per
- * address a Hub names, so unlike the limiter it cannot hold a tunnel visitor apart from a LAN device
- * with the same address. Cloudflare names a visitor by the public address it connected from, so such
- * a header was written on this machine. Believed, it would let an app container spend a LAN device's
- * sign-ins at Portal. Were Cloudflare ever to send one, that visitor would share the peer's budget
- * there, as every visitor through a Hub did before.
- */
-export function clientAddress(request: AuthClientRequest): string | undefined {
-  const visitor = tunnelVisitor(request);
-  const named = visitor && !isPrivateOrLocalIp(visitor, { includeUnspecified: true }) ? visitor : undefined;
-  const address = named ?? normalizeIpLiteral(request.ip ?? request.socket?.remoteAddress);
-
-  return address && isIP(address) ? address : undefined;
 }
 
 /**

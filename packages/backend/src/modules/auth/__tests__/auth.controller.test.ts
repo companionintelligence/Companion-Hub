@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mock, type MockProxy } from 'vitest-mock-extended';
 import { TranslatableError } from '@/common/error/translatable-error';
 import { AuthController } from '../auth.controller';
+import { ProxyTrustService } from '@/modules/network/proxy-trust.service';
 import { AuthRateLimiter } from '../auth-rate-limiter';
 import { ForwardAuthIdentityResolver } from '../forward-auth-identity.resolver';
 import { ForwardAuthSecretResolver } from '../forward-auth-secret.resolver';
@@ -131,6 +132,7 @@ describe('AuthController', () => {
         SessionUserCache,
         // Real instance: the limits are what the rate-limit tests assert.
         AuthRateLimiter,
+        { provide: ProxyTrustService, useValue: mock<ProxyTrustService>() },
       ],
     }).compile();
 
@@ -5730,6 +5732,7 @@ describe('AuthController — GET /api/auth/favicon.png, real HTTP dispatch', () 
         // Memory's answer about an API key; tests that care set what Memory would answer.
         { provide: MemoryApiKeyCheck, useValue: mock<MemoryApiKeyCheck>() },
         AuthRateLimiter,
+        { provide: ProxyTrustService, useValue: mock<ProxyTrustService>() },
       ],
     }).compile();
 
@@ -5784,6 +5787,7 @@ describe('AuthController — POST /api/auth/portal/desktop-waiting, real HTTP di
         // Memory's answer about an API key; tests that care set what Memory would answer.
         { provide: MemoryApiKeyCheck, useValue: mock<MemoryApiKeyCheck>() },
         AuthRateLimiter,
+        { provide: ProxyTrustService, useValue: mock<ProxyTrustService>() },
       ],
     }).compile();
 
