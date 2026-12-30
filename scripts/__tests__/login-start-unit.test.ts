@@ -138,33 +138,75 @@ describe('login-start script', () => {
     return `failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: error mounting "${src}" to rootfs at "/data/.env": mount src=${src}, dst=/data/.env, dstFd=/proc/thread-self/fd/14, flags=MS_BIND|MS_REC: not a directory: Are you trying to mount a directory onto a file (or vice-versa)? Check if the specified host path exists and is the expected type`;
   }
 
-  function runScript(containers: Record<string, string>, options: { dockerUp?: boolean } = {}) {
+  function addressError(address: string): string {
+    return `failed to set up container networking: driver failed programming external connectivity on endpoint ci-hub (adf98174e978099b6b044a2b27ddec8de57caa5f6267e2ab69348f676f0535d6): failed to bind host port ${address}/tcp: cannot assign requested address`;
+  }
+
+  const ALL_NETWORKS = ['ci-hub_network', 'ci-os-hub_network', 'ci-hub_internal', 'ci-hub_edge'];
+  const TAILNET_IP = '100.64.0.2';
+
+  interface RunOptions {
+    dockerUp?: boolean;
+    /** The networks ci-hub is still on. */
+    joined?: string[];
+    /** The networks that exist. */
+    existing?: string[];
+    /** How many `sleep`s pass before this machine has the Tailscale address. */
+    addressAfterSleeps?: number;
+    connectFails?: boolean;
+  }
+
+  function runScript(containers: Record<string, string>, options: RunOptions = {}) {
     const bin = path.join(home, 'bin');
     const inspectDir = path.join(home, 'inspect');
     mkdirSync(bin);
     mkdirSync(inspectDir);
     const ids = Object.keys(containers);
     for (const id of ids) writeFileSync(path.join(inspectDir, id), containers[id] as string);
-    const startLog = path.join(home, 'started');
+    const log = path.join(home, 'calls');
+    const sleeps = path.join(home, 'sleeps');
+    const fib = path.join(home, 'fib_trie');
+    const loopback = '           |-- 127.0.0.1\n              /32 host LOCAL\n';
+    const withTailnet = `${loopback}        |-- ${TAILNET_IP}\n           /32 host LOCAL\n`;
+    // The same address as a route to another machine is not this machine's address.
+    writeFileSync(fib, options.addressAfterSleeps ? `${loopback}        |-- ${TAILNET_IP}\n           /32 link UNICAST\n` : withTailnet);
+    writeFileSync(path.join(home, 'fib_later'), withTailnet);
     writeFileSync(
       path.join(bin, 'docker'),
       `#!/bin/sh
+case "$1 $2" in
+  "network inspect") case " ${(options.existing ?? ALL_NETWORKS).join(' ')} " in *" $3 "*) exit 0 ;; *) exit 1 ;; esac ;;
+  "network connect") echo "$*" >>"${log}"; exit ${options.connectFails ? 1 : 0} ;;
+esac
 case "$1" in
   info) ${options.dockerUp === false ? 'exit 1' : 'exit 0'} ;;
   ps) case "$*" in *status=exited*) printf '%s\\n' ${ids.join(' ')} ;; esac ;;
-  inspect) cat "${inspectDir}/$4" ;;
-  start) echo "$2" >>"${startLog}" ;;
+  inspect)
+    case "$3" in
+      *PortBindings*) echo '127.0.0.1 ${TAILNET_IP} ' ;;
+      *NetworkSettings*) echo '${(options.joined ?? ALL_NETWORKS).join(' ')} ' ;;
+      *) cat "${inspectDir}/$4" ;;
+    esac ;;
+  start) echo "$*" >>"${log}" ;;
 esac
 `,
     );
-    writeFileSync(path.join(bin, 'sleep'), '#!/bin/sh\nexit 0\n');
+    writeFileSync(
+      path.join(bin, 'sleep'),
+      `#!/bin/sh
+echo x >>"${sleeps}"
+[ "$(wc -l <"${sleeps}")" -ne ${options.addressAfterSleeps ?? -1} ] || cp "${path.join(home, 'fib_later')}" "${fib}"
+`,
+    );
     chmodSync(path.join(bin, 'docker'), 0o755);
     chmodSync(path.join(bin, 'sleep'), 0o755);
     const scriptFile = path.join(home, 'login-start.sh');
     writeFileSync(scriptFile, renderLoginStartScript());
-    const result = spawnSync('sh', [scriptFile], { env: { PATH: `${bin}:/usr/bin:/bin` }, encoding: 'utf8' });
-    const started = existsSync(startLog) ? readFileSync(startLog, 'utf8').split('\n').filter(Boolean) : [];
-    return { status: result.status, stdout: result.stdout, started };
+    const result = spawnSync('sh', [scriptFile], { env: { PATH: `${bin}:/usr/bin:/bin`, COMPANION_HUB_FIB_TRIE: fib }, encoding: 'utf8' });
+    const lines = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : []);
+    const calls = lines(log);
+    const started = calls.filter((c) => c.startsWith('start ')).map((c) => c.slice('start '.length));
+    return { status: result.status, stdout: result.stdout, calls, started, sleeps: lines(sleeps).length };
   }
 
   it('starts the Hub first, then the rest that missed a bind mount at boot', () => {
@@ -196,6 +238,54 @@ esac
     expect(status).toBe(0);
     expect(started).toEqual([]);
     expect(stdout).toContain(`left ci-hub stopped: ${missing} is still missing`);
+  });
+
+  const addressHub = { c1: `/ci-hub|unless-stopped|${addressError(`${TAILNET_IP}:5002`)}` };
+
+  it('waits for the Tailscale address, puts back the lost network, then starts the Hub once', () => {
+    const { status, calls, sleeps, stdout } = runScript(addressHub, {
+      addressAfterSleeps: 3,
+      joined: ALL_NETWORKS.filter((n) => n !== 'ci-hub_internal'),
+    });
+    expect(status).toBe(0);
+    expect(sleeps).toBe(3);
+    expect(calls).toEqual(['network connect --alias ci-hub --ip 10.128.0.10 ci-hub_internal ci-hub', 'start ci-hub']);
+    expect(stdout).toContain('put ci-hub back on ci-hub_internal');
+    expect(stdout).toContain('started ci-hub, whose address was not up at boot');
+  });
+
+  it('never tries a start while the address is missing, since each failure drops a network', () => {
+    const { status, calls, stdout } = runScript(addressHub, { addressAfterSleeps: 1000 });
+    expect(status).toBe(0);
+    expect(calls).toEqual([]);
+    expect(stdout).toContain(`left ci-hub stopped: this machine does not have the address ${TAILNET_IP}`);
+  });
+
+  it('waits for the address too when the file was what failed at boot', () => {
+    const present = path.join(home, 'env');
+    writeFileSync(present, '');
+    const { started, sleeps } = runScript({ c1: `/ci-hub|unless-stopped|${mountError(present)}` }, { addressAfterSleeps: 2 });
+    expect(started).toEqual(['ci-hub']);
+    expect(sleeps).toBe(2);
+  });
+
+  it('skips a network this install does not have', () => {
+    const { calls } = runScript(addressHub, { joined: [], existing: ['ci-hub_network'] });
+    expect(calls).toEqual([
+      'network connect --gw-priority 1 --alias ci-hub --alias ci-os-hub --alias host.docker.internal ci-hub_network ci-hub',
+      'start ci-hub',
+    ]);
+  });
+
+  it('leaves the Hub stopped when a network cannot be put back', () => {
+    const { started, stdout } = runScript(addressHub, { joined: [], connectFails: true });
+    expect(started).toEqual([]);
+    expect(stdout).toContain('could not put it back on ci-hub_network. `cihub restart` repairs it');
+  });
+
+  it('leaves another container with an address error alone', () => {
+    const { calls } = runScript({ c1: `/some-app|unless-stopped|${addressError(`${TAILNET_IP}:80`)}` });
+    expect(calls).toEqual([]);
   });
 
   it('exits 0 without starting anything when Docker never answers', () => {

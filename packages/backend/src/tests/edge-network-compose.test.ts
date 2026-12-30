@@ -60,6 +60,24 @@ describe.each(COMPOSE_COPIES)('%s edge network', (relativePath) => {
     expect(compose.services['hub-tailscale'].networks.ci_hub_edge).toEqual({ ipv4_address: '${HUB_EDGE_TAILSCALE_IP:-10.128.0.4}' });
   });
 
+  it('gives ci-hub the networks the login-start script puts it back on after a failed boot', () => {
+    type Endpoint = { gw_priority?: number; aliases?: string[]; ipv4_address?: string } | null;
+    const expected = Object.entries(compose.services['ci-hub'].networks as Record<string, Endpoint>)
+      // `ensureTunnelOrigin` puts the Hub back on this one itself.
+      .filter(([key]) => key !== 'ci_hub_origin')
+      .map(([key, endpoint]) =>
+        [
+          compose.networks[key].name,
+          ...(endpoint?.gw_priority ? ['--gw-priority', endpoint.gw_priority] : []),
+          ...['ci-hub', ...(endpoint?.aliases ?? [])].flatMap((alias) => ['--alias', alias]),
+          ...(endpoint?.ipv4_address ? ['--ip', endpoint.ipv4_address.replace(/^\$\{\w+:-(.+)\}$/, '$1')] : []),
+        ].join(' '),
+      );
+    const script = readFileSync(path.join(REPO_ROOT, 'scripts/login-start/companion-hub-login-start.sh'), 'utf-8');
+    const listed = /<<EOF\n([\s\S]*?)\nEOF\n/.exec(script)?.[1]?.split('\n');
+    expect(listed?.sort()).toEqual(expected.sort());
+  });
+
   it('keeps the Hub origin private and the host publish independent of the tunnel', () => {
     expect(originMode(compose)).toBe('private');
     expect(compose.services['ci-hub'].ports).toEqual(['127.0.0.1:${API_PORT:-5002}:5002', '${HUB_TAILNET_IP:-127.0.0.1}:${API_PORT:-5002}:5002']);
