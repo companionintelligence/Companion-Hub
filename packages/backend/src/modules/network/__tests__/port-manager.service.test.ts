@@ -121,6 +121,12 @@ describe('PortManagerService', () => {
     expect(available).toBe(false);
   });
 
+  it('never gives an app the port the desktop app takes for the Hub in development', async () => {
+    const [allocation] = await service.allocatePorts('testapp:store' as AppUrn, [{ containerPort: 8080, label: 'main', preferredHostPort: 5005 }]);
+
+    expect(allocation?.hostPort).toBeGreaterThanOrEqual(10000);
+  });
+
   it('should reject already-allocated ports', async () => {
     await service.allocatePorts('testapp:store' as AppUrn, [{ containerPort: 8080, label: 'main', preferredHostPort: 15000 }]);
 
