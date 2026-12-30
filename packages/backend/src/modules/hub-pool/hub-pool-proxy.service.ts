@@ -115,6 +115,7 @@ import {
   optionsNumCtx,
   withOllamaOutputLimit,
 } from './ollama-native-chat';
+import { isModelUnloadRequest, MODEL_MANAGEMENT_REFUSED } from './model-unload-request';
 import { lemonadeChatPlan, nativeChatResponseFromOpenAi } from './lemonade-native-chat';
 import {
   MAX_JUDGED_BODY_BYTES,
@@ -2748,6 +2749,10 @@ export class PoolProxyService {
     callerBudgetMs?: number;
   }): Promise<void> {
     const { res, callerBudgetMs } = params;
+    if (isModelUnloadRequest(params.path, params.body)) {
+      res.status(403).json({ error: MODEL_MANAGEMENT_REFUSED });
+      return;
+    }
     const watch = watchClient(res);
     let timer: NodeJS.Timeout | undefined;
     try {

@@ -233,7 +233,7 @@ export interface PoolStatusSummary {
     poolPressureWeight?: number;
     /**
      * Default on. When on, apps are handed this Hub's pool proxy even with no peer connected, so
-     * their calls reach the routing log; when off, a peerless Hub hands them their engines directly.
+     * their calls reach the routing log; when off, a peerless Hub leaves them on an endpoint the operator set.
      * See `unloggedCalls`.
      */
     poolRouteAppsAlways?: boolean;

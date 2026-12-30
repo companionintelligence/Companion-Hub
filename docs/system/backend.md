@@ -1030,7 +1030,7 @@ Ollama's registry refuses a build to an Ollama older than the version in the bui
 
 oMLX does not list the catalog's `mlx-community/<name>`. Measured on oMLX 0.7.3.dev1 with one 4-bit model laid out each way, `GET /v1/models` names a model after its directory (`<name>`, whether the model sits directly in the model directory or under an `mlx-community/` folder), as `mlx-community--<name>` when it comes from the Hugging Face cache, or by the `model_alias` the operator set in place of either. The Hub counts a catalog row as installed under either of the first two names, ignoring case as oMLX does when it resolves a request. Where a name carries an organization (`mlx-community--<name>`) it must be the catalog's: another publisher's cache entry of the same name is another model. The Hub hands apps, and sends in requests, the name oMLX lists: the cache answers `mlx-community/<name>` with a 404 (or, with oMLX's `model_fallback` on, serves its default model), while both directory layouts accept it. The matching is `servedOmlxId` and `omlxModelsMatch` in `common/helpers/omlx-model-id.ts`. The installed checks, the load path, a tracked model looked up by the name an app sends, the chat and utility handouts, `auto` model resolution, the router's request model and `OmlxBackend.isModelLoaded` go through it. oMLX lists the models it has discovered, loaded or not, less any the operator hid, so "listed" is as much as a probe can say. A model behind an alias is listed only as the alias and is not matched to its row. Not covered: a request for an untracked row by the catalog's spelling at the Hub's own `/v1` routes, the vision handout, and the pool, where each node advertises the name its oMLX lists, so a request or a handout that carries the catalog's spelling finds no node.
 
-The Hub downloads oMLX models itself. `OmlxBackend.pullModel` starts `POST /admin/api/hf/download` with the catalog's Hugging Face repo, reads `GET /admin/api/hf/tasks` once a second for progress, and then waits up to 60 seconds for `/v1/models` to list the model, asking oMLX to rescan (`POST /admin/api/reload`) once if it is slow to appear. A task that fails or is cancelled fails the pull with oMLX's own error, and a pull is `pulled` only once oMLX lists the model. If oMLX already runs a download of the same repo, the pull follows that one, and so it does when a restarted oMLX resumes the download under a new task id. oMLX's admin API takes only its main key, so the Hub keeps one: `inferenceOmlxApiKey` in settings.json, saved through `omlxApiKey` on `PATCH /api/inference/preferences` and reported masked like the vLLM key, under the same rule that a save which moves oMLX to another server drops it. `OmlxBackend.getApiKey` sends the saved key, else `OMLX_API_KEY`, on its own `/v1` probes, its proxied requests and the admin API, and only to the configured oMLX server. Apps are never handed the saved key, because it also opens oMLX's admin API: an app that talks to oMLX directly gets `OMLX_API_KEY` or the placeholder. When the admin API answers 401 or 403 the pull fails with what to do: with no key, set one on oMLX's own page (`http://localhost:8000/admin` for the default server) and enter it in Settings > AI; with a key oMLX rejects, enter the one oMLX uses. The desktop app gives oMLX a key through oMLX's first-key setup when it installs oMLX, and the oMLX card offers to do the same for an oMLX that runs without one (see `docs/system/desktop.md`). An app's pre-pull still skips oMLX, so only the models an operator picks in setup or Settings > AI are downloaded. The disk check before a pull measures the Hub's own disk, which on a Mac is Docker's, not the Mac's where oMLX stores models; Ollama on a Mac has the same gap.
+The Hub downloads oMLX models itself. `OmlxBackend.pullModel` starts `POST /admin/api/hf/download` with the catalog's Hugging Face repo, reads `GET /admin/api/hf/tasks` once a second for progress, and then waits up to 60 seconds for `/v1/models` to list the model, asking oMLX to rescan (`POST /admin/api/reload`) once if it is slow to appear. A task that fails or is cancelled fails the pull with oMLX's own error, and a pull is `pulled` only once oMLX lists the model. If oMLX already runs a download of the same repo, the pull follows that one, and so it does when a restarted oMLX resumes the download under a new task id. oMLX's admin API takes only its main key, so the Hub keeps one: `inferenceOmlxApiKey` in settings.json, saved through `omlxApiKey` on `PATCH /api/inference/preferences` and reported masked like the vLLM key, under the same rule that a save which moves oMLX to another server drops it. `OmlxBackend.getApiKey` sends the saved key, else `OMLX_API_KEY`, on its own `/v1` probes, its proxied requests and the admin API, and only to the configured oMLX server. Apps are never handed either key: they reach oMLX through the Hub's proxy, with a placeholder. When the admin API answers 401 or 403 the pull fails with what to do: with no key, set one on oMLX's own page (`http://localhost:8000/admin` for the default server) and enter it in Settings > AI; with a key oMLX rejects, enter the one oMLX uses. The desktop app gives oMLX a key through oMLX's first-key setup when it installs oMLX, and the oMLX card offers to do the same for an oMLX that runs without one (see `docs/system/desktop.md`). An app's pre-pull still skips oMLX, so only the models an operator picks in setup or Settings > AI are downloaded. The disk check before a pull measures the Hub's own disk, which on a Mac is Docker's, not the Mac's where oMLX stores models; Ollama on a Mac has the same gap.
 
 `GET /api/inference/lemonade/status` says how the probe failed (`failureMode`: `refused`, `filtered`, `dns`, `auth` for a 401 or 403, or `none`), the host platform, whether the Hub holds `LEMONADE_API_KEY`, and `firewallCommands` for the host's firewall, which admit both the Hub's network and the app subnet (`10.128.0.0/9`) to Lemonade's port. The setup card shows the rebind to `0.0.0.0` only for a refused or unclassified probe on Linux, and always with an API-key step, because the bind alone leaves Lemonade open to the network with no authentication.
 
@@ -1115,6 +1115,12 @@ keys `LLM_API_BASE`, `LLM_API_KEY`, `LLM_DEFAULT_CHAT_MODEL`, `LLM_DEFAULT_EMBED
   `hub-public` router. A refusal is a 403 with a warn line naming the path and the reason
   (`tunnel-marker`, `forwarded-hop`, or `public-address`); an app that sees one is reaching the Hub
   through its public hostname instead of the Docker network.
+- **Through the Hub's proxy.** Every URL an app is given is this Hub's pool proxy
+  (`InferenceEndpointService.resolvePoolRouting`), whichever engine runs the models and also with
+  `poolRouteAppsAlways` off. Its `CI_LLM_API_KEY` is a placeholder, never the engine's key. Two
+  exceptions: a decode or encode endpoint the operator set on another server, while that switch is off
+  and no peer is connected, and an app that may
+  [manage models](#models-an-app-may-manage).
 - **Requirements.** `app-inference-requirements.ts` is the per-app table: Hermes needs tool calling
   and a 64000-token window, and OpenClaw and CI-Mentra need tool calling. Each is keyed under its
   bootstrap slug (`hermes-agent`, `openclaw`, `ci-mentra`) and its installed app name (`ci-hermes`,
@@ -1207,6 +1213,38 @@ keys `LLM_API_BASE`, `LLM_API_KEY`, `LLM_DEFAULT_CHAT_MODEL`, `LLM_DEFAULT_EMBED
   model the setup wizard unticked) neither moves the apps nor records a kept model. Tests:
   `ai-app-inference-refresh.service.test.ts` ("when the chosen chat model does not download"),
   `kept-chat-models.service.test.ts`.
+
+### Models an app may manage
+
+An engine's own address takes, with no credential, the calls that download, delete, copy and unload
+models as well as the ones that run them. The proxy serves only the second kind, for Ollama's own
+routes (`api/generate`, `api/chat`, `api/embed`, `api/embeddings`, `api/tags`, `api/ps`, `api/show`,
+`api/version`) and for `v1/*`. It answers 403 to `api/pull`, `api/push`, `api/create`, `api/copy`,
+`api/delete` and `api/blobs`, and to a request that only unloads a model: no prompt, and a
+`keep_alive` of 0 (`model-unload-request.ts`). Loading a model for use, `keep_alive` and `num_ctx`
+work as on the engine. A request with a prompt and a `keep_alive` of 0 is answered, and Ollama then
+unloads the model.
+
+An app that manages models itself sets `hub_integration.manage_models: true`. It counts only for an app
+from the official store, by the store the Hub recorded at install (`mayManageModels` in
+`inference/model-management-permission.ts`). While Ollama is the active engine, that app's
+`ollama_host` is Ollama's own address, and so is its `ollama_embed_host` when Ollama embeds. Its
+OpenAI-compatible URLs stay on the proxy. A model only a pool peer holds is therefore reached through
+`llm_base_url`, not `ollama_host`. The other engines have no such address: their models are managed in
+Settings > AI. Two installed apps that share a `bootstrap.env` slug need the field in both listings.
+
+An app that holds an engine's address from an older Hub gets the proxy's when its env is next written,
+which the check after a Hub update brings about.
+
+**What this does not close.** An engine that runs on the Hub's own machine listens on every interface,
+because the Hub reaches it through Docker's gateway, and so can any container. An app that goes looking
+for the engine there, or whose listing falls back to `http://host.docker.internal:11434`, still finds
+it. The Hub can't close that from inside its container: it takes a firewall rule on the host, or an
+engine that asks for a key.
+
+Tests: `inference-endpoint.service.test.ts`, `inference-env-resolver.test.ts`,
+`app-credentials.service.test.ts`, `model-management-permission.test.ts`,
+`model-unload-request.test.ts`, `hub-pool.controller.test.ts`.
 
 ## Model loads
 

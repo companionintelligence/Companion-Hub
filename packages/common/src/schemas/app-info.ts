@@ -235,6 +235,14 @@ export const hubIntegrationSchema = z
      */
     cloud_ai_keys: z.array(z.string().max(64)).max(16).optional(),
     /**
+     * True when this app downloads, deletes or unloads the AI models on the Hub itself, such as a
+     * model manager. It then gets Ollama's own address as `ollama_host` while Ollama is the Hub's
+     * AI engine. An app that leaves this out gets addresses that only run models.
+     *
+     * Only an app from the official store is given it (`mayManageModels` in the backend).
+     */
+    manage_models: z.boolean().optional(),
+    /**
      * Opt-in Portal OIDC issuer injection. Apps that "Sign in with CI-Portal"
      * must authenticate against the *paired* Portal IdP (CI_CLOUD_URL), not a
      * hardcoded default — otherwise an exposed app is redirected to the wrong

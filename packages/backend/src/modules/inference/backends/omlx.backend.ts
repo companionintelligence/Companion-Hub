@@ -56,15 +56,6 @@ function omlxAdminPageUrl(baseUrl: string): string {
   }
 }
 
-/**
- * The oMLX key an app that talks to oMLX directly is handed: OMLX_API_KEY, never the key saved in
- * Settings. That one is oMLX's main key, and it would let any app change oMLX's settings or delete
- * its models. An oMLX the desktop app installed keeps `/v1` open without a key, as it was before.
- */
-export function omlxAppApiKey(): string | undefined {
-  return process.env.OMLX_API_KEY?.trim() || undefined;
-}
-
 /** How often a download's progress is read. oMLX's own page reads it every 500 ms. */
 const OMLX_DOWNLOAD_POLL_MS = 1000;
 

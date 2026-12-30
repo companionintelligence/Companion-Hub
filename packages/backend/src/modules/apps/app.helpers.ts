@@ -49,6 +49,7 @@ import { ApiKeyService } from '../api-keys/api-key.service';
 import type { ApiKeyScope } from '../api-keys/api-key.scopes';
 import { isOfficialStoreApp } from './official-store.predicate';
 import { cloudKeyProvidersFor } from '../inference/cloud-key-permission';
+import { mayManageModels } from '../inference/model-management-permission';
 import { MemoryConnectionService } from '../memory-connect/memory-connection.service';
 import { GATEWAY_API_PREFIX } from '../memory-connect/memory-exchange.client';
 import { isMemoryProviderApp } from '../memory-connect/memory-provider.predicate';
@@ -544,6 +545,7 @@ export class AppHelpers {
       appSlug: appName,
       minContextLength: appMinContextLength(appName),
       cloudKeyProviders: cloudKeyProvidersFor({ urn: appUrn, hub_integration: config.hub_integration }),
+      mayManageModels: mayManageModels({ urn: appUrn, hub_integration: config.hub_integration }),
     });
     if (hasInferenceMapping(config)) {
       applyHubInferenceEnv({ hubIntegration: config.hub_integration, aiEnv, envMap: entries });

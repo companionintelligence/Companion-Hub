@@ -13,7 +13,6 @@ import {
   OMLX_CUDA_HELPER_RUN_COMMAND,
   OMLX_NOT_APPLE_SILICON_ERROR,
   OmlxBackend,
-  omlxAppApiKey,
 } from '../backends/omlx.backend';
 
 // Only `get` and `post` are faked. `isAxiosError` stays real, so the 401 cases below are classified
@@ -374,15 +373,6 @@ describe('OmlxBackend', () => {
 
       expect(backend.getApiKey()).toBe('saved-key');
       expect(backend.getApiKey('typed-key')).toBe('typed-key');
-    });
-
-    it("never hands an app the saved key, which is oMLX's main key", () => {
-      configuration.getInferencePreferences.mockReturnValue(preferences(null, 'saved-key'));
-      delete process.env.OMLX_API_KEY;
-      expect(omlxAppApiKey()).toBeUndefined();
-
-      process.env.OMLX_API_KEY = ' env-key ';
-      expect(omlxAppApiKey()).toBe('env-key');
     });
 
     it('sends the saved key on the health probe of the configured server', async () => {

@@ -784,6 +784,7 @@ export type MyAppsDto = {
                 };
                 llm_base_url_strip_v1?: boolean;
                 cloud_ai_keys?: Array<string>;
+                manage_models?: boolean;
                 oidc?: {
                     issuer_env: string;
                     issuer_path?: string;
@@ -1067,6 +1068,7 @@ export type GuestAppsDto = {
                 };
                 llm_base_url_strip_v1?: boolean;
                 cloud_ai_keys?: Array<string>;
+                manage_models?: boolean;
                 oidc?: {
                     issuer_env: string;
                     issuer_path?: string;
@@ -1419,6 +1421,7 @@ export type GetAppDto = {
             };
             llm_base_url_strip_v1?: boolean;
             cloud_ai_keys?: Array<string>;
+            manage_models?: boolean;
             oidc?: {
                 issuer_env: string;
                 issuer_path?: string;

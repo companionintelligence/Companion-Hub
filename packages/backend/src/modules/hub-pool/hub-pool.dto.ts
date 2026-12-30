@@ -244,8 +244,9 @@ const hubPoolPreferencesSchema = z.object({
   poolSlotAwareness: z.number().int().min(MIN_POOL_SLOT_AWARENESS).max(MAX_POOL_SLOT_AWARENESS).optional(),
   /**
    * Point every app at this Hub's proxy even with no peer paired, so one place sees all inference
-   * on the node and can keep the resident model resident. On by default; off returns apps to the
-   * engine's direct URL unless a peer is connected. Applies when an app's env is next generated.
+   * on the node and can keep the resident model resident. On by default; off, with no peer
+   * connected, apps keep a decode or encode endpoint set in Settings. This Hub's own engines are always
+   * reached through the proxy. Applies when an app's env is next generated.
    */
   poolRouteAppsAlways: z.boolean().optional(),
   /**

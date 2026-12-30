@@ -5,7 +5,6 @@ import { ConfigurationService } from '@/core/config/configuration.service';
 import { ModelRegistryService } from './model-registry.service';
 import { HardwareInspectorService } from './hardware-inspector.service';
 import { OllamaBackend } from './backends/ollama.backend';
-import { omlxAppApiKey } from './backends/omlx.backend';
 import { CloudFallbackService } from './cloud-fallback.service';
 import { cloudProvidersForApp } from './cloud-key-permission';
 import { buildCloudProviderEnv } from './cloud-provider-env';
@@ -27,7 +26,7 @@ import {
   selectPoolChatModel,
 } from './app-model-handout';
 import { handoutCeilingMb, MemoryManagerService, modelMemoryCeilingMb } from './memory-manager.service';
-import { appBearerFor } from './engine-credential-scope';
+import { BACKEND_API_KEY } from './engine-credential-scope';
 import { catalogEmbedsOn, embedderEngineId, embeddingBackendFor, pickEmbeddingModel } from './embedder-handout';
 import { pickUtilityModel } from './utility-handout';
 import { installedDefaultChatModel, onboardingTier } from './default-chat-model-handout';
@@ -45,9 +44,8 @@ export interface StandardizedAiEnv {
   /** OpenAI-compatible base URL (Ollama `/v1`, the pool proxy, or a cloud provider). */
   CI_LLM_BASE_URL?: string;
   /**
-   * API key for the base URL. The engine's key only when the base URL is that engine; the backend's
-   * placeholder (`"ollama"`, `"vllm"`, …) when it is this Hub's proxy or a decode override on
-   * another server. See `appBearerFor`.
+   * API key for the base URL: a cloud provider's, or the backend's placeholder (`"ollama"`,
+   * `"vllm"`, …). Never the engine's own key. See `BACKEND_API_KEY`.
    */
   CI_LLM_API_KEY?: string;
   /** Default chat/general LLM backend model ID, if available. */
@@ -111,6 +109,11 @@ export interface InferenceEnvResolveOptions {
    * the app then gets no cloud key, and is not pointed at a cloud provider while local AI is down.
    */
   cloudKeyProviders?: readonly CloudProviderType[];
+  /**
+   * Whether this app may manage models (`mayManageModels`). It then keeps the engine's own address as
+   * its native Ollama host; its OpenAI-compatible addresses go through the proxy like any other app's.
+   */
+  mayManageModels?: boolean;
 }
 
 /**
@@ -161,12 +164,12 @@ export class InferenceEnvResolver {
     // Whose model list `backendHealth` is, when the engine answered: see `trackedPullCounts`.
     const listedBy = backendReady ? backendType : null;
 
-    // Multi-Hub pooling: once any peer is connected, the app's requests go through this Hub's pool
-    // proxy, so the chat model comes from what the pool serves — see selectPoolChatModel. Decided
-    // before the "backend not ready" exit, because a node whose own backend is down but whose
-    // peers are healthy used to hand its apps no inference env at all.
+    // The app's requests go through this Hub's pool proxy. Once any peer is connected, the chat model
+    // comes from what the pool serves — see selectPoolChatModel. Decided before the "backend not ready"
+    // exit, because a node whose own backend is down but whose peers are healthy used to hand its apps no
+    // inference env at all.
     const poolRouting = await this.endpoints.resolvePoolRouting('InferenceEnvResolver');
-    const poolChoice = poolRouting?.spansPeers
+    const poolChoice = poolRouting.spansPeers
       ? selectPoolChatModel({
           appSlug: appLabel,
           inventory: poolRouting.inventory,
@@ -180,7 +183,7 @@ export class InferenceEnvResolver {
     // `spansPeers`, not `poolRouting`: with `poolRouteAppsAlways` on and no peer connected the
     // proxy fronts this node's own backends, so a local backend that is down leaves the pool with
     // nothing to serve either — bail exactly as a peerless Hub did before.
-    if (!backendReady && !poolChoice?.engineId && (fallbackCloud || !poolRouting?.spansPeers)) {
+    if (!backendReady && !poolChoice?.engineId && (fallbackCloud || !poolRouting.spansPeers)) {
       if (fallbackCloud) {
         const env: StandardizedAiEnv = {
           CI_INFERENCE_BACKEND: 'cloud',
@@ -206,10 +209,6 @@ export class InferenceEnvResolver {
     const decodeOverride = preferences.preferredDecodeEndpoint?.trim();
     const decodeOrigin = decodeOverride?.replace(/\/$/, '').replace(/\/v1$/, '');
     const baseUrl = decodeOrigin ? `${decodeOrigin}/v1` : `${backendBaseUrl}/v1`;
-    // The engine's own credential. It goes into the env only if the app ends up talking to the
-    // engine directly, which is decided after pool routing below.
-    const configuredVllmKey = preferences.preferredVllmApiKey?.trim();
-    const engineKey = (backendType === 'vllm' && configuredVllmKey) || (backendType === 'omlx' ? omlxAppApiKey() : backend.getApiKey?.()?.trim());
 
     // ── Chat model ────────────────────────────────────────────────────────
     let chatCurated: CuratedModel | undefined;
@@ -430,18 +429,20 @@ export class InferenceEnvResolver {
       'InferenceEnvResolver',
     );
     env.CI_LLM_BASE_URL = routed.openAiBaseUrl;
-    if (env.OLLAMA_HOST) env.OLLAMA_HOST = routed.ollamaHost;
+    if (env.OLLAMA_HOST && !options?.mayManageModels) env.OLLAMA_HOST = routed.ollamaHost;
     if (env.CI_OLLAMA_EMBED_HOST && routed.ollamaEmbedHost) {
-      env.CI_OLLAMA_EMBED_HOST = routed.ollamaEmbedHost;
+      // Kept with the host above: a listing may map both to one variable.
+      const keepsEngine = options?.mayManageModels && env.CI_OLLAMA_EMBED_HOST === env.OLLAMA_HOST;
+      if (!keepsEngine) env.CI_OLLAMA_EMBED_HOST = routed.ollamaEmbedHost;
       env.CI_EMBEDDING_BASE_URL = `${routed.ollamaEmbedHost.replace(/\/$/, '')}/v1`;
     }
-    // Against the URL the app is actually handed: through the pool proxy, or to a decode override
-    // on another server, the engine key would reach a server it does not belong to.
-    env.CI_LLM_API_KEY = appBearerFor({ endpointUrl: env.CI_LLM_BASE_URL, backendType, engineUrl: backendBaseUrl, engineKey });
+    // Never the engine's own key: the proxy doesn't read it, and a decode override on another server
+    // is not where it belongs.
+    env.CI_LLM_API_KEY = BACKEND_API_KEY[backendType];
 
     this.logger.info(
       `[InferenceEnvResolver] backend=${backendType} chat=${chatModel ?? 'none'} embedding=${embeddingModel ?? 'none'} ` +
-        `vision=${visionModel ?? 'none'} baseUrl=${env.CI_LLM_BASE_URL} backendReady=${backendReady} pool=${poolRouting !== null} ` +
+        `vision=${visionModel ?? 'none'} baseUrl=${env.CI_LLM_BASE_URL} backendReady=${backendReady} pool=${poolRouting.reason} ` +
         `cloudProviders=${cloudProviders.length}${chatError && !chatModel ? ` error="${chatError}"` : ''}`,
     );
 

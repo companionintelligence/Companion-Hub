@@ -1180,12 +1180,15 @@ function guardedRoutes(controller: new (...args: never[]) => unknown, guard: unk
       return [];
     }
     const method = RequestMethod[Reflect.getMetadata(METHOD_METADATA, handler) as RequestMethod];
-    const path = ['api', prefix, Reflect.getMetadata(PATH_METADATA, handler) as string].filter(Boolean).join('/');
-    return [`${method} /${path}`];
+    const paths = [Reflect.getMetadata(PATH_METADATA, handler) as string | string[]].flat();
+    return paths.map((path) => `${method} /${['api', prefix, path].filter(Boolean).join('/')}`);
   });
 }
 
 type Route = [method: string, path: string, body?: object];
+
+/** Ollama's routes that change which models the Hub has: the proxy answers 403 on them. */
+const MANAGEMENT_PATHS = ['pull', 'push', 'create', 'copy', 'delete', 'blobs/:digest'].map((path) => `/api/inference/pool/api/${path}`);
 
 /** What a client of the pool sends: Ollama's own routes and the OpenAI ones, under `/api/inference/pool`. */
 const POOL_ROUTES: Route[] = [
@@ -1281,7 +1284,10 @@ const viaTunnel = (key: string, [method, path, body]: Route) => call(method, pat
 
 describe('what a pool key opens', () => {
   it('lists every route of the pool proxy that takes the inference guard, and no other route does it for this key', () => {
-    expect(guardedRoutes(HubPoolController, InferenceAccessGuard).sort()).toEqual(POOL_ROUTES.map(([method, path]) => `${method} ${path}`).sort());
+    const managing = MANAGEMENT_PATHS.map((path) => `ALL ${path}`);
+    expect(guardedRoutes(HubPoolController, InferenceAccessGuard).sort()).toEqual(
+      [...POOL_ROUTES.map(([method, path]) => `${method} ${path}`), ...managing].sort(),
+    );
 
     const elsewhere = [
       ...guardedRoutes(InferenceController, InferenceAccessGuard),
@@ -1289,6 +1295,23 @@ describe('what a pool key opens', () => {
     ];
     const refused = OTHER_ROUTES.flatMap(([, routes]) => routes.map(([method, path]) => `${method} ${path}`));
     expect(elsewhere.filter((route) => !refused.includes(route))).toEqual([]);
+  });
+
+  it.each<Route>([
+    ['POST', '/api/inference/pool/api/pull', { model: 'qwen3' }],
+    ['POST', '/api/inference/pool/api/push', { model: 'qwen3' }],
+    ['POST', '/api/inference/pool/api/create', { model: 'mine', from: 'qwen3' }],
+    ['POST', '/api/inference/pool/api/copy', { source: 'qwen3', destination: 'mine' }],
+    ['DELETE', '/api/inference/pool/api/delete', { model: 'qwen3' }],
+    ['HEAD', '/api/inference/pool/api/blobs/sha256:abc'],
+  ])('SECURITY: refuses %s %s, which changes the models on the Hub', async (method, path, body) => {
+    const { apiKey } = (await exchange(await hubToken())).body;
+
+    const reply = await viaTunnel(apiKey, [method, path, body]);
+
+    expect(reply.status).toBe(403);
+    expect(poolProxy.proxyRequest).not.toHaveBeenCalled();
+    expect(poolProxy.proxyLocalOnlyRequest).not.toHaveBeenCalled();
   });
 
   it.each(POOL_ROUTES)("opens %s %s to a member's key", async (method, path, body) => {

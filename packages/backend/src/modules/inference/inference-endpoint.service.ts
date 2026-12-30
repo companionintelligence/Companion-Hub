@@ -11,6 +11,7 @@ import { clampContextCap } from '@/common/helpers/inference-context-cap';
 import type { PoolPeerCapabilities } from '@/modules/hub-pool/hub-pool.types';
 import { INFERENCE_BACKEND_TYPES } from '@ci-hub/common/types';
 import type { BackendHealthStatus, InferenceBackendType } from '@ci-hub/common/types';
+import { isSameServer } from './engine-credential-scope';
 import { LOCAL_POOL_NODE, type PoolInventory, type PoolInventoryBackend } from './app-model-handout';
 
 /** Path segment every pool-proxy URL an app is handed contains; see {@link InferenceEndpointService.poolBaseUrl}. */
@@ -25,8 +26,12 @@ export function isPoolProxyUrl(url: string | null | undefined): boolean {
 export interface PoolRouting {
   baseUrl: string;
   inventory: PoolInventory;
-  /** Which rule put apps on the proxy: the default-on preference, or connected peers. */
-  reason: 'always' | 'peers';
+  /**
+   * Why apps are on the proxy: the default-on preference, connected peers, or neither. `use-only` is
+   * that last case: the proxy then stands in for this Hub's engines alone, and an endpoint the
+   * operator set on another server is left as it is.
+   */
+  reason: 'always' | 'peers' | 'use-only';
   /**
    * Whether the inventory reaches past this node. Only then does routing change which model the
    * app is handed: `poolRouteAppsAlways` on a peerless Hub is a transport change, and the proxy
@@ -146,50 +151,50 @@ export class InferenceEndpointService {
   }
 
   /**
-   * Whether apps are routed through the pool right now, and if so what the pool can serve.
+   * How apps are routed through the pool proxy right now, and what the pool can serve.
    *
-   * Two rules put an app on the proxy, checked cheapest first. `poolRouteAppsAlways` is the
-   * default-on preference; the peer check is what an operator who turned it off still gets, and
-   * behaves as before — with zero connected peers this is `null`, the app talks to a backend
-   * directly, and its model comes from that backend.
+   * Always through it, whatever `poolRouteAppsAlways` says: an engine's own address also takes the
+   * calls that download, delete and unload models, with no credential. With that switch off and no
+   * peer connected, the reason is `use-only` (see {@link PoolRouting.reason}).
    *
-   * When it is not `null`, the inventory is what the proxy will match the app's model against, so
-   * both handout paths choose the model from it (`selectPoolChatModel`) before
-   * {@link applyPoolRouting} rewrites the URLs. Rewriting the URLs alone, which is all this once
-   * did, left the model chosen from this node's inventory.
+   * With peers, the inventory is what the proxy will match the app's model against, so both handout
+   * paths choose the model from it (`selectPoolChatModel`) before {@link applyPoolRouting} rewrites
+   * the URLs. Rewriting the URLs alone, which is all this once did, left the model chosen from this
+   * node's inventory.
    */
-  async resolvePoolRouting(context: string): Promise<PoolRouting | null> {
+  async resolvePoolRouting(context: string): Promise<PoolRouting> {
     const always = this.routeAppsAlways();
     const peers = await this.hasConnectedPeers(context);
-    if (!always && !peers) {
-      return null;
-    }
-    return { baseUrl: this.poolBaseUrl(), inventory: await this.poolInventory(context), reason: always ? 'always' : 'peers', spansPeers: peers };
+    const reason = always ? 'always' : peers ? 'peers' : 'use-only';
+    return { baseUrl: this.poolBaseUrl(), inventory: await this.poolInventory(context), reason, spansPeers: peers };
   }
 
   /**
-   * Rewrite an app's inference URLs to this Hub's pool proxy when `routing` says to.
+   * Rewrite an app's inference URLs to this Hub's pool proxy.
    *
    * Apps need no extra credential for this: the pool's app-facing routes are guarded by
    * `InferenceAccessGuard`, whose first leg is an origin check (is this request from inside the
    * appliance?), not caller authentication — the `inference` API key it also accepts is for editors
    * and SDKs arriving from outside, and is never read for a container-to-container call.
    */
-  applyPoolRouting<T extends PoolRoutableEndpoints>(endpoints: T, routing: Pick<PoolRouting, 'baseUrl' | 'reason'> | null, context: string): T {
-    if (!routing) {
-      return endpoints;
-    }
+  applyPoolRouting<T extends PoolRoutableEndpoints>(endpoints: T, routing: Pick<PoolRouting, 'baseUrl' | 'reason'>, context: string): T {
+    const replaces = (url: string | undefined) => Boolean(url) && (routing.reason !== 'use-only' || this.isOwnEngine(url));
     const routed: T = { ...endpoints };
-    if (routed.openAiBaseUrl) routed.openAiBaseUrl = `${routing.baseUrl}/v1`;
-    if (routed.ollamaHost) routed.ollamaHost = routing.baseUrl;
-    if (routed.ollamaEmbedHost) routed.ollamaEmbedHost = routing.baseUrl;
+    if (replaces(routed.openAiBaseUrl)) routed.openAiBaseUrl = `${routing.baseUrl}/v1`;
+    if (replaces(routed.ollamaHost)) routed.ollamaHost = routing.baseUrl;
+    if (replaces(routed.ollamaEmbedHost)) routed.ollamaEmbedHost = routing.baseUrl;
 
     this.logger.info(
-      routing.reason === 'always'
-        ? `[${context}] routing app inference through this Hub's proxy at ${routing.baseUrl} (poolRouteAppsAlways)`
-        : `[${context}] connected pool peer(s) present; routing app inference through the pool proxy at ${routing.baseUrl}`,
+      routing.reason === 'peers'
+        ? `[${context}] connected pool peer(s) present; routing app inference through the pool proxy at ${routing.baseUrl}`
+        : `[${context}] routing app inference through this Hub's proxy at ${routing.baseUrl} (${routing.reason === 'always' ? 'poolRouteAppsAlways' : 'apps only use models'})`,
     );
     return routed;
+  }
+
+  /** Whether `url` is one of the engines this Hub runs its models on. */
+  private isOwnEngine(url: string | undefined): boolean {
+    return this.backends.entries().some(([, backend]) => isSameServer(url, backend.getBaseUrl()));
   }
 
   /**
@@ -327,7 +332,7 @@ export class InferenceEndpointService {
 
   /**
    * Peer lookup hits the database, and both callers run on the app install/start path. A pool
-   * table that cannot be read is a reason to keep apps on their direct backend URL, not a reason
+   * table that cannot be read is a reason to choose from this node's models alone, not a reason
    * to fail the install — so a throw degrades to "no peers" rather than propagating.
    */
   private async hasConnectedPeers(context: string): Promise<boolean> {
@@ -335,7 +340,7 @@ export class InferenceEndpointService {
       return await this.hubPoolPeerService.hasConnectedPeers();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`[${context}] could not determine pool peer state (${message}); leaving app inference on the direct backend URL.`);
+      this.logger.warn(`[${context}] could not determine pool peer state (${message}); choosing from this node's models only.`);
       return false;
     }
   }

@@ -1,4 +1,5 @@
 import {
+  All,
   Body,
   Controller,
   Delete,
@@ -18,7 +19,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { ModuleRef } from '@nestjs/core';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiExcludeEndpoint, ApiTags } from '@nestjs/swagger';
 import { INFERENCE_BACKEND_TYPES, type InferenceBackendType } from '@ci-hub/common/types';
 import { AuthGuard } from '@/modules/auth/auth.guard';
 import { HubManagerGuard } from '@/modules/auth/hub-manager.guard';
@@ -50,6 +51,7 @@ import {
 } from './hub-pool.dto';
 import { keySetFingerprint, POOL_PROTOCOL_VERSION } from './hub-pool-peer-auth';
 import { isPairingIncomplete, toPublicPeer } from './hub-pool.types';
+import { MODEL_MANAGEMENT_REFUSED } from './model-unload-request';
 
 /**
  * Multi-Hub inference pooling.
@@ -626,6 +628,19 @@ export class HubPoolController {
   @Post('api/show')
   async proxyOllamaShow(@Body() body: Record<string, unknown>, @Res() res: Response) {
     await this.proxyService.proxyLocalOnlyRequest('/api/show', 'POST', body, res);
+  }
+
+  /**
+   * Ollama's calls that change which models this Hub has. Refused by name: as a plain 404, an app's
+   * Ollama client reports a missing model. An app allowed to manage models has the engine's own
+   * address instead (`mayManageModels`).
+   */
+  @UseGuards(InferenceAccessGuard)
+  @UseInterceptors(TunnelErrorStatusInterceptor)
+  @ApiExcludeEndpoint()
+  @All(['api/pull', 'api/push', 'api/create', 'api/copy', 'api/delete', 'api/blobs/:digest'])
+  refuseModelManagement(@Res() res: Response): void {
+    res.status(403).json({ error: MODEL_MANAGEMENT_REFUSED });
   }
 
   /**

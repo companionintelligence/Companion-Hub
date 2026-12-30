@@ -1077,8 +1077,8 @@ export function inferenceFromHere(entries: RoutingLogEntry[], window: { from: nu
  *   switch is not consulted). Apps handed `/api/inference/pool/*` — every app while
  *   `poolRouteAppsAlways` is on, its default — are still logged; `HUB_INFERENCE_URL` callers,
  *   editors and SDKs on `/v1` are not.
- * - `apps`: the same, and the switch is off, so apps were handed their engines directly and nothing
- *   they send passes through this Hub at all.
+ * - `apps`: the same, and the switch is off, so apps may have been handed an endpoint the operator set
+ *   on another server, and nothing they send there passes through this Hub.
  * - `unknown`: pool status failed or has not answered, so which of the above holds cannot be said.
  *
  * An absent `poolRouteAppsAlways` reads as its default, on: the backend fills the default in before

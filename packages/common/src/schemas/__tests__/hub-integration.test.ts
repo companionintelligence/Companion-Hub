@@ -250,6 +250,14 @@ describe('hubIntegrationSchema', () => {
     });
   });
 
+  describe('manage_models', () => {
+    it('is absent unless a listing asks, and only a boolean', () => {
+      expect(hubIntegrationSchema.parse({})?.manage_models).toBeUndefined();
+      expect(hubIntegrationSchema.parse({ manage_models: true })?.manage_models).toBe(true);
+      expect(hubIntegrationSchema.safeParse({ manage_models: 'true' }).success).toBe(false);
+    });
+  });
+
   describe('readiness endpoint (CI-Hub#1556)', () => {
     it('should accept the ci-hermes descriptor and keep every field', () => {
       const result = hubIntegrationSchema.safeParse({

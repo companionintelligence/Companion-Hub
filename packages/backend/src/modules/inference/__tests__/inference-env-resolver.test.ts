@@ -20,6 +20,8 @@ import type { CloudProviderConfig, CuratedModel, HardwareProfile, InferenceBacke
 import type { HubPoolPeer } from '@/core/database/drizzle/types';
 
 const OLLAMA_BASE_URL = 'http://host.docker.internal:11434';
+/** This Hub's proxy, which apps are handed in place of an engine's own address. */
+const PROXY_URL = 'http://ci-hub:3000/api/inference/pool';
 
 const makeLlm = (id: string, backendModelId: string, vision = false, backend = 'ollama'): CuratedModel =>
   ({
@@ -205,20 +207,20 @@ describe('InferenceEnvResolver', () => {
     service = module.get(InferenceEnvResolver);
   });
 
-  it('returns local Ollama variables when Ollama is reachable', async () => {
+  it("returns local Ollama variables, all through this Hub's proxy, when Ollama is reachable", async () => {
     const env = await service.resolve();
 
     expect(env).toEqual({
-      CI_LLM_BASE_URL: `${OLLAMA_BASE_URL}/v1`,
+      CI_LLM_BASE_URL: `${PROXY_URL}/v1`,
       CI_LLM_API_KEY: 'ollama',
       CI_CHAT_MODEL: 'hermes4:70b',
       // Nothing smaller is installed beside it, so background calls go to the chat model too.
       CI_UTILITY_MODEL: 'hermes4:70b',
       CI_EMBEDDING_MODEL: 'nomic-embed-text',
       CI_VISION_MODEL: 'gemma4:27b',
-      OLLAMA_HOST: OLLAMA_BASE_URL,
-      CI_OLLAMA_EMBED_HOST: OLLAMA_BASE_URL,
-      CI_EMBEDDING_BASE_URL: `${OLLAMA_BASE_URL}/v1`,
+      OLLAMA_HOST: PROXY_URL,
+      CI_OLLAMA_EMBED_HOST: PROXY_URL,
+      CI_EMBEDDING_BASE_URL: `${PROXY_URL}/v1`,
       // 24576 MB inference budget, zero-footprint test model, 131072 window → top tier.
       CI_LLM_NUM_CTX: '65536',
       CI_INFERENCE_BACKEND: 'ollama',
@@ -455,7 +457,7 @@ describe('InferenceEnvResolver', () => {
     expect(env.CI_CHAT_MODEL).toBe('preferred:latest');
   });
 
-  it('passes OMLX_API_KEY, never the saved main key, to apps using oMLX', async () => {
+  it('never passes an oMLX key to an app, not OMLX_API_KEY and not the saved main key', async () => {
     const savedOmlxKey = process.env.OMLX_API_KEY;
     process.env.OMLX_API_KEY = 'managed-omlx-key';
     onTestFinished(() => {
@@ -477,15 +479,8 @@ describe('InferenceEnvResolver', () => {
 
     const env = await service.resolve();
 
-    expect(env.CI_LLM_API_KEY).toBe('managed-omlx-key');
-    expect(JSON.stringify(env)).not.toContain('saved-main-key');
-
-    // Through this Hub's proxy the same app gets the placeholder: the proxy authenticates apps by
-    // origin, so OMLX_API_KEY would only be copied into the container.
-    config.getHubPoolPreferences.mockReturnValue({ poolRouteAppsAlways: true } as never);
-    const pooled = await service.resolve();
-    expect(pooled.CI_LLM_BASE_URL).toMatch(/\/api\/inference\/pool\/v1$/);
-    expect(pooled.CI_LLM_API_KEY).toBe('omlx');
+    expect(env.CI_LLM_API_KEY).toBe('omlx');
+    expect(JSON.stringify(env)).not.toMatch(/saved-main-key|managed-omlx-key/);
   });
 
   // oMLX does not list the catalog's `mlx-community/<name>` (0.7.3.dev1, measured on /v1/models): a model directory is
@@ -577,9 +572,9 @@ describe('InferenceEnvResolver', () => {
     // filter, and CI_INFERENCE_BACKEND, so leaving 'tensorrt-llm' in place would hand apps an undefined
     // API key and a filter no curated model can match.
     expect(env.CI_INFERENCE_BACKEND).toBe('ollama');
-    expect(env.CI_LLM_BASE_URL).toBe(`${OLLAMA_BASE_URL}/v1`);
+    expect(env.CI_LLM_BASE_URL).toBe(`${PROXY_URL}/v1`);
     expect(env.CI_LLM_API_KEY).toBe('ollama');
-    expect(env.OLLAMA_HOST).toBe(OLLAMA_BASE_URL);
+    expect(env.OLLAMA_HOST).toBe(PROXY_URL);
     expect(env.CI_CHAT_MODEL).toBe('hermes4:70b');
     // The operator only finds the typo if the log names it. Error, not warn: this silently
     // re-points every installed app's inference backend, API key, and catalog filter.
@@ -609,28 +604,14 @@ describe('InferenceEnvResolver', () => {
     it('emits vLLM chat env plus the Ollama embed host + embedder when Ollama is healthy', async () => {
       const env = await service.resolve();
 
-      expect(env.CI_LLM_BASE_URL).toBe(`${VLLM_BASE_URL}/v1`);
+      expect(env.CI_LLM_BASE_URL).toBe(`${PROXY_URL}/v1`);
       expect(env.CI_LLM_API_KEY).toBe('vllm');
       expect(env.CI_CHAT_MODEL).toBe('Qwen/Qwen3-8B');
       // Chat runs on vLLM, so the native-Ollama chat host stays unset…
       expect(env.OLLAMA_HOST).toBeUndefined();
       // …but vLLM has no embedder to hand out, so embeddings borrow the healthy Ollama: its host + its embedder.
-      expect(env.CI_OLLAMA_EMBED_HOST).toBe(OLLAMA_BASE_URL);
+      expect(env.CI_OLLAMA_EMBED_HOST).toBe(PROXY_URL);
       expect(env.CI_EMBEDDING_MODEL).toBe('nomic-embed-text');
-    });
-
-    it('uses a custom vLLM API key from Hub settings when set', async () => {
-      config.getInferencePreferences.mockReturnValue({
-        preferredBackend: 'vllm',
-        preferredModel: null,
-        preferredEmbeddingModel: null,
-        preferredVisionModel: null,
-        preferredVllmApiKey: 'vllm-local',
-      });
-
-      const env = await service.resolve();
-
-      expect(env.CI_LLM_API_KEY).toBe('vllm-local');
     });
 
     // The vLLM key belongs to the vLLM server. It used to be written into CI_LLM_API_KEY whatever
@@ -654,11 +635,11 @@ describe('InferenceEnvResolver', () => {
         hubPoolPeerService.listConnectedPeers.mockResolvedValue([]);
       });
 
-      it('carries the key for an app pointed straight at vLLM', async () => {
+      it('carries the placeholder with no peer and the always-on switch off', async () => {
         const env = await service.resolve();
 
-        expect(env.CI_LLM_BASE_URL).toBe(`${VLLM_BASE_URL}/v1`);
-        expect(env.CI_LLM_API_KEY).toBe('vllm-secret');
+        expect(env.CI_LLM_BASE_URL).toBe(`${PROXY_URL}/v1`);
+        expect(env.CI_LLM_API_KEY).toBe('vllm');
       });
 
       it('carries the placeholder once connected peers route the app through the pool', async () => {
@@ -698,12 +679,13 @@ describe('InferenceEnvResolver', () => {
         expect(env.CI_LLM_API_KEY).toBe('vllm');
       });
 
-      it('keeps the key for a decode override that names the vLLM server itself, however it is spelled', async () => {
+      it('SECURITY: puts the proxy in front of a decode override that names the vLLM server itself, however it is spelled', async () => {
         keyed({ preferredDecodeEndpoint: 'HTTP://CI-HUB-VLLM:8000/v1/' });
 
         const env = await service.resolve();
 
-        expect(env.CI_LLM_API_KEY).toBe('vllm-secret');
+        expect(env.CI_LLM_BASE_URL).toBe(`${PROXY_URL}/v1`);
+        expect(env.CI_LLM_API_KEY).toBe('vllm');
       });
 
       it('lets pool routing win over a decode override, and hands the placeholder', async () => {
@@ -798,16 +780,14 @@ describe('InferenceEnvResolver', () => {
     // itself and the two engines never split one card. Until 2026-09-30 a healthy Ollama took the
     // embedder instead, and a Lemonade 27B pinned at boot pushed it — and Ollama's chat model — onto
     // the CPU.
-    it("embeds on Lemonade itself, with Lemonade's host and embedder, even when a healthy Ollama runs beside it", async () => {
+    it("embeds on Lemonade itself, with Lemonade's embedder, even when a healthy Ollama runs beside it", async () => {
       const env = await service.resolve();
 
       expect(env.CI_CHAT_MODEL).toBe('Qwen3.8-27B-GGUF');
-      expect(env.CI_OLLAMA_EMBED_HOST).toBe(LEMONADE_BASE_URL);
+      expect(env.CI_OLLAMA_EMBED_HOST).toBe(PROXY_URL);
       // The generic name for the same server, as the OpenAI-style base Memory reads.
-      expect(env.CI_EMBEDDING_BASE_URL).toBe(`${LEMONADE_BASE_URL}/v1`);
+      expect(env.CI_EMBEDDING_BASE_URL).toBe(`${PROXY_URL}/v1`);
       expect(env.CI_EMBEDDING_MODEL).toBe('nomic-embed-text-v1.5-GGUF');
-      // Ollama is not even asked: nothing about it changes the answer.
-      expect(ollamaBackend.healthCheck).not.toHaveBeenCalled();
     });
 
     it('hands out a smaller installed model for background calls when it fits beside the chat model, else the chat model', async () => {
@@ -887,7 +867,7 @@ describe('InferenceEnvResolver', () => {
 
       const env = await service.resolve();
 
-      expect(env.CI_OLLAMA_EMBED_HOST).toBe(LEMONADE_BASE_URL);
+      expect(env.CI_OLLAMA_EMBED_HOST).toBe(PROXY_URL);
       expect(env.CI_EMBEDDING_MODEL).toBe('nomic-embed-text-v1.5-GGUF');
     });
 
@@ -926,7 +906,7 @@ describe('InferenceEnvResolver', () => {
       const env = await service.resolve();
 
       expect(env.CI_EMBEDDING_MODEL).toBe('user.nomic-embed-text-v1.5-GGUF');
-      expect(env.CI_OLLAMA_EMBED_HOST).toBe(LEMONADE_BASE_URL);
+      expect(env.CI_OLLAMA_EMBED_HOST).toBe(PROXY_URL);
     });
 
     it('asks Lemonade for its own name for an embedder it has not listed yet', async () => {
@@ -991,9 +971,9 @@ describe('InferenceEnvResolver', () => {
       const env = await service.resolve();
 
       expect(env.CI_INFERENCE_BACKEND).toBe('ollama');
-      expect(env.CI_LLM_BASE_URL).toBe(`${OLLAMA_BASE_URL}/v1`);
+      expect(env.CI_LLM_BASE_URL).toBe(`${PROXY_URL}/v1`);
       expect(env.CI_LLM_API_KEY).toBe('ollama');
-      expect(env.OLLAMA_HOST).toBe(OLLAMA_BASE_URL);
+      expect(env.OLLAMA_HOST).toBe(PROXY_URL);
       // The catalog filter follows the backend type, so the fallback has to move the type as well
       // as the instance, or nothing in the ollama catalog matches.
       expect(env.CI_CHAT_MODEL).toBe('hermes4:70b');
@@ -1015,7 +995,7 @@ describe('InferenceEnvResolver', () => {
         const env = await service.resolve({ cloudKeyProviders: ['openai', 'anthropic'] });
 
         expect(env.CI_INFERENCE_BACKEND).toBe('ollama');
-        expect(env.CI_LLM_BASE_URL).toBe(`${OLLAMA_BASE_URL}/v1`);
+        expect(env.CI_LLM_BASE_URL).toBe(`${PROXY_URL}/v1`);
         // Cloud stays attached as a secondary; it just stops being primary.
         expect(env.cloudProviderEnv).toMatchObject({ CI_CLOUD_OPENAI_API_KEY: 'sk-test' });
       } finally {
@@ -1123,12 +1103,25 @@ describe('InferenceEnvResolver', () => {
       expect(env.CI_INFERENCE_ERROR).toContain('gemma3:1b (no tool calling)');
     });
 
-    it('leaves CI_LLM_BASE_URL pointed directly at the backend when there are no connected peers and always-on routing is off', async () => {
+    it('SECURITY: hands out no engine address with no connected peer and the always-on switch off', async () => {
       hubPoolPeerService.hasConnectedPeers.mockResolvedValue(false);
 
       const env = await service.resolve();
 
-      expect(env.CI_LLM_BASE_URL).toBe(`${OLLAMA_BASE_URL}/v1`);
+      expect(env.CI_LLM_BASE_URL).toBe(`${PROXY_URL}/v1`);
+      expect(JSON.stringify(env)).not.toContain(OLLAMA_BASE_URL);
+    });
+
+    it.each([true, false])('gives an app that may manage models the engine as its native host only (always-on switch %s)', async (always) => {
+      config.getHubPoolPreferences.mockReturnValue({ poolRouteAppsAlways: always } as never);
+      hubPoolPeerService.hasConnectedPeers.mockResolvedValue(false);
+
+      const env = await service.resolve({ mayManageModels: true });
+
+      expect(env.OLLAMA_HOST).toBe(OLLAMA_BASE_URL);
+      expect(env.CI_OLLAMA_EMBED_HOST).toBe(OLLAMA_BASE_URL);
+      expect(env.CI_LLM_BASE_URL).toBe(`${PROXY_URL}/v1`);
+      expect(env.CI_EMBEDDING_BASE_URL).toBe(`${PROXY_URL}/v1`);
     });
   });
 
