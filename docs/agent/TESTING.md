@@ -22,9 +22,9 @@
 | Visual | Playwright + pixelmatch | `e2e/visual/` | `agent-gates.yml` |
 | Benchmark | `benchmark-app.ts` | `e2e/results/benchmarks/` | `agent-gates.yml` |
 
-**What a release waits for:** Desktop Release runs `ci.yml`, `integration-tests.yml` and `image-boot.yml`
-on the commit it ships, and publishes nothing until all three pass ([CI.md](../CI.md#cut-a-release)). It
-doesn't run the Rust tests (`desktop-tests.yml`) or the browser tests (`e2e.yml`), so start those yourself.
+**What a release waits for:** Desktop Release runs `ci.yml`, `integration-tests.yml`, `image-boot.yml`
+and the Rust tests (`desktop-tests.yml`) on the commit it ships. It publishes nothing until all four pass
+([CI.md](../CI.md#cut-a-release)). It doesn't run the browser tests (`e2e.yml`), so start those yourself.
 
 **Why the CLI has its own layer:** `cihub` ships as a bun-compiled single-file binary, and every
 other gate looks at the TypeScript instead. v0.2.67 shipped a `cihub pool update` that died on

@@ -2,8 +2,9 @@ name: Mobile Release
 
 # Sends the Hub phone app to Google Play, the way Companion-Memory's mobile-release.yml sends
 # Memory's: one signed .aab per Hub release, named after the release, with a version code that
-# only goes up. Desktop Release calls it for every production release (desktop-release.yml, job
-# phone-android-build), so a release lands on Play's internal testing track in the same run.
+# only goes up. Desktop Release calls it for a production release when the phone app changed since
+# the last phone release (desktop-release.yml, job phone-android-build and its phone input), so the
+# release lands on Play's internal testing track in the same run.
 # Promoting it to production stays a step in the Play Console.
 #
 # This workflow builds and signs. mobile-play-upload.yml sends the bundle to Play. A hand run calls

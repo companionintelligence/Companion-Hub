@@ -29,10 +29,14 @@ on:
           - all
           - macos-only
       phone:
-        description: 'Send the Android phone app to Google Play internal testing (production releases only)'
+        description: 'Send the Android phone app to Google Play internal testing (production releases only). auto: only when something it is built from changed since the last phone release (a mobile-v tag). always: every time. skip: not this time.'
         required: false
-        default: true
-        type: boolean
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - always
+          - skip
       windows_store:
         description: 'Also build the Microsoft Store package (Windows x64, MSI and EXE, WebView2 embedded). It is uploaded as the windows-store-x64 artifact for Partner Center and is never published with the release.'
         required: false
@@ -53,11 +57,18 @@ jobs:
   # any branch would sign and publish that branch's code as the Hub. A production release is cut from
   # `dev` (CLAUDE.md, docs/CI.md); a dev release may still come from a branch, to try one out.
   # The tag is written into shell scripts below, so it must look like a release tag.
+  #
+  # A production release that is not a prerelease also has to bring its notes, written before the run
+  # (docs/release-notes/README.md). This job also decides whether the run sends a new phone app. Both
+  # happen before anything builds, so a missing file stops the release in a minute rather than after it
+  # is public.
   check-release-inputs:
     name: Check the release ref and tag
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      phone: ${{ steps.phone.outputs.build }}
     steps:
       - name: Refuse a production release off dev, or a tag that is not a release tag
         env:
@@ -74,24 +85,53 @@ jobs:
             exit 1
           fi
 
-      # Google Play shows these notes with the build that phone-android sends. Checked here because
-      # that job runs after the release is public. The same condition as that job's.
+      # The whole history and every tag, for the phone decision below. A sparse checkout fetches no file
+      # contents beyond the paths these steps read.
       - name: Checkout
-        if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone
+        if: inputs.environment == 'production' && !inputs.prerelease
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
           sparse-checkout: |
+            docs/release-notes
             packages/mobile/play-notes
             packages/mobile/scripts
+            scripts/release
 
+      # The top of the GitHub Release and the Discord post. The release job reads the same file.
+      - name: Check the release notes
+        if: inputs.environment == 'production' && !inputs.prerelease
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: node scripts/release/release-notes.mjs check "$RELEASE_TAG"
+
+      # auto compares the last phone release (its mobile-v tag) with this commit over what the app is
+      # built from (scripts/release/phone-plan.mjs). With no mobile-v tag yet it builds.
+      - name: Decide on the phone app
+        id: phone
+        if: inputs.environment == 'production' && !inputs.prerelease
+        env:
+          PHONE_MODE: ${{ inputs.phone }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          plan=$(node scripts/release/phone-plan.mjs "$PHONE_MODE" "$RELEASE_TAG" "$GITHUB_SHA")
+          printf '%s\n' "$plan"
+          printf '%s\n' "$plan" >> "$GITHUB_OUTPUT"
+          build=$(printf '%s\n' "$plan" | sed -n 's/^build=//p')
+          reason=$(printf '%s\n' "$plan" | sed -n 's/^reason=//p')
+          if [ "$build" = "true" ]; then heading="The phone app goes to Google Play internal testing"; else heading="No new phone app in this release"; fi
+          printf '### %s\n\n%s.\n' "$heading" "${reason^}" >> "$GITHUB_STEP_SUMMARY"
+
+      # Google Play shows these notes with the build that phone-android sends. Checked here because
+      # that job runs after the release is public.
       - name: Check the Play release notes
-        if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone
+        if: steps.phone.outputs.build == 'true'
         env:
           RELEASE_TAG: ${{ inputs.tag }}
         run: node packages/mobile/scripts/play-notes.mjs "$RELEASE_TAG"
 
-  # The full tests, on the commit this run ships. No push or pull request starts these three workflows, so
+  # The full tests, on the commit this run ships. No push or pull request starts these four workflows, so
   # without this a release could ship a commit they never ran on. There is no input to skip them: "Re-run
   # failed jobs" repeats one that failed by chance and keeps the finished builds (docs/CI.md).
   tests:
@@ -119,9 +159,18 @@ jobs:
       contents: read
     uses: ./.github/workflows/image-boot.yml
 
+  # The desktop app's Rust checks: cargo fmt, cargo check and cargo test. No other workflow in this run has
+  # them. The builds below only compile the crate for release.
+  desktop-tests:
+    name: Desktop tests
+    needs: check-release-inputs
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-tests.yml
+
   build-container:
     name: Build Hub Container
-    needs: [tests, integration-tests, image-boot]
+    needs: [tests, integration-tests, image-boot, desktop-tests]
     uses: ./.github/workflows/build-container.yml
     with:
       environment: ${{ inputs.environment }}
@@ -856,6 +905,25 @@ jobs:
           find artifacts -type f \( -name "*.dmg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.msi" -o -name "*-setup.exe" -o -name "cihub-linux-*" -o -name "cihub-macos-*" -o -name "cihub-windows-*" \) -exec cp {} release-files/ \;
           echo "=== All release files ==="
           ls -lh release-files/
+      # The page puts the notes written for this release first (docs/release-notes/<version>.md, which
+      # check-release-inputs required), then the downloads, then GitHub's list of merged pull requests
+      # folded away. The list is the one generate_release_notes would add. finalize-release-page only
+      # marks the release Latest and leaves this text alone.
+      - name: Write the release page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          generated="$RUNNER_TEMP/generated-notes.md"
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$RELEASE_TAG" -f target_commitish="$RELEASE_SHA" --jq .body > "$generated"; then
+            echo "::warning::GitHub did not list the pull requests in this release, so the page goes out without that list."
+            : > "$generated"
+          fi
+          node scripts/release/release-notes.mjs page "$RELEASE_TAG" "$RELEASE_ENVIRONMENT" "$generated" "$RUNNER_TEMP/release-page.md"
+          cat "$RUNNER_TEMP/release-page.md"
       - name: Create GitHub Release
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
@@ -863,26 +931,8 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: "Companion Hub Desktop ${{ inputs.tag }}${{ inputs.environment != 'production' && format(' ({0})', inputs.environment) || '' }}"
           prerelease: ${{ inputs.prerelease }}
-          generate_release_notes: true
           files: release-files/*
-          body: |
-            ## Companion Hub Desktop ${{ inputs.tag }}
-            ### Downloads
-            | Platform | Installer | Notes |
-            |---|---|---|
-            | **Windows (x64)** | `.msi` or `-setup.exe` | Recommended for most Windows users |
-            | **Windows (ARM64)** | `.msi` or `-setup.exe` | Windows on ARM (Snapdragon and other ARM64 PCs) |
-            | **macOS (Apple Silicon)** | `.dmg` | M1/M2/M3/M4 Macs |
-            | **macOS (Intel)** | `.dmg` | Older Intel-based Macs |
-            | **Linux (x64)** | `.deb` or `.rpm` | Ubuntu/Debian or Fedora/RHEL |
-            | **Linux (ARM64)** | `.deb` or `.rpm` | Raspberry Pi, ARM servers |
-            | **Command line only** | `cihub-<os>-<arch>` | The `cihub` tool on its own, for servers and machines without the desktop app. This release's `install.sh` (${{ inputs.environment == 'production' && 'https://dl.ci.computer' || 'https://dl-dev.ci.computer' }}/${{ inputs.tag }}/install.sh) and `cihub fleet install` download these; most people want an installer above |
-            ### Requirements
-            - Docker must be installed and running
-            - Windows: Windows 10+ with WebView2 (ships with Windows 11)
-            - macOS: macOS 11.0+
-            - Linux: WebKitGTK 4.1
-            ${{ inputs.environment != 'production' && format('### Dev CDN — https://dl-dev.ci.computer/{0}/', inputs.tag) || '' }}
+          body_path: ${{ runner.temp }}/release-page.md
 
   # The desktop app installs only what a manifest signed by a key it pins names
   # (packages/desktop/src-tauri/src/update_signature.rs). This job builds and signs that manifest.
@@ -994,7 +1044,9 @@ jobs:
 
   # The Android phone app goes to Google Play's internal testing track in the same run, the way
   # Companion-Memory's release sends its phone apps (its release.yml calls mobile-release.yml).
-  # Production releases only. The build is slow, so it starts with the run and sends nothing;
+  # Production releases only, when check-release-inputs decided to send one (the phone input: auto
+  # sends it when something it is built from changed since the last phone release). The build is
+  # slow, so it starts with the run and sends nothing;
   # phone-android sends it once the GitHub Release exists. A failed build turns the run red but doesn't
   # hold back the desktop release.
   #
@@ -1005,7 +1057,7 @@ jobs:
   # stays a step in the Play Console.
   phone-android-build:
     name: Phone app (Android build)
-    if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone
+    if: inputs.environment == 'production' && !inputs.prerelease && needs.check-release-inputs.outputs.phone == 'true'
     needs: check-release-inputs
     permissions:
       contents: read
@@ -1025,8 +1077,8 @@ jobs:
 
   phone-android:
     name: Phone app (Android)
-    if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone
-    needs: [release, phone-android-build]
+    if: inputs.environment == 'production' && !inputs.prerelease && needs.check-release-inputs.outputs.phone == 'true'
+    needs: [check-release-inputs, release, phone-android-build]
     permissions:
       contents: read
     uses: ./.github/workflows/mobile-play-upload.yml
@@ -1036,6 +1088,36 @@ jobs:
       artifact: ${{ needs.phone-android-build.outputs.artifact }}
       version_name: ${{ needs.phone-android-build.outputs.name }}
       play: ${{ needs.phone-android-build.outputs.play }}
+
+  # Marks the commit the phone app was last built from, so phone=auto in the next release compares
+  # against it (scripts/release/phone-plan.mjs). Only once Play has the build: a failed upload leaves the
+  # last tag where it was. The next release then builds the phone app again. The release job made the
+  # release tag at the same commit with the same token.
+  phone-tag:
+    name: Record the phone release
+    needs: [phone-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the commit mobile-v<version>
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          # mobile-v1.2.3, without any -suffix: phone-plan.mjs reads only those.
+          tag="mobile-${RELEASE_TAG%%-*}"
+          if existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha 2>/dev/null); then
+            if [ "$existing" = "$RELEASE_SHA" ]; then
+              echo "$tag already marks $RELEASE_SHA."
+              exit 0
+            fi
+            echo "::error::$tag already exists at $existing, not at this release's commit $RELEASE_SHA. Move or delete it by hand."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$RELEASE_SHA" --jq .ref
 
   # Asks every place a Hub release ships to which version it has (scripts/release-check.mjs) and writes
   # the table to the run page. Production releases only, since a dev or prerelease run doesn't move the

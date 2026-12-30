@@ -28,7 +28,12 @@ const desktopHubContainers = fs.readFileSync(path.join(repoRoot, 'packages/deskt
 const GATE_JOB = 'verify-anonymous-pull:';
 
 /** The jobs of desktop-release.yml that run the tests, and the workflow each one calls. */
-const TEST_JOBS = { tests: 'ci.yml', 'integration-tests': 'integration-tests.yml', 'image-boot': 'image-boot.yml' };
+const TEST_JOBS = {
+  tests: 'ci.yml',
+  'integration-tests': 'integration-tests.yml',
+  'image-boot': 'image-boot.yml',
+  'desktop-tests': 'desktop-tests.yml',
+};
 
 /**
  * Source of the pull-gate job.
@@ -54,13 +59,13 @@ describe('desktop-release.yml', () => {
   // The build job runs in the production Environment (the signing credentials) whatever the target.
   it('refuses a production release off dev, and a tag that is not a release tag, before any job with secrets', () => {
     const guard = desktopReleaseJob('check-release-inputs');
-    expect(guard).toMatch(/\n {4}permissions:\n {6}contents: read\n {4}steps:\n/);
+    expect(guard).toMatch(/\n {4}permissions:\n {6}contents: read\n {4}outputs:\n {6}phone: [^\n]+\n {4}steps:\n/);
     expect(guard).not.toContain('secrets.');
     expect(guard).toContain('[ "$RELEASE_ENVIRONMENT" = "production" ] && [ "$RELEASE_REF" != "refs/heads/dev" ]');
     expect(guard).toMatch(/RELEASE_TAG: \$\{\{ inputs\.tag \}\}/);
     // Read from the environment, never interpolated into the script.
     const scripts = [...guard.matchAll(/\n {8}run: (?:\|\n(?: {10}[^\n]*\n)+|[^\n]+\n)/g)].map((match) => match[0]);
-    expect(scripts).toHaveLength(2);
+    expect(scripts).toHaveLength(4);
     for (const script of scripts) expect(script).not.toContain('${{');
     expect(waitsFor('build-container', 'check-release-inputs')).toBe(true);
   });
@@ -68,11 +73,52 @@ describe('desktop-release.yml', () => {
   it('asks for the Play release notes first, whenever the run will send the phone app to Play', () => {
     // phone-android runs after the release: without this the release is public before the missing notes stop it.
     const guard = desktopReleaseJob('check-release-inputs');
-    const condition = "if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone\n";
-    expect(desktopReleaseJob('phone-android')).toContain(condition);
     const step = guard.slice(guard.indexOf('- name: Check the Play release notes'));
-    expect(step).toContain(condition);
+    expect(step).toContain("if: steps.phone.outputs.build == 'true'\n");
     expect(step).toContain('run: node packages/mobile/scripts/play-notes.mjs "$RELEASE_TAG"');
+    // The phone jobs read the same decision.
+    expect(guard).toContain('\n    outputs:\n      phone: ${{ steps.phone.outputs.build }}\n');
+    for (const name of ['phone-android-build', 'phone-android']) expect(waitsFor(name, 'check-release-inputs'), name).toBe(true);
+  });
+
+  it('asks for the release notes first, for every production release that is not a prerelease', () => {
+    // The release job puts them at the top of the GitHub Release, which is public as soon as it exists.
+    const guard = desktopReleaseJob('check-release-inputs');
+    const condition = "if: inputs.environment == 'production' && !inputs.prerelease\n";
+    const checkout = guard.slice(guard.indexOf('- name: Checkout'));
+    expect(checkout).toContain(condition);
+    expect(checkout).toMatch(/\n {12}docs\/release-notes\n/);
+    expect(checkout).toMatch(/\n {12}scripts\/release\n/);
+    const step = guard.slice(guard.indexOf('- name: Check the release notes'));
+    expect(step).toContain(condition);
+    expect(step).toContain('run: node scripts/release/release-notes.mjs check "$RELEASE_TAG"');
+  });
+
+  it('decides on the phone app from the phone input, the tag and the commit being released', () => {
+    const guard = desktopReleaseJob('check-release-inputs');
+    const step = guard.slice(guard.indexOf('- name: Decide on the phone app'));
+    expect(step).toContain('\n        id: phone\n');
+    expect(step).toContain('PHONE_MODE: ${{ inputs.phone }}');
+    expect(step).toContain('node scripts/release/phone-plan.mjs "$PHONE_MODE" "$RELEASE_TAG" "$GITHUB_SHA"');
+    // phone-plan.mjs diffs against the last mobile-v tag: a shallow clone has neither.
+    expect(guard).toMatch(/\n {10}fetch-depth: 0\n/);
+    const input = desktopRelease.slice(desktopRelease.indexOf('\n      phone:\n'), desktopRelease.indexOf('\njobs:\n'));
+    expect(input).toContain(
+      "\n        default: 'auto'\n        type: choice\n        options:\n          - auto\n          - always\n          - skip\n",
+    );
+  });
+
+  it('writes the release page from the notes, the downloads and the list of pull requests', () => {
+    const release = desktopReleaseJob('release');
+    const page = release.slice(release.indexOf('- name: Write the release page'), release.indexOf('- name: Create GitHub Release'));
+    expect(page).toContain(
+      'node scripts/release/release-notes.mjs page "$RELEASE_TAG" "$RELEASE_ENVIRONMENT" "$generated" "$RUNNER_TEMP/release-page.md"',
+    );
+    expect(page).toContain('releases/generate-notes');
+    const create = release.slice(release.indexOf('- name: Create GitHub Release'));
+    expect(create).toContain('\n          body_path: ${{ runner.temp }}/release-page.md\n');
+    // Either would add a second copy of the text: generate_release_notes appends GitHub's list again.
+    expect(create).not.toMatch(/\n {10}(body|generate_release_notes):/);
   });
 
   it('runs the guard as the only job with no dependency', () => {
@@ -126,7 +172,15 @@ describe('desktop-release.yml', () => {
     // A new job that starts before the image is verified has to be added here on purpose.
     const early = desktopReleaseJobs().filter((name) => !waitsFor(name, 'build-container'));
     expect(early).toEqual(['check-release-inputs', ...Object.keys(TEST_JOBS), 'build-container', 'build', 'phone-android-build']);
-    for (const name of ['sign-manifest', 'upload-r2', 'finalize-release-page', 'publish-package-managers', 'phone-android', 'release-check']) {
+    for (const name of [
+      'sign-manifest',
+      'upload-r2',
+      'finalize-release-page',
+      'publish-package-managers',
+      'phone-android',
+      'phone-tag',
+      'release-check',
+    ]) {
       expect(waitsFor(name, 'release'), `${name} does not wait for release`).toBe(true);
     }
     // always() and friends switch off the implied "everything before me succeeded".
@@ -162,10 +216,24 @@ describe('desktop-release.yml', () => {
   });
 
   it('builds and sends the phone app only for a production release that is not a prerelease', () => {
-    // A dev or prerelease run must not put a build in front of Play testers.
+    // A dev or prerelease run must not put a build in front of Play testers. The plan output is empty for those
+    // runs, so the first two conditions are what keeps them out; the third is phone=auto, always or skip.
     for (const name of ['phone-android-build', 'phone-android']) {
-      expect(desktopReleaseJob(name)).toContain("\n    if: inputs.environment == 'production' && !inputs.prerelease && inputs.phone\n");
+      expect(desktopReleaseJob(name)).toContain(
+        "\n    if: inputs.environment == 'production' && !inputs.prerelease && needs.check-release-inputs.outputs.phone == 'true'\n",
+      );
     }
+  });
+
+  it('records the phone release only once Play has the build', () => {
+    // phone=auto compares against this tag. A tag for a build Play never got would skip the next phone app.
+    const job = desktopReleaseJob('phone-tag');
+    expect(needsOf('phone-tag')).toEqual(['phone-android']);
+    expect(job).not.toMatch(/\n {4}if:/);
+    expect(job).toMatch(/\n {4}permissions:\n {6}contents: write\n {4}steps:\n/);
+    expect(job).toContain('tag="mobile-${RELEASE_TAG%%-*}"');
+    expect(job).toContain('-f ref="refs/tags/$tag" -f sha="$RELEASE_SHA"');
+    expect(job).not.toContain('secrets.');
   });
 
   it('builds the phone app at the start and sends it only after the release exists', () => {
@@ -176,7 +244,7 @@ describe('desktop-release.yml', () => {
     expect(build).toMatch(/\n {6}hold_upload: true\n/);
 
     const send = desktopReleaseJob('phone-android');
-    expect(needsOf('phone-android')).toEqual(['release', 'phone-android-build']);
+    expect(needsOf('phone-android')).toEqual(['check-release-inputs', 'release', 'phone-android-build']);
     expect(send).toContain('uses: ./.github/workflows/mobile-play-upload.yml');
     for (const [input, output] of [
       ['artifact', 'artifact'],

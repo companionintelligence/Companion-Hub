@@ -4,6 +4,7 @@ name: Desktop Tests
 # >>> ci-local:gated original triggers below, restore with `ci-local restore`
 # on:
 #   workflow_dispatch:
+#   workflow_call:
 #   pull_request:
 #     paths:
 #       - 'packages/desktop/src-tauri/**'
@@ -11,9 +12,12 @@ name: Desktop Tests
 # <<< ci-local:gated
 on:
   workflow_dispatch:
+  workflow_call:
 
+# Desktop Release calls this workflow beside others. In all of them `github.workflow` is the caller's name.
+# The group names this workflow as well, or they would share one group and cancel each other.
 concurrency:
-  group: desktop-tests-${{ github.ref }}
+  group: ${{ github.workflow }}-desktop-tests-${{ github.ref }}
   cancel-in-progress: true
 
 # Read-only: this workflow builds and tests the crate and writes nothing back.

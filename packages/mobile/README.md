@@ -248,8 +248,10 @@ The default artifacts are for testing. Distributable builds need release signing
   to Play's internal track.
   The upload carries the release notes in `play-notes/<version>.txt` (500
   characters at most) and stops before the build without them.
-  Desktop Release calls it for every production release: it builds the bundle at
-  the start of the run and uploads it once the GitHub Release exists. A hand dispatch is a
+  Desktop Release calls it for a production release when the phone app changed
+  since the last `mobile-v<version>` tag (its `phone` input, `auto` by default,
+  or `always`): it builds the bundle at the start of the run and uploads it once
+  the GitHub Release exists. A hand dispatch is a
   dry run by default and builds an unsigned bundle
   (`companion-hub-android-UNSIGNED-aab-<version>-attempt<n>`) that holds none
   of those secrets. `rehearse=sign` signs it, and `rehearse=play-draft` also

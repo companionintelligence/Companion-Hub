@@ -80,6 +80,8 @@ gh workflow run desktop-build.yml --repo companionintelligence/CI-Hub --ref dev
 gh workflow run desktop-tests.yml --repo companionintelligence/CI-Hub --ref dev
 ```
 
+Desktop Release also runs it on the commit it ships.
+
 **E2E extended** — `e2e-extended.yml`
 
 ```bash
@@ -132,7 +134,11 @@ gh workflow run desktop-release.yml --repo companionintelligence/CI-Hub --ref de
 
 Required input: `tag` (release tag, for example `v0.2.27`)
 
-Every run starts the full tests on the commit it ships (`ci.yml`, `integration-tests.yml` and `image-boot.yml`), and builds the desktop installers and the Android bundle at the same time. The container image is built and published only when all three have passed, because Hubs can install it from then on. Everything else is published once the container job (including its anonymous-pull check) and every desktop build have succeeded.
+Every run starts the full tests on the commit it ships (`ci.yml`, `integration-tests.yml`, `image-boot.yml` and `desktop-tests.yml`). It builds the desktop installers and the Android bundle at the same time. The container image is built and published only when all four have passed, because Hubs can install it from then on. Everything else is published once the container job (including its anonymous-pull check) and every desktop build have succeeded.
+
+A production release that is not a prerelease needs its notes merged first, in `docs/release-notes/<version>.md` ([what goes in them](release-notes/README.md)). The first job stops the run without them. The GitHub Release shows them first, then the downloads, then GitHub's list of merged pull requests folded away.
+
+`-f phone=auto` is the default: the Android app is built and sent to Play internal testing only when something it is built from changed since the last `mobile-v<version>` tag, which the run adds once Play has the build. `-f phone=always` sends it every time and `-f phone=skip` leaves it out. The old `-f phone=false` is refused. When the run sends the phone app it also needs `packages/mobile/play-notes/<version>.txt`.
 
 If a job fails, **Re-run failed jobs** repeats only that one and then goes on with the release. Finished installers are kept for seven days. That is also the way past a test that failed by chance: no input skips the tests. If a test fails again, fix it on `dev` and start a new release.
 
