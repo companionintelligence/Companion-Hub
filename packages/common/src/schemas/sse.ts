@@ -143,6 +143,9 @@ const appScopedEventSchema = z.object({
     // The app's ignored update version was set or cleared. Carries no status: the update count and the
     // app's update buttons changed, so the client refetches them.
     'ignored_version_changed',
+    // An app that is being installed found data an earlier app of its name had left, and the Hub moved it
+    // aside. `warningDetail` says where each part is now, one per line. Carries no status.
+    'earlier_data_set_aside',
   ]),
   appUrn: appUrnSchema,
   appStatus: appStatusSchema.optional(),

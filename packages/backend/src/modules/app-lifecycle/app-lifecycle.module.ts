@@ -1,6 +1,7 @@
 import { SSEModule } from '@/core/sse/sse.module';
 import { StatusReportModule } from '../status-report/status-report.module';
 import { HubAccessService } from './hub-access.service';
+import { KeptAppDataService } from './kept-app-data.service';
 import { ApiKeyModule } from '@/modules/api-keys/api-key.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { AppsModule } from '../apps/apps.module';
@@ -56,6 +57,7 @@ import { OriginHostRefreshService } from './origin-host-refresh.service';
   ],
   providers: [
     HubAccessService,
+    KeptAppDataService,
     AppLifecycleService,
     AppInstallValidator,
     ExposureSyncService,
@@ -75,6 +77,7 @@ import { OriginHostRefreshService } from './origin-host-refresh.service';
   controllers: [AppLifecycleController],
   exports: [
     AppLifecycleService,
+    KeptAppDataService,
     AppInstallValidator,
     ExposureSyncService,
     AppOperationRegistry,

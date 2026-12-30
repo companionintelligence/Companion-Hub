@@ -167,9 +167,28 @@ on the host, so root would empty the link's target. A folder even root leaves be
 (`APP_UNINSTALL_PARTIAL_REMNANT`), with both host paths on their own lines when the data is left too. A user config left
 on its own doesn't keep the backups, since the data they hold is gone. The result's `appDataLeft` says which. The uninstall
 passes its time limit to both root helpers, so the two together still answer the queue in time. The user config
-of an app with no row yet reads as switched on, so one left behind applied to the next app of the same name: a new
-custom app or a reinstall of the store app. With Delete all data off it stays, for a reinstall. A cancelled install
+of an app with no row yet reads as switched on, so one left behind would apply to a reinstall of the app. With Delete all
+data off it stays for that. A cancelled install
 leaves it alone, since an install never writes it. Backups hold it, so a restore brings it back.
+
+Only the same app from the same store gets kept data back. The data, the settings (`state/app-env`), the user config and the
+volumes are all named by the app's name and its store's slug, which a person who adds a store chooses. So
+`KeptAppDataService` records where an app came from, at install and at uninstall, in
+`<dataDir>/state/app-data-sources/<app>_<store>.json`: the official store as such, any other by its address without a
+password. `claimForInstall` runs before an install or a new custom app writes anything:
+
+- The same app from the same store goes on with what is there. A reinstall, a retried install, the restore after a pairing
+  and an official store that moved to another Portal address all count as that.
+- For any other app the old data is set aside, never deleted. The three folders are renamed to `.set-aside-<app>-<time>`
+  beside where they were. A volume can't be renamed, so it is copied to `set-aside_<volume>_<time>` and then removed, which
+  takes time and disk space. The Hub's log and an `earlier_data_set_aside` event name each place. If anything can't be moved,
+  the install fails and starts nothing.
+- A custom app always starts empty: it has no store and no author the Hub could compare. Its earlier backups are still listed,
+  so a person can restore one.
+- Data without a record is from before the Hub kept them. Boot records every app that is installed then. For the rest, our own apps from
+  the official store get it back, since no other store could have that slug, and every other app starts empty.
+
+Tests: `kept-app-data.service.test.ts`.
 
 Uninstall removes only the images the Hub pulled for the app. An install, an update, a start or a restart records the IDs of the images it brought onto the computer in `<dataDir>/state/pulled-images/<store>/<app>.json`, with the tags they arrived with. A start and a restart count for the same reason: `compose up` pulls whatever isn't here. That is where a custom app gets its images. The record sits in `state/` because a packaged Hub mounts only the folders under `/data`, so it can be written there and a Hub update keeps it. An image that was already there, under any name, is never recorded: when a reference names nothing or a pull is forced, the Hub also lists the image IDs here before the pull, so an ordinary start doesn't pay for that. Only a new image gets its tags recorded. Two apps can share an image and the second one to start doesn't record it until the first one goes.
 

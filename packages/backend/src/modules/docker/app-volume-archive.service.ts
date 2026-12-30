@@ -10,9 +10,14 @@ import { DockerReadFacade } from './docker-read.facade';
 
 const COMPOSE_PROJECT_LABEL = 'com.docker.compose.project';
 const COMPOSE_VOLUME_LABEL = 'com.docker.compose.volume';
+/** On a volume moved out of a new app's way: the app that had it. */
+const SET_ASIDE_LABEL = 'ci-hub.set-aside-from';
 
 /** Where the helper container mounts the volume it copies. */
 const VOLUME_MOUNT = '/volume';
+
+/** Where it mounts the volume an old one is copied into. */
+const SET_ASIDE_MOUNT = '/set-aside';
 
 /** One of an app's named volumes. */
 export type AppVolume = {
@@ -65,6 +70,46 @@ export class AppVolumeArchiveService {
     const { Volumes } = await this.docker.listVolumes();
 
     return (Volumes ?? []).some((volume) => volume.Name.startsWith(`${project}_`) || volume.Labels?.[COMPOSE_PROJECT_LABEL] === project);
+  }
+
+  /**
+   * Moves the volumes an earlier app left under this app's Compose project out of the way of a new one,
+   * and returns the names they have now. Docker can't rename a volume, so each is copied into a new one
+   * and removed once the copy is complete. A volume that can't be copied or removed stays as it was and
+   * this throws.
+   */
+  public async setAsideVolumes(appUrn: AppUrn, stamp: string): Promise<string[]> {
+    const project = this.dockerRead.getComposeProjectName(appUrn);
+    const { Volumes } = await this.docker.listVolumes();
+    // Compose takes over a volume by its name alone, so one without labels counts too. One labelled for
+    // another project is that app's, whatever its name starts with.
+    const left = (Volumes ?? []).filter((volume) => {
+      const owner = volume.Labels?.[COMPOSE_PROJECT_LABEL];
+      return owner === undefined ? volume.Name.startsWith(`${project}_`) : owner === project;
+    });
+
+    const moved: string[] = [];
+    for (const { Name: name } of left) {
+      await this.assertNotMounted(name);
+      const target = `set-aside_${name}_${stamp}`;
+      // None of compose's labels: nothing that cleans up after the app may find it.
+      await this.docker.createVolume({ Name: target, Labels: { [SET_ASIDE_LABEL]: appUrn } });
+      try {
+        const copy = `set -o pipefail; tar -c -f - -C ${VOLUME_MOUNT} . | tar --numeric-owner -x -f - -C ${SET_ASIDE_MOUNT}`;
+        await this.runHelper(name, ['sh', '-c', copy], { readOnly: true, target });
+        await this.docker.getVolume(name).remove();
+      } catch (error) {
+        await this.docker
+          .getVolume(target)
+          .remove()
+          .catch(() => undefined);
+        throw new Error(
+          `The Docker volume ${name}, which an earlier app left here, could not be moved aside: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      moved.push(target);
+    }
+    return moved;
   }
 
   /** Write the volume's contents to `file` as a tar archive. */
@@ -178,11 +223,11 @@ export class AppVolumeArchiveService {
     throw new Error("Could not find the Hub's own container, so there is no image to copy the app's Docker volumes with");
   }
 
-  /** Run `command` in a throwaway container of the Hub's image with `volume` mounted. */
+  /** Run `command` in a throwaway container of the Hub's image with `volume` mounted, and `target` to copy it to. */
   private async runHelper(
     volume: string,
     [entrypoint, ...args]: [entrypoint: string, ...args: string[]],
-    io: { readOnly?: boolean; stdin?: string; stdout?: string } = {},
+    io: { readOnly?: boolean; stdin?: string; stdout?: string; target?: string } = {},
   ) {
     const image = await this.helperImage();
     const dockerArgs = [
@@ -201,6 +246,7 @@ export class AppVolumeArchiveService {
       'none',
       '-v',
       `${volume}:${VOLUME_MOUNT}${io.readOnly ? ':ro' : ''}`,
+      ...(io.target ? ['-v', `${io.target}:${SET_ASIDE_MOUNT}`] : []),
       '--entrypoint',
       entrypoint,
       image,

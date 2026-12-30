@@ -9,6 +9,7 @@ import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { MarketplaceWhoIsService } from '@/core/portal/marketplace-whois.service';
 import { RegistrationService } from '@/modules/registration/registration.service';
+import { KeptAppDataService } from '@/modules/app-lifecycle/kept-app-data.service';
 import { ReposHelpers } from '@/modules/app-stores/repos.helpers';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { AppHelpers } from '@/modules/apps/app.helpers';
@@ -139,6 +140,7 @@ describe.skipIf(process.platform === 'win32')('InstallAppCommand on a store app 
           listedAppUrns: vi.fn().mockResolvedValue([]),
         },
       ],
+      [KeptAppDataService, { claimForInstall: vi.fn().mockResolvedValue([]) }],
       [AppVolumeArchiveService, { hasProjectVolumes: vi.fn().mockResolvedValue(false) }],
       [DockerService, { composeApp: vi.fn().mockResolvedValue(undefined) }],
       [SubnetManagerService, { allocateSubnet: vi.fn().mockResolvedValue('10.128.7.0/24') }],

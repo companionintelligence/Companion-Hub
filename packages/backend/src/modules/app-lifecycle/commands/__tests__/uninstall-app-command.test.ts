@@ -12,6 +12,7 @@ import { PortManagerService } from '@/modules/network/port-manager.service';
 import { McpBridgeService } from '@/modules/mcp/agents/mcp-bridge.service';
 import { PORT_EXPOSE_KIND } from '@ci-hub/common/schemas';
 import type { AppUrn } from '@ci-hub/common/types';
+import { KeptAppDataService } from '../../kept-app-data.service';
 import { UninstallAppCommand } from '../uninstall-app-command';
 
 describe('UninstallAppCommand', () => {
@@ -34,6 +35,7 @@ describe('UninstallAppCommand', () => {
   let portManager: MockProxy<PortManagerService>;
   let traefikConfigService: MockProxy<TraefikConfigService>;
   let mcpBridge: { dropApp: ReturnType<typeof vi.fn> };
+  let keptAppData: MockProxy<KeptAppDataService>;
 
   // Single token-dispatch map for every command built in this suite, so a new
   // constructor dependency only has to be added here.
@@ -47,6 +49,7 @@ describe('UninstallAppCommand', () => {
         if (token === TraefikConfigService) return traefikConfigService;
         if (token === AppsRepository) return appsRepository;
         if (token === McpBridgeService) return mcpBridge;
+        if (token === KeptAppDataService) return keptAppData;
         return null;
       }),
     }) as unknown as ModuleRef;
@@ -74,6 +77,9 @@ describe('UninstallAppCommand', () => {
     traefikConfigService.regenerateTraefikConfig.mockResolvedValue();
 
     mcpBridge = { dropApp: vi.fn() };
+    keptAppData = mock<KeptAppDataService>();
+    keptAppData.record.mockResolvedValue();
+    keptAppData.forget.mockResolvedValue();
 
     dockerService = {
       composeApp: vi.fn().mockResolvedValue({ success: true }),
@@ -117,6 +123,25 @@ describe('UninstallAppCommand', () => {
     expect(removeImagesOrder).toBeLessThan(removeNetworksOrder);
     expect(removeNetworksOrder).toBeLessThan(forgetImagesOrder);
     expect(forgetImagesOrder).toBeLessThan(deleteFolderOrder);
+  });
+
+  it('records whose data stays when the data is kept, and forgets it when the data goes', async () => {
+    await new UninstallAppCommand(makeModuleRef(), mock<Dockerode>(), false).execute(appUrn);
+
+    expect(keptAppData.record).toHaveBeenCalledWith(appUrn);
+    expect(keptAppData.forget).not.toHaveBeenCalled();
+
+    await command.execute(appUrn);
+
+    expect(keptAppData.forget).toHaveBeenCalledWith(appUrn);
+  });
+
+  it('keeps the record while some of the data could not be deleted', async () => {
+    appFilesManager.deleteAppDataDirDetailed.mockResolvedValue({ removed: false, permissionDenied: false });
+
+    await command.execute(appUrn);
+
+    expect(keptAppData.forget).not.toHaveBeenCalled();
   });
 
   it('stops the MCP server the bridge started for the app', async () => {

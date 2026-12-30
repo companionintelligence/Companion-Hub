@@ -9,6 +9,7 @@ import type { AppUrn } from '@ci-hub/common/types';
 import { CUSTOM_APP_DEFAULT_SHORT_DESC, deriveAppSlug, isReservedAppName } from '@ci-hub/common/types';
 import path from 'node:path';
 import { AppsRepository } from '../apps/apps.repository';
+import { KeptAppDataService } from '../app-lifecycle/kept-app-data.service';
 import { PortManagerService, type PortAllocation } from '../network/port-manager.service';
 import type { CreateCustomAppDto, UpdateCustomAppDto } from './dto/custom-apps.dto';
 import {
@@ -47,6 +48,7 @@ export class CustomAppService {
     private readonly configService: ConfigurationService,
     private readonly appsRepository: AppsRepository,
     private readonly portManager: PortManagerService,
+    private readonly keptAppData: KeptAppDataService,
   ) {}
 
   async createCustomApp(dto: CreateCustomAppDto): Promise<{ appUrn: AppUrn; appName: string; storeId: string }> {
@@ -84,6 +86,14 @@ export class CustomAppService {
     this.assertPortsInRange(config);
     this.assertHostPathsAllowed(appUrn, config);
     await this.assertMappedHostPortsFree(mappings, hubPorts);
+
+    // What an earlier custom app of this name left. Also before the clean-up below, which would delete it.
+    try {
+      await this.keptAppData.claimForInstall(appUrn);
+    } catch (error) {
+      this.logger.error(`Failed to create custom app ${slug}:`, error);
+      throw new TranslatableError('CUSTOM_APP_ERROR_EARLIER_DATA', { name: displayName }, HttpStatus.CONFLICT);
+    }
 
     try {
       await this.createAppDirectories(appUrn);

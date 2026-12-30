@@ -40,6 +40,7 @@ import { ExposureSyncService } from '@/modules/app-lifecycle/exposure-sync.servi
 import { withTimeout } from '@/common/helpers/with-timeout';
 import { AppStoreService } from '@/modules/app-stores/app-store.service';
 import { MarketplaceService } from '@/modules/marketplace/marketplace.service';
+import { KeptAppDataService } from '@/modules/app-lifecycle/kept-app-data.service';
 import { PairingAppRestoreService } from '@/modules/app-lifecycle/pairing-app-restore.service';
 import { clearPairingAppCheck, clearRegistrationRecoveryArtifacts } from '@/modules/app-lifecycle/registration-recovery-state';
 import { RegistrationService } from '@/modules/registration/registration.service';
@@ -322,6 +323,7 @@ export class FactoryResetService {
       await this.forgetSettingsInMemory();
       await this.forgetInferenceState();
       await this.forgetIn(AppFilesManager, 'the record of the images apps pulled', (files) => files.deleteAllPulledImages());
+      await this.forgetIn(KeptAppDataService, 'the record of which stores apps came from', (kept) => kept.forgetAll());
       await this.restoreCloudAppStore();
       this.cache.clear();
       await this.clearBearerOrgMembership();

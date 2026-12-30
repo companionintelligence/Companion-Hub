@@ -716,6 +716,21 @@ describe('SSEProvider', () => {
     );
   });
 
+  it('says where the data an earlier app of the name left was kept', () => {
+    const getOnEvent = renderProvider();
+
+    act(() => {
+      getOnEvent()?.({
+        event: 'earlier_data_set_aside',
+        appUrn: 'excalidraw:community',
+        warningDetail: '/srv/app-data/community/.set-aside-excalidraw-1\nDocker volume set-aside_db',
+      });
+    });
+
+    render(<MemoryRouter>{mockToastWarning.mock.calls[0]?.[0] as ReactNode}</MemoryRouter>);
+    expect(screen.getByText('/srv/app-data/community/.set-aside-excalidraw-1, Docker volume set-aside_db')).toBeInTheDocument();
+  });
+
   it('shows the plain success toast when uninstall_success has no warningCode', () => {
     const getOnEvent = renderProvider();
 

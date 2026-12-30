@@ -25,6 +25,7 @@ import { MarketplaceService } from '@/modules/marketplace/marketplace.service';
 import { PortManagerService } from '@/modules/network/port-manager.service';
 import { CloudflareClientService } from '@/modules/cloudflare/cloudflare-client.service';
 import { AppLifecycleService } from '../../app-lifecycle.service';
+import { KeptAppDataService } from '../../kept-app-data.service';
 import type { AppUrn } from '@ci-hub/common/types';
 import { parseComposeJson } from '@ci-hub/common/schemas';
 import { isRocmKfdPassthroughAvailable } from '@/modules/inference/host-rocm-availability';
@@ -114,6 +115,7 @@ describe('InstallAppCommand — pull policy', () => {
   let composeArgs: string[] = [];
   let appFilesManager: ReturnType<typeof mock<AppFilesManager>>;
   let appVolumes: ReturnType<typeof mock<AppVolumeArchiveService>>;
+  let keptAppData: ReturnType<typeof mock<KeptAppDataService>>;
 
   const appUrn = 'urn:store:test-app' as AppUrn;
 
@@ -175,6 +177,8 @@ describe('InstallAppCommand — pull policy', () => {
 
     appVolumes = mock<AppVolumeArchiveService>();
     appVolumes.hasProjectVolumes.mockResolvedValue(false);
+    keptAppData = mock<KeptAppDataService>();
+    keptAppData.claimForInstall.mockResolvedValue([]);
 
     const marketplaceService = mock<MarketplaceService>();
 
@@ -223,6 +227,7 @@ describe('InstallAppCommand — pull policy', () => {
         if (token === CloudflareClientService) return cloudflareService;
         if (token === ImageSizeService) return imageSizeService;
         if (token === AppVolumeArchiveService) return appVolumes;
+        if (token === KeptAppDataService) return keptAppData;
         return mock();
       }),
     } as unknown as ModuleRef;
@@ -714,6 +719,14 @@ describe('InstallAppCommand — pull policy', () => {
     }
   });
 
+  it('does not install over data that could not be moved out of its way', async () => {
+    keptAppData.claimForInstall.mockRejectedValue(new Error('no space left on device'));
+
+    await expect(command.execute(appUrn, {})).resolves.toMatchObject({ success: false });
+
+    expect(composeArgs).toEqual([]);
+  });
+
   // ── cancellation ──────────────────────────────────────────────────────────
   it('aborting during the image pull cancels and runs compensation (no compose up)', async () => {
     vi.mocked(parseComposeJson).mockReturnValue({
@@ -775,6 +788,16 @@ describe('InstallAppCommand — pull policy', () => {
       });
       return (await command.execute(appUrn, {}, { signal: ac.signal, setPhase: vi.fn(), deadline })) as Record<string, unknown>;
     };
+
+    it('removes it when the data from before was set aside, which left none', async () => {
+      appFilesManager.hasAppData.mockResolvedValueOnce(true).mockResolvedValue(false);
+      keptAppData.claimForInstall.mockResolvedValue(['/srv/app-data/store/.set-aside-test-app']);
+
+      const result = await cancelDuringComposeUp();
+
+      expect(result).toMatchObject({ cancelled: true, message: `Install of ${appUrn} was cancelled and cleaned up` });
+      expect(appFilesManager.deleteAppDataDirDetailed).toHaveBeenCalledWith(appUrn);
+    });
 
     it('removes it and reports a clean cancel when the Hub can delete it', async () => {
       const result = await cancelDuringComposeUp();
@@ -1930,6 +1953,7 @@ describe('InstallAppCommand — plan-based pre-flight', () => {
         if (token === EnvUtils) return envUtils;
         if (token === PortManagerService) return portManager;
         if (token === AppLifecycleService) return appLifecycleService;
+        if (token === KeptAppDataService) return { claimForInstall: vi.fn().mockResolvedValue([]) };
         return mock();
       }),
     } as unknown as ModuleRef;

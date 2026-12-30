@@ -8,6 +8,7 @@ import type { FilesystemService } from '@/core/filesystem/filesystem.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import type { PortalClientService } from '@/core/portal/portal-client.service';
 import type { ApiKeyService } from '@/modules/api-keys/api-key.service';
+import { KeptAppDataService } from '@/modules/app-lifecycle/kept-app-data.service';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { AppHelpers } from '@/modules/apps/app.helpers';
 import { AppsRepository } from '@/modules/apps/apps.repository';
@@ -135,6 +136,7 @@ function createHub(row: { subnet: string | null; status: string }) {
     [ConfigurationService, config],
     [DockerService, docker],
     [EnvUtils, envUtils],
+    [KeptAppDataService, { claimForInstall: async () => [] }],
     [LoggerService, logger],
     [MarketplaceService, marketplace],
     [PortManagerService, ports],

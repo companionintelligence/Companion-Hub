@@ -106,6 +106,62 @@ describe('AppVolumeArchiveService', () => {
     });
   });
 
+  describe('setAsideVolumes', () => {
+    const remove = vi.fn();
+    const removed = () => remove.mock.calls.map(([name]) => name);
+
+    beforeEach(() => {
+      remove.mockReset().mockResolvedValue(undefined);
+      docker.getVolume.mockImplementation(((name: string) => ({ remove: () => remove(name) })) as never);
+    });
+
+    it('copies each volume of the project into one no app has, then removes it', async () => {
+      dockerRuns();
+
+      const target = `set-aside_${database}_now`;
+      await expect(service.setAsideVolumes(appUrn, 'now')).resolves.toEqual([target]);
+
+      expect(docker.createVolume).toHaveBeenCalledWith({ Name: target, Labels: { 'ci-hub.set-aside-from': appUrn } });
+      expect(spawn.mock.calls[0]?.[1]).toEqual([
+        ...['run', '--rm', ...helperFlags, '-v', `${database}:/volume:ro`, '-v', `${target}:/set-aside`, '--entrypoint', 'sh', 'sha256:hub'],
+        ...['-c', 'set -o pipefail; tar -c -f - -C /volume . | tar --numeric-owner -x -f - -C /set-aside'],
+      ]);
+      expect(removed()).toEqual([database]);
+    });
+
+    it("takes a volume without labels that has the name compose would look for, and leaves another app's", async () => {
+      dockerRuns();
+      docker.listVolumes.mockResolvedValue({
+        Volumes: [
+          { Name: 'wordpress_ci-marketplace_db', Labels: null },
+          { Name: 'wordpress_ci-marketplace_two_db', Labels: { 'com.docker.compose.project': 'wordpress_ci-marketplace_two' } },
+        ],
+        Warnings: [],
+      } as never);
+
+      await service.setAsideVolumes(appUrn, 'now');
+
+      expect(removed()).toEqual(['wordpress_ci-marketplace_db']);
+    });
+
+    it('keeps the volume and drops the copy when the copy does not finish', async () => {
+      dockerRuns(() => undefined, 1, 'tar: write error: No space left on device');
+
+      await expect(service.setAsideVolumes(appUrn, 'now')).rejects.toThrow('No space left on device');
+
+      expect(removed()).toEqual([`set-aside_${database}_now`]);
+    });
+
+    it('touches nothing while a running container has the volume mounted', async () => {
+      docker.listContainers.mockResolvedValue([{ Id: 'abc', Names: ['/wordpress'] }] as never);
+
+      await expect(service.setAsideVolumes(appUrn, 'now')).rejects.toThrow('is in use by wordpress');
+
+      expect(docker.createVolume).not.toHaveBeenCalled();
+      expect(removed()).toEqual([]);
+    });
+  });
+
   it("copies a volume into a file through a read-only, offline container of the Hub's own image", async () => {
     dockerRuns(([, stdout]) => fs.writeSync(stdout as number, 'volume as tar'));
 
