@@ -25,6 +25,7 @@ mod installer_signature;
 mod linux_process_setup;
 mod login_autostart;
 mod login_start_unit;
+mod page_access;
 pub mod port_manager;
 mod portal_token;
 mod portal_url;
@@ -380,8 +381,8 @@ async fn local_ai_network_exposure_command() -> hub_manager::LocalAiNetworkExpos
         .unwrap_or_default()
 }
 
-/// The guard toggles act only for this machine's own Hub page: the IPC grant also covers remote
-/// origins (`*.ci.lan`, `*.ci.computer`), and none of them may turn the guard off.
+/// The guard toggles act only for this machine's own Hub page, whatever else the command list lets
+/// through: under `tauri dev` that includes the dev server's page.
 fn require_this_machines_hub_for_guard(
     webview: &tauri::Webview,
     state: &hub_manager::HubPaths,
@@ -424,8 +425,7 @@ async fn allow_local_ai_on_network_command(
 
 /// The setup code an unpaired Hub asks for before it pairs, read from its data directory so a
 /// person pairing in this window is never asked for it. Only for this machine's Hub as the shell
-/// opens it: every Hub page the window may show holds the same IPC grant, and another Hub's page,
-/// or a page on the LAN, must not learn this one's code.
+/// opens it: under `tauri dev` the dev server's page may call this too, and its Hub is another one.
 #[tauri::command]
 fn hub_setup_code(
     webview: tauri::Webview,
@@ -806,7 +806,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(page_access::only_our_pages(tauri::generate_handler![
             portal_token::portal_token_request_command,
             check_hub_status,
             discover_hubs,
@@ -852,8 +852,12 @@ pub fn run() {
             get_desktop_restart_state_command,
             restart_desktop_app_command,
             commands::dns::flush_dns_cache,
-        ])
+        ]))
         .setup(|app| {
+            if tauri::is_dev() {
+                page_access::allow_dev_server_page(app)?;
+            }
+
             // Restore saved window geometry
             let window = app
                 .get_webview_window("main")
@@ -1285,7 +1289,7 @@ pub fn run() {
     // Desktop sign-in runs the loopback flow in tauri-plugin-ci-auth, so the plugin is
     // registered on desktop only.
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_ci_auth::init());
+    let builder = builder.plugin(page_access::OnlyOurPages(tauri_plugin_ci_auth::init()));
 
     builder
         .run(tauri::generate_context!())

@@ -323,10 +323,8 @@ fn run_elevated(script: &str, failure: &str) -> Result<(), String> {
 }
 
 /// Whether the page asking may turn the guard on or off: this machine's Hub as the shell opens it,
-/// plain http on loopback at the API port. Every page the window may show (`*.ci.lan`,
-/// `*.ci.computer`, other loopback ports) holds the same IPC grant, so a page from another Hub or an
-/// installed app must not get to switch the guard off and put this machine's AI servers on the
-/// network.
+/// plain http on loopback at the API port. A page from another Hub or an installed app must not get to
+/// switch the guard off and put this machine's AI servers on the network.
 pub(crate) fn may_change_local_ai_guard(page: &tauri::Url, api_port: u16) -> bool {
     page.scheme() == "http"
         && matches!(page.host_str(), Some("127.0.0.1" | "localhost"))

@@ -50,6 +50,10 @@ tempfile = "3"
 tauri-plugin-opener = "2"
 tauri-plugin-ci-auth = { path = "vendor/tauri-plugin-ci-auth" }
 
+[dev-dependencies]
+# The mock runtime, to ask the real capability files what each page may call (src/page_access.rs).
+tauri = { version = "2", features = ["test"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

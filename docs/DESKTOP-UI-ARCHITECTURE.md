@@ -63,6 +63,14 @@ Frontend code uses explicit modes (`hub-runtime-mode.ts`), not URL-origin infere
 
 Release desktop loads a minimal embedded splash, polls stack health via Tauri invoke, then navigates to `http://127.0.0.1:${API_PORT}/`. Cold-start UX (Docker missing, stack starting) lives in bootstrap + native commands — not in the container SPA.
 
+## What a page may call
+
+The window shows two things: the bundled startup page, and this computer's Hub at `http://127.0.0.1:${API_PORT}`. Any other address opens in the system browser, the Hub's own public and LAN addresses included (`src/webview_navigation.rs`).
+
+- `capabilities/bootstrap.json` lists what the startup page may call, `capabilities/hub-pages.json` what the Hub's pages may call. No page gets the store plugin. A new `invoke()` in `packages/frontend` needs its command in `permissions/allow-hub-page-commands.toml`; `desktop-capabilities.test.ts` fails until it is there.
+- A capability can't name the port the Hub was started on, so `src/page_access.rs` checks it on every app command and every keychain or sign-in call. Another loopback port may be an installed app.
+- Under `tauri dev` the dev server's page gets the Hub pages' list too, and port 5005 stays in the window. A bundled app does neither.
+
 ## Out of scope
 
 - Mobile app (remote-hub thin client — unchanged).
