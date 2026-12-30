@@ -1293,16 +1293,33 @@ fn relaunch_args(mode: PersistedLaunchMode) -> Vec<String> {
 
 /// An update started from the open window comes back as a window, even when a
 /// `--detached` start recorded headless while that window was open. A headless
-/// update keeps the recorded mode.
+/// update keeps the recorded mode, except that the desktop app comes back headless
+/// where it can't open a window (`cihub update` over SSH): started there, it exits
+/// before it starts the Hub, which the update has just stopped (CI-Hub#2928).
 fn relaunch_mode_for_update(
     recorded: PersistedLaunchMode,
     from_open_window: bool,
+    window_can_open: bool,
 ) -> PersistedLaunchMode {
     if from_open_window {
         PersistedLaunchMode::Desktop
+    } else if recorded == PersistedLaunchMode::Desktop && !window_can_open {
+        PersistedLaunchMode::Detached
     } else {
         recorded
     }
+}
+
+/// Whether the desktop app, started from this process, could open its window. On Linux that
+/// needs a display server, which a session over SSH doesn't have.
+#[cfg(target_os = "linux")]
+fn desktop_window_can_open() -> bool {
+    crate::graphical_session_available()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn desktop_window_can_open() -> bool {
+    true
 }
 
 /// Binary to respawn after an update. Not `current_exe` as is: once an update has replaced the
@@ -1386,6 +1403,7 @@ pub fn prepare_self_restart_for_update() -> Result<(), String> {
     let mode = relaunch_mode_for_update(
         hub_manager::read_launch_mode(&hub_manager::get_hub_data_dir()),
         true,
+        desktop_window_can_open(),
     );
     let exe = respawn_target()?;
     // Keep the relaunch flag: if this (old) instance takes longer than the delay
@@ -1572,20 +1590,26 @@ fn perform_host_update_inner(
         .tempdir()
         .map_err(|e| format!("temp dir: {}", e))?;
     let outcome = InstallOutcome::on_this_platform();
+    let recorded = hub_manager::read_launch_mode(&data_dir);
+    let launch_mode =
+        relaunch_mode_for_update(recorded, from_open_window, desktop_window_can_open());
     let mut steps = LiveHostUpdate {
         source: &source,
         download_url,
         expected_size,
         expected_sha256,
         installer: staging.path().join(suffix),
-        launch_mode: relaunch_mode_for_update(
-            hub_manager::read_launch_mode(&data_dir),
-            from_open_window,
-        ),
+        launch_mode,
         compose_path: data_dir.join(hub_manager::HUB_COMPOSE_FILENAME),
         env_path: hub_manager::hub_env_path_for(&data_dir),
         data_dir,
     };
+    if recorded == PersistedLaunchMode::Desktop && launch_mode == PersistedLaunchMode::Detached {
+        // Said on the terminal and in the log, because the restart itself runs with no output.
+        let note = "This session has no display, so the Hub starts again headless after the update (companion-hub --detached).";
+        println!("{note}");
+        steps.log(note);
+    }
     run_host_update(&mut steps, outcome)?;
 
     match outcome {
@@ -3018,12 +3042,13 @@ mod tests {
     #[test]
     fn update_from_an_open_window_relaunches_as_desktop_even_when_recorded_detached() {
         assert_eq!(
-            relaunch_mode_for_update(PersistedLaunchMode::Detached, true),
+            relaunch_mode_for_update(PersistedLaunchMode::Detached, true, true),
             PersistedLaunchMode::Desktop
         );
         assert_eq!(
             relaunch_args(relaunch_mode_for_update(
                 PersistedLaunchMode::Detached,
+                true,
                 true
             )),
             vec![RELAUNCH_AFTER_UPDATE_FLAG.to_string()]
@@ -3033,12 +3058,31 @@ mod tests {
     #[test]
     fn headless_update_keeps_the_recorded_mode() {
         assert_eq!(
-            relaunch_mode_for_update(PersistedLaunchMode::Detached, false),
+            relaunch_mode_for_update(PersistedLaunchMode::Detached, false, true),
             PersistedLaunchMode::Detached
         );
         assert_eq!(
-            relaunch_mode_for_update(PersistedLaunchMode::Desktop, false),
+            relaunch_mode_for_update(PersistedLaunchMode::Desktop, false, true),
             PersistedLaunchMode::Desktop
+        );
+        assert_eq!(
+            relaunch_mode_for_update(PersistedLaunchMode::Detached, false, false),
+            PersistedLaunchMode::Detached
+        );
+    }
+
+    /// `cihub update` over SSH on a Hub last opened as the desktop app: the window can't open
+    /// there, so a desktop restart would leave the stopped Hub down (CI-Hub#2928).
+    #[test]
+    fn headless_update_without_a_display_restarts_a_desktop_hub_headless() {
+        let mode = relaunch_mode_for_update(PersistedLaunchMode::Desktop, false, false);
+        assert_eq!(mode, PersistedLaunchMode::Detached);
+        assert_eq!(
+            relaunch_args(mode),
+            vec![
+                RELAUNCH_AFTER_UPDATE_FLAG.to_string(),
+                DETACHED_FLAG.to_string()
+            ]
         );
     }
 

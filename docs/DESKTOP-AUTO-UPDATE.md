@@ -156,6 +156,11 @@ when the app is about to hand over to the new version:
   checksum, or the install fails, for example because nobody entered the
   password, the Hub was never stopped. If the relaunch fails, the updater starts
   the Hub again.
+- **Linux with no display.** An update that runs where the desktop app can't
+  open its window, such as `cihub update` over SSH, relaunches it headless
+  (`companion-hub --detached`) even when the app was last opened as a window.
+  The window would exit before it started the Hub. The updater prints a line
+  saying so and records it under `hub.update`.
 - **Windows.** The installer runs only after the app exits, so the updater stops
   the stack right before it hands over to the installer. If the stop or the
   hand-over fails, it starts the Hub again.
