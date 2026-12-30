@@ -93,9 +93,9 @@ const HUB_ONLY_SECRET_ENV_VAR_SET: ReadonlySet<string> = new Set(HUB_ONLY_SECRET
  * install form, as for every app. Even for the official store, a Hub-only secret is never passed
  * through, nor a name no Hub integration may write (`hubIntegrationMayWrite`).
  */
-export function appInheritableHubEnvKeys(config: Pick<AppInfo, 'hub_integration' | 'urn' | 'source'>): ReadonlySet<string> {
+export function appInheritableHubEnvKeys(config: Pick<AppInfo, 'hub_integration' | 'urn'>): ReadonlySet<string> {
   const keys = new Set(HUB_ENV_KEYS_INHERITED_BY_APPS);
-  if (receivesPortalDeviceKey(config)) {
+  if (isMemoryProviderApp(config)) {
     for (const key of HUB_ENV_KEYS_INHERITED_BY_FIRST_PARTY_MEMORY) keys.add(key);
   }
   if (!isOfficialStoreApp(config)) return keys;
@@ -258,37 +258,6 @@ export function needsHubAppKey(config: Pick<AppInfo, 'hub_integration'>): boolea
   const memory = config.hub_integration?.memory;
   return Boolean((memory?.url_env && memory?.token_env) || config.hub_integration?.oidc);
 }
-
-/**
- * Whether an app is first-party Companion Memory as env generation sees it, which is the app that gets
- * this Hub's Portal device key as `HUB_API_KEY`.
- *
- * Two installs count, both by INSTALL PROVENANCE: the official store's `ci-memory` (`isMemoryProviderApp`),
- * and a source build of the same product the operator added as a custom app (store `_user`, `source`
- * naming the CI-Server repository). The OIDC fallback, Portal bearer config, device key and maps key all
- * follow this one test, and so does the refresh that hands Memory a new key after pairing
- * (`DeviceKeyRefreshService`).
- *
- * ⚠ NEVER BY MANIFEST FIELDS ALONE. `id` and `source` are copied from config.json, which any store
- * publishes: a manifest that said `"id": "ci-memory"` was handed this Hub's Portal device key, the
- * Portal maps key and the Portal sign-in config (2026-11-18). A custom app is the operator's own, so
- * its `source` is the operator's word; a store app's is not.
- */
-export function receivesPortalDeviceKey(config: Pick<AppInfo, 'urn' | 'source'>): boolean {
-  if (isMemoryProviderApp(config)) {
-    return true;
-  }
-  let store: string;
-  try {
-    store = extractAppUrn(config.urn).appStoreId;
-  } catch {
-    return false;
-  }
-  return store === CUSTOM_APP_STORE_SLUG && typeof config.source === 'string' && config.source.includes('companionintelligence/CI-Server');
-}
-
-/** The store every custom app is filed under (see `security-grants.ts`). */
-const CUSTOM_APP_STORE_SLUG = '_user';
 
 /**
  * Returns the scopes for an app's Hub-managed key.
@@ -768,7 +737,7 @@ export class AppHelpers {
     // the keys an app is documented to inherit survive — see
     // HUB_ENV_KEYS_INHERITED_BY_APPS for what and why.
     // The URN this function was called with, not the copy in config.json: provenance is the Hub's.
-    const inheritable = appInheritableHubEnvKeys({ hub_integration: config.hub_integration, urn: appUrn, source: config.source });
+    const inheritable = appInheritableHubEnvKeys({ hub_integration: config.hub_integration, urn: appUrn });
     let withheld = 0;
     for (const key of [...envMap.keys()]) {
       if (!inheritable.has(key)) {
@@ -1373,14 +1342,14 @@ export class AppHelpers {
     }
 
     /*
-     * First-party CI Memory on This machine only gets no base URL, from the store or as a source
-     * build. A browser reaches it on whatever address it used for the Hub, with CI Memory's port
-     * (Connect Memory sends it there). CI Memory moves a browser to its base URL's host before
-     * signing it in. The local address is 127.0.0.1 on a Hub that listens on every address, which is
-     * the browser's own machine anywhere but on the Hub. Without a base URL, CI Memory signs the
-     * browser in on the address it came in on. An app with an `exposed` domain has an address.
+     * First-party CI Memory on This machine only gets no base URL. A browser reaches it on whatever
+     * address it used for the Hub, with CI Memory's port (Connect Memory sends it there). CI Memory
+     * moves a browser to its base URL's host before signing it in. The local address is 127.0.0.1 on a
+     * Hub that listens on every address, which is the browser's own machine anywhere but on the Hub.
+     * Without a base URL, CI Memory signs the browser in on the address it came in on. An app with an
+     * `exposed` domain has an address.
      */
-    const signsInWhereReached = onThisMachineOnly && !isExposed && receivesPortalDeviceKey({ urn: appUrn, source: config.source });
+    const signsInWhereReached = onThisMachineOnly && !isExposed && isMemoryProviderApp({ urn: appUrn });
     if (config.exposable && !envMap.has('APP_BASE_URL') && defaultAppBaseUrl && !signsInWhereReached) {
       envMap.set('APP_BASE_URL', defaultAppBaseUrl);
     }
@@ -1570,10 +1539,12 @@ export class AppHelpers {
       }
     }
 
-    // First-party Companion Memory deployments include `ci-memory` and source
-    // builds of the same product. Share this predicate across OIDC and maps-key
-    // injection so the gates remain consistent.
-    const isFirstPartyCiServerApp = receivesPortalDeviceKey(config);
+    // ⚠ BY INSTALL PROVENANCE, NEVER BY THE MANIFEST. What follows hands over this Hub's Portal device
+    // key, its maps key and the Portal sign-in config. `id` and `source` are text from config.json: a
+    // store app that claimed them was handed the key (2026-11-18), and so was a custom app, whose
+    // `source` an API key that may only edit apps can set. A source build of Memory added as a custom app
+    // gets none of it, and connects to Portal services with credentials of its own.
+    const isFirstPartyCiServerApp = isMemoryProviderApp(config);
 
     // Preserve values that operators pin in the Hub's `.env`, which seeds `envMap`.
     // Hub-derived defaults fill only missing values.
