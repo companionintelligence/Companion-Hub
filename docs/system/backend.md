@@ -95,6 +95,8 @@ are round-robined). An app names its own services, so:
   gateway for the connect exchange and key checks, agent wake-ups, readiness probes, the MCP
   bridge and the MCP API proxy. Each carries a credential that another app's `gateway` or `api`
   service used to receive.
+- No app container may take a name of the Hub's own containers, as its service name or its `hostname`
+  (`isHubReservedServiceName`): Docker answers to both. The VPN sidecar pins `ci-hub` as Traefik does.
 - The URL of an HTTP MCP server is the listing's choice, so the bridge (`mcp-server-url.ts`) dials
   only one of the app's own services, by its address, or a public `https` server. It refuses every
   other host, and it does not follow a redirect to another server.

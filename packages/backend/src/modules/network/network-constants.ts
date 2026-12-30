@@ -67,9 +67,24 @@ export const HUB_RESERVED_SERVICE_NAMES: ReadonlySet<string> = new Set([
   'ci-os-hub-queue',
 ]);
 
+/** The Hub's other containers are named like these too: its model servers are `ci-hub-vllm` and `ci-hub-lemonade`. */
+const HUB_CONTAINER_NAME = /^ci-(?:os-)?hub-/;
+
 /** Whether an app service name is one only the Hub's own containers may answer to (case-insensitive, as DNS is). */
 export function isHubReservedServiceName(name: string): boolean {
-  return HUB_RESERVED_SERVICE_NAMES.has(name.trim().toLowerCase());
+  const lower = name.trim().toLowerCase();
+  return HUB_RESERVED_SERVICE_NAMES.has(lower) || HUB_CONTAINER_NAME.test(lower);
+}
+
+/**
+ * Whether an app container may have this `hostname`. Docker answers to a container's hostname on its
+ * networks, as it does to its service name (measured on 29.6), so the same names are refused. So is a
+ * variable, which Compose fills in after this check: only `${APP_ID}`, whose value is the Hub's, may
+ * be one.
+ */
+export function isAllowedAppHostname(hostname: string, appId: string): boolean {
+  const name = hostname.replace(/\$\{APP_ID\}/g, appId);
+  return !name.includes('$') && !isHubReservedServiceName(name);
 }
 
 /**

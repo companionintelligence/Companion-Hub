@@ -60,6 +60,13 @@ describe.each(COMPOSE_COPIES)('%s edge network', (relativePath) => {
     expect(compose.services['hub-tailscale'].networks.ci_hub_edge).toEqual({ ipv4_address: '${HUB_EDGE_TAILSCALE_IP:-10.128.0.4}' });
   });
 
+  it('pins the Hub’s names to its edge address wherever a container on app networks looks them up', () => {
+    const pinned = ['ci-hub:${HUB_EDGE_HUB_IP:-10.128.0.5}', 'ci-os-hub:${HUB_EDGE_HUB_IP:-10.128.0.5}'];
+    expect(compose.services['ci-hub'].networks.ci_hub_edge).toEqual({ ipv4_address: '${HUB_EDGE_HUB_IP:-10.128.0.5}' });
+    expect(compose.services.traefik.extra_hosts).toEqual(expect.arrayContaining(pinned));
+    expect(compose.services['hub-tailscale'].extra_hosts).toEqual(pinned);
+  });
+
   it('gives ci-hub the networks the login-start script puts it back on after a failed boot', () => {
     type Endpoint = { gw_priority?: number; aliases?: string[]; ipv4_address?: string } | null;
     const expected = Object.entries(compose.services['ci-hub'].networks as Record<string, Endpoint>)

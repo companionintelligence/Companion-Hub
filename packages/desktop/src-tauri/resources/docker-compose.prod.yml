@@ -505,6 +505,11 @@ services:
       TS_SOCKET: /var/run/tailscale/tailscaled.sock
     volumes:
       - hub_tailscale_state:/var/lib/tailscale
+    # The Hub by its fixed edge address, as for traefik: the sidecar joins app
+    # networks too, and Serve can point at `ci-hub`.
+    extra_hosts:
+      - "ci-hub:${HUB_EDGE_HUB_IP:-10.128.0.5}"
+      - "ci-os-hub:${HUB_EDGE_HUB_IP:-10.128.0.5}"
     networks:
       # The gateway network, as for traefik: not the edge, which sorts first.
       ci_hub_network:
