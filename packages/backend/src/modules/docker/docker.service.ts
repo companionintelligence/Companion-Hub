@@ -1228,9 +1228,9 @@ export class DockerService {
    * extracted in place. Without `-z`, tar finds out itself whether the file is compressed, as the Hub's
    * own extract does: an uploaded backup can be a plain tar.
    *
-   * The data folder itself and its `app.env` are the Hub's files, not the app's, so they go to this Hub's
-   * user whatever the archive says: a backup from a Hub with another uid, or an uploaded one that gives
-   * them to root, would otherwise leave the Hub unable to write the app's env file.
+   * The data folder itself is the Hub's, not the app's, so it goes to this Hub's user whatever the archive
+   * says: a backup from a Hub with another uid, or an uploaded one that gives it to root, would otherwise
+   * leave the Hub unable to make a folder in it, or to remove the `app.env` an older backup has there.
    *
    * @param stagingId the id {@link createRestoreStagingDir} returned
    * @param member the data folder's name exactly as the archive lists it (`app-data` or `./app-data`)
@@ -1279,7 +1279,6 @@ export class DockerService {
               `${followTarProgress(`/p/${HELPER_PROGRESS_FILE}`, '$3')} wait "$pid"; status=$?`,
               STRIP_RESTORED_SPECIAL_FILES,
               'chown "$2" /x/app-data || status=1',
-              'if [ -f /x/app-data/app.env ] && [ ! -L /x/app-data/app.env ]; then chown "$2" /x/app-data/app.env || status=1; fi',
               'exit $status',
             ].join('; '),
             'sh',
@@ -1575,12 +1574,9 @@ export class DockerService {
       // An app that was never started has no app.env yet (its first start writes it). Compose can't read
       // its file and Docker has no container of it to restart. Its data folder stands in for its mounts:
       // its own start checks any host folder it was given, but not the folders in there. A missing app.env
-      // alone doesn't prove that (a container that mounts the data folder can delete it), so an app with
-      // any container left, or whose containers can't be listed, is read as every other app is.
-      if (
-        !(await this.filesystem.pathExists(path.join(this.appFilesManager.getAppPaths(otherUrn).appDataDir, 'app.env'))) &&
-        !(await this.hasComposeContainers(otherUrn, signal))
-      ) {
+      // alone doesn't prove that (someone may have deleted it), so an app with any container left, or whose
+      // containers can't be listed, is read as every other app is.
+      if (!(await this.appFilesManager.getAppEnv(otherUrn)).content && !(await this.hasComposeContainers(otherUrn, signal))) {
         const dataFolder = { service: `${installed.appName}/(not started yet)`, source: this.hostAppDataDirOf(otherUrn), readOnly: false };
         others.push(dataFolder);
         notStarted.push(dataFolder);

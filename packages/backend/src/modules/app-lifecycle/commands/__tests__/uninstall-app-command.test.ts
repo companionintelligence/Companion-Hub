@@ -100,6 +100,7 @@ describe('UninstallAppCommand', () => {
     expect(appFilesManager.deletePulledImages).toHaveBeenCalledWith(appUrn);
     expect(appFilesManager.deleteAppFolder).toHaveBeenCalledWith(appUrn);
     expect(appFilesManager.deleteAppDataDirDetailed).toHaveBeenCalledWith(appUrn);
+    expect(appFilesManager.deleteAppEnv).toHaveBeenCalledWith(appUrn);
     // Clean delete → no privileged escalation.
     expect(dockerService.removeAppDataDirAsRoot).not.toHaveBeenCalled();
 
@@ -277,6 +278,8 @@ describe('UninstallAppCommand', () => {
     expect(dockerService.composeApp).toHaveBeenCalledWith(appUrn, 'down --remove-orphans --rmi local');
     expect(appFilesManager.deleteAppFolder).toHaveBeenCalledWith(appUrn);
     expect(appFilesManager.deleteAppDataDirDetailed).not.toHaveBeenCalled();
+    // They hold the password of the database that stays.
+    expect(appFilesManager.deleteAppEnv).not.toHaveBeenCalled();
   });
 
   it("removes the images the app pulled with Delete all data off too, since an image is not the app's data", async () => {
@@ -286,6 +289,14 @@ describe('UninstallAppCommand', () => {
 
     expect(dockerService.removeAppImages).toHaveBeenCalledWith(appUrn, ['sha256:a'], []);
     expect(appFilesManager.deletePulledImages).toHaveBeenCalledWith(appUrn);
+  });
+
+  it("keeps the app's settings while any of its data is left", async () => {
+    appFilesManager.deleteAppDataDirDetailed.mockResolvedValue({ removed: false, permissionDenied: false });
+
+    await command.execute(appUrn);
+
+    expect(appFilesManager.deleteAppEnv).not.toHaveBeenCalled();
   });
 
   it('reports the remnant with the host path when app-data deletion fails without a permission error (#907)', async () => {

@@ -134,8 +134,8 @@ export function skipCodeForAction(action: RehydrationAction): RehydrationSkipCod
   return SKIP_CODES[action] ?? 'no_target';
 }
 
-/** Walk APP_DATA_DIR for installable app folders with optional data/ or app.env. */
-export function scanLocalAppData(appDataDir: string): LocalAppDataEntry[] {
+/** Walk APP_DATA_DIR for installable app folders with optional data/, or an app.env there (an older Hub's) or in `envRoot`. */
+export function scanLocalAppData(appDataDir: string, envRoot: string): LocalAppDataEntry[] {
   const entries: LocalAppDataEntry[] = [];
 
   let storeEntries: fs.Dirent[];
@@ -168,7 +168,7 @@ export function scanLocalAppData(appDataDir: string): LocalAppDataEntry[] {
         storeId: storeEntry.name,
         appName: appEntry.name,
         hasDataDir: fs.existsSync(path.join(appPath, 'data')),
-        hasAppEnv: fs.existsSync(path.join(appPath, 'app.env')),
+        hasAppEnv: [appPath, path.join(envRoot, storeEntry.name, appEntry.name)].some((dir) => fs.existsSync(path.join(dir, 'app.env'))),
       });
     }
   }

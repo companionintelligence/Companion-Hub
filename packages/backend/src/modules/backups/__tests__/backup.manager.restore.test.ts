@@ -149,6 +149,7 @@ describe.skipIf(!hasTar)('BackupManager (real filesystem and tar)', () => {
     config.get.mockImplementation(((key: string) => (key === 'directories' ? { dataDir } : { maxBackups: 0 })) as never);
     appFilesManager = mock<AppFilesManager>();
     appFilesManager.getAppPaths.mockReturnValue({ appDataDir, appInstalledDir } as never);
+    appFilesManager.getAppEnv.mockResolvedValue({ path: path.join(dataDir, 'state', 'app.env'), content: 'DB_PASSWORD=live' });
 
     filesystem = new FilesystemService(logger);
     tempDirs = [];
@@ -215,7 +216,7 @@ describe.skipIf(!hasTar)('BackupManager (real filesystem and tar)', () => {
     ['a symlink in app-data', [...VALID_ENTRIES, { name: './app-data/leak', type: '2', linkname: '/' }], 'unsupported file types'],
     ['a symlink in app', [...VALID_ENTRIES, { name: './app/leak', type: '2', linkname: 'docker-compose.json' }], 'unsupported file types'],
     [
-      'a symlink at the top of app-data, where the Hub writes app.env',
+      'a symlink at the top of app-data, where an older Hub had app.env',
       [...VALID_ENTRIES, { name: './app-data/app.env', type: '2', linkname: '/etc/passwd' }],
       'unsupported file types',
     ],
@@ -466,6 +467,7 @@ describe.skipIf(!hasTar)('BackupManager (real filesystem and tar)', () => {
         expect(listing).toContain('./app-data.owners');
         expect(listing).toContain('./app/docker-compose.json');
         expect(listing).toContain('./user-config/app.env');
+        expect(execFileSync('tar', ['-xzOf', path.join(backupDir, filename), './app.env'], { encoding: 'utf8' })).toBe('DB_PASSWORD=live\n');
         expect(execFileSync('tar', ['-xzOf', path.join(backupDir, filename), './app-data/data/db/mysql/ibdata1'], { encoding: 'utf8' })).toBe(
           'database rows',
         );
@@ -847,6 +849,8 @@ describe.skipIf(!hasTar)('BackupManager (real filesystem and tar)', () => {
     it.each([
       ['a folder', { name: './app-data.owners/', type: '5' as const }],
       ['a symbolic link', { name: './app-data.owners', type: '2' as const, linkname: '/etc/passwd' }],
+      ['a settings file that is a folder', { name: './app.env/', type: '5' as const }],
+      ['a settings file that is a symbolic link', { name: './app.env', type: '2' as const, linkname: '/etc/passwd' }],
     ])('refuses a marker that is %s', async (_name, marker) => {
       const name = await putArchive('bad-marker.tar.gz', makeTarGz([...VALID_ENTRIES, marker]));
 

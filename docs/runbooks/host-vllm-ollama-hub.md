@@ -74,7 +74,7 @@ After saving preferences, Hub regenerates `app.env` and restarts AI apps:
 Inspect app env (path varies by install):
 
 ```bash
-cat ~/.local/share/companion-hub/app-data/ci-marketplace/ci-memory/app.env | grep -E 'LLM_|OLLAMA_EMBED'
+cat ~/.local/share/companion-hub/state/app-env/ci-marketplace/ci-memory/app.env | grep -E 'LLM_|OLLAMA_EMBED'
 ```
 
 Expected when vLLM + Ollama are configured:

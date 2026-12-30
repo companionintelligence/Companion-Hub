@@ -20,7 +20,7 @@ The scripts and the runbook live in the CI-Server repo, not in Hub. Read `docs/r
 1. SSH to the appliance that is running Hub. The checkout, the Docker socket, and `ci-os-hub` must be on that machine.
 2. Use the devel checkout (on core-3, `~/devel/ci/ci-server`). Ignore stale clones such as `~/CI-Server`.
 3. Confirm the branch to test, then check it out. Stash a dirty tree first.
-4. Confirm Hub's env file exists: `~/.local/share/companion-hub/app-data/ci-marketplace/ci-memory/app.env`. Stop if it is missing. Do not edit `app.env` to change images.
+4. Confirm Hub's env file exists: `~/.local/share/companion-hub/state/app-env/ci-marketplace/ci-memory/app.env`. Stop if it is missing. Do not edit `app.env` to change images.
 
 ## Swap
 

@@ -47,6 +47,12 @@ describe('AppFilesManager.hasAppData', () => {
     await expect(manager.hasAppData(appUrn)).resolves.toBe(false);
   });
 
+  it("is true when only the app's settings are left, which hold the password of its database", async () => {
+    await manager.writeAppEnv(appUrn, 'DB_PASSWORD=x');
+
+    await expect(manager.hasAppData(appUrn)).resolves.toBe(true);
+  });
+
   it('is true when the folder holds something', async () => {
     await fs.promises.mkdir(path.join(appDataDir, 'data'), { recursive: true });
 

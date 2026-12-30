@@ -47,9 +47,8 @@ export class ResetAppCommand extends AppLifecycleCommand {
       // the app: on a native-Linux Hub, everything a root container wrote survived the Hub's delete.
       const { appDataDir } = appFilesManager.getAppPaths(appUrn);
       if (!(await removeAppDataDirWithRootFallback({ filesystem, docker: dockerService, logger }, appUrn, appDataDir, deadline))) {
-        // The app is down and the Hub's own files (app.env first) may be gone with part of the data.
-        // Put back what a Start needs, so the app can be started again as it was instead of failing on
-        // a missing env file, and say the reset did not happen.
+        // The app is down and part of the data may be gone. Put back what a Start needs, so the app can
+        // be started again as it was, and say the reset did not happen.
         try {
           await appFilesManager.createAppDataDir(appUrn);
           await appHelpers.generateEnvFile(appUrn, form);
@@ -65,7 +64,8 @@ export class ResetAppCommand extends AppLifecycleCommand {
       }
       await appFilesManager.createAppDataDir(appUrn);
 
-      // Create app.env file
+      // The old settings belong to the data that is gone, so the app starts from new ones.
+      await appFilesManager.deleteAppEnv(appUrn);
       logger.info(`Creating app.env file for app ${appUrn}`);
       await appHelpers.generateEnvFile(appUrn, form);
 

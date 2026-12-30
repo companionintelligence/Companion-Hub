@@ -251,6 +251,17 @@ original or a different current password with no saved form stops the write. See
 To read settings out of `app.env`, pass all its lines through `valuesOfAppEnv`: an open quote takes in
 the lines below it.
 
+The file is `<dataDir>/state/app-env/<store>/<app>/app.env` (`common/helpers/app-env-file.ts`), which no app
+can write. It must never move into a folder an app mounts: Compose fills in `${APP_DATA_DIR}` from it, so an
+app that could change it would choose which folder of the host its next start gets. Hubs up to v0.3.30 kept it in
+the app's data folder. The first read takes such a file over once (`AppFilesManager.getAppEnv`): it keeps the
+plain `NAME=value` lines, leaves out what only the Hub may set, puts the Hub's own values last, and points the
+installed `docker-compose.yml` at the new place. A file an app puts at the old place later is never read. Tests:
+`app-env-file.test.ts`, `app-files-manager.app-env.test.ts`.
+
+A backup holds the file as `app.env` beside `app-data/`. A restore also takes it from `app-data/app.env`, where
+older Hubs put it. Hubs up to v0.3.30 refuse a backup with `app.env` at the top.
+
 ## App lifecycle command structure
 
 `AppLifecycleCommandFactory` builds one command object per operation (`commands/install-app-command.ts`,

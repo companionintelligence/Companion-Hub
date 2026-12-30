@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { readUntrustedAppEnv } from '@/common/helpers/app-env-file';
 
 export type StateDriftReason =
   'local_unregistered_portal_active' | 'stale_hub_device_id_in_app_data' | 'stale_tunnel_token' | 'orphaned_local_db_registration';
@@ -30,19 +31,20 @@ const HUB_DEVICE_ID_KEY = 'HUB_DEVICE_ID';
 const HUB_API_KEY_KEY = 'HUB_API_KEY';
 
 /**
- * The `app.env` path of every app folder under app-data, whether or not the file exists.
+ * The `app.env` path of every app folder under `root`, whether or not the file exists.
  *
- * The Hub writes each app's env file at `<store>/<app>/app.env` (`AppFilesManager.writeAppEnv`), so
- * listing app-data and each store folder finds them all. Everything below an app folder is the app's
+ * `root` is where the Hub keeps them (`appEnvRoot`), or app-data, where older Hubs did: both have each
+ * one at `<store>/<app>/app.env`, so listing the root and each store folder finds them all. In app-data,
+ * everything below an app folder is the app's
  * own data, and walking it went through every file an app keeps. On a Windows Hub, app-data is on
  * `/mnt/c` and each lookup is a round trip to Windows: one app with 13,328 cache files made a single
  * drift check take 27 s.
  */
-async function listAppEnvPaths(appDataDir: string): Promise<string[]> {
+async function listAppEnvPaths(root: string): Promise<string[]> {
   const envPaths: string[] = [];
 
-  for (const store of await listSubdirectories(appDataDir)) {
-    const storeDir = path.join(appDataDir, store);
+  for (const store of await listSubdirectories(root)) {
+    const storeDir = path.join(root, store);
     for (const app of await listSubdirectories(storeDir)) {
       envPaths.push(path.join(storeDir, app, 'app.env'));
     }
@@ -60,11 +62,11 @@ async function listSubdirectories(dir: string): Promise<string[]> {
   }
 }
 
-/** Parse HUB_DEVICE_ID values from the app.env of each app under app-data. */
-export async function collectStaleHubDeviceIds(appDataDir: string, currentHardwareId: string): Promise<string[]> {
+/** Parse HUB_DEVICE_ID values from the app.env of each app under `roots` (see {@link listAppEnvPaths}). */
+export async function collectStaleHubDeviceIds(roots: readonly string[], currentHardwareId: string): Promise<string[]> {
   const stale = new Set<string>();
 
-  for (const envPath of await listAppEnvPaths(appDataDir)) {
+  for (const envPath of (await Promise.all(roots.map(listAppEnvPaths))).flat()) {
     const deviceId = await readEnvValue(envPath, HUB_DEVICE_ID_KEY);
     if (deviceId && deviceId !== currentHardwareId) {
       stale.add(deviceId);
@@ -76,7 +78,7 @@ export async function collectStaleHubDeviceIds(appDataDir: string, currentHardwa
 
 async function readEnvValue(filePath: string, key: string): Promise<string | null> {
   try {
-    const content = await fs.promises.readFile(filePath, 'utf-8');
+    const content = (await readUntrustedAppEnv(filePath)) ?? '';
     for (const line of content.split('\n')) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) {
@@ -102,11 +104,11 @@ async function readEnvValue(filePath: string, key: string): Promise<string | nul
   return null;
 }
 
-/** Remove registration-related keys from the app.env of each app under app-data. */
-export async function clearRegistrationKeysFromAppData(appDataDir: string): Promise<number> {
+/** Remove registration-related keys from the app.env of each app under `roots` (see {@link listAppEnvPaths}). */
+export async function clearRegistrationKeysFromAppEnvs(roots: readonly string[]): Promise<number> {
   let updated = 0;
 
-  for (const envPath of await listAppEnvPaths(appDataDir)) {
+  for (const envPath of (await Promise.all(roots.map(listAppEnvPaths))).flat()) {
     if (await stripRegistrationKeysFromEnvFile(envPath)) {
       updated += 1;
     }
@@ -116,10 +118,8 @@ export async function clearRegistrationKeysFromAppData(appDataDir: string): Prom
 }
 
 async function stripRegistrationKeysFromEnvFile(filePath: string): Promise<boolean> {
-  let content: string;
-  try {
-    content = await fs.promises.readFile(filePath, 'utf-8');
-  } catch {
+  const content = await readUntrustedAppEnv(filePath);
+  if (content === null) {
     return false;
   }
 
@@ -142,7 +142,9 @@ async function stripRegistrationKeysFromEnvFile(filePath: string): Promise<boole
   }
 
   const next = filtered.join('\n');
-  await fs.promises.writeFile(filePath, next.endsWith('\n') ? next : `${next}\n`, 'utf-8');
+  // Never through a link: an app can put one in its data folder, where older Hubs kept the file.
+  const flag = fs.constants.O_WRONLY | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0);
+  await fs.promises.writeFile(filePath, next.endsWith('\n') ? next : `${next}\n`, { encoding: 'utf-8', flag });
   return true;
 }
 

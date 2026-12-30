@@ -743,6 +743,8 @@ describe('FactoryResetService: data folders', () => {
       path.join('/data', 'media', 'data', 'movies', 'home-video.mkv'),
       path.join('/data', 'backups', 'ci-marketplace', 'wordpress', 'wordpress:ci-marketplace-1791551417985.tar.gz'),
       path.join('/data', 'user-config', 'ci-marketplace', 'wordpress', 'app.env'),
+      path.join('/data', 'state', 'app-env', 'ci-marketplace', 'wordpress', 'app.env'),
+      path.join('/data', 'state', 'settings.json'),
     ]) {
       vol.mkdirSync(path.dirname(file), { recursive: true });
       vol.writeFileSync(file, 'x');
@@ -761,6 +763,13 @@ describe('FactoryResetService: data folders', () => {
     for (const folder of dataFolders) {
       expect(vol.readdirSync(folder)).toEqual([]);
     }
+  });
+
+  it("empties the apps' settings, which hold their passwords, and nothing else in the state folder", async () => {
+    await service.wipeDataMounts();
+
+    expect(vol.readdirSync(path.join('/data', 'state', 'app-env'))).toEqual([]);
+    expect(vol.readFileSync(path.join('/data', 'state', 'settings.json'), 'utf8')).toBe('x');
   });
 
   it('leaves the media library alone, its files and the folders the Hub made for it', async () => {

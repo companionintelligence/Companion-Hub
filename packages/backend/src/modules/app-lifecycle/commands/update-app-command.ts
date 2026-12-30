@@ -249,6 +249,9 @@ export class UpdateAppCommand extends AppLifecycleCommand {
         report('backing_up');
       }
 
+      // Before the snapshot: this takes over an app.env an older Hub left in the data.
+      previousEnv = (await appFilesManager.getAppEnv(appUrn))?.content;
+
       // The data is already in the backup when there is one; copying it again here is a second full
       // copy of the app's data folder that nothing reads. The installed files are always snapshotted:
       // they are what a rollback puts back.
@@ -265,7 +268,6 @@ export class UpdateAppCommand extends AppLifecycleCommand {
       if (!snapshotResult?.success) {
         throw new Error(`Could not snapshot ${appUrn} before updating it (${snapshotResult?.error ?? 'unknown error'}); the update was not started`);
       }
-      previousEnv = (await appFilesManager.getAppEnv(appUrn))?.content;
       checkpoint('before replacing the app files');
 
       logger.info(`Updating app ${appUrn}`);
@@ -384,7 +386,7 @@ export class UpdateAppCommand extends AppLifecycleCommand {
       // Once the new version has been started it may have migrated the data, so putting the old files
       // back is not enough: the data comes back too. Before that, the old data was never touched.
       const rolledBack = startedNewVersion
-        ? await this.rollBackStartedVersion(appUrn, { backupFile, snapshotResult })
+        ? await this.rollBackStartedVersion(appUrn, { backupFile, snapshotResult, previousEnv })
         : await this.restorePreviousVersion(appUrn, form, { stoppedForBackup, replacingFiles, tookDown, snapshotResult, previousEnv });
 
       // The snapshot is the last copy of the previous version when a rollback has not worked. It goes
@@ -433,7 +435,11 @@ export class UpdateAppCommand extends AppLifecycleCommand {
    */
   private async rollBackStartedVersion(
     appUrn: AppUrn,
-    state: { backupFile: string | undefined; snapshotResult: Awaited<ReturnType<DockerService['createPreUpdateVolumeSnapshot']>> | undefined },
+    state: {
+      backupFile: string | undefined;
+      snapshotResult: Awaited<ReturnType<DockerService['createPreUpdateVolumeSnapshot']>> | undefined;
+      previousEnv: string | undefined;
+    },
   ): Promise<boolean> {
     const logger = this.moduleRef.get(LoggerService, { strict: false });
     const dockerService = this.moduleRef.get(DockerService, { strict: false });
@@ -457,7 +463,9 @@ export class UpdateAppCommand extends AppLifecycleCommand {
         }
       } else if (state.snapshotResult?.snapshotPath || state.snapshotResult?.appFilesSnapshotPath) {
         const snapshot = state.snapshotResult;
-        restored = await withDataProgress(this.showDataProgress, 'restoring_data', undefined, () => this.restoreFromSnapshot(appUrn, snapshot));
+        restored = await withDataProgress(this.showDataProgress, 'restoring_data', undefined, () =>
+          this.restoreFromSnapshot(appUrn, snapshot, state.previousEnv),
+        );
       } else {
         logger.warn(`No backup or volume snapshot available to roll back ${appUrn}; recreating the current containers instead`);
       }
@@ -494,10 +502,11 @@ export class UpdateAppCommand extends AppLifecycleCommand {
     }
   }
 
-  /** Copy the snapshot's data folder and installed files back, reporting whether every copy worked. */
+  /** Copy the snapshot's data folder and installed files back, and app.env as it was, reporting whether all of it worked. */
   private async restoreFromSnapshot(
     appUrn: AppUrn,
     snapshot: NonNullable<Awaited<ReturnType<DockerService['createPreUpdateVolumeSnapshot']>>>,
+    previousEnv: string | undefined,
   ): Promise<boolean> {
     const logger = this.moduleRef.get(LoggerService, { strict: false });
     const appFilesManager = this.moduleRef.get(AppFilesManager, { strict: false });
@@ -530,6 +539,10 @@ export class UpdateAppCommand extends AppLifecycleCommand {
         const removed = await filesystem.removeDirectory(appInstalledDir);
         const copied = await filesystem.copyDirectory(snapshot.appFilesSnapshotPath, appInstalledDir);
         ok = ok && removed !== false && copied !== false;
+      }
+
+      if (ok && previousEnv) {
+        await appFilesManager.writeAppEnv(appUrn, previousEnv);
       }
 
       // With the previous files back, any bind-mount folder the snapshot did not hold is made by the

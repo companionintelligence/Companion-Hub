@@ -26,6 +26,12 @@ export const BACKUP_ROOT_FOLDERS = ['app-data', 'app', 'user-config', 'volumes']
 export const BACKUP_OWNERS_MARKER = 'app-data.owners';
 
 /**
+ * A plain file at the top of a backup: the app's settings, which the Hub keeps outside the app's data
+ * (`appEnvPath`). In a backup from before it did, they are `app-data/app.env`.
+ */
+export const BACKUP_APP_ENV = 'app.env';
+
+/**
  * A file in `volumes`: one named Docker volume as a tar archive, named after the volume's key in the
  * app's compose file, which follows the rule a manifest's `volumeName` does. The restore streams the
  * file into a container unread, so that folder holds these files and nothing else.
@@ -57,9 +63,9 @@ const unsafe = (detail: string) => new UnsafeBackupError(detail);
  * Apps make links in their own data (a Python virtualenv, `node_modules/.bin`, a `current` release
  * pointer), and the Hub's own backups carry them, so refusing every link would make a backup the Hub
  * wrote impossible to restore. The Hub never follows what is in there: it lists it with `lstat`, removes
- * it with `rm`, and copies it as a link. What it does follow is the files it manages itself, which sit
- * at the top of `app-data` (`app.env`), in `app` and in `user-config`: a link in any of those would be
- * written or read through. So those stay link-free.
+ * it with `rm`, and copies it as a link. What it does follow is the files it manages itself, in `app` and
+ * in `user-config`, and the folders at the top of `app-data` it makes volumes in: a link in any of those
+ * would be written or read through. So those stay link-free.
  */
 function mayHoldSymlink(entryPath: string): boolean {
   const segments = entryPath.split('/');
@@ -94,9 +100,9 @@ export function validateRestoreArchiveEntries(entries: ArchiveEntry[]): void {
       continue;
     }
 
-    if (entryPath === BACKUP_OWNERS_MARKER) {
+    if (entryPath === BACKUP_OWNERS_MARKER || entryPath === BACKUP_APP_ENV) {
       if (entry.type !== '-') {
-        throw unsafe(`${entry.path}: ${BACKUP_OWNERS_MARKER} is a plain file`);
+        throw unsafe(`${entry.path}: ${entryPath} is a plain file`);
       }
 
       continue;

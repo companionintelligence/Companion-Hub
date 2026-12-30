@@ -2,8 +2,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Injectable } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { APP_DATA_DIR } from '@/common/constants';
+import { APP_DATA_DIR, DATA_DIR } from '@/common/constants';
 import { TranslatableError } from '@/common/error/translatable-error';
+import { appEnvRoot } from '@/common/helpers/app-env-file';
 import { castAppUrn, createAppUrn } from '@/common/helpers/app-helpers';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
@@ -570,7 +571,7 @@ export class AppRehydrationService {
     exposed: ReadonlyArray<ExposedPortEntry> = [],
     restoreExposedPorts = false,
   ): Promise<RehydrationPlan> {
-    const localEntries = scanLocalAppData(APP_DATA_DIR);
+    const localEntries = scanLocalAppData(APP_DATA_DIR, appEnvRoot(DATA_DIR));
     const storeSlugs = await this.getStoreSlugsWithApps();
 
     const portalUrns = new Set<AppUrn>();

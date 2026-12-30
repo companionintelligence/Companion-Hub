@@ -7,6 +7,7 @@ import { ArchiveService } from '@/core/archive/archive.service';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { FilesystemService } from '@/core/filesystem/filesystem.service';
 import { LoggerService } from '@/core/logger/logger.service';
+import { appEnvPath } from '@/common/helpers/app-env-file';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import type { AppVolumeArchiveService } from '@/modules/docker/app-volume-archive.service';
 import type { DockerService } from '@/modules/docker/docker.service';
@@ -226,6 +227,9 @@ describe('BackupManager: named Docker volumes', () => {
   const appInstalledDir = path.join('/data', 'apps', 'ci-marketplace', 'wordpress');
   const userConfigDir = path.join('/data', 'user-config', 'ci-marketplace', 'wordpress');
   const backupDir = path.join('/data', 'backups', 'ci-marketplace', 'wordpress');
+  const appEnv = appEnvPath('/data', 'ci-marketplace', 'wordpress');
+  const readAppEnv = () => fs.promises.readFile(appEnv, 'utf8');
+  const writeAppEnv = (content: string) => fs.promises.writeFile(appEnv, content);
 
   let manager: BackupManager;
   let archive: MockProxy<ArchiveService>;
@@ -268,7 +272,8 @@ describe('BackupManager: named Docker volumes', () => {
 
   beforeEach(async () => {
     for (const [dir, file, content] of [
-      [appDataDir, 'app.env', 'DB_PASSWORD=secret'],
+      [appDataDir, 'posts.txt', 'hello'],
+      [path.dirname(appEnv), 'app.env', 'DB_PASSWORD=secret'],
       [appInstalledDir, 'docker-compose.yml', 'services: {}'],
       [userConfigDir, 'app.env', 'EXTRA=1'],
     ] as const) {
@@ -278,10 +283,14 @@ describe('BackupManager: named Docker volumes', () => {
 
     const config = mock<ConfigurationService>();
     config.get.mockImplementation((key: string) => (key === 'directories' ? ({ dataDir: '/data' } as never) : ({ maxBackups: 0 } as never)));
-    const appFilesManager = mock<AppFilesManager>();
-    appFilesManager.getAppPaths.mockReturnValue({ appDataDir, appInstalledDir } as never);
+    config.getConfig.mockReturnValue({
+      directories: { dataDir: '/data', appDataDir: '/app-data' },
+      rootFolderHost: '/opt/hub',
+      userSettings: {},
+    } as never);
 
     const filesystem = new FilesystemService(mock<LoggerService>());
+    const appFilesManager = new AppFilesManager(config, filesystem, mock<LoggerService>());
     let temps = 0;
     vi.spyOn(filesystem, 'createTempDirectory').mockImplementation(async () => {
       const dir = path.join('/data', 'tmp', `work-${++temps}`);
@@ -353,12 +362,13 @@ describe('BackupManager: named Docker volumes', () => {
     expect(archived['volumes/data-mariadb.tar']).toBe(JSON.stringify({ ibdata1: 'posts and users' }));
   });
 
-  it('archives an app without named volumes exactly as before', async () => {
+  it('archives the data, the installed files, the user config and the settings of an app without named volumes', async () => {
     await manager.backupApp(appUrn);
 
     expect(Object.keys(archived).sort()).toEqual([
       'app-data/',
-      'app-data/app.env',
+      'app-data/posts.txt',
+      'app.env',
       'app/',
       'app/docker-compose.yml',
       'user-config/',
@@ -379,12 +389,12 @@ describe('BackupManager: named Docker volumes', () => {
   it("refuses a restore before it touches the app's files when a volume cannot go back", async () => {
     engine.set(database, { key: 'data-mariadb', files: { ibdata1: 'posts and users' } });
     const { filename } = await manager.backupApp(appUrn);
-    await fs.promises.writeFile(path.join(appDataDir, 'app.env'), 'DB_PASSWORD=changed');
+    await writeAppEnv('DB_PASSWORD=changed');
     appVolumes.restoreTargets.mockRejectedValue(new Error('Volume wordpress_ci-marketplace_data-mariadb belongs to another app'));
 
     await expect(manager.restoreApp(appUrn, filename)).rejects.toThrow('belongs to another app');
 
-    await expect(fs.promises.readFile(path.join(appDataDir, 'app.env'), 'utf8')).resolves.toBe('DB_PASSWORD=changed');
+    await expect(readAppEnv()).resolves.toBe('DB_PASSWORD=changed');
     expect(appVolumes.importVolume).not.toHaveBeenCalled();
   });
 
@@ -394,11 +404,11 @@ describe('BackupManager: named Docker volumes', () => {
       await fs.promises.writeFile(file, '{"ibdata1": "posts an');
     });
     const { filename } = await manager.backupApp(appUrn);
-    await fs.promises.writeFile(path.join(appDataDir, 'app.env'), 'DB_PASSWORD=changed');
+    await writeAppEnv('DB_PASSWORD=changed');
 
     await expect(manager.restoreApp(appUrn, filename)).rejects.toThrow();
 
-    await expect(fs.promises.readFile(path.join(appDataDir, 'app.env'), 'utf8')).resolves.toBe('DB_PASSWORD=changed');
+    await expect(readAppEnv()).resolves.toBe('DB_PASSWORD=changed');
     expect(appVolumes.importVolume).not.toHaveBeenCalled();
     expect(engine.get(database)?.files).toEqual({ ibdata1: 'live' });
   });
@@ -428,13 +438,45 @@ describe('BackupManager: named Docker volumes', () => {
     const { filename } = await manager.backupApp(appUrn);
     await fs.promises.writeFile(path.join(appInstalledDir, 'docker-compose.yml'), 'services: {live: {}}');
     await fs.promises.writeFile(path.join(userConfigDir, 'app.env'), 'EXTRA=live');
-    await fs.promises.writeFile(path.join(appDataDir, 'app.env'), 'DB_PASSWORD=changed');
+    await writeAppEnv('DB_PASSWORD=changed');
 
     await manager.restoreApp(appUrn, filename);
 
-    await expect(fs.promises.readFile(path.join(appDataDir, 'app.env'), 'utf8')).resolves.toBe('DB_PASSWORD=secret');
+    await expect(readAppEnv()).resolves.toMatch(/^DB_PASSWORD=secret$/m);
     await expect(fs.promises.readFile(path.join(appInstalledDir, 'docker-compose.yml'), 'utf8')).resolves.toBe('services: {live: {}}');
     await expect(fs.promises.readFile(path.join(userConfigDir, 'app.env'), 'utf8')).resolves.toBe('EXTRA=live');
+  });
+
+  describe('the settings in a backup', () => {
+    /** A backup as an older Hub made it, with the settings in the app's data. */
+    const putOldBackup = async (settings: string) => {
+      await fs.promises.mkdir(backupDir, { recursive: true });
+      const tree = { 'app-data/': null, 'app-data/app.env': settings, 'app-data/posts.txt': 'old', 'app/': null, 'app/docker-compose.yml': '' };
+      await fs.promises.writeFile(path.join(backupDir, 'old.tar.gz'), JSON.stringify(tree));
+      return 'old.tar.gz';
+    };
+
+    it("takes them from the data of an older Hub's backup, and leaves none there", async () => {
+      await manager.restoreApp(appUrn, await putOldBackup('DB_PASSWORD=older'));
+
+      await expect(readAppEnv()).resolves.toMatch(/^DB_PASSWORD=older$/m);
+      await expect(readTree(appDataDir)).resolves.toEqual({ 'posts.txt': 'old' });
+    });
+
+    it("does not let one say which folders are the app's: anyone who may back the app up can upload it", async () => {
+      await manager.restoreApp(appUrn, await putOldBackup('DB_PASSWORD=older\nAPP_DATA_DIR=/opt/hub/app-data/ci-marketplace/ci-memory'));
+
+      await expect(readAppEnv()).resolves.toMatch(/^APP_DATA_DIR=\/opt\/hub\/app-data\/ci-marketplace\/wordpress$/m);
+      await expect(readAppEnv()).resolves.not.toContain('ci-memory');
+    });
+
+    it('keeps those the app has when the restore fails', async () => {
+      const name = await putOldBackup('DB_PASSWORD=older');
+      vi.spyOn(FilesystemService.prototype, 'copyDirectory').mockResolvedValueOnce(false);
+
+      await expect(manager.restoreApp(appUrn, name)).rejects.toThrow('Failed to restore');
+      await expect(readAppEnv()).resolves.toBe('DB_PASSWORD=secret');
+    });
   });
 
   it("puts the backup's app files back for the update rollback, which restores the Hub's own backup", async () => {
@@ -451,11 +493,11 @@ describe('BackupManager: named Docker volumes', () => {
   it('restores a backup that has no volumes without asking Docker about them', async () => {
     const { filename } = await manager.backupApp(appUrn);
     engine.set(database, { key: 'data-mariadb', files: { ibdata1: 'live' } });
-    await fs.promises.writeFile(path.join(appDataDir, 'app.env'), 'DB_PASSWORD=changed');
+    await writeAppEnv('DB_PASSWORD=changed');
 
     await manager.restoreApp(appUrn, filename);
 
-    await expect(fs.promises.readFile(path.join(appDataDir, 'app.env'), 'utf8')).resolves.toBe('DB_PASSWORD=secret');
+    await expect(readAppEnv()).resolves.toMatch(/^DB_PASSWORD=secret$/m);
     expect(engine.get(database)?.files).toEqual({ ibdata1: 'live' });
     expect(appVolumes.restoreTargets).not.toHaveBeenCalled();
   });
