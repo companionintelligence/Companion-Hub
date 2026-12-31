@@ -120,12 +120,13 @@ import {
   sseSchema,
 } from './sse.js';
 
+import { INSTALL_CHOICE_NAMES } from './install-choices.js';
 import { hostDockerArgvRefusal } from './mcp-host-docker.js';
 import { toJsonSchema } from './utils/to-json-schema.js';
 import { bindSourceKey, describeNestedBindMounts, findNestedBindMounts, type BindMountRef, type NestedBindMount } from './bind-mount-nesting.js';
 
-export { INSTALL_CHOICE_NAMES } from './install-choices.js';
 export {
+  INSTALL_CHOICE_NAMES,
   hostDockerArgvRefusal,
   gatewayHostNameSchema,
   LAN_HOST_SUFFIXES,
