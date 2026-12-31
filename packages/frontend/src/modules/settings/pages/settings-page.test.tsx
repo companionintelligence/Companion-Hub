@@ -99,9 +99,14 @@ describe('SettingsPage', () => {
 
     const tabsList = screen.getByRole('tablist');
     expect(tabsList.parentElement).toHaveClass('flex', 'justify-center', 'min-w-0');
-    // The labels are centered in the column. A phone still scrolls the strip, but
-    // the desktop bar does not: a scrollbar there shifts the row off center.
-    expect(tabsList).toHaveClass('w-full', 'min-w-0', 'justify-center', 'overflow-x-hidden', 'max-md:overflow-x-auto');
+    expect(tabsList).toHaveAccessibleName('COMMON_SETTINGS');
+    expect(tabsList).toHaveClass('w-full', 'min-w-0', 'justify-center-safe', 'overflow-x-auto');
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs).toHaveLength(8);
+    for (const tab of tabs) {
+      expect(tab.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+      expect(tab).toHaveAccessibleName(tab.textContent ?? '');
+    }
 
     const scrollContainer = screen.getByTestId('settings-scroll-container');
     const innerWrapper = scrollContainer.firstElementChild as HTMLElement;

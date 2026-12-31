@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/Input';
 import { Switch } from '@/components/ui/Switch';
 import { useDisclosure } from '@/lib/hooks/use-disclosure';
 import type { Locale } from '@/lib/i18n/locales';
-import { SlidersHorizontal, Sliders, Info, User, Copy } from 'lucide-react';
+import { Settings2, Sliders, Info, Languages, Copy, Save } from 'lucide-react';
 import clsx from 'clsx';
 import { Suspense, lazy, useEffect } from 'react';
 import { Controller, useForm } from 'react-hook-form';
@@ -207,7 +207,7 @@ export const UserSettingsForm = (props: IProps) => {
       type="button"
       variant="ghost"
       size="icon"
-      className="absolute inset-y-0 right-1 size-7 text-muted-foreground hover:text-foreground"
+      className="absolute top-1/2 end-1 size-8 -translate-y-1/2 text-muted-foreground hover:text-foreground"
       disabled={!value.trim()}
       onClick={() => void copyToClipboard(value)}
       title={t('SETTINGS_GENERAL_COPY')}
@@ -217,26 +217,24 @@ export const UserSettingsForm = (props: IProps) => {
     </Button>
   );
 
-  if (!manageHub) {
-    return (
-      <Card>
-        <CardHeader>
-          <div className="flex items-center gap-2">
-            <User className="h-5 w-5 shrink-0 text-muted-foreground" />
-            <CardTitle className="text-xl">{t('SETTINGS_GENERAL_USER_SETTINGS')}</CardTitle>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <LanguageSelector showLabel locale={currentLocale} />
-        </CardContent>
-      </Card>
-    );
-  }
+  const languageCard = (
+    <Card>
+      <CardHeader>
+        <CardTitle icon={Languages}>{t('SETTINGS_GENERAL_USER_SETTINGS')}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <LanguageSelector showLabel locale={currentLocale} />
+      </CardContent>
+    </Card>
+  );
+
+  if (!manageHub) return languageCard;
 
   return (
-    <div className="space-y-6">
+    <>
+      {languageCard}
       {isDirty && (
-        <Alert variant="info" className="fade-in">
+        <Alert variant="info" className="col-span-full fade-in">
           <AlertIcon>
             <Info strokeWidth={2} />
           </AlertIcon>
@@ -246,37 +244,21 @@ export const UserSettingsForm = (props: IProps) => {
           </div>
         </Alert>
       )}
-      <Card>
+      <Card className="col-span-full">
         <CardHeader>
-          <div className="flex items-center gap-2">
-            <User className="h-5 w-5 shrink-0 text-muted-foreground" />
-            <CardTitle className="text-xl">{t('SETTINGS_GENERAL_USER_SETTINGS')}</CardTitle>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <LanguageSelector showLabel locale={currentLocale} />
-          {/* ColorSelector hidden — theme colors don't apply yet */}
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader>
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="h-5 w-5 shrink-0 text-muted-foreground" />
-            <CardTitle className="text-xl">{t('SETTINGS_GENERAL_TITLE')}</CardTitle>
-          </div>
+          <CardTitle icon={Settings2}>{t('SETTINGS_GENERAL_TITLE')}</CardTitle>
           <p className="text-sm text-muted-foreground">{t('SETTINGS_GENERAL_SUBTITLE')}</p>
         </CardHeader>
         <CardContent>
-          <form className="flex flex-col mt-2" onSubmit={handleSubmit(validate)}>
+          <form className="grid grid-cols-1 items-start gap-4 md:grid-cols-2 md:gap-x-ci-section-gap" onSubmit={handleSubmit(validate)}>
             {/* The guest dashboard switch moved to its own card below, with the apps and links it shows (#2422). */}
-            <div className="mb-3">
+            <div>
               <Controller
                 control={control}
                 name="allowErrorMonitoring"
                 defaultValue={false}
                 render={({ field: { onChange, value, ref, ...rest } }) => (
                   <Switch
-                    className="mb-3"
                     ref={ref}
                     checked={value}
                     onCheckedChange={onChange}
@@ -291,23 +273,7 @@ export const UserSettingsForm = (props: IProps) => {
                 )}
               />
             </div>
-            <div className="mb-3">
-              <Input
-                type="number"
-                step="0.1"
-                min="0.1"
-                {...register('defaultAppCpuLimit', {
-                  // An emptied field is sent as '', which the Hub reads as "no default". Dropping it
-                  // left the saved default in place.
-                  setValueAs: (value) => (value === null || value === undefined ? undefined : String(value)),
-                })}
-                label={t('SETTINGS_GENERAL_DEFAULT_APP_CPU_LIMIT')}
-                error={errors.defaultAppCpuLimit?.message}
-                placeholder="1.0"
-              />
-              <span className="text-sm text-muted-foreground">{t('SETTINGS_GENERAL_DEFAULT_APP_CPU_LIMIT_HINT')}</span>
-            </div>
-            <div className="mb-3">
+            <div>
               <Controller
                 control={control}
                 name="advancedSettings"
@@ -322,7 +288,6 @@ export const UserSettingsForm = (props: IProps) => {
                       advancedSettingsDisclosure={advancedSettingsDisclosure}
                     />
                     <Switch
-                      className="mb-3"
                       ref={ref}
                       checked={value}
                       onCheckedChange={(checked) => {
@@ -344,19 +309,22 @@ export const UserSettingsForm = (props: IProps) => {
                 )}
               />
             </div>
-            {/* <div className="mb-3">
-          <Input
-            {...register('appsRepoUrl')}
-            label={
-              <>
-                {t('SETTINGS_GENERAL_APPS_REPO')}
-                <SettingsHint className="apps-repo-hint" hint={t('SETTINGS_GENERAL_APPS_REPO_HINT')} />
-              </>
-            }
-            error={errors.appsRepoUrl?.message}
-            placeholder="https://github.com/companionintelligence/ci-hub-appstore"
-          />
-        </div> */}
+            <div>
+              <Input
+                type="number"
+                step="0.1"
+                min="0.1"
+                {...register('defaultAppCpuLimit', {
+                  // An emptied field is sent as '', which the Hub reads as "no default". Dropping it
+                  // left the saved default in place.
+                  setValueAs: (value) => (value === null || value === undefined ? undefined : String(value)),
+                })}
+                label={t('SETTINGS_GENERAL_DEFAULT_APP_CPU_LIMIT')}
+                error={errors.defaultAppCpuLimit?.message}
+                helpText={t('SETTINGS_GENERAL_DEFAULT_APP_CPU_LIMIT_HINT')}
+                placeholder="1.0"
+              />
+            </div>
             <div>
               <Controller
                 control={control}
@@ -369,9 +337,9 @@ export const UserSettingsForm = (props: IProps) => {
                 )}
               />
             </div>
-            <div className="mb-3 space-y-4">
+            <div className="col-span-full grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-x-ci-section-gap">
               <div className="space-y-2">
-                <div className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
+                <div className="text-sm font-medium leading-snug peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
                   <label htmlFor="settings-local-domain" className="inline">
                     {t('SETTINGS_GENERAL_LOCAL_DOMAIN')}
                   </label>
@@ -386,13 +354,13 @@ export const UserSettingsForm = (props: IProps) => {
                   error={errors.localDomain?.message}
                   placeholder={t('SETTINGS_GENERAL_LOCAL_DOMAIN_PLACEHOLDER')}
                   readOnly={initialValues?.advancedSettings === false}
-                  className={clsx('[&_input]:pr-9', initialValues?.advancedSettings === false && '[&_input]:cursor-default')}
+                  className={clsx('[&_input]:pe-10', initialValues?.advancedSettings === false && '[&_input]:cursor-default')}
                 >
                   {renderFieldCopyButton(localDomainValue)}
                 </Input>
               </div>
               <div className="space-y-2">
-                <div className="text-sm font-medium leading-none">
+                <div className="text-sm font-medium leading-snug">
                   <label htmlFor="public-hub-hostname" className="inline">
                     {t('COMMON_PUBLIC_DOMAIN')}
                   </label>
@@ -404,7 +372,7 @@ export const UserSettingsForm = (props: IProps) => {
                   value={publicHubHostname ?? ''}
                   placeholder={t('SETTINGS_GENERAL_PUBLIC_DOMAIN_PENDING')}
                   readOnly
-                  className="[&_input]:pr-9 [&_input]:cursor-default"
+                  className="[&_input]:pe-10 [&_input]:cursor-default"
                   onChange={() => {
                     /* display-only; value is derived from app context */
                   }}
@@ -414,20 +382,18 @@ export const UserSettingsForm = (props: IProps) => {
               </div>
             </div>
             {initialValues?.advancedSettings && (
-              <div>
-                <div className="flex items-center mb-2">
-                  <Sliders className="mr-2" />
-                  <h2 className="text-2xl font-medium">{t('SETTINGS_GENERAL_ADVANCED_SETTINGS_TITLE')}</h2>
+              <div className="col-span-full grid grid-cols-1 gap-4 border-t border-hairline pt-4 md:grid-cols-2 md:gap-x-ci-section-gap">
+                <div className="col-span-full space-y-1.5">
+                  <CardTitle icon={Sliders}>{t('SETTINGS_GENERAL_ADVANCED_SETTINGS_TITLE')}</CardTitle>
+                  <p className="text-sm text-muted-foreground">{t('SETTINGS_GENERAL_ADVANCED_SETTINGS_SUBTITLE')}</p>
                 </div>
-                <p className="mb-4">{t('SETTINGS_GENERAL_ADVANCED_SETTINGS_SUBTITLE')}</p>
-                <div className="mb-3">
+                <div className="col-span-full">
                   <Controller
                     control={control}
                     name="persistTraefikConfig"
                     defaultValue={false}
                     render={({ field: { onChange, value, ref, ...rest } }) => (
                       <Switch
-                        className="mb-3"
                         ref={ref}
                         checked={value}
                         onCheckedChange={onChange}
@@ -442,7 +408,7 @@ export const UserSettingsForm = (props: IProps) => {
                     )}
                   />
                 </div>
-                <div className="mb-3">
+                <div>
                   <Input
                     {...register('domain')}
                     label={
@@ -455,7 +421,7 @@ export const UserSettingsForm = (props: IProps) => {
                     placeholder={t('SETTINGS_GENERAL_DOMAIN_PLACEHOLDER')}
                   />
                 </div>
-                <div className="mb-3">
+                <div>
                   <Input
                     {...register('internalIp')}
                     label={
@@ -468,7 +434,7 @@ export const UserSettingsForm = (props: IProps) => {
                     placeholder="192.168.1.1"
                   />
                 </div>
-                <div className="mb-3">
+                <div>
                   <Input
                     {...register('port', {
                       valueAsNumber: true,
@@ -485,7 +451,7 @@ export const UserSettingsForm = (props: IProps) => {
                     max={65535}
                   />
                 </div>
-                <div className="mb-3">
+                <div>
                   <Input
                     {...register('sslPort', {
                       valueAsNumber: true,
@@ -502,7 +468,7 @@ export const UserSettingsForm = (props: IProps) => {
                     max={65535}
                   />
                 </div>
-                <div className="mb-3">
+                <div>
                   <Input
                     {...register('eventsTimeout', {
                       valueAsNumber: true,
@@ -518,7 +484,7 @@ export const UserSettingsForm = (props: IProps) => {
                     type="number"
                   />
                 </div>
-                <div className="mb-3">
+                <div>
                   <Input
                     {...register('maxBackups', {
                       valueAsNumber: true,
@@ -536,7 +502,7 @@ export const UserSettingsForm = (props: IProps) => {
                     max={100}
                   />
                 </div>
-                <div className="mb-3">
+                <div>
                   <Input
                     {...register('appDataPath')}
                     label={
@@ -549,7 +515,7 @@ export const UserSettingsForm = (props: IProps) => {
                     placeholder="/path/to/app/data"
                   />
                 </div>
-                <div className="mb-3">
+                <div>
                   <Input
                     {...register('forwardAuthUrl')}
                     label={
@@ -562,14 +528,14 @@ export const UserSettingsForm = (props: IProps) => {
                     placeholder={t('SETTINGS_GENERAL_FORWARD_AUTH_URL_PLACEHOLDER')}
                   />
                 </div>
-                <div className="mb-3">
+                <div>
                   <Controller
                     control={control}
                     name="logLevel"
                     defaultValue="info"
                     render={({ field: { onChange, value } }) => (
                       <Select value={value} defaultValue="info" onValueChange={onChange}>
-                        <SelectTrigger className="mb-3" name="logLevel" label={t('SETTINGS_GENERAL_LOG_LEVEL')}>
+                        <SelectTrigger name="logLevel" label={t('SETTINGS_GENERAL_LOG_LEVEL')}>
                           <SelectValue placeholder={t('SETTINGS_GENERAL_LOG_LEVEL')} />
                         </SelectTrigger>
                         <SelectContent>
@@ -585,14 +551,15 @@ export const UserSettingsForm = (props: IProps) => {
                 </div>
               </div>
             )}
-            <div className="flex justify-center pt-2">
-              <Button loading={loading} type="submit" className="px-12">
+            <div className="col-span-full flex justify-end border-t border-hairline pt-4">
+              <Button loading={loading} type="submit" className="w-full sm:w-auto">
+                {!loading && <Save className="me-ci-icon-gap size-ci-icon-size" aria-hidden />}
                 {t('SETTINGS_GENERAL_SUBMIT')}
               </Button>
             </div>
           </form>
         </CardContent>
       </Card>
-    </div>
+    </>
   );
 };

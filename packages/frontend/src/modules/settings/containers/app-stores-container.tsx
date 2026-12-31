@@ -40,14 +40,11 @@ export const AppStoresContainer = () => {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-ci-section-gap">
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <LayoutGrid className="h-5 w-5 shrink-0 text-muted-foreground" />
-              <CardTitle className="text-xl">{t('COMMON_APP_STORES')}</CardTitle>
-            </div>
+            <CardTitle icon={LayoutGrid}>{t('COMMON_APP_STORES')}</CardTitle>
             <Button onClick={() => pullMutation.mutate({})} loading={pullMutation.isPending} variant="outline" size="sm">
               <RefreshCw className="mr-2" size={16} />
               {t('COMMON_REFRESH')}

@@ -1,8 +1,9 @@
 import { SimpleAppTile } from './simple-app-tile';
 import { Link } from 'react-router';
-import { ArrowRight, ChevronRight, CircleCheck, LayoutGrid, List, Search, X } from 'lucide-react';
+import { Boxes, ArrowRight, ChevronRight, CircleCheck, LayoutGrid, List, Search, X } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/Button';
+import { fieldStyles } from '@/components/ui/field-styles';
 import { cn } from '@/lib/utils';
 import { InstallRetryButton } from '@/modules/app/components/install-retry-button/install-retry-button';
 import { portExposeOpenTo } from '@/modules/app/helpers/port-expose-open-to';
@@ -49,7 +50,7 @@ export const APP_GRID_STYLE = {
   alignContent: 'start',
 } as const;
 
-const GRID = 'grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4 xl:grid-cols-5';
+const GRID = 'grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 xl:grid-cols-5';
 const VIEWS = [
   { id: 'grid', label: 'DASHBOARD_APPS_GRID', icon: LayoutGrid },
   { id: 'list', label: 'DASHBOARD_APPS_LIST', icon: List },
@@ -130,7 +131,10 @@ export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaiti
     <section className="min-w-0 space-y-4" aria-label={t('RESOURCES_APPS')}>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <h2 className="text-xl font-semibold tracking-tight">{t('RESOURCES_APPS')}</h2>
+          <h2 className="flex items-center gap-ci-icon-gap text-xl font-semibold tracking-tight">
+            <Boxes className="size-ci-icon-size-lg text-primary" aria-hidden />
+            {t('RESOURCES_APPS')}
+          </h2>
           <span role="status" className="inline-flex items-center gap-1.5 text-sm tabular-nums text-muted-foreground">
             {!query && running === installed.length && <CircleCheck className="size-4 text-success" aria-hidden />}
             {query
@@ -152,7 +156,8 @@ export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaiti
                 if (event.key === 'Escape' && !event.nativeEvent.isComposing) clearSearch();
               }}
               className={cn(
-                'h-10 w-full rounded-md border border-input bg-transparent ps-9 text-base placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm [&::-webkit-search-cancel-button]:hidden',
+                fieldStyles,
+                'h-10 w-full rounded-md ps-9 text-base shadow-sm md:text-sm [&::-webkit-search-cancel-button]:hidden',
                 search ? 'pe-10' : 'pe-1',
               )}
             />
@@ -169,7 +174,7 @@ export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaiti
               </Button>
             )}
           </div>
-          <div className="inline-flex rounded-md border border-input p-0.5">
+          <div className="inline-flex h-10 items-center rounded-md border border-input bg-ci-control-bg p-0.5 shadow-sm">
             {VIEWS.map(({ id, label, icon: Icon }) => (
               <Button
                 key={id}
@@ -180,7 +185,7 @@ export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaiti
                 title={t(label)}
                 aria-pressed={view === id}
                 onClick={() => setView(id)}
-                className="size-[34px] rounded-sm text-muted-foreground aria-pressed:bg-accent aria-pressed:text-accent-foreground"
+                className="h-full w-9 rounded-sm text-muted-foreground aria-pressed:bg-button-primary aria-pressed:text-button-primary-foreground"
               >
                 <Icon className="size-4" aria-hidden />
               </Button>
@@ -192,7 +197,7 @@ export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaiti
       {visibleApps.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">{t('APP_STORE_NO_RESULTS')}</p>
       ) : (
-        <ul className={view === 'grid' ? GRID : 'divide-y divide-border rounded-lg border border-border bg-card'}>
+        <ul className={view === 'grid' ? GRID : 'divide-y divide-hairline rounded-lg border border-hairline bg-card'}>
           {visibleApps.slice(0, paintedCount).map(({ info, app }) => {
             const [appName, storeId] = info.urn.split(':');
             const retrySlug = app.status === 'install_failed' ? appName : undefined;
@@ -202,7 +207,9 @@ export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaiti
                   to={`/apps/${storeId}/${appName}`}
                   className={cn(
                     'block h-full rounded-lg text-inherit no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    view === 'grid' ? 'border border-border bg-card hover:border-primary/50 hover:bg-accent/50' : 'hover:bg-muted/50 sm:pe-11',
+                    view === 'grid'
+                      ? 'border border-hairline bg-card shadow-sm hover:border-primary/50 hover:bg-ci-card-hover'
+                      : 'hover:bg-muted/50 sm:pe-11',
                     retrySlug && view === 'list' && 'pe-11',
                   )}
                 >

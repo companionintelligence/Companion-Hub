@@ -49,3 +49,5 @@ Rolling notes on the CI-Hub agent workflow. See [session worksheets](sessions/RE
 > 2026-10-27 — qa-start-timeout-cleanup: Bound process deadlines independently of inherited pipes, verify all run-scoped Docker resources before retry, and test the child-process lifecycle with a real subprocess.
 
 - 2026-12-26 — Connected Compose rollback exercises the production builder and checks restored YAML, container and mounted data.
+
+- 2026-12-31 — [Shared Hub controls](sessions/2026-12-31-hub-shared-ui-feedback.md) checks named Tailwind utilities with caller overrides and compares the alignment of paired fields in Chromium.

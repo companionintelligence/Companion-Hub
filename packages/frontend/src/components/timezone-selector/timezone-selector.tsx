@@ -34,7 +34,7 @@ export const TimeZoneSelector = (props: IProps) => {
 
   return (
     <Select value={selected.value} onValueChange={onTimezoneChange}>
-      <SelectTrigger className="mb-3" name="timezone" label={t('TIMEZONE_SELECTOR_LABEL')}>
+      <SelectTrigger name="timezone" label={t('TIMEZONE_SELECTOR_LABEL')}>
         <SelectValue placeholder={t('TIMEZONE_SELECTOR_PLACEHOLDER')} />
       </SelectTrigger>
       <SelectContent className="select-content">

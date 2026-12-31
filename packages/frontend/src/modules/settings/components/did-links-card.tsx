@@ -178,10 +178,7 @@ export const DidLinksCard = () => {
     <Card data-testid="did-links-card">
       <CardHeader>
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <KeyRound className="h-5 w-5 shrink-0 text-muted-foreground" />
-            <CardTitle className="text-xl">Linked Ed25519 did:key Identities</CardTitle>
-          </div>
+          <CardTitle icon={KeyRound}>Linked Ed25519 did:key Identities</CardTitle>
           <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-2.5 py-0.5 text-xs font-medium text-primary">
             <ShieldCheck className="h-3.5 w-3.5" />
             SIOPv2 Active (CI_HUB_DID_AUTH=true)

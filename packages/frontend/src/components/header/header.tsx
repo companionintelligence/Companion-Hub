@@ -1,6 +1,6 @@
 import { Link, NavLink, useLocation, useNavigate } from 'react-router';
 import { LogOut, Home, Settings, Store, Menu, LogIn, Sun, Moon, Monitor, Activity, HelpCircle, Loader2 } from 'lucide-react';
-import { clsx } from 'clsx';
+import { cn } from '@/lib/utils';
 import { useTranslation } from 'react-i18next';
 import { Button, buttonVariants } from '@/components/ui/Button';
 import { ModeToggle } from '@/components/mode-toggle';
@@ -66,8 +66,8 @@ export const Header = (props: HeaderProps) => {
     return source.replace(/[-_]+/g, ' ');
   }, [userSettings?.ciHubDeviceSlug]);
 
-  const navButtonBase = 'cursor-pointer text-foreground/80 hover:bg-accent hover:text-accent-foreground';
-  const navButtonActive = 'bg-accent text-accent-foreground shadow-sm';
+  const navButtonBase = 'text-muted-foreground hover:bg-primary/10 hover:text-foreground';
+  const navButtonActive = 'btn-active bg-primary/10 font-semibold text-primary';
 
   // On iOS a status-bar tap scrolls only the web view, but the pages scroll <main> or their own
   // panes, so it does nothing. On the mobile app the header band under the status bar does it
@@ -87,13 +87,13 @@ export const Header = (props: HeaderProps) => {
 
   // Common NavLink classes logic
   const getNavLinkClass = ({ isActive }: { isActive: boolean }) =>
-    clsx(buttonVariants({ variant: 'ghost', size: 'sm' }), navButtonBase, isActive ? clsx(navButtonActive, 'btn-active') : '');
+    cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'gap-ci-icon-gap text-sm', navButtonBase, isActive && navButtonActive);
 
   return (
     <header
       ref={headerRef}
       data-testid="app-header"
-      className="fixed left-0 top-0 z-50 flex w-full items-center gap-2 border-b bg-background/90 px-4 shadow-sm backdrop-blur-md"
+      className="fixed left-0 top-0 z-50 flex w-full items-center gap-2 border-b border-hairline bg-card/95 px-ci-panel-padding shadow-sm backdrop-blur-md"
       style={{
         top: 'var(--titlebar-height, 0px)',
         paddingTop: 'var(--safe-area-top, 0px)',
@@ -101,10 +101,10 @@ export const Header = (props: HeaderProps) => {
       }}
     >
       {/* Logo (Left) */}
-      <div className="flex items-center justify-start">
-        <Link to="/home" className="flex items-center gap-2">
-          <img src="/logo.svg" alt="" className="h-8 w-8 object-contain" />
-          <span className="max-w-48 truncate text-sm font-medium text-foreground">{deviceName}</span>
+      <div className="flex min-w-0 items-center justify-start">
+        <Link to="/home" className="flex min-w-0 items-center gap-ci-icon-gap rounded-md focus-visible:outline-2 focus-visible:outline-ring">
+          <img src="/logo.svg" alt="" className="size-8 shrink-0 object-contain" />
+          <span className="max-w-48 truncate text-sm font-semibold text-foreground">{deviceName}</span>
         </Link>
       </div>
 
@@ -112,15 +112,15 @@ export const Header = (props: HeaderProps) => {
       {isLoggedIn && (
         <nav aria-label={t('HEADER_MAIN_NAVIGATION')} className="absolute left-1/2 -translate-x-1/2 hidden lg:flex items-center justify-center gap-2">
           <NavLink to="/home" className={getNavLinkClass}>
-            <Home className="mr-2 size-4" />
+            <Home className="size-ci-icon-size shrink-0" />
             {t('COMMON_HOME')}
           </NavLink>
           <NavLink to="/store" className={getNavLinkClass} onClick={openStoreWithFeaturedDefaults}>
-            <Store className="mr-2 size-4" />
+            <Store className="size-ci-icon-size shrink-0" />
             {t('COMMON_APP_STORE')}
           </NavLink>
           <NavLink to="/resource-monitor" className={getNavLinkClass}>
-            <Activity className="mr-2 size-4" />
+            <Activity className="size-ci-icon-size shrink-0" />
             {t('RESOURCE_MONITOR_NAV')}
           </NavLink>
         </nav>
@@ -136,16 +136,16 @@ export const Header = (props: HeaderProps) => {
           target="_blank"
           rel="noopener noreferrer"
           title={t('HEADER_HELP')}
-          className={clsx(buttonVariants({ variant: 'ghost', size: 'icon' }), navButtonBase)}
+          className={cn(buttonVariants({ variant: 'ghost', size: 'icon' }), navButtonBase)}
         >
-          <HelpCircle className="size-4" />
+          <HelpCircle className="size-ci-icon-size" />
           <span className="sr-only">{t('HEADER_HELP')}</span>
         </a>
 
         {!isLoggedIn && (
           <Button variant="ghost" size="sm" onClick={() => navigate('/login')}>
             {t('COMMON_LOGIN')}
-            <LogIn className="ml-2 size-4" />
+            <LogIn className="ms-ci-icon-gap size-ci-icon-size" />
           </Button>
         )}
 
@@ -156,15 +156,10 @@ export const Header = (props: HeaderProps) => {
               to={waitingUpdate ? UPDATE_SETTINGS_PATH : '/settings'}
               title={waitingUpdate ? t('SETTINGS_ACTIONS_UPDATE_AVAILABLE', { version: waitingUpdate }) : t('COMMON_SETTINGS', 'Settings')}
               className={({ isActive }) =>
-                clsx(
-                  buttonVariants({ variant: 'ghost', size: 'icon' }),
-                  navButtonBase,
-                  'relative',
-                  isActive ? clsx(navButtonActive, 'btn-active') : '',
-                )
+                cn(buttonVariants({ variant: 'ghost', size: 'icon' }), navButtonBase, 'relative', isActive && navButtonActive)
               }
             >
-              <Settings className="size-4" />
+              <Settings className="size-ci-icon-size" />
               <span className="sr-only">{t('COMMON_SETTINGS', 'Settings')}</span>
               {waitingUpdate && <UpdateDot version={waitingUpdate} className="right-1.5 top-1.5" />}
             </NavLink>
@@ -175,9 +170,9 @@ export const Header = (props: HeaderProps) => {
               title={logout.isPending ? t('HEADER_LOGGING_OUT') : t('HEADER_LOGOUT', 'Logout')}
               onClick={handleLogout}
               loading={logout.isPending}
-              className="text-foreground/80 hover:bg-accent hover:text-accent-foreground"
+              className={navButtonBase}
             >
-              <LogOut className="size-4" />
+              {!logout.isPending && <LogOut className="size-ci-icon-size" />}
               <span className="sr-only">{logout.isPending ? t('HEADER_LOGGING_OUT') : t('HEADER_LOGOUT', 'Logout')}</span>
             </Button>
           </>
@@ -197,7 +192,8 @@ export const Header = (props: HeaderProps) => {
   );
 };
 
-const menuItemClass = 'flex min-h-[44px] w-full items-center rounded-sm px-2 text-sm text-foreground';
+const menuItemClass =
+  'flex min-h-[44px] w-full items-center gap-ci-icon-gap rounded-md px-3 text-sm hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-primary/10 aria-[current=page]:font-semibold aria-[current=page]:text-primary';
 
 function MobileAppMenu({
   isLoggedIn,
@@ -260,7 +256,7 @@ function MobileAppMenu({
   // The page stays where it is, so the focus goes back to the menu button, as with Escape.
   const helpItem = (
     <a role="menuitem" href={GETTING_HELP_URL} target="_blank" rel="noopener noreferrer" className={menuItemClass} onClick={closeAndRefocus}>
-      <HelpCircle className="mr-2 size-4" />
+      <HelpCircle className="size-ci-icon-size shrink-0" />
       {t('HEADER_HELP')}
     </a>
   );
@@ -311,11 +307,11 @@ function MobileAppMenu({
           >
             {isLoggedIn ? (
               <>
-                <Link role="menuitem" to="/home" className={menuItemClass} onClick={() => setOpen(false)}>
-                  <Home className="mr-2 size-4" />
+                <NavLink role="menuitem" to="/home" className={menuItemClass} onClick={() => setOpen(false)}>
+                  <Home className="size-ci-icon-size shrink-0" />
                   {t('COMMON_HOME')}
-                </Link>
-                <Link
+                </NavLink>
+                <NavLink
                   role="menuitem"
                   to="/store"
                   className={menuItemClass}
@@ -324,43 +320,43 @@ function MobileAppMenu({
                     onOpenStore();
                   }}
                 >
-                  <Store className="mr-2 size-4" />
+                  <Store className="size-ci-icon-size shrink-0" />
                   {t('COMMON_APP_STORE')}
-                </Link>
-                <Link role="menuitem" to="/resource-monitor" className={menuItemClass} onClick={() => setOpen(false)}>
-                  <Activity className="mr-2 size-4" />
+                </NavLink>
+                <NavLink role="menuitem" to="/resource-monitor" className={menuItemClass} onClick={() => setOpen(false)}>
+                  <Activity className="size-ci-icon-size shrink-0" />
                   {t('RESOURCE_MONITOR_NAV')}
-                </Link>
-                <Link
+                </NavLink>
+                <NavLink
                   role="menuitem"
                   to={waitingUpdate ? UPDATE_SETTINGS_PATH : '/settings'}
                   className={`${menuItemClass} relative`}
                   onClick={() => setOpen(false)}
                 >
-                  <Settings className="mr-2 size-4" />
+                  <Settings className="size-ci-icon-size shrink-0" />
                   {t('COMMON_SETTINGS', 'Settings')}
                   {waitingUpdate && <UpdateDot version={waitingUpdate} className="right-3" />}
-                </Link>
+                </NavLink>
                 {helpItem}
                 <div className="my-1 h-px bg-muted" />
                 <p className="px-2 py-1 text-xs text-muted-foreground">{t('HEADER_THEME')}</p>
                 <button type="button" role="menuitem" className={menuItemClass} onClick={() => setTheme('light')}>
-                  <Sun className="mr-2 size-4" />
+                  <Sun className="size-ci-icon-size shrink-0" />
                   {t('THEME_LIGHT')}
                 </button>
                 <button type="button" role="menuitem" className={menuItemClass} onClick={() => setTheme('dark')}>
-                  <Moon className="mr-2 size-4" />
+                  <Moon className="size-ci-icon-size shrink-0" />
                   {t('THEME_DARK')}
                 </button>
                 <button type="button" role="menuitem" className={menuItemClass} onClick={() => setTheme('system')}>
-                  <Monitor className="mr-2 size-4" />
+                  <Monitor className="size-ci-icon-size shrink-0" />
                   {t('COMMON_SYSTEM')}
                 </button>
                 <div className="my-1 h-px bg-muted" />
                 <button
                   type="button"
                   role="menuitem"
-                  className={`${menuItemClass} text-red-600`}
+                  className={`${menuItemClass} text-destructive`}
                   disabled={loggingOut}
                   aria-busy={loggingOut || undefined}
                   onClick={() => {
@@ -368,7 +364,7 @@ function MobileAppMenu({
                     onLogout();
                   }}
                 >
-                  {loggingOut ? <Loader2 className="mr-2 size-4 animate-spin" /> : <LogOut className="mr-2 size-4" />}
+                  {loggingOut ? <Loader2 className="size-ci-icon-size shrink-0 animate-spin" /> : <LogOut className="size-ci-icon-size shrink-0" />}
                   {loggingOut ? t('HEADER_LOGGING_OUT') : t('HEADER_LOGOUT', 'Logout')}
                 </button>
               </>
@@ -383,7 +379,7 @@ function MobileAppMenu({
                     onLogin();
                   }}
                 >
-                  <LogIn className="mr-2 size-4" />
+                  <LogIn className="size-ci-icon-size shrink-0" />
                   {t('COMMON_LOGIN')}
                 </button>
                 {helpItem}

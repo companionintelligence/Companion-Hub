@@ -5,7 +5,7 @@
 > **Key paths:** `packages/frontend/src/components/hub-status/`, `packages/frontend/src/modules/`, `packages/frontend/src/lib/`
 > **Commands:** `cd packages/frontend && pnpm test`, `pnpm run local` (root, port 5004/5005)
 > **Owner persona:** code-quality + maintainability
-> **Last updated:** 2026-12-28 (Home resource indicators and app search, grid and list, the AI pool drawing says which links have work on them; toasts wait for a desktop window that has not been shown yet; a failure that repeats shows in one toast; a browser on a Hub with no desktop app gets a Desktop app card that says it was installed with `cihub`; toasts sit at the top of the sign-in pages; the UI says Companion Hub)
+> **Last updated:** 2026-12-31 (shared controls, Home status labels and Settings navigation)
 > **Related:** docs/system/desktop.md, docs/DESKTOP-UI-ARCHITECTURE.md, docs/system/e2e.md
 
 ---
@@ -21,11 +21,19 @@ packages/frontend/
   routes/               React Router route definitions
 ```
 
+## Shared controls and spacing
+
+Hub reads the CI Common color schemes, corner radii, type and spacing from the token files pinned in `packages/frontend/ci-common.vendor.json`. Keep all three token entries and the design linter on the same release. Update their refs, then run `node scripts/vendor-ci-common.mjs --from ../CI-Common --package @companionintelligence/tokens` and repeat with `--package @companionintelligence/config`. Run `node scripts/vendor-ci-common.mjs --check` to verify the copies.
+
+Use `CardTitle` with its optional `icon` for section headings. The icon stays decorative and the heading retains its text. Fields share their focus and surface styles in `src/components/ui/field-styles.ts`. The built-in padding on a card responds to the viewport. `src/lib/utils.test.ts` covers how compact overrides combine with these utilities.
+
+Settings keeps its tabs in one scrollable strip. Longer translations can overflow the strip without widening the page. The two personal controls share a row on wider screens, then stack on phones. The tab names, role restrictions and active-tab scrolling are covered in `src/modules/settings/pages/settings-page.test.tsx`.
+
 ## Signed-in Home
 
 The header already names the Hub and links to Resources. Home reads CPU, disk and system memory from the same system query as the layout. A measured zero has an accessible progress value. A missing measurement has a dash and any available platform guidance. When a refresh fails, Home shows the previous snapshot with its timestamp and a retry for the failed query. The app list and the system figures can each recover independently.
 
-The grid and list use the same installed apps and keep their search when switching views. App names, identifiers and reported addresses are searchable. Search changes the displayed apps only. Batch actions keep the full installation scope and confirmation dialog. Setup, pending requests, the install queue and domain restart warnings stay outside search. Guest tiles keep their own layout and address controls.
+The grid and list use the same installed apps and keep their search when switching views. Both pair a status label with its icon (`src/modules/dashboard/components/simple-app-tile.test.tsx`). App names, identifiers and reported addresses are searchable. Search changes the displayed apps only. Batch actions keep the full installation scope and confirmation dialog. Setup, pending requests, the install queue and domain restart warnings stay outside search. Guest tiles keep their own layout and address controls.
 
 ## Dashboard scroll
 

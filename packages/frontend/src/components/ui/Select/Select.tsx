@@ -1,5 +1,6 @@
 'use client';
 
+import { fieldStyles } from '@/components/ui/field-styles';
 import * as React from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown, ChevronUp, X } from 'lucide-react';
@@ -41,7 +42,8 @@ const SelectTrigger = React.forwardRef<
         // `focus-visible`, not `focus`, to match Input: a plain `focus` ring fires
         // on a mouse click too, so clicking a select drew a ring that clicking an
         // input never did — the two controls sit side by side in the install form.
-        'flex h-9 w-full min-w-0 items-center justify-between rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+        fieldStyles,
+        'flex h-9 w-full items-center justify-between rounded-md px-3 py-2 text-sm shadow-sm focus:outline-none',
         error && 'border-destructive focus-visible:ring-destructive',
         !label && className,
       )}
@@ -69,7 +71,7 @@ const SelectTrigger = React.forwardRef<
           <label
             id={labelId}
             htmlFor={triggerId}
-            className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
+            className="block text-sm font-medium leading-snug peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
           >
             {label}
           </label>

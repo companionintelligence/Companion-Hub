@@ -1,3 +1,4 @@
+import { fieldStyles, textInputStyles } from '@/components/ui/field-styles';
 import * as React from 'react';
 import { cn } from '@/lib/utils';
 import { splitNamedLabel } from '@/lib/named-label';
@@ -19,7 +20,7 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
     return (
       <div className={cn('space-y-2', className)}>
         {labelParts && (
-          <div className="inline-flex items-center text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
+          <div className="flex items-center text-sm font-medium leading-snug peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
             <label htmlFor={id || name}>{labelParts.named}</label>
             {labelParts.extra}
           </div>
@@ -32,9 +33,10 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
             id={id || name}
             aria-invalid={error || isInvalid ? true : undefined}
             aria-describedby={describedBy}
-            // shadcn input styles
             className={cn(
-              'flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-sm transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 md:text-sm',
+              fieldStyles,
+              textInputStyles,
+              'flex h-9 w-full rounded-md px-3 py-1 shadow-sm',
               (error || isInvalid) && 'border-destructive focus-visible:ring-destructive',
             )}
             {...props}

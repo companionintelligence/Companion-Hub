@@ -6,7 +6,7 @@ import {
   type PublicWebDiagnosticsApp,
 } from '@/lib/cloudflare-api';
 import { CustomDomainRestartBanner } from '@/modules/app/components/custom-domain-restart-banner';
-import { Cpu, HardDrive, MemoryStick } from 'lucide-react';
+import { Cpu, HardDrive, MemoryStick, RotateCw } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo } from 'react';
 import { toast } from 'sonner';
@@ -162,7 +162,8 @@ export default () => {
           {t('COMMON_UPDATED')} {new Date(updatedAt).toLocaleString()}
         </time>
       )}
-      <Button type="button" size="sm" variant="outline" onClick={() => refetch()}>
+      <Button type="button" size="sm" variant="outline" className="gap-ci-icon-gap" onClick={() => refetch()}>
+        <RotateCw className="size-ci-icon-size" aria-hidden />
         {t('COMMON_RETRY')}
       </Button>
     </div>
@@ -170,7 +171,7 @@ export default () => {
 
   return (
     <div className="page-scroller-edge-0 relative h-full overflow-y-auto" data-page-scroller="home">
-      <div className="flex flex-col gap-4 pt-2 pb-4 px-1">
+      <div className="flex flex-col gap-ci-section-gap px-1 pt-2 pb-ci-section-gap">
         {systemError && retry(t('DASHBOARD_STATS_FAILED'), systemUpdatedAt, refetchSystem)}
         {statsLoading && (
           <div className="flex min-h-24 items-center justify-center">
@@ -178,7 +179,7 @@ export default () => {
           </div>
         )}
         {systemData && (
-          <div className="grid grid-cols-3 divide-x divide-border border-y border-border py-4 md:py-6">
+          <div className="grid grid-cols-3 divide-x divide-hairline rounded-lg border border-hairline bg-card py-ci-panel-padding text-card-foreground shadow-sm">
             <CompactSystemStat
               resource="cpu"
               title={t('DASHBOARD_CPU_TITLE')}
