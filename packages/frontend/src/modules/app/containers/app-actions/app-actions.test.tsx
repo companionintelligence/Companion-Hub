@@ -1886,15 +1886,45 @@ describe('AppActions', () => {
 
   describe('Avatar neural window', () => {
     const avatar = makeInfo({ id: 'ci-avatar-companion', urn: 'ci-avatar-companion:ci-marketplace', no_gui: false });
+    const supported = { ...exposedApp, version: 4 };
+    const spatial = { ...avatar, id: 'ci-spatial-companion-webxr', urn: 'ci-spatial-companion-webxr:ci-marketplace' };
     const ready = makeAvailability({ state: 'ready', appUrl: 'https://avatar.example:8443/start?token=discard#account' });
     const shortcut = { name: 'APP_ACTION_OPEN_NEURAL_WINDOW' };
-    const show = (app = exposedApp, info = avatar, urlAvailability = ready) => (
+    const show = (app = supported, info = avatar, urlAvailability = ready) => (
       <AppActions app={app} metadata={metadata} info={info} urlAvailability={urlAvailability} layout="hero" />
     );
 
     afterEach(() => {
       vi.restoreAllMocks();
       hoisted.checkAvailability.mockReset();
+    });
+
+    it.each([
+      { info: avatar, first: 4 },
+      { info: spatial, first: 5 },
+    ])('offers Update on older $info.id installs and enables the shortcut after installation', ({ info, first }) => {
+      const view = (version: number) => (
+        <AppActions
+          app={{ ...supported, version }}
+          metadata={{ ...metadata, latestVersion: first }}
+          info={{ ...info, cihub_app_version: first }}
+          urlAvailability={ready}
+          layout="hero"
+        />
+      );
+      const { rerender } = render(view(first - 1));
+      expect(screen.queryByRole('button', shortcut)).toBeNull();
+      expect(screen.getByTestId('action-update')).toBeEnabled();
+      rerender(view(first));
+      expect(screen.getByRole('button', shortcut)).toBeEnabled();
+      rerender(view(first + 1));
+      expect(screen.getByRole('button', shortcut)).toBeEnabled();
+    });
+
+    it('does not probe an older local install', () => {
+      hoisted.checkAvailability.mockResolvedValueOnce({ data: { available: false } });
+      render(show({ ...runningApp, version: 3 }, avatar, idleAvailability));
+      expect(hoisted.checkAvailability).not.toHaveBeenCalled();
     });
 
     it('opens only the installed origin, without a referrer, opener or handoff', async () => {
@@ -1914,19 +1944,19 @@ describe('AppActions', () => {
     it('uses the native opener for the Spatial Companion listing', async () => {
       hoisted.tauriInvoke = vi.fn();
       hoisted.openExternal.mockResolvedValue(true);
-      render(show(exposedApp, { ...avatar, id: 'ci-spatial-companion-webxr', urn: 'ci-spatial-companion-webxr:ci-marketplace' }));
+      render(show({ ...supported, version: 5 }, spatial));
       await userEvent.click(screen.getByRole('button', shortcut));
       expect(hoisted.openExternal).toHaveBeenCalledExactlyOnceWith('https://avatar.example:8443/?mini=neural', { warmDns: false });
     });
 
     it('leaves other stores, apps, stopped installs and headless services alone', () => {
-      const { rerender } = render(show(exposedApp, guiInfo));
+      const { rerender } = render(show(supported, guiInfo));
       expect(screen.queryByRole('button', shortcut)).toBeNull();
-      rerender(show(exposedApp, { ...avatar, urn: 'ci-avatar-companion:community' }));
+      rerender(show(supported, { ...avatar, urn: 'ci-avatar-companion:community' }));
       expect(screen.queryByRole('button', shortcut)).toBeNull();
-      rerender(show(exposedApp, { ...avatar, no_gui: true }));
+      rerender(show(supported, { ...avatar, no_gui: true }));
       expect(screen.queryByRole('button', shortcut)).toBeNull();
-      rerender(show(makeApp({ status: 'stopped' })));
+      rerender(show({ ...supported, status: 'stopped' }));
       expect(screen.queryByRole('button', shortcut)).toBeNull();
       expect(hoisted.checkAvailability).not.toHaveBeenCalled();
     });
@@ -1934,7 +1964,7 @@ describe('AppActions', () => {
     it.each(['javascript:alert(1)', '//other.example', 'http://public.example', 'https://user:pass@example.org/', null])(
       'refuses an unsafe or missing public address %s',
       (appUrl) => {
-        render(show(exposedApp, avatar, { ...ready, appUrl }));
+        render(show(supported, avatar, { ...ready, appUrl }));
         expect(screen.queryByRole('button', shortcut)).toBeNull();
       },
     );
@@ -1942,7 +1972,7 @@ describe('AppActions', () => {
     it('hides a last known address when the public route goes down', () => {
       const { rerender } = render(show());
       expect(screen.getByRole('button', shortcut)).toBeEnabled();
-      rerender(show(exposedApp, avatar, { ...ready, state: 'unreachable' }));
+      rerender(show(supported, avatar, { ...ready, state: 'unreachable' }));
       expect(screen.queryByRole('button', shortcut)).toBeNull();
     });
 
@@ -1951,11 +1981,11 @@ describe('AppActions', () => {
       hoisted.checkAvailability
         .mockResolvedValueOnce({ data: { available: true, appUrl: 'http://localhost:3000/?key=discard' } })
         .mockResolvedValueOnce({ data: { available: false, appUrl: 'http://localhost:3001/' } });
-      const { rerender } = render(show(runningApp, avatar, idleAvailability));
+      const { rerender } = render(show({ ...runningApp, version: 4 }, avatar, idleAvailability));
       await userEvent.click(await screen.findByRole('button', shortcut));
       expect(hoisted.checkAvailability).toHaveBeenCalledWith(expect.objectContaining({ path: { urn: avatar.urn } }));
       expect(popup).toHaveBeenCalledWith('http://localhost:3000/?mini=neural', '_blank', expect.stringContaining('noreferrer'));
-      rerender(show(makeApp({ port: 3001 }), avatar, idleAvailability));
+      rerender(show(makeApp({ port: 3001, version: 4 }), avatar, idleAvailability));
       expect(hoisted.checkAvailability).toHaveBeenCalledTimes(2);
       expect(screen.queryByRole('button', shortcut)).toBeNull();
     });
