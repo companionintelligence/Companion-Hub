@@ -72,7 +72,9 @@ async function verifyDnsResolution(hostname: string, timeoutMs = 3000): Promise<
   }
 }
 
-export const openExternal = async (url: string): Promise<boolean> => {
+/** Set warmDns to false for launches that must only contact the supplied origin.
+ * The optional DNS warm-up uses HTTPS on the default port, even for LAN apps. */
+export const openExternal = async (url: string, options?: { warmDns?: boolean }): Promise<boolean> => {
   const normalizedUrl = normalizeExternalUrl(url);
 
   if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
@@ -102,7 +104,7 @@ export const openExternal = async (url: string): Promise<boolean> => {
       // instead. A stale chunk hash here still takes every external link out.
       const { openUrl } = await retryDynamicImport(() => import('@tauri-apps/plugin-opener'));
       await openUrl(normalizedUrl);
-      if (shouldWarmDns) void warmDns(hostname);
+      if (shouldWarmDns && options?.warmDns !== false) void warmDns(hostname);
       return true;
     } catch (error) {
       // DO NOT fall through to window.open here.

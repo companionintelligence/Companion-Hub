@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FolderOpen,
   Pause,
+  PictureInPicture2,
   Play,
   RotateCw,
   Settings,
@@ -53,6 +54,7 @@ import { appServiceFailureText } from '../../helpers/app-service-failure';
 import { type AppUrn, servedExposureMode } from '@ci-hub/common/types';
 import type { UpdatePhase } from '@ci-hub/common/schemas';
 import { openExternal } from '@/lib/helpers/open-external';
+import { CI_MARKETPLACE_STORE_ID } from '@/lib/portal-store';
 import { canOpenFolderInFileExplorer, openPathInFileExplorer } from '@/lib/helpers/open-folder';
 import { getTauriInvoke } from '@/lib/helpers/tauri-invoke';
 import { openExternalWithHubSession } from '@/lib/hub-browser-handoff';
@@ -224,6 +226,64 @@ const ActionButton: React.FC<BtnProps> = (props) => {
     </Button>
   );
 };
+
+// Both first-party listings install the same Avatar web image. An app from another
+// store with the same display name must not inherit this shortcut.
+const AVATAR_APPS = new Set([`ci-avatar-companion:${CI_MARKETPLACE_STORE_ID}`, `ci-spatial-companion-webxr:${CI_MARKETPLACE_STORE_ID}`]);
+
+function neuralWindowUrl(address: string | null, local: boolean) {
+  if (!address) return null;
+  try {
+    const url = new URL(address);
+    if (url.username || url.password || (url.protocol !== 'https:' && !(local && url.protocol === 'http:'))) return null;
+    // Keep only the installed app origin. Drop suffixes, handoff parameters and hash routes.
+    return new URL('/?mini=neural', url.origin).href;
+  } catch {
+    return null;
+  }
+}
+
+function AvatarWindowAction({ urn, local, appUrl }: { urn: string; local: boolean; appUrl: string | null }) {
+  const { t } = useTranslation();
+  const [localUrl, setLocalUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!local) return;
+    // Local installs skip the page's public probe. Resolve through the Hub before
+    // the click so opening the window stays inside the browser's user gesture.
+    const abort = new AbortController();
+    void checkAvailability({ path: { urn }, signal: abort.signal, throwOnError: true })
+      .then(({ data }) => {
+        const probe = data as AppUrlProbeResult;
+        if (!abort.signal.aborted && probe.available && probe.appUrl) setLocalUrl(probe.appUrl);
+      })
+      .catch(() => {
+        // Keep the regular Open button available for a retry.
+      });
+    return () => abort.abort();
+  }, [urn, local]);
+
+  const url = neuralWindowUrl(local ? localUrl : appUrl, local);
+  if (!url) return null;
+  const launch = () => {
+    if (getTauriInvoke()) {
+      void openExternal(url, { warmDns: false }).then((opened) => {
+        if (!opened) toast.error(t('APP_ACTION_NEURAL_WINDOW_FAILED'));
+      });
+      return;
+    }
+    window.open(url, '_blank', 'popup,width=400,height=640,noopener,noreferrer');
+  };
+  return (
+    <ActionButton
+      type="button"
+      IconComponent={PictureInPicture2}
+      title={t('APP_ACTION_OPEN_NEURAL_WINDOW')}
+      onClick={launch}
+      variant="outline"
+      size="lg"
+    />
+  );
+}
 
 const IconActionButton: React.FC<IconBtnProps> = ({ icon: Icon, label, className, iconClassName, ...props }) => (
   <Button
@@ -1141,6 +1201,9 @@ export const AppActions = ({
       // Open button area for running apps with a GUI
       const openArea = renderOpenButtonArea();
       if (openArea) buttons.push(openArea);
+      if (!info.no_gui && AVATAR_APPS.has(info.urn) && (isLocal || (publicUrlState === 'ready' && !publicAddressRefusal))) {
+        buttons.push(<AvatarWindowAction key={`neural-${info.urn}-${exposureMode}-${app?.port}`} urn={info.urn} local={isLocal} appUrl={appUrl} />);
+      }
 
       updateActions.push(...updateButtons);
       if (runtimeHealth?.forceStopEligible) {

@@ -2,6 +2,8 @@
 
 Rolling notes on the CI-Hub agent workflow. See [session worksheets](sessions/README.md) for context.
 
+> 2026-12-31 — [Avatar window](sessions/2026-12-31-avatar-window-feedback.md) · Test popup isolation in a browser alongside the app action tests. Keep both English locale files in sync.
+
 > 2026-12-27 — app-login-upgrade — Test the first restart after a Marketplace update with the original saved form. It lacks any newly added password field.
 
 > 2026-12-23 — pool-reach-lights: When a page combines two polls, test them with different read times and let the newer one win; replaying the page's own cadence over many requests found wrong sentences that every single-moment test passed, and a jsdom test that expects something not to be drawn needs a mocked width, or it cannot fail.

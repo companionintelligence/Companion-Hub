@@ -59,6 +59,16 @@ The address decides what the App Store shows: `category`, `store` and `q`, the s
 - `useAppStoreState` only remembers the last view the store page showed. The cards use it, and so do an app page whose address names no view and the store page while it animates out, when the next page's address is already in place.
 - `src/modules/app/pages/__tests__/app-store-browsing.test.tsx` walks through this with the real router.
 
+## Avatar window
+
+On a running Avatar Companion or Spatial Companion install from the official store,
+**Open neural window** opens the installed app at `/?mini=neural`. A browser can
+open a small window or a tab. Native Hub opens the system browser. The app image
+must support this route. The button uses Hub's availability result and passes no
+Hub session or camera permission. A local HTTP address can limit camera access.
+
+Tests live in [AppActions](../../packages/frontend/src/modules/app/containers/app-actions/app-actions.test.tsx), under “Avatar neural window”.
+
 ## Marketplace compatibility disclosure
 
 The app-details information panel renders the optional `gpu_requirements` block
