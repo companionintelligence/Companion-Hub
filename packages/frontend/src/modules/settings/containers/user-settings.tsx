@@ -10,7 +10,7 @@ import { refreshTelemetryConsent } from '@/lib/telemetry-consent';
 import type { TranslatableError } from '@/types/error.types';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import i18next from 'i18next';
-import { ExternalLink, SlidersHorizontal } from 'lucide-react';
+import { ExternalLink, SlidersHorizontal, CircleUserRound, UserRoundMinus } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
@@ -96,13 +96,10 @@ export const UserSettingsContainer = ({ initialValues, publicHubHostname, manage
   };
 
   return (
-    <div className="space-y-6">
+    <div className="grid grid-cols-1 gap-ci-section-gap md:grid-cols-2">
       <Card>
         <CardHeader>
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="h-5 w-5 shrink-0 text-muted-foreground" />
-            <CardTitle className="text-xl">{t('SETTINGS_GENERAL_ADVANCED_MODE_TITLE')}</CardTitle>
-          </div>
+          <CardTitle icon={SlidersHorizontal}>{t('SETTINGS_GENERAL_ADVANCED_MODE_TITLE')}</CardTitle>
           <p className="text-sm text-muted-foreground">{t('SETTINGS_GENERAL_ADVANCED_MODE_SUBTITLE')}</p>
         </CardHeader>
         <CardContent>
@@ -131,9 +128,9 @@ export const UserSettingsContainer = ({ initialValues, publicHubHostname, manage
       {/* The Hub's own setting, like General settings: a member doesn't get to change it. */}
       {manageHub ? <GuestDashboardSettings /> : null}
 
-      <Card data-testid="companion-account-settings">
+      <Card className="col-span-full" data-testid="companion-account-settings">
         <CardHeader>
-          <CardTitle className="text-xl">{t('SETTINGS_COMPANION_ACCOUNT_TITLE')}</CardTitle>
+          <CardTitle icon={CircleUserRound}>{t('SETTINGS_COMPANION_ACCOUNT_TITLE')}</CardTitle>
           <p className="text-sm text-muted-foreground">{t('SETTINGS_COMPANION_ACCOUNT_DESC')}</p>
         </CardHeader>
         <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -157,9 +154,9 @@ export const UserSettingsContainer = ({ initialValues, publicHubHostname, manage
       </Card>
 
       {canDeleteAccount ? (
-        <Card data-testid="delete-account-settings">
+        <Card className="col-span-full" data-testid="delete-account-settings">
           <CardHeader>
-            <CardTitle className="text-xl">{t('SETTINGS_COMPANION_ACCOUNT_DELETE_TITLE')}</CardTitle>
+            <CardTitle icon={UserRoundMinus}>{t('SETTINGS_COMPANION_ACCOUNT_DELETE_TITLE')}</CardTitle>
             <p className="text-sm text-muted-foreground">{t('SETTINGS_COMPANION_ACCOUNT_DELETE_DESC')}</p>
           </CardHeader>
           <CardContent>

@@ -1,3 +1,4 @@
+import { fieldStyles, textInputStyles } from '@/components/ui/field-styles';
 import * as React from 'react';
 import { cn } from '@/lib/utils';
 
@@ -90,7 +91,7 @@ export const InputGroup = React.forwardRef<HTMLInputElement, InputGroupProps>(
     return (
       <div className={cn('space-y-2', className)}>
         {label && (
-          <label htmlFor={inputId} className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
+          <label htmlFor={inputId} className="block text-sm font-medium leading-snug peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
             {label}
           </label>
         )}
@@ -104,7 +105,9 @@ export const InputGroup = React.forwardRef<HTMLInputElement, InputGroupProps>(
             aria-invalid={error || isInvalid ? true : undefined}
             aria-describedby={describedBy}
             className={cn(
-              'min-w-0 flex-1 border border-input bg-transparent text-base transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 md:text-sm',
+              fieldStyles,
+              textInputStyles,
+              'flex-1',
               isSm ? 'h-8 px-2 py-0 text-xs' : 'h-9 px-3 py-1',
               groupPrefix ? 'rounded-l-none' : 'rounded-l-md',
               groupSuffix ? 'rounded-r-none' : 'rounded-r-md',

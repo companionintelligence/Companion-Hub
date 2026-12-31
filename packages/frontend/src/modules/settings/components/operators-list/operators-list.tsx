@@ -30,10 +30,7 @@ export const OperatorsList = () => {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center gap-2">
-          <Users className="h-5 w-5 shrink-0 text-muted-foreground" />
-          <CardTitle className="text-xl">{t('SETTINGS_SECURITY_OPERATORS_TITLE')}</CardTitle>
-        </div>
+        <CardTitle icon={Users}>{t('SETTINGS_SECURITY_OPERATORS_TITLE')}</CardTitle>
         <CardDescription>{t('SETTINGS_SECURITY_OPERATORS_SUBTITLE')}</CardDescription>
       </CardHeader>
       <CardContent>

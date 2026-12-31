@@ -1,3 +1,4 @@
+import { fieldStyles } from '@/components/ui/field-styles';
 import clsx from 'clsx';
 import type React from 'react';
 import { useEffect, useMemo, useRef } from 'react';
@@ -161,10 +162,7 @@ export const OtpInput = ({ value, valueLength, onChange, className, autoFocus }:
           autoComplete="one-time-code"
           pattern="\d{1}"
           maxLength={valueLength}
-          className={clsx(
-            'h-9 w-10 text-center border border-input bg-transparent rounded-md shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring transition-[color,background-color,border-color,box-shadow,opacity,transform]',
-            className,
-          )}
+          className={clsx(fieldStyles, 'h-9 w-10 rounded-md text-center shadow-sm', className)}
           value={digit}
         />
       ))}

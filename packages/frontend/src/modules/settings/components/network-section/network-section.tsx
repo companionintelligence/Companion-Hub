@@ -10,7 +10,7 @@ import { SettingsHint } from '../settings-hint';
  * Shared chrome for the Network and MCP tabs.
  *
  * These cards follow the rest of Settings (Settings, Security, System): an icon and a
- * `text-xl` title, a one-line description under it, sentence-case labels and a "?" beside
+ * shared card title, a one-line description under it, sentence-case labels and a "?" beside
  * any label whose explanation is longer than the label. The tables and meters still come
  * from the dense primitives the Resources board uses; only their headers are restyled here.
  */
@@ -58,8 +58,7 @@ export const SectionHeader = ({
 }) => (
   <CardHeader>
     <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
-      <Icon className="h-5 w-5 shrink-0 text-muted-foreground" />
-      <CardTitle className="text-xl">{title}</CardTitle>
+      <CardTitle icon={Icon}>{title}</CardTitle>
       {badge ? <span className="ml-1">{badge}</span> : null}
       {actions ? <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>

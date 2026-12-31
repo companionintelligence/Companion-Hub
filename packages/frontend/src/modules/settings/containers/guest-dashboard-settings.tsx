@@ -114,12 +114,9 @@ export const GuestDashboardSettings = () => {
   const linkList = links.data?.links ?? [];
 
   return (
-    <Card data-testid="guest-dashboard-settings">
+    <Card className="col-span-full" data-testid="guest-dashboard-settings">
       <CardHeader>
-        <div className="flex items-center gap-2">
-          <Users className="h-5 w-5 shrink-0 text-muted-foreground" />
-          <CardTitle className="text-xl">{t('SETTINGS_GUEST_DASHBOARD_TITLE')}</CardTitle>
-        </div>
+        <CardTitle icon={Users}>{t('SETTINGS_GUEST_DASHBOARD_TITLE')}</CardTitle>
         <p className="text-sm text-muted-foreground">{t('SETTINGS_GUEST_DASHBOARD_DESC')}</p>
       </CardHeader>
       <CardContent className="space-y-6">

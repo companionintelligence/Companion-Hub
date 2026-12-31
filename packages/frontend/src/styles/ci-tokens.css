@@ -1,4 +1,4 @@
-/* vendored-from: @companionintelligence/tokens@1.6.0 styles/tokens/src/globals.css */
+/* vendored-from: @companionintelligence/tokens@1.8.0 styles/tokens/src/globals.css */
 
 /*
  * @companionintelligence/tokens — globals.css
@@ -46,6 +46,12 @@
   --radius-control: 3px;
   --radius-card: 5px;
   --radius-media: 3px;
+
+  --spacing-ci-icon-size: var(--ci-icon-size);
+  --spacing-ci-icon-size-lg: var(--ci-icon-size-lg);
+  --spacing-ci-icon-gap: var(--ci-icon-gap);
+  --spacing-ci-panel-padding: var(--ci-panel-padding);
+  --spacing-ci-section-gap: var(--ci-section-gap);
 
   /* Semantic set */
   --color-background: var(--background);
@@ -489,6 +495,13 @@
   --grid-columns: 12;
   --grid-gutter: 24px;
   --grid-margin: calc((100vw - 11 * var(--grid-gutter)) / 12 + var(--grid-gutter));
+
+  /* App panels, sections and icons */
+  --ci-icon-size: 1rem;
+  --ci-icon-size-lg: 1.25rem;
+  --ci-icon-gap: 0.5rem;
+  --ci-panel-padding: 1.5rem;
+  --ci-section-gap: 1.5rem;
 }
 
 /*
@@ -620,6 +633,8 @@
   :root {
     --grid-gutter: 16px;
     --grid-margin: 16px;
+    --ci-panel-padding: 1rem;
+    --ci-section-gap: 1rem;
   }
 }
 

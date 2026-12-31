@@ -4,6 +4,7 @@ import { UpdateDot } from '@/components/update-dot/update-dot';
 import { useHubAccess } from '@/lib/hooks/use-hub-access';
 import { useWaitingUpdate } from '@/lib/hooks/use-waiting-update';
 import { cn } from '@/lib/utils';
+import { Bot, Cable, FileText, Monitor, Network, Settings, ShieldCheck, Store } from 'lucide-react';
 import { Suspense, lazy, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigationType, useSearchParams } from 'react-router';
@@ -21,6 +22,17 @@ const SystemInspectorContainer = lazy(() =>
 const GeneralActionsContainer = lazy(() => import('../containers/general-actions').then((module) => ({ default: module.GeneralActionsContainer })));
 const AiSettingsContainer = lazy(() => import('../containers/ai-settings').then((module) => ({ default: module.AiSettingsContainer })));
 const McpSettingsContainer = lazy(() => import('../containers/mcp-settings').then((module) => ({ default: module.McpSettingsContainer })));
+
+const SETTINGS_TABS = [
+  { value: 'settings', label: 'COMMON_SETTINGS', icon: Settings },
+  { value: 'security', label: 'COMMON_SECURITY', icon: ShieldCheck },
+  { value: 'appstores', label: 'COMMON_APP_STORES', icon: Store },
+  { value: 'network', label: 'COMMON_NETWORK', icon: Network },
+  { value: 'ai', label: 'COMMON_AI', icon: Bot },
+  { value: 'mcp', label: 'COMMON_MCP', icon: Cable },
+  { value: 'system', label: 'COMMON_SYSTEM', icon: Monitor },
+  { value: 'logs', label: 'COMMON_LOGS', icon: FileText },
+] as const;
 
 /**
  * The tabs a member sees. A member is view-only across the Hub: App stores, Network, AI and MCP are
@@ -82,37 +94,34 @@ export default () => {
     <div className="flex h-full min-w-0 flex-col">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <Tabs value={currentTab} onValueChange={handleTabChange} className="flex h-full min-h-0 min-w-0 w-full flex-1 flex-col">
-          <div ref={tabListRef} className="mx-auto flex w-full min-w-0 max-w-5xl justify-center">
-            {/* One strip, not six tabs plus a "More" dropdown. The dropdown hid the
-                active tab, lied to the tablist about how many tabs exist, and stopped
-                arrow-key focus. The eight labels fit this column, so they stay centered
-                and do not scroll: overflow-x-auto painted a scrollbar for the active
-                tab's shadow and shifted the row off center. Below the md breakpoint the
-                same labels are wider than a phone, so that pane still scrolls inside
-                the strip instead of widening the page. */}
-            <TabsList className="w-full min-w-0 max-w-full justify-center overflow-x-hidden border border-border/50 bg-card/50 max-md:justify-start max-md:overflow-x-auto max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden">
-              <TabsTrigger value="settings">{t('COMMON_SETTINGS')}</TabsTrigger>
-              <TabsTrigger value="security">{t('COMMON_SECURITY')}</TabsTrigger>
-              {manageHub && <TabsTrigger value="appstores">{t('COMMON_APP_STORES')}</TabsTrigger>}
-              {manageHub && <TabsTrigger value="network">{t('COMMON_NETWORK')}</TabsTrigger>}
-              {manageHub && <TabsTrigger value="ai">{t('COMMON_AI')}</TabsTrigger>}
-              {manageHub && <TabsTrigger value="mcp">{t('COMMON_MCP')}</TabsTrigger>}
-              <TabsTrigger value="system" className="relative">
-                {t('COMMON_SYSTEM')}
-                {waitingUpdate && <UpdateDot version={waitingUpdate} className="right-1 top-1" />}
-              </TabsTrigger>
-              {manageHub && <TabsTrigger value="logs">{t('COMMON_LOGS')}</TabsTrigger>}
+          <div ref={tabListRef} className="flex min-w-0 justify-center px-1 pt-2">
+            {/* Safe centering keeps both ends reachable when translated labels overflow the strip. */}
+            <TabsList
+              aria-label={t('COMMON_SETTINGS')}
+              className="h-auto w-full min-w-0 max-w-5xl justify-center-safe gap-1 overflow-x-auto rounded-lg border border-hairline bg-card shadow-sm max-lg:[scrollbar-width:none] max-lg:[&::-webkit-scrollbar]:hidden"
+            >
+              {SETTINGS_TABS.filter(({ value }) => showsTab(value)).map(({ value, icon: Icon, label }) => (
+                <TabsTrigger
+                  key={value}
+                  value={value}
+                  className="relative min-h-10 shrink-0 gap-ci-icon-gap rounded-md px-3 font-semibold hover:bg-primary/10 focus-visible:ring-offset-0 data-[state=active]:bg-button-primary data-[state=active]:text-button-primary-foreground"
+                >
+                  <Icon className="size-ci-icon-size shrink-0" aria-hidden />
+                  {t(label)}
+                  {value === 'system' && waitingUpdate && <UpdateDot version={waitingUpdate} className="right-1 top-1" />}
+                </TabsTrigger>
+              ))}
             </TabsList>
           </div>
           <div
             className={cn(
-              'page-scroller-edge-3 relative min-h-0 min-w-0 flex-1 overflow-x-hidden py-3 pl-3',
+              'page-scroller-edge-1 relative min-h-0 min-w-0 flex-1 overflow-x-hidden py-ci-section-gap ps-1',
               isLogsTab ? 'overflow-hidden' : 'overflow-y-auto',
             )}
             data-testid="settings-scroll-container"
             data-page-scroller="settings"
           >
-            <div className={cn('mx-auto w-full min-w-0', isLogsTab ? 'h-full max-w-none' : 'max-w-5xl')}>
+            <div className={cn('mx-auto w-full min-w-0 [&>[role=tabpanel]]:mt-0', isLogsTab ? 'h-full max-w-none' : 'max-w-5xl')}>
               <TabsContent value="settings">
                 {currentTab === 'settings' && (
                   <Suspense fallback={<div>{t('SETTINGS_NETWORK_LOADING')}</div>}>

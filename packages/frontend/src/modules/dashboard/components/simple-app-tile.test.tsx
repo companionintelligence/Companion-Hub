@@ -11,6 +11,15 @@ vi.mock('@/modules/app/components/install-retry-button/install-retry-button', ()
 }));
 
 describe('SimpleAppTile', () => {
+  it.each(['grid', 'list'] as const)('shows one readable app status next to a decorative icon in %s view', (view) => {
+    render(<SimpleAppTile view={view} name="Demo" urn="demo:ci-marketplace" status="running" />);
+
+    const status = screen.getByText('Running');
+    expect(status).not.toHaveClass('sr-only');
+    expect(status.closest('[aria-hidden="true"]')).toBeNull();
+    expect(status.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+  });
+
   it('shows a top-right stopped power badge for stopped apps', () => {
     render(<SimpleAppTile name="Demo" urn="demo:ci-marketplace" status="stopped" />);
 

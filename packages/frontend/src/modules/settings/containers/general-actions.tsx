@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { useAppContext } from '@/context/app-context';
 import { useDemoMode } from '@/lib/hooks/use-demo-mode';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
-import { ArrowUpCircle, Loader2, Smartphone, Star, TriangleAlert, Wand2 } from 'lucide-react';
+import { ArrowUpCircle, GitBranch, Monitor, Loader2, Smartphone, Star, TriangleAlert, Wand2 } from 'lucide-react';
 import { clearHubConnection, getHubBaseUrlSync, isTauriMobileSync, usesCloudConnect } from '@/lib/mobile-connection';
 import type { TFunction } from 'i18next';
 import { Trans, useTranslation } from 'react-i18next';
@@ -842,14 +842,11 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-ci-section-gap">
       {manageHub && (
         <Card>
           <CardHeader>
-            <div className="flex items-center gap-2">
-              <ArrowUpCircle className="h-5 w-5 shrink-0 text-muted-foreground" />
-              <CardTitle className="text-xl">{t('SETTINGS_ACTIONS_HUB_STACK_TITLE')}</CardTitle>
-            </div>
+            <CardTitle icon={ArrowUpCircle}>{t('SETTINGS_ACTIONS_HUB_STACK_TITLE')}</CardTitle>
             <CardDescription>{t('SETTINGS_ACTIONS_CURRENT_VERSION', { version: displayVersion })}</CardDescription>
           </CardHeader>
           <CardContent>
@@ -908,7 +905,7 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
       {noDesktopApp ? (
         <Card>
           <CardHeader>
-            <CardTitle className="text-xl">{t('SETTINGS_ACTIONS_SHELL_UPDATE_TITLE')}</CardTitle>
+            <CardTitle icon={Monitor}>{t('SETTINGS_ACTIONS_SHELL_UPDATE_TITLE')}</CardTitle>
             {/* A member has neither the Hub stack card nor a reason to update from this page. */}
             <CardDescription data-testid="desktop-app-cli-install-note">
               <Trans
@@ -921,7 +918,7 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
       ) : desktopWindow || hostListener !== undefined ? (
         <Card data-testid="desktop-shell-update-card">
           <CardHeader>
-            <CardTitle className="text-xl">{t('SETTINGS_ACTIONS_SHELL_UPDATE_TITLE')}</CardTitle>
+            <CardTitle icon={Monitor}>{t('SETTINGS_ACTIONS_SHELL_UPDATE_TITLE')}</CardTitle>
             <CardDescription>
               {installedShellVersion
                 ? t('SETTINGS_ACTIONS_SHELL_UPDATE_SUBTITLE_WITH_VERSION', { version: installedShellVersion })
@@ -1020,7 +1017,7 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
         <>
           <Card>
             <CardHeader>
-              <CardTitle className="text-xl">{t('SETTINGS_ACTIONS_UPDATE_REPO_TITLE')}</CardTitle>
+              <CardTitle icon={GitBranch}>{t('SETTINGS_ACTIONS_UPDATE_REPO_TITLE')}</CardTitle>
               <CardDescription>{t('SETTINGS_ACTIONS_UPDATE_REPO_SUBTITLE')}</CardDescription>
             </CardHeader>
             <CardContent>
@@ -1030,10 +1027,7 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
 
           <Card>
             <CardHeader>
-              <div className="flex items-center gap-2">
-                <Wand2 className="h-5 w-5 shrink-0 text-muted-foreground" />
-                <CardTitle className="text-xl">{t('SETTINGS_WIZARD_TITLE')}</CardTitle>
-              </div>
+              <CardTitle icon={Wand2}>{t('SETTINGS_WIZARD_TITLE')}</CardTitle>
               <CardDescription>{t('SETTINGS_WIZARD_SUBTITLE')}</CardDescription>
             </CardHeader>
             <CardContent>
@@ -1054,7 +1048,7 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
             <CardHeader>
               <div className="flex items-center gap-2">
                 <TriangleAlert className="h-5 w-5 shrink-0 text-destructive" />
-                <CardTitle className="text-xl">{t('SETTINGS_FACTORY_RESET_TITLE')}</CardTitle>
+                <CardTitle>{t('SETTINGS_FACTORY_RESET_TITLE')}</CardTitle>
               </div>
               <CardDescription>{t('SETTINGS_FACTORY_RESET_SUBTITLE')}</CardDescription>
             </CardHeader>
@@ -1150,10 +1144,7 @@ export const GeneralActionsContainer = ({ manageHub = true }: { manageHub?: bool
       {usesCloudConnect() && (
         <Card>
           <CardHeader>
-            <div className="flex items-center gap-2">
-              <Smartphone className="h-5 w-5 shrink-0 text-muted-foreground" />
-              <CardTitle className="text-xl">{t('MOBILE_CONNECT_CONNECTED_HUB')}</CardTitle>
-            </div>
+            <CardTitle icon={Smartphone}>{t('MOBILE_CONNECT_CONNECTED_HUB')}</CardTitle>
             <CardDescription className="break-all">{getHubBaseUrlSync() ?? t('MOBILE_CONNECT_NO_HUB_SELECTED')}</CardDescription>
           </CardHeader>
           <CardContent>

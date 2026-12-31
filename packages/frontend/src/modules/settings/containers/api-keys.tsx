@@ -1,3 +1,4 @@
+import { KeyRound } from 'lucide-react';
 import { type ApiKeyCapability, CapabilityBadge, isCapabilityPromotion } from '@/components/capability-badge/capability-badge';
 import { CapabilityPicker } from '@/components/capability-badge/capability-picker';
 import { ScopeBadge } from '@/components/scope-badge/scope-badge';
@@ -290,7 +291,7 @@ export const ApiKeysContainer = () => {
   return (
     <Card data-testid="api-keys">
       <CardHeader>
-        <CardTitle>{t('API_KEYS_TITLE')}</CardTitle>
+        <CardTitle icon={KeyRound}>{t('API_KEYS_TITLE')}</CardTitle>
         <CardDescription>{t('API_KEYS_DESC')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">

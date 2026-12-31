@@ -245,7 +245,16 @@ describe('Header', () => {
   it('uses the stronger active styling for the selected settings button', () => {
     renderHeader(true, '/settings');
 
-    expect(screen.getByRole('link', { name: /COMMON_SETTINGS|Settings/i })).toHaveClass('bg-accent', 'text-accent-foreground', 'btn-active');
+    const selected = screen.getByRole('link', { name: /COMMON_SETTINGS|Settings/i });
+    expect(selected).toHaveAttribute('aria-current', 'page');
+    expect(selected).toHaveClass('bg-primary/10', 'text-primary', 'btn-active');
+  });
+
+  it('marks the same current destination in the phone menu', async () => {
+    renderHeader(true, '/settings?tab=security');
+    await userEvent.click(screen.getByTestId('mobile-app-menu-btn'));
+    expect(screen.getByRole('menuitem', { name: /COMMON_SETTINGS|Settings/i })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('menuitem', { name: 'COMMON_HOME' })).not.toHaveAttribute('aria-current');
   });
 
   // Guests see this header too, on the guest dashboard, before they sign in.

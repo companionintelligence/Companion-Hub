@@ -36,7 +36,7 @@ export const CompactSystemStat = ({
   const tone = measured ? readingColor(resource, value) : 'text-muted-foreground';
 
   return (
-    <div className="flex min-w-0 flex-col items-center gap-2 px-1 text-center sm:px-3 md:flex-row md:gap-4 md:text-left lg:px-6">
+    <div className="flex min-w-0 flex-col items-center gap-2 px-1 text-center sm:px-3 md:flex-row md:gap-4 md:text-left lg:px-ci-panel-padding">
       <div className="relative grid size-9 shrink-0 place-items-center md:size-12">
         {measured && <progress className="sr-only" value={value} max={100} aria-label={`${title} ${progress}%`} />}
         <svg
@@ -50,7 +50,7 @@ export const CompactSystemStat = ({
           <circle cx="22" cy="22" r="19" className="text-foreground/15" />
           {value > 0 && <circle cx="22" cy="22" r="19" pathLength="100" strokeDasharray={`${value} 100`} strokeLinecap="round" />}
         </svg>
-        <Icon className="size-4 text-muted-foreground md:size-5" aria-hidden />
+        <Icon className="size-ci-icon-size text-muted-foreground md:size-ci-icon-size-lg" aria-hidden />
       </div>
       <div className="flex min-w-0 flex-col gap-1 [overflow-wrap:anywhere]">
         <div className="flex flex-col items-center gap-1 md:flex-row md:flex-wrap md:items-baseline md:gap-x-2">

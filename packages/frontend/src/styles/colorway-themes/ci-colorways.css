@@ -1,13 +1,14 @@
-/* vendored-from: @companionintelligence/tokens@1.6.0 styles/tokens/src/colorways.css */
+/* vendored-from: @companionintelligence/tokens@1.8.0 styles/tokens/src/colorways.css */
 
 /*
  * ── CI COLORWAYS ───────────────────────────────────────────────────────────
  *
  * Four colour schemes, each with a light and a dark mode: Slate, Phthalo, Walnut
  * and Cocoa. A scheme is the `data-colorway` attribute on <html>, beside the
- * `.dark` class that sets the mode. Phthalo is the canon in tokens.json and needs
- * no attribute in Hub; Slate is the Portal's own neutrals and needs none in the
- * Portal. The Phthalo block below repeats the canon so a test can read all eight.
+ * `.dark` class that sets the mode. Phthalo is the canon in tokens.json, so a page
+ * with no attribute wears it. Every other scheme needs its attribute, Slate included,
+ * even in an app whose default is Slate: set it in the HTML, or the first paint is
+ * Phthalo. The Phthalo block below repeats the canon so a test can read all eight.
  *
  * A scheme gives new values to the canon's own names, so components keep reading
  * the same variables. Hub vendors this file; the Portal keeps its copy of the
@@ -84,7 +85,14 @@
   --gradient-brand: linear-gradient(var(--button-primary), var(--button-primary));
 }
 
-/* ── Slate: neutral black and white, brand green as the one colour ── */
+/*
+ * ── Slate: neutral black and white, brand green as the one colour ──
+ *
+ * The one scheme that sets its own app surfaces and shadows. It is a neutral ramp for
+ * tables and settings read for long stretches, so its steps are finer than the palette
+ * gives: a recess darker than the page, see-through edges and flat shadows. The other
+ * three take their surfaces from the shared rule above and their shadows from the canon.
+ */
 :root:root[data-colorway='slate'] {
   --background: #f6f8f7;
   --foreground: #0f1719;
@@ -114,6 +122,34 @@
   --warning-foreground: #ffffff;
   --info: #03679d;
   --info-foreground: #ffffff;
+
+  --accent: var(--muted);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 25, 0.05);
+  --shadow-md: 0 1px 3px rgba(15, 23, 25, 0.06), 0 4px 12px -6px rgba(15, 23, 25, 0.08);
+  --shadow-lg: 0 2px 6px rgba(15, 23, 25, 0.06), 0 8px 20px -10px rgba(15, 23, 25, 0.12);
+  --ci-bg-deep: var(--secondary);
+  --ci-surface: var(--card);
+  --ci-surface-recess: var(--secondary);
+  --ci-surface-1: var(--secondary);
+  --ci-surface-1-raised: var(--background);
+  --ci-surface-2: var(--card);
+  --ci-surface-2-hover: var(--background);
+  --ci-surface-3: var(--card);
+  --ci-border-0: rgba(15, 23, 25, 0.04);
+  --ci-border-1: rgba(15, 23, 25, 0.08);
+  --ci-border-2: rgba(15, 23, 25, 0.12);
+  --ci-border-3: rgba(15, 23, 25, 0.18);
+  --ci-text-soft: #2a3836;
+  --ci-control-bg: var(--card);
+  --ci-control-bg-hover: var(--background);
+  --ci-panel-muted-bg: var(--background);
+  --ci-panel-bg: var(--card);
+  --ci-icon-bg: #f0f9f5;
+  --ci-icon-border: rgba(15, 23, 25, 0.08);
+  --ci-button-border: rgba(6, 108, 128, 0.6);
+  --ci-button-shadow: none;
+  --ci-button-shadow-hover: none;
+  --ci-background-lift: none;
 }
 
 :root:root.dark[data-colorway='slate'] {
@@ -145,6 +181,34 @@
   --warning-foreground: #422006;
   --info: #38bdf8;
   --info-foreground: #082f49;
+
+  --accent: #1a2225;
+  --shadow-sm: 0 1px 0 rgba(0, 0, 0, 0.2);
+  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-lg: 0 4px 12px -4px rgba(0, 0, 0, 0.3);
+  --ci-bg-deep: #080b0c;
+  --ci-surface: var(--muted);
+  --ci-surface-recess: #080b0c;
+  --ci-surface-1: var(--card);
+  --ci-surface-1-raised: var(--muted);
+  --ci-surface-2: var(--card);
+  --ci-surface-2-hover: var(--accent);
+  --ci-surface-3: var(--popover);
+  --ci-border-0: rgba(231, 236, 234, 0.04);
+  --ci-border-1: rgba(231, 236, 234, 0.08);
+  --ci-border-2: rgba(231, 236, 234, 0.12);
+  --ci-border-3: rgba(231, 236, 234, 0.18);
+  --ci-text-soft: #bcc7c4;
+  --ci-control-bg: #101618;
+  --ci-control-bg-hover: #171f22;
+  --ci-panel-muted-bg: var(--muted);
+  --ci-panel-bg: var(--popover);
+  --ci-icon-bg: #151c1e;
+  --ci-icon-border: rgba(231, 236, 234, 0.1);
+  --ci-button-border: rgba(58, 231, 186, 0.4);
+  --ci-button-shadow: none;
+  --ci-button-shadow-hover: none;
+  --ci-background-lift: none;
 }
 
 /* ── Phthalo: the canon, phthalo green on mist and navy ── */

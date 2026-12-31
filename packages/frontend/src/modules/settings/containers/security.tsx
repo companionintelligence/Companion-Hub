@@ -19,13 +19,10 @@ export const SecurityContainer = (props: { totpEnabled: boolean; username?: stri
   const canChangeUsername = registration?.phase === 'unregistered';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-ci-section-gap">
       <Card>
         <CardHeader>
-          <div className="flex items-center gap-2">
-            <User className="h-5 w-5 shrink-0 text-muted-foreground" />
-            <CardTitle className="text-xl">{t(canChangeUsername ? 'COMMON_CHANGE_USERNAME' : 'COMMON_USERNAME')}</CardTitle>
-          </div>
+          <CardTitle icon={User}>{t(canChangeUsername ? 'COMMON_CHANGE_USERNAME' : 'COMMON_USERNAME')}</CardTitle>
           <CardDescription>
             {t(canChangeUsername ? 'SETTINGS_SECURITY_CHANGE_USERNAME_SUBTITLE' : 'SETTINGS_SECURITY_USERNAME_FROM_PORTAL')}
           </CardDescription>
@@ -41,10 +38,7 @@ export const SecurityContainer = (props: { totpEnabled: boolean; username?: stri
 
       <Card>
         <CardHeader>
-          <div className="flex items-center gap-2">
-            <Key className="h-5 w-5 shrink-0 text-muted-foreground" />
-            <CardTitle className="text-xl">{t('COMMON_CHANGE_PASSWORD')}</CardTitle>
-          </div>
+          <CardTitle icon={Key}>{t('COMMON_CHANGE_PASSWORD')}</CardTitle>
           <CardDescription>{t('SETTINGS_SECURITY_CHANGE_PASSWORD_SUBTITLE')}</CardDescription>
         </CardHeader>
         <CardContent>
@@ -54,10 +48,7 @@ export const SecurityContainer = (props: { totpEnabled: boolean; username?: stri
 
       <Card>
         <CardHeader>
-          <div className="flex items-center gap-2">
-            <Lock className="h-5 w-5 shrink-0 text-muted-foreground" />
-            <CardTitle className="text-xl">{t('COMMON_TWO_FACTOR_AUTHENTICATION')}</CardTitle>
-          </div>
+          <CardTitle icon={Lock}>{t('COMMON_TWO_FACTOR_AUTHENTICATION')}</CardTitle>
           <CardDescription>
             {t('SETTINGS_SECURITY_2FA_SUBTITLE')}
             <br />

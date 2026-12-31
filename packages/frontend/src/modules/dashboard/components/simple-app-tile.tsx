@@ -84,21 +84,26 @@ export const SimpleAppTile = ({
     isInstallFailed && 'text-destructive',
     (showPendingRestart || presentation?.tone === 'warning') && 'text-warning',
   );
-  const marker = <Marker className={cn(view ? 'size-4 shrink-0' : 'size-3', Marker === Loader2 && 'motion-safe:animate-spin')} aria-hidden />;
+  const marker = (
+    <Marker
+      className={cn(view ? ['size-ci-icon-size shrink-0', statusColor] : 'size-3', Marker === Loader2 && 'motion-safe:animate-spin')}
+      aria-hidden
+    />
+  );
   const badgeId = showPendingRestart ? 'app-pending-restart-badge' : isStopped ? 'app-stopped-badge' : undefined;
 
   return (
     <div
       className={cn(
         'w-full items-center rounded-md',
-        grid && 'flex min-h-28 flex-col gap-3 px-2 py-4 text-center sm:min-h-36 sm:gap-4 sm:px-3 sm:pt-6 sm:pb-5',
+        grid && 'flex min-h-28 flex-col gap-3 px-2 py-4 text-center sm:min-h-36 sm:px-3 sm:py-ci-panel-padding',
         list && 'grid grid-cols-[2rem_minmax(0,1fr)_fit-content(36%)] gap-x-3 p-3 sm:grid-cols-[2.5rem_1.3fr_1fr_1fr] sm:px-4',
         !view && 'flex gap-3 p-2',
         !view && interactive && 'cursor-pointer hover:opacity-80 transition-opacity hover:bg-muted/40',
       )}
     >
       <div
-        className={cn('relative shrink-0', grid && 'size-12 sm:size-[60px]', list && 'row-span-2 size-8 sm:row-span-1 sm:size-10')}
+        className={cn('relative shrink-0', grid && 'size-12 sm:size-14', list && 'row-span-2 size-8 sm:row-span-1 sm:size-10')}
         aria-hidden={view ? true : undefined}
       >
         <AppLogo
@@ -108,19 +113,17 @@ export const SimpleAppTile = ({
           size={view ? '100%' : 44}
           className={cn('rounded-md shadow-sm', hasOverlay && 'opacity-40')}
         />
-        {(grid || (!view && badgeId && !isInstalling)) && statusLabel && (
+        {!view && badgeId && !isInstalling && statusLabel && (
           <span
             data-testid={badgeId}
             className={cn(
-              'absolute -end-1 flex items-center justify-center rounded-full',
-              grid
-                ? ['-bottom-1 bg-card p-0.5', statusColor]
-                : ['-top-1 size-5 shadow-sm', isStopped ? 'bg-red-500 text-white' : 'bg-warning text-warning-foreground'],
+              'absolute -end-1 -top-1 flex size-5 items-center justify-center rounded-full shadow-sm',
+              isStopped ? 'bg-destructive text-destructive-foreground' : 'bg-warning text-warning-foreground',
             )}
             title={pendingRestartLabel || statusLabel}
           >
             {marker}
-            {!view && <span className="sr-only">{statusLabel}</span>}
+            <span className="sr-only">{statusLabel}</span>
           </span>
         )}
         {!view && isInstalling && (
@@ -133,14 +136,19 @@ export const SimpleAppTile = ({
         <div
           className={cn(
             'text-foreground',
-            view ? 'text-[13px] font-semibold tracking-tight [overflow-wrap:anywhere] sm:text-[15px]' : 'truncate font-medium text-sm',
+            view ? 'text-sm font-semibold tracking-tight [overflow-wrap:anywhere] sm:text-base' : 'truncate font-medium text-sm',
           )}
           title={name}
         >
           {name}
         </div>
         {grid && statusLabel && (
-          <span className={cn('text-xs', statusColor, running && 'sr-only')} title={pendingRestartLabel || undefined}>
+          <span
+            className="mt-1 flex items-center justify-center gap-1.5 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+            data-testid={badgeId}
+            title={pendingRestartLabel || undefined}
+          >
+            {marker}
             {statusLabel}
           </span>
         )}
@@ -164,7 +172,7 @@ export const SimpleAppTile = ({
       </div>
       {list && statusLabel && (
         <span
-          className={cn('row-span-2 flex min-w-0 items-center gap-1.5 text-xs [overflow-wrap:anywhere] sm:row-span-1 sm:text-sm', statusColor)}
+          className="row-span-2 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground [overflow-wrap:anywhere] sm:row-span-1 sm:text-sm"
           data-testid={badgeId}
           title={pendingRestartLabel || undefined}
         >

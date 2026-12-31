@@ -2,8 +2,8 @@
  * CI-Hub global styles.
  *
  * Canonical design tokens live in ./ci-tokens.css, vendored from
- * @companionintelligence/tokens 1.1.0 (phthalo-mist palette, Manrope, --ci-* surfaces).
- * Hub-only extensions: titlebar offset, radius scale, safe-area utility.
+ * @companionintelligence/tokens (phthalo-mist palette, Manrope, --ci-* surfaces).
+ * Hub-only extensions: titlebar offset, dashboard column, safe-area utility.
  */
 @import 'tailwindcss';
 
@@ -23,16 +23,6 @@
 @custom-variant short-window (@media (max-height: 820px));
 @custom-variant tight-window (@media (max-height: 760px));
 @custom-variant compact-window (@media (max-height: 680px));
-
-@theme inline {
-  /* Hub radius scale — sm/md/lg only; xl+ aliases map to lg for legacy classes */
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 9px;
-  --radius-xl: 9px;
-  --radius-2xl: 9px;
-  --radius-3xl: 9px;
-}
 
 /*
  * One pass of a light along a link in the AI pool drawing (modules/system/panels/pool-lights.tsx).
@@ -70,10 +60,6 @@
    * never be scrolled into view. `100dvh` is the area actually visible.
    */
   --app-height: calc(100vh - var(--titlebar-height, 0px));
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 9px;
-  --radius: 0.375rem;
 }
 
 @supports (height: 100dvh) {
