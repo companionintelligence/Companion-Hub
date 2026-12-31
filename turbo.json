@@ -177,6 +177,8 @@
         "$TURBO_ROOT$/packages/*/tsconfig.json",
         "$TURBO_ROOT$/packages/desktop/bootstrap/**",
         "$TURBO_ROOT$/packages/desktop/src-tauri/capabilities/**",
+        "$TURBO_ROOT$/packages/desktop/src-tauri/permissions/**",
+        "$TURBO_ROOT$/packages/desktop/src-tauri/src/main.rs",
         "$TURBO_ROOT$/packages/desktop/src-tauri/src/tray.rs",
         "$TURBO_ROOT$/packages/mobile/src-tauri/**"
       ],

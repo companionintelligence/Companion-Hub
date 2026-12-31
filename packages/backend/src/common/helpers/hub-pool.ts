@@ -608,7 +608,7 @@ export interface HubPoolPreferences {
   poolPins: HubPoolPin[];
   /**
    * Hand every app this Hub's own proxy (`/api/inference/pool`) as its inference endpoint even
-   * when no peer is paired, instead of the backend's direct URL.
+   * when no peer is paired, in place of a decode or encode endpoint the operator set as well.
    *
    * DEFAULT TRUE. With the direct URL, each app talks to the engine on its own and none of them
    * can see the others: measured 2026-09-17, one app's hourly heartbeat asked for a second model
@@ -616,8 +616,10 @@ export interface HubPoolPreferences {
    * Through the proxy every request crosses one place that knows what is resident, what the card
    * holds, and what the operator pinned — {@link InferenceRouterService.loadTrackedModel} — and
    * a single-node Hub degrades to exactly the direct call (`proxyLocalOnlyRequest` tries this
-   * node's own engines in order). Off restores the pre-proxy behaviour: direct URL unless a peer
-   * is connected. Takes effect the next time an app's environment is generated.
+   * node's own engines in order). Off, a Hub with no peer leaves the operator's own
+   * endpoints in place. This Hub's engines stay behind the proxy either way, because their own
+   * addresses also take the calls that manage models (`InferenceEndpointService.resolvePoolRouting`).
+   * Takes effect the next time an app's environment is generated.
    */
   poolRouteAppsAlways: boolean;
   /**

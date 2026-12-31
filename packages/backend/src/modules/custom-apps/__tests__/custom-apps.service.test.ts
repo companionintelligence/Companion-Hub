@@ -4,6 +4,7 @@ import { FilesystemService } from '@/core/filesystem/filesystem.service';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { LoggerService } from '@/core/logger/logger.service';
+import { KeptAppDataService } from '@/modules/app-lifecycle/kept-app-data.service';
 import { PortManagerService } from '@/modules/network/port-manager.service';
 import { mock, MockProxy } from 'vitest-mock-extended';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -15,6 +16,7 @@ describe('CustomAppService', () => {
   let appsRepository: MockProxy<AppsRepository>;
   let logger: MockProxy<LoggerService>;
   let portManager: MockProxy<PortManagerService>;
+  let keptAppData: MockProxy<KeptAppDataService>;
 
   beforeEach(async () => {
     filesystem = mock<FilesystemService>();
@@ -22,6 +24,8 @@ describe('CustomAppService', () => {
     appsRepository = mock<AppsRepository>();
     logger = mock<LoggerService>();
     portManager = mock<PortManagerService>();
+    keptAppData = mock<KeptAppDataService>();
+    keptAppData.claimForInstall.mockResolvedValue([]);
 
     configService.get.mockImplementation((key) => {
       if (key === 'directories') return { dataDir: '/data', appDataDir: '/app-data' } as any;
@@ -62,6 +66,7 @@ describe('CustomAppService', () => {
         { provide: AppsRepository, useValue: appsRepository },
         { provide: LoggerService, useValue: logger },
         { provide: PortManagerService, useValue: portManager },
+        { provide: KeptAppDataService, useValue: keptAppData },
       ],
     }).compile();
 
@@ -70,6 +75,27 @@ describe('CustomAppService', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('moves what an earlier app of the name left out of the way before it makes any folder', async () => {
+    appsRepository.getAppByUrn.mockResolvedValue(undefined as any);
+
+    await service.createCustomApp({ name: 'Notes', config: { schemaVersion: 2, services: [{ name: 'web', image: 'nginx', isMain: true }] } } as any);
+
+    expect(keptAppData.claimForInstall).toHaveBeenCalledWith('notes:_user');
+    expect(keptAppData.claimForInstall.mock.invocationCallOrder[0]).toBeLessThan(filesystem.createDirectories.mock.invocationCallOrder[0] as number);
+  });
+
+  it('creates nothing, and deletes nothing, when it could not be moved', async () => {
+    appsRepository.getAppByUrn.mockResolvedValue(undefined as any);
+    keptAppData.claimForInstall.mockRejectedValue(new Error('no space left on device'));
+
+    await expect(
+      service.createCustomApp({ name: 'Notes', config: { schemaVersion: 2, services: [{ name: 'web', image: 'nginx', isMain: true }] } } as any),
+    ).rejects.toThrow('CUSTOM_APP_ERROR_EARLIER_DATA');
+
+    expect(filesystem.createDirectories).not.toHaveBeenCalled();
+    expect(filesystem.removeDirectory).not.toHaveBeenCalled();
   });
 
   describe('a port no container can listen on or publish', () => {

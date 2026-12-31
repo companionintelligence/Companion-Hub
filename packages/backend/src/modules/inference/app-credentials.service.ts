@@ -8,11 +8,11 @@ import { ModelRegistryService } from './model-registry.service';
 import { ModelPullerService } from './model-puller.service';
 import { CloudFallbackService } from './cloud-fallback.service';
 import { cloudKeyProvidersFor, cloudProvidersForApp } from './cloud-key-permission';
+import { mayManageModels } from './model-management-permission';
 import { bootstrapAppUrnsForSlug } from './bootstrap-app-names';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { OllamaBackend } from './backends/ollama.backend';
-import { omlxAppApiKey } from './backends/omlx.backend';
 import { InferenceEndpointService } from './inference-endpoint.service';
 import { KeptChatModelsService } from './kept-chat-models.service';
 import { sameModelId } from '@/common/helpers/hub-pool';
@@ -25,7 +25,7 @@ import {
   smallestDownload,
 } from '@ci-hub/common/types';
 import { handoutIdForCatalogModel, isCatalogModelInstalled, isServedModelForCatalog, trackedPullCounts } from './model-availability.util';
-import { appBearerFor } from './engine-credential-scope';
+import { BACKEND_API_KEY } from './engine-credential-scope';
 import { buildCloudProviderEnv, cloudProviderManagedKeys } from './cloud-provider-env';
 import { appInferenceRequirements, checkModelRequirements, type AppInferenceRequirements } from './app-inference-requirements';
 import {
@@ -52,6 +52,13 @@ export type AppSlug = (typeof SUPPORTED_APP_SLUGS)[number];
 export const SUPPORTED_API_VERSIONS = [1] as const;
 export type ApiVersion = (typeof SUPPORTED_API_VERSIONS)[number];
 export const DEFAULT_API_VERSION: ApiVersion = 1;
+
+/** What an app's handout may hold beyond the use of this Hub's models. */
+interface HandoutPermissions {
+  cloudKeyProviders: readonly CloudProviderType[];
+  mayManageModels: boolean;
+}
+const NO_PERMISSIONS: HandoutPermissions = { cloudKeyProviders: [], mayManageModels: false };
 
 export interface AppCredentialsConfig {
   app: AppSlug;
@@ -213,10 +220,10 @@ export class AppCredentialsService implements OnApplicationShutdown {
       throw new NotFoundException(`Unknown app slug: ${slug}. Supported: ${SUPPORTED_APP_SLUGS.join(', ')}`);
     }
 
-    // Part of the key, so an app updated to a listing that asks for more or fewer providers is not
+    // Part of the key, so an app updated to a listing that asks for more or less is not
     // answered from what its older listing allowed.
-    const cloudKeyProviders = await this.cloudKeyProviders(slug);
-    const cacheKey = `${slug}:${apiVersion}:${cloudKeyProviders.join(',')}`;
+    const permissions = await this.permissionsOf(slug);
+    const cacheKey = `${slug}:${apiVersion}:${permissions.cloudKeyProviders.join(',')}:${permissions.mayManageModels}`;
     const cached = this.cache.get(cacheKey);
     const now = Date.now();
     if (cached && cached.expiresAt > now) {
@@ -231,7 +238,7 @@ export class AppCredentialsService implements OnApplicationShutdown {
     let config: AppCredentialsConfig;
     do {
       generation = this.generation;
-      config = await this.resolveCredentials(slug, apiVersion, cloudKeyProviders);
+      config = await this.resolveCredentials(slug, apiVersion, permissions);
     } while (generation !== this.generation);
     for (const decision of config.prePull) {
       this.logger.info(
@@ -256,7 +263,7 @@ export class AppCredentialsService implements OnApplicationShutdown {
     if (!this.isSupported(slug)) {
       throw new NotFoundException(`Unknown app slug: ${slug}. Supported: ${SUPPORTED_APP_SLUGS.join(', ')}`);
     }
-    return this.resolveCredentials(slug, apiVersion, await this.cloudKeyProviders(slug));
+    return this.resolveCredentials(slug, apiVersion, await this.permissionsOf(slug));
   }
 
   /** The handout `slug` last received from this Hub, including before its last restart, or null when there is no record. */
@@ -325,29 +332,29 @@ export class AppCredentialsService implements OnApplicationShutdown {
   }
 
   /**
-   * The cloud providers whose keys `slug`'s handout may hold (`cloudKeyProvidersFor`).
+   * What `slug`'s handout may hold beyond the use of this Hub's models: the keys of which cloud
+   * providers (`cloudKeyProvidersFor`), and the engine's own address (`mayManageModels`).
    *
    * One slug can name two installed apps (`openclaw` and `ci-openclaw`), and they are answered alike,
    * so with both installed it is what both listings ask for. An app whose listing cannot be read
    * asked for nothing.
    */
-  private async cloudKeyProviders(slug: AppSlug): Promise<CloudProviderType[]> {
-    const asked: CloudProviderType[][] = [];
+  private async permissionsOf(slug: AppSlug): Promise<HandoutPermissions> {
+    const asked: HandoutPermissions[] = [];
     for (const urn of bootstrapAppUrnsForSlug(slug)) {
       if (await this.appsRepository.getAppByUrn(urn)) {
         const info = await this.appFilesManager.getInstalledAppInfo(urn);
-        asked.push(info ? cloudKeyProvidersFor(info) : []);
+        asked.push(info ? { cloudKeyProviders: cloudKeyProvidersFor(info), mayManageModels: mayManageModels(info) } : NO_PERMISSIONS);
       }
     }
-    const [first = [], ...others] = asked;
-    return first.filter((provider) => others.every((list) => list.includes(provider)));
+    const [first = NO_PERMISSIONS, ...others] = asked;
+    return {
+      cloudKeyProviders: first.cloudKeyProviders.filter((provider) => others.every((other) => other.cloudKeyProviders.includes(provider))),
+      mayManageModels: first.mayManageModels && others.every((other) => other.mayManageModels),
+    };
   }
 
-  private async resolveCredentials(
-    slug: AppSlug,
-    apiVersion: ApiVersion,
-    cloudKeyProviders: readonly CloudProviderType[],
-  ): Promise<AppCredentialsConfig> {
+  private async resolveCredentials(slug: AppSlug, apiVersion: ApiVersion, permissions: HandoutPermissions): Promise<AppCredentialsConfig> {
     const profile = await this.hardwareInspector.getProfile();
     const preferences = this.configurationService.getInferencePreferences();
     const requirements = appInferenceRequirements(slug);
@@ -426,7 +433,7 @@ export class AppCredentialsService implements OnApplicationShutdown {
     // apps its local gemma3:1b while core-6 served qwen3-coder:30b to them over the pool. Gated on
     // the local path, like the resolver: a cloud-primary answer already has a working endpoint.
     const poolRouting = await this.endpoints.resolvePoolRouting('AppCredentials');
-    const poolChoice = poolRouting?.spansPeers
+    const poolChoice = poolRouting.spansPeers
       ? selectPoolChatModel({
           appSlug: slug,
           inventory: poolRouting.inventory,
@@ -441,7 +448,7 @@ export class AppCredentialsService implements OnApplicationShutdown {
     // A pool that serves the app is local inference too — peers this operator paired, over the
     // tailnet — so cloud only becomes primary when neither this node nor the pool can serve chat
     // AND automatic cloud fallback is explicitly allowed AND the app's listing asks for the provider.
-    const cloudProviders = cloudProvidersForApp(this.cloudFallback, cloudKeyProviders);
+    const cloudProviders = cloudProvidersForApp(this.cloudFallback, permissions.cloudKeyProviders);
     const cloudProvider = endpointReady || poolServesChat ? undefined : cloudProviders[0];
 
     const keys = APP_ENV_KEYS[slug];
@@ -449,11 +456,6 @@ export class AppCredentialsService implements OnApplicationShutdown {
     // ─── Local (default) connection: app → active backend /v1 directly ───
     let provider: InferenceBackendType | 'cloud' = backendType;
     let endpointUrl = backendOpenAiUrl;
-    // The engine's own credential. It is handed out only if the app ends up talking to the engine
-    // directly, which is decided after the cloud and pool overrides below.
-    const engineKey =
-      (backendType === 'vllm' && preferences.preferredVllmApiKey?.trim()) ||
-      (backendType === 'omlx' ? omlxAppApiKey() : backend.getApiKey?.()?.trim());
     let cloudKey: string | undefined;
 
     let chatModel: CuratedModel | null;
@@ -532,22 +534,20 @@ export class AppCredentialsService implements OnApplicationShutdown {
 
     // Always expose a native (non-OpenAI) Ollama URL, regardless of which backend is primary or
     // whether a cloud provider is overriding it, so the app can still speak Ollama's own protocol
-    // if Ollama happens to also be installed alongside the active backend. The pool override below
-    // may re-point it at the proxy, which serves the same native routes (`api/generate`,
-    // `api/embeddings`, `api/tags`) under its own prefix.
-    let ollamaHost = this.ollamaBackend.getBaseUrl();
+    // if Ollama happens to also be installed alongside the active backend. It is the proxy, which
+    // serves the native routes that use models (`api/generate`, `api/embeddings`, `api/tags`) under its
+    // own prefix, also while a cloud provider is primary; only an app that may manage models gets
+    // the engine itself.
+    const ollamaHost = permissions.mayManageModels ? this.ollamaBackend.getBaseUrl() : poolRouting.baseUrl;
 
-    const routedThroughPool = provider !== 'cloud' && poolRouting !== null;
+    const routedThroughPool = provider !== 'cloud';
     if (routedThroughPool) {
-      const routed = this.endpoints.applyPoolRouting({ openAiBaseUrl: endpointUrl, ollamaHost }, poolRouting, 'AppCredentials');
-      endpointUrl = routed.openAiBaseUrl;
-      ollamaHost = routed.ollamaHost;
+      endpointUrl = this.endpoints.applyPoolRouting({ openAiBaseUrl: endpointUrl }, poolRouting, 'AppCredentials').openAiBaseUrl;
     }
 
-    // Against the URL the app is actually handed. Through the pool proxy the engine key would sit in
-    // every app's container and data dir for nothing: the proxy admits apps by origin and never reads
-    // the bearer. And a cloud provider without a key of its own must not be sent the engine's.
-    const apiKey = cloudKey || appBearerFor({ endpointUrl, backendType, engineUrl: backendBaseUrl, engineKey });
+    // Never the engine's own key: the proxy admits apps by origin and never reads the bearer, and a
+    // cloud provider without a key of its own must not be sent the engine's.
+    const apiKey = cloudKey || BACKEND_API_KEY[backendType];
 
     const env: Record<string, string> = {
       [keys.baseUrl]: endpointUrl,
@@ -680,7 +680,7 @@ export class AppCredentialsService implements OnApplicationShutdown {
         endpointReady,
         cloudPrimary: provider === 'cloud',
         installedLocally: recommendedLlm ? this.isModelPulled(recommendedLlm.id, endpointHealth.modelsLoaded, backendType, endpointReady) : false,
-        poolServedBy: poolRouting && recommendedLlm ? nodesServing(poolRouting.inventory, recommendedLlm.backendModelId, recommendedLlm.backend) : [],
+        poolServedBy: recommendedLlm ? nodesServing(poolRouting.inventory, recommendedLlm.backendModelId, recommendedLlm.backend) : [],
         poolHandout: routedThroughPool ? (poolChoice?.engineId ?? null) : null,
         localHandout,
         operatorPreferred: Boolean(recommendedLlm && preferredModelId && recommendedLlm.id === preferredModelId),
@@ -694,8 +694,7 @@ export class AppCredentialsService implements OnApplicationShutdown {
         endpointReady: embedsOnActive ? endpointReady : ollamaEndpointReady,
         cloudPrimary: false,
         installedLocally: embeddingsReady,
-        poolServedBy:
-          poolRouting && embeddings && embeddingsModelId ? nodesServing(poolRouting.inventory, embeddingsModelId, embeddings.backend) : [],
+        poolServedBy: embeddings && embeddingsModelId ? nodesServing(poolRouting.inventory, embeddingsModelId, embeddings.backend) : [],
         engineOffers: embeddings && embedsOnActive ? (backend.offersModel?.(embeddings.backendModelId) ?? null) : null,
       }),
     ].filter((decision): decision is PrePullDecision => decision !== null);

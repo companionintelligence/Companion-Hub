@@ -655,6 +655,8 @@ describe('the inference route table', () => {
       'HubPoolController.proxyOllamaPs': 'GET api/ps → InferenceAccessGuard',
       'HubPoolController.proxyOllamaVersion': 'GET api/version → InferenceAccessGuard',
       'HubPoolController.proxyOllamaShow': 'POST api/show → InferenceAccessGuard',
+      // Answers 403 to everyone the guard lets through.
+      'HubPoolController.refuseModelManagement': 'ALL api/pull|api/push|api/create|api/copy|api/delete|api/blobs/:digest → InferenceAccessGuard',
       'HubPoolController.localChatCompletions': 'POST local/v1/chat/completions → PoolPeerGuard',
       'HubPoolController.localCompletions': 'POST local/v1/completions → PoolPeerGuard',
       'HubPoolController.localEmbeddings': 'POST local/v1/embeddings → PoolPeerGuard',
@@ -704,6 +706,7 @@ describe('the inference route table', () => {
         'proxyOllamaPs',
         'proxyOllamaVersion',
         'proxyOllamaShow',
+        'refuseModelManagement',
       ].map((name) => `HubPoolController.${name}`),
     );
   });

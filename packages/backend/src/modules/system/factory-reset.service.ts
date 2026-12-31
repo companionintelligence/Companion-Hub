@@ -40,10 +40,12 @@ import { ExposureSyncService } from '@/modules/app-lifecycle/exposure-sync.servi
 import { withTimeout } from '@/common/helpers/with-timeout';
 import { AppStoreService } from '@/modules/app-stores/app-store.service';
 import { MarketplaceService } from '@/modules/marketplace/marketplace.service';
+import { KeptAppDataService } from '@/modules/app-lifecycle/kept-app-data.service';
 import { PairingAppRestoreService } from '@/modules/app-lifecycle/pairing-app-restore.service';
 import { clearPairingAppCheck, clearRegistrationRecoveryArtifacts } from '@/modules/app-lifecycle/registration-recovery-state';
 import { RegistrationService } from '@/modules/registration/registration.service';
 import { removeTunnelRegistrationMarker } from '@/modules/registration/tunnel-markers';
+import { AppViewGate } from '@/modules/auth/app-view-gate';
 import { BearerOrgMembershipCache } from '@/modules/auth/bearer-org-membership.cache';
 import { ForwardAuthIdentityResolver } from '@/modules/auth/forward-auth-identity.resolver';
 import { HubPoolIdentityService } from '@/modules/hub-pool/hub-pool-identity.service';
@@ -164,7 +166,7 @@ export class FactoryResetService {
   ) {}
 
   /**
-   * Forward-auth Bearer org-membership verdicts live in a process-local store, not `CacheService`,
+   * Forward-auth Bearer org-membership verdicts, and who may open which app, live in process-local stores, not `CacheService`,
    * so `cache.clear()` above does not reach them. Without this a subject cached as allowed seconds
    * before the reset keeps passing forward-auth for the rest of its TTL — on an appliance that has
    * just been unbound from the organisation that vouched for them.
@@ -174,6 +176,7 @@ export class FactoryResetService {
    */
   private async clearBearerOrgMembership(): Promise<void> {
     await this.forgetIn(BearerOrgMembershipCache, 'Bearer org-membership verdicts', (verdicts) => verdicts.clear());
+    await this.forgetIn(AppViewGate, 'who may open which app', (gate) => gate.clear());
   }
 
   /**
@@ -322,6 +325,7 @@ export class FactoryResetService {
       await this.forgetSettingsInMemory();
       await this.forgetInferenceState();
       await this.forgetIn(AppFilesManager, 'the record of the images apps pulled', (files) => files.deleteAllPulledImages());
+      await this.forgetIn(KeptAppDataService, 'the record of which stores apps came from', (kept) => kept.forgetAll());
       await this.restoreCloudAppStore();
       this.cache.clear();
       await this.clearBearerOrgMembership();

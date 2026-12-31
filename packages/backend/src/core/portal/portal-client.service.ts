@@ -500,6 +500,8 @@ export class PortalClientService {
       port: number;
       publicDomain?: string;
       remove?: boolean;
+      /** Which app this is, `<app>:<store>`. The Portal clears it on an entry that leaves it out. Never on an exposed port. */
+      storeAppUrn?: string;
       /**
        * Marks a port made with "Expose a port", so Companion Portal can tell a reinstalled Hub to put it
        * back where it was (#2131). `port` is already the port it forwards to. Never on a store app: the

@@ -249,7 +249,8 @@ packages/desktop/
     ├── Cargo.toml        # Rust dependencies
     ├── tauri.conf.json   # App config, CSP, window settings
     ├── capabilities/     # Tauri v2 permission model
-    │   └── default.json  # Window mgmt, shell, store, notification, OS permissions
+    │   ├── bootstrap.json  # What the bundled startup page may call
+    │   └── hub-pages.json  # What the Hub's own pages may call, on loopback only
     ├── icons/            # Companion Hub mark, all sizes (generated from packages/frontend/hub-brand)
     └── src/
         ├── main.rs       # Entry point, plugin registration, window geometry persistence

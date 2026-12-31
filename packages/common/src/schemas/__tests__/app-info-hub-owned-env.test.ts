@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { appInfoSchema, HUB_OWNED_APP_ENV_VARS, parseInstalledAppInfo } from '../app-info.js';
+import { INSTALL_CHOICE_NAMES } from '../install-choices.js';
 
 const baseApp = {
   id: 'app',
@@ -97,6 +98,29 @@ describe('appInfoSchema: values the Hub sets for every app', () => {
 
   it('refuses names only as written: env names are case sensitive', () => {
     expect(issuesOf({ form_fields: [{ type: 'text', label: 'Name', env_variable: 'app_id' }] })).toEqual([]);
+  });
+});
+
+/*
+ * The install form holds the operator's choices beside the values of the listing's fields, so a field
+ * named for one, with a default, would make that choice in the operator's place.
+ */
+describe('appInfoSchema: a form field named for one of the operator’s install choices', () => {
+  it.each([...INSTALL_CHOICE_NAMES])('refuses %s, and an installed copy is read without it', (name) => {
+    const form_fields = [
+      { type: 'boolean', label: 'Dark mode', env_variable: name, default: true },
+      { type: 'text', label: 'Site name', env_variable: 'SITE_NAME' },
+    ];
+    expect(issuesOf({ form_fields })).toEqual([
+      ['form_fields.0.env_variable', `${name} is the operator's own choice at install, so a form field can't have that name`],
+    ]);
+    const { parsed, leftOut } = parseInstalledAppInfo({ ...baseApp, form_fields });
+    expect(parsed.data?.form_fields.map((field) => field.env_variable)).toEqual(['SITE_NAME']);
+    expect(leftOut).toEqual([`form field ${name}`]);
+  });
+
+  it('takes the same words as ordinary variables', () => {
+    expect(issuesOf({ form_fields: [{ type: 'text', label: 'Port', env_variable: 'PORT', default: '25' }] })).toEqual([]);
   });
 });
 

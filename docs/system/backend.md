@@ -93,8 +93,19 @@ are round-robined). An app names its own services, so:
 - The Hub reaches an app's service by its address on the app's own network, never its name
   (`DockerReadFacade.getServiceAddressOnAppNetwork`, `mainServiceAddressOf`): Companion Memory's
   gateway for the connect exchange and key checks, agent wake-ups, readiness probes, the MCP
-  bridge's `${APP_HOST}` and the MCP API proxy. Each carries a credential that another app's
-  `gateway` or `api` service used to receive.
+  bridge and the MCP API proxy. Each carries a credential that another app's `gateway` or `api`
+  service used to receive.
+- No app container may take a name of the Hub's own containers, as its service name or its `hostname`
+  (`isHubReservedServiceName`): Docker answers to both. The VPN sidecar pins `ci-hub` as Traefik does.
+- The URL of an HTTP MCP server is the listing's choice, so the bridge (`mcp-server-url.ts`) dials
+  only one of the app's own services, by its address, or a public `https` server. It refuses every
+  other host, and it does not follow a redirect to another server.
+
+**Traefik reads its dynamic folder whole.** One value it can't read, in any file, and it takes no route
+from any of them. `apps.yml` copies what apps put in their labels, so `traefik-file-provider.ts` checks
+each middleware against Traefik's own option types and leaves out one with a bad value. The routes that
+name it answer nothing until the app is fixed. Traefik also runs each file as a Go template, so `{{` in
+a value is written as text. When raising the Traefik version, add its new middleware options there.
 
 ### App links
 
@@ -156,9 +167,28 @@ on the host, so root would empty the link's target. A folder even root leaves be
 (`APP_UNINSTALL_PARTIAL_REMNANT`), with both host paths on their own lines when the data is left too. A user config left
 on its own doesn't keep the backups, since the data they hold is gone. The result's `appDataLeft` says which. The uninstall
 passes its time limit to both root helpers, so the two together still answer the queue in time. The user config
-of an app with no row yet reads as switched on, so one left behind applied to the next app of the same name: a new
-custom app or a reinstall of the store app. With Delete all data off it stays, for a reinstall. A cancelled install
+of an app with no row yet reads as switched on, so one left behind would apply to a reinstall of the app. With Delete all
+data off it stays for that. A cancelled install
 leaves it alone, since an install never writes it. Backups hold it, so a restore brings it back.
+
+Only the same app from the same store gets kept data back. The data, the settings (`state/app-env`), the user config and the
+volumes are all named by the app's name and its store's slug, which a person who adds a store chooses. So
+`KeptAppDataService` records where an app came from, at install and at uninstall, in
+`<dataDir>/state/app-data-sources/<app>_<store>.json`: the official store as such, any other by its address without a
+password. `claimForInstall` runs before an install or a new custom app writes anything:
+
+- The same app from the same store goes on with what is there. A reinstall, a retried install, the restore after a pairing
+  and an official store that moved to another Portal address all count as that.
+- For any other app the old data is set aside, never deleted. The three folders are renamed to `.set-aside-<app>-<time>`
+  beside where they were. A volume can't be renamed, so it is copied to `set-aside_<volume>_<time>` and then removed, which
+  takes time and disk space. The Hub's log and an `earlier_data_set_aside` event name each place. If anything can't be moved,
+  the install fails and starts nothing.
+- A custom app always starts empty: it has no store and no author the Hub could compare. Its earlier backups are still listed,
+  so a person can restore one.
+- Data without a record is from before the Hub kept them. Boot records every app that is installed then. For the rest, our own apps from
+  the official store get it back, since no other store could have that slug, and every other app starts empty.
+
+Tests: `kept-app-data.service.test.ts`.
 
 Uninstall removes only the images the Hub pulled for the app. An install, an update, a start or a restart records the IDs of the images it brought onto the computer in `<dataDir>/state/pulled-images/<store>/<app>.json`, with the tags they arrived with. A start and a restart count for the same reason: `compose up` pulls whatever isn't here. That is where a custom app gets its images. The record sits in `state/` because a packaged Hub mounts only the folders under `/data`, so it can be written there and a Hub update keeps it. An image that was already there, under any name, is never recorded: when a reference names nothing or a pull is forced, the Hub also lists the image IDs here before the pull, so an ordinary start doesn't pay for that. Only a new image gets its tags recorded. Two apps can share an image and the second one to start doesn't record it until the first one goes.
 
@@ -688,6 +718,13 @@ the status sync also uses, no longer holds the app. A force stop registers over 
 without dropping another command's claim. It still takes the per-app lock first, so it waits behind a
 command that holds it.
 
+Uploading and deleting a backup take the app the same way (`BackupsService`, 409 while anything runs). An update
+goes back to the backup it made when it fails, and that restore puts back the app's Compose file and user config
+with the data. So the update keeps the backup's name and the SHA-256 of what it wrote
+(`BackupManager.backupAppForRollback`), and `restoreApp` with `appFiles: 'from-backup'` refuses a file that no longer
+matches, before it changes anything. The update then ends as one that couldn't be rolled back, with the file kept.
+Tests: `backups.service.test.ts`, `backup.manager.test.ts`.
+
 The restarts the Hub owes an app after a settings save or a device key change
 (`RESTARTS_THAT_WAIT_FOR_THE_APP`) wait for the operation holding the app instead of taking its 409,
 and leave alone an app that operation left stopped. A credential change (a Hub access rotate, a
@@ -993,7 +1030,7 @@ Ollama's registry refuses a build to an Ollama older than the version in the bui
 
 oMLX does not list the catalog's `mlx-community/<name>`. Measured on oMLX 0.7.3.dev1 with one 4-bit model laid out each way, `GET /v1/models` names a model after its directory (`<name>`, whether the model sits directly in the model directory or under an `mlx-community/` folder), as `mlx-community--<name>` when it comes from the Hugging Face cache, or by the `model_alias` the operator set in place of either. The Hub counts a catalog row as installed under either of the first two names, ignoring case as oMLX does when it resolves a request. Where a name carries an organization (`mlx-community--<name>`) it must be the catalog's: another publisher's cache entry of the same name is another model. The Hub hands apps, and sends in requests, the name oMLX lists: the cache answers `mlx-community/<name>` with a 404 (or, with oMLX's `model_fallback` on, serves its default model), while both directory layouts accept it. The matching is `servedOmlxId` and `omlxModelsMatch` in `common/helpers/omlx-model-id.ts`. The installed checks, the load path, a tracked model looked up by the name an app sends, the chat and utility handouts, `auto` model resolution, the router's request model and `OmlxBackend.isModelLoaded` go through it. oMLX lists the models it has discovered, loaded or not, less any the operator hid, so "listed" is as much as a probe can say. A model behind an alias is listed only as the alias and is not matched to its row. Not covered: a request for an untracked row by the catalog's spelling at the Hub's own `/v1` routes, the vision handout, and the pool, where each node advertises the name its oMLX lists, so a request or a handout that carries the catalog's spelling finds no node.
 
-The Hub downloads oMLX models itself. `OmlxBackend.pullModel` starts `POST /admin/api/hf/download` with the catalog's Hugging Face repo, reads `GET /admin/api/hf/tasks` once a second for progress, and then waits up to 60 seconds for `/v1/models` to list the model, asking oMLX to rescan (`POST /admin/api/reload`) once if it is slow to appear. A task that fails or is cancelled fails the pull with oMLX's own error, and a pull is `pulled` only once oMLX lists the model. If oMLX already runs a download of the same repo, the pull follows that one, and so it does when a restarted oMLX resumes the download under a new task id. oMLX's admin API takes only its main key, so the Hub keeps one: `inferenceOmlxApiKey` in settings.json, saved through `omlxApiKey` on `PATCH /api/inference/preferences` and reported masked like the vLLM key, under the same rule that a save which moves oMLX to another server drops it. `OmlxBackend.getApiKey` sends the saved key, else `OMLX_API_KEY`, on its own `/v1` probes, its proxied requests and the admin API, and only to the configured oMLX server. Apps are never handed the saved key, because it also opens oMLX's admin API: an app that talks to oMLX directly gets `OMLX_API_KEY` or the placeholder. When the admin API answers 401 or 403 the pull fails with what to do: with no key, set one on oMLX's own page (`http://localhost:8000/admin` for the default server) and enter it in Settings > AI; with a key oMLX rejects, enter the one oMLX uses. The desktop app gives oMLX a key through oMLX's first-key setup when it installs oMLX, and the oMLX card offers to do the same for an oMLX that runs without one (see `docs/system/desktop.md`). An app's pre-pull still skips oMLX, so only the models an operator picks in setup or Settings > AI are downloaded. The disk check before a pull measures the Hub's own disk, which on a Mac is Docker's, not the Mac's where oMLX stores models; Ollama on a Mac has the same gap.
+The Hub downloads oMLX models itself. `OmlxBackend.pullModel` starts `POST /admin/api/hf/download` with the catalog's Hugging Face repo, reads `GET /admin/api/hf/tasks` once a second for progress, and then waits up to 60 seconds for `/v1/models` to list the model, asking oMLX to rescan (`POST /admin/api/reload`) once if it is slow to appear. A task that fails or is cancelled fails the pull with oMLX's own error, and a pull is `pulled` only once oMLX lists the model. If oMLX already runs a download of the same repo, the pull follows that one, and so it does when a restarted oMLX resumes the download under a new task id. oMLX's admin API takes only its main key, so the Hub keeps one: `inferenceOmlxApiKey` in settings.json, saved through `omlxApiKey` on `PATCH /api/inference/preferences` and reported masked like the vLLM key, under the same rule that a save which moves oMLX to another server drops it. `OmlxBackend.getApiKey` sends the saved key, else `OMLX_API_KEY`, on its own `/v1` probes, its proxied requests and the admin API, and only to the configured oMLX server. Apps are never handed either key: they reach oMLX through the Hub's proxy, with a placeholder. When the admin API answers 401 or 403 the pull fails with what to do: with no key, set one on oMLX's own page (`http://localhost:8000/admin` for the default server) and enter it in Settings > AI; with a key oMLX rejects, enter the one oMLX uses. The desktop app gives oMLX a key through oMLX's first-key setup when it installs oMLX, and the oMLX card offers to do the same for an oMLX that runs without one (see `docs/system/desktop.md`). An app's pre-pull still skips oMLX, so only the models an operator picks in setup or Settings > AI are downloaded. The disk check before a pull measures the Hub's own disk, which on a Mac is Docker's, not the Mac's where oMLX stores models; Ollama on a Mac has the same gap.
 
 `GET /api/inference/lemonade/status` says how the probe failed (`failureMode`: `refused`, `filtered`, `dns`, `auth` for a 401 or 403, or `none`), the host platform, whether the Hub holds `LEMONADE_API_KEY`, and `firewallCommands` for the host's firewall, which admit both the Hub's network and the app subnet (`10.128.0.0/9`) to Lemonade's port. The setup card shows the rebind to `0.0.0.0` only for a refused or unclassified probe on Linux, and always with an API-key step, because the bind alone leaves Lemonade open to the network with no authentication.
 
@@ -1078,6 +1115,12 @@ keys `LLM_API_BASE`, `LLM_API_KEY`, `LLM_DEFAULT_CHAT_MODEL`, `LLM_DEFAULT_EMBED
   `hub-public` router. A refusal is a 403 with a warn line naming the path and the reason
   (`tunnel-marker`, `forwarded-hop`, or `public-address`); an app that sees one is reaching the Hub
   through its public hostname instead of the Docker network.
+- **Through the Hub's proxy.** Every URL an app is given is this Hub's pool proxy
+  (`InferenceEndpointService.resolvePoolRouting`), whichever engine runs the models and also with
+  `poolRouteAppsAlways` off. Its `CI_LLM_API_KEY` is a placeholder, never the engine's key. Two
+  exceptions: a decode or encode endpoint the operator set on another server, while that switch is off
+  and no peer is connected, and an app that may
+  [manage models](#models-an-app-may-manage).
 - **Requirements.** `app-inference-requirements.ts` is the per-app table: Hermes needs tool calling
   and a 64000-token window, and OpenClaw and CI-Mentra need tool calling. Each is keyed under its
   bootstrap slug (`hermes-agent`, `openclaw`, `ci-mentra`) and its installed app name (`ci-hermes`,
@@ -1170,6 +1213,38 @@ keys `LLM_API_BASE`, `LLM_API_KEY`, `LLM_DEFAULT_CHAT_MODEL`, `LLM_DEFAULT_EMBED
   model the setup wizard unticked) neither moves the apps nor records a kept model. Tests:
   `ai-app-inference-refresh.service.test.ts` ("when the chosen chat model does not download"),
   `kept-chat-models.service.test.ts`.
+
+### Models an app may manage
+
+An engine's own address takes, with no credential, the calls that download, delete, copy and unload
+models as well as the ones that run them. The proxy serves only the second kind, for Ollama's own
+routes (`api/generate`, `api/chat`, `api/embed`, `api/embeddings`, `api/tags`, `api/ps`, `api/show`,
+`api/version`) and for `v1/*`. It answers 403 to `api/pull`, `api/push`, `api/create`, `api/copy`,
+`api/delete` and `api/blobs`, and to a request that only unloads a model: no prompt, and a
+`keep_alive` of 0 (`model-unload-request.ts`). Loading a model for use, `keep_alive` and `num_ctx`
+work as on the engine. A request with a prompt and a `keep_alive` of 0 is answered, and Ollama then
+unloads the model.
+
+An app that manages models itself sets `hub_integration.manage_models: true`. It counts only for an app
+from the official store, by the store the Hub recorded at install (`mayManageModels` in
+`inference/model-management-permission.ts`). While Ollama is the active engine, that app's
+`ollama_host` is Ollama's own address, and so is its `ollama_embed_host` when Ollama embeds. Its
+OpenAI-compatible URLs stay on the proxy. A model only a pool peer holds is therefore reached through
+`llm_base_url`, not `ollama_host`. The other engines have no such address: their models are managed in
+Settings > AI. Two installed apps that share a `bootstrap.env` slug need the field in both listings.
+
+An app that holds an engine's address from an older Hub gets the proxy's when its env is next written,
+which the check after a Hub update brings about.
+
+**What this does not close.** An engine that runs on the Hub's own machine listens on every interface,
+because the Hub reaches it through Docker's gateway, and so can any container. An app that goes looking
+for the engine there, or whose listing falls back to `http://host.docker.internal:11434`, still finds
+it. The Hub can't close that from inside its container: it takes a firewall rule on the host, or an
+engine that asks for a key.
+
+Tests: `inference-endpoint.service.test.ts`, `inference-env-resolver.test.ts`,
+`app-credentials.service.test.ts`, `model-management-permission.test.ts`,
+`model-unload-request.test.ts`, `hub-pool.controller.test.ts`.
 
 ## Model loads
 
@@ -1435,6 +1510,19 @@ Routes that read or mutate one app assert the operator's Portal grant through
 (one batched WhoIs round trip — asserting in a loop costs a Portal request per app), and
 `filterSessionByView` to trim a list. Both asserts no-op when the request carries no Hub session, so
 API-key callers such as the `cihub` CLI are unaffected.
+
+The Hub's sign-in in front of an app (`GET /api/auth/traefik`) asks for `view` too, for a Hub session, an app
+session and a Portal token alike, so an app hidden from someone in the Hub doesn't open by its address either.
+Someone without it gets a 403: a page that says so in a browser, the bare status for anything else, never a
+redirect. `AppViewGate` keeps the answers in memory, since every request an app serves passes here. A yes counts
+for a minute and is then asked again in the background. After five minutes without a request, the next one waits
+for the Portal, for at most three seconds. A no is asked again after ten seconds. So a changed grant takes about a
+minute to count. When the Portal can't say, the last answer stands, the one in `whois_cache` included. With none,
+the person gets in. That is also so on a Hub that isn't paired, for a person with no linked Portal identity, and for an app the
+organization has no licence for, where the Portal's empty grant is everyone's. Not asked: the CLI, the
+host-local key and the Portal push (no person behind them), Memory's own API keys and public paths, the glasses
+bridge (owner only), an app without the Hub's sign-in, an address the Hub knows no app for, and an app's own port
+on the network. A WebSocket already open stays open. Tests: `app-view-gate.test.ts`, `auth.controller.test.ts`.
 
 Apps in the `_user` store (custom apps and port exposes) exist only on this Hub, so their grants are
 not read from WhoIs and nothing is cached for them. Anyone signed in may view one. A port-expose row

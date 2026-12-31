@@ -4,7 +4,7 @@ import { createAppUrn } from '@/common/helpers/app-helpers';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { LoggerService } from '@/core/logger/logger.service';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
-import { receivesPortalDeviceKey } from '@/modules/apps/app.helpers';
+import { isMemoryProviderApp } from '@/modules/memory-connect/memory-provider.predicate';
 import { AppsRepository } from '@/modules/apps/apps.repository';
 import { EnvUtils } from '@/modules/env/env.utils';
 import type { AppUrn } from '@ci-hub/common/types';
@@ -64,7 +64,7 @@ export class DeviceKeyRefreshService {
       }
 
       const info = await this.appFilesManager.getInstalledAppInfo(appUrn);
-      if (!info || !receivesPortalDeviceKey(info)) {
+      if (!info || !isMemoryProviderApp(info)) {
         continue;
       }
 

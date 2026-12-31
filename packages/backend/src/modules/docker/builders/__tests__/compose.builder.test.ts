@@ -147,9 +147,32 @@ describe('DockerComposeBuilder', () => {
   describe('app security sandbox', () => {
     // The Hub, Traefik and the VPN sidecar join every app network, where a service name is a DNS alias:
     // an app service called `ci-hub` could answer the sidecar's lookup of the Hub, login and all.
-    it.each(['ci-hub', 'ci-os-hub', 'hub-tailscale', 'ci-hub-db', 'ci-hub-queue', 'CI-Hub'])('refuses a service named %s', async (name) => {
-      const service: ServiceInput = { name, image: 'image', internalPort: 80 };
-      await expect(composeBuilder.getDockerCompose([service], {}, urn, subnet)).rejects.toThrow(/reserved for the Hub's own containers/);
+    it.each(['ci-hub', 'ci-os-hub', 'hub-tailscale', 'ci-hub-db', 'ci-hub-queue', 'ci-hub-vllm', 'CI-Hub'])(
+      'refuses a service named %s',
+      async (name) => {
+        const service: ServiceInput = { name, image: 'image', internalPort: 80 };
+        await expect(composeBuilder.getDockerCompose([service], {}, urn, subnet)).rejects.toThrow(/reserved for the Hub's own containers/);
+      },
+    );
+
+    // Docker answers to a container's hostname as it does to its service name.
+    it.each(['ci-hub', 'CI-Hub', 'ci-hub-queue', 'ci-hub-vllm', '${HUB_NAME}', '$HUB_NAME', '${APP_ID:-ci-hub}'])(
+      'refuses the hostname %s',
+      async (hostname) => {
+        const service: ServiceInput = { name: 'web', image: 'image', internalPort: 80, hostname };
+        await expect(composeBuilder.getDockerCompose([service], {}, urn, subnet)).rejects.toThrow(/reserved for the Hub's own containers/);
+      },
+    );
+
+    it('refuses ${APP_ID} as the hostname of an app whose id is one of the Hub’s names', async () => {
+      const service: ServiceInput = { name: 'web', image: 'image', internalPort: 80, hostname: '${APP_ID}' };
+      await expect(composeBuilder.getDockerCompose([service], {}, createAppUrn('ci', 'hub-db'), subnet)).rejects.toThrow(/reserved/);
+      await expect(composeBuilder.getDockerCompose([service], {}, urn, subnet)).resolves.toBeDefined();
+    });
+
+    it('accepts an ordinary hostname', async () => {
+      const service: ServiceInput = { name: 'web', image: 'image', internalPort: 80, hostname: 'rabbitmq' };
+      await expect(composeBuilder.getDockerCompose([service], {}, urn, subnet)).resolves.toContain('hostname: rabbitmq');
     });
 
     it('accepts a service named like a store app of its own (traefik, cloudflared)', async () => {

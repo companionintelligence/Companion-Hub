@@ -1,0 +1,19 @@
+{
+  "identifier": "bootstrap",
+  "description": "The bundled startup page (packages/desktop/bootstrap) and nothing else: no remote.urls, so no page that came over the network holds it. It names what bootstrap.js calls. open-url is for its Get help link, which the opener plugin's own script opens. is-permission-granted answers a question the notification plugin's script asks on every page. No page gets the store plugin: only the shell itself reads and writes settings.json, from Rust.",
+  "windows": ["main"],
+  "local": true,
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "core:webview:allow-internal-toggle-devtools",
+    "opener:allow-open-url",
+    "opener:allow-default-urls",
+    "notification:allow-is-permission-granted",
+    "allow-bootstrap-commands"
+  ]
+}

@@ -26,7 +26,8 @@ import { differingHandoutKeys, HANDOUT_RECORDS_PATH, type RecordedHandout } from
 import fs from 'node:fs';
 
 const OLLAMA_BASE_URL = 'http://ci-hub-ollama:11434';
-const OLLAMA_OPENAI_URL = `${OLLAMA_BASE_URL}/v1`;
+/** This Hub's proxy, which apps are handed in place of an engine's own address. */
+const PROXY_URL = 'http://ci-hub:3000/api/inference/pool';
 const POOL_DIRECTIONS_ON = { outbound: { enabled: true, disabledBy: null }, inbound: { enabled: true, disabledBy: null } };
 
 /** A connected peer row as the health poll leaves it: its last capability snapshot cached on the row. */
@@ -379,7 +380,7 @@ describe('AppCredentialsService', () => {
     });
   });
 
-  describe('getCredentials — local (direct Ollama) path', () => {
+  describe('getCredentials — local path', () => {
     it('throws NotFoundException for unknown slugs', async () => {
       await expect(service.getCredentials('unknown-app')).rejects.toThrow(NotFoundException);
     });
@@ -388,45 +389,44 @@ describe('AppCredentialsService', () => {
       await expect(service.getCredentials('companion-memory')).rejects.toThrow(NotFoundException);
     });
 
-    it('points hermes-agent at the DIRECT Ollama /v1 with the NATIVE chat model id', async () => {
+    it("points hermes-agent at this Hub's proxy with the NATIVE chat model id", async () => {
       ollamaBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: ['hermes4:70b'] });
       service.invalidateCache();
       const config = await service.getCredentials('hermes-agent');
 
       expect(config.app).toBe('hermes-agent');
       expect(config.provider).toBe('ollama');
-      // DIRECT ollama endpoint, NOT /api/inference
-      expect(config.endpointUrl).toBe(OLLAMA_OPENAI_URL);
+      expect(config.endpointUrl).toBe(`${PROXY_URL}/v1`);
       // chat model is the NATIVE backend id, not the catalog id
       expect(config.chatModelId).toBe('hermes4:70b');
       expect(config.env).toEqual({
-        HERMES_OPENAI_BASE_URL: OLLAMA_OPENAI_URL,
+        HERMES_OPENAI_BASE_URL: `${PROXY_URL}/v1`,
         HERMES_OPENAI_API_KEY: 'ollama',
         HERMES_DEFAULT_MODEL: 'hermes4:70b',
-        OLLAMA_HOST: OLLAMA_BASE_URL,
+        OLLAMA_HOST: PROXY_URL,
         // 24576 MB budget, zero-footprint test model, 131072 window → top tier.
         HERMES_NUM_CTX: '65536',
         CI_INFERENCE_BACKEND: 'ollama',
       });
     });
 
-    it('points openclaw at the DIRECT Ollama /v1 keyed with OPENAI_API_* and native DEFAULT_MODEL', async () => {
+    it("points openclaw at this Hub's proxy keyed with OPENAI_API_* and native DEFAULT_MODEL", async () => {
       ollamaBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: ['hermes4:70b'] });
       service.invalidateCache();
       const config = await service.getCredentials('openclaw');
 
       expect(config.app).toBe('openclaw');
       expect(config.env).toEqual({
-        OPENAI_API_BASE: OLLAMA_OPENAI_URL,
+        OPENAI_API_BASE: `${PROXY_URL}/v1`,
         OPENAI_API_KEY: 'ollama',
         DEFAULT_MODEL: 'hermes4:70b',
-        OLLAMA_HOST: OLLAMA_BASE_URL,
+        OLLAMA_HOST: PROXY_URL,
         CI_LLM_NUM_CTX: '65536',
         CI_INFERENCE_BACKEND: 'ollama',
       });
     });
 
-    it('points ci-mentra at the DIRECT Ollama /v1 keyed with LLM_* names', async () => {
+    it("points ci-mentra at this Hub's proxy keyed with LLM_* names", async () => {
       ollamaBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: ['hermes4:70b'] });
       modelRegistry.getRecommendedEmbeddingModel.mockReturnValue(makeEmbedding('nomic-embed-text', 'nomic-embed-text'));
       service.invalidateCache();
@@ -434,11 +434,11 @@ describe('AppCredentialsService', () => {
 
       expect(config.app).toBe('ci-mentra');
       expect(config.env).toEqual({
-        LLM_API_BASE: OLLAMA_OPENAI_URL,
+        LLM_API_BASE: `${PROXY_URL}/v1`,
         LLM_API_KEY: 'ollama',
         LLM_DEFAULT_CHAT_MODEL: 'hermes4:70b',
         LLM_DEFAULT_EMBEDDING_MODEL: 'nomic-embed-text',
-        OLLAMA_HOST: OLLAMA_BASE_URL,
+        OLLAMA_HOST: PROXY_URL,
         LLM_NUM_CTX: '65536',
         CI_INFERENCE_BACKEND: 'ollama',
       });
@@ -535,7 +535,7 @@ describe('AppCredentialsService', () => {
       expect(config.env.CI_INFERENCE_ERROR).toContain('gemma3:1b (no tool calling)');
     });
 
-    it('always includes OLLAMA_HOST (direct native ollama url) even when no model is runnable', async () => {
+    it('always includes OLLAMA_HOST even when no model is runnable', async () => {
       modelRegistry.getRecommendedModelsForHardware.mockReturnValue([]);
       modelRegistry.getRecommendedEmbeddingModel.mockReturnValue(null);
 
@@ -544,9 +544,9 @@ describe('AppCredentialsService', () => {
       expect(config.chatModelId).toBeNull();
       expect(config.embeddingsModelId).toBeNull();
       expect(config.env).toEqual({
-        OPENAI_API_BASE: OLLAMA_OPENAI_URL,
+        OPENAI_API_BASE: `${PROXY_URL}/v1`,
         OPENAI_API_KEY: 'ollama',
-        OLLAMA_HOST: OLLAMA_BASE_URL,
+        OLLAMA_HOST: PROXY_URL,
         CI_INFERENCE_BACKEND: 'ollama',
       });
     });
@@ -616,7 +616,7 @@ describe('AppCredentialsService', () => {
       // app, and the same value indexes BACKEND_API_KEY, so leaving 'tensorrt-llm' in place would ship
       // an undefined HERMES_OPENAI_API_KEY.
       expect(config.provider).toBe('ollama');
-      expect(config.endpointUrl).toBe(OLLAMA_OPENAI_URL);
+      expect(config.endpointUrl).toBe(`${PROXY_URL}/v1`);
       expect(config.env.HERMES_OPENAI_API_KEY).toBe('ollama');
       expect(config.chatModelId).toBe('hermes4:70b');
       // The operator only finds the typo if the log names it.
@@ -653,7 +653,6 @@ describe('AppCredentialsService', () => {
 
   describe('getCredentials — vLLM backend', () => {
     const VLLM_BASE_URL = 'http://host.docker.internal:8000';
-    const VLLM_OPENAI_URL = `${VLLM_BASE_URL}/v1`;
 
     beforeEach(() => {
       configurationService.getInferencePreferences.mockReturnValue({
@@ -681,17 +680,17 @@ describe('AppCredentialsService', () => {
       service.invalidateCache();
     });
 
-    it('points openclaw at vLLM /v1 with the served model id, not a stale Ollama tag', async () => {
+    it('hands openclaw the model id vLLM serves, not a stale Ollama tag', async () => {
       const config = await service.getCredentials('openclaw');
 
       expect(config.provider).toBe('vllm');
-      expect(config.endpointUrl).toBe(VLLM_OPENAI_URL);
+      expect(config.endpointUrl).toBe(`${PROXY_URL}/v1`);
       expect(config.chatModelId).toBe('Qwen/Qwen2.5-7B-Instruct');
       expect(config.env).toEqual({
-        OPENAI_API_BASE: VLLM_OPENAI_URL,
-        OPENAI_API_KEY: 'vllm-local',
+        OPENAI_API_BASE: `${PROXY_URL}/v1`,
+        OPENAI_API_KEY: 'vllm',
         DEFAULT_MODEL: 'Qwen/Qwen2.5-7B-Instruct',
-        OLLAMA_HOST: OLLAMA_BASE_URL,
+        OLLAMA_HOST: PROXY_URL,
         CI_LLM_NUM_CTX: '65536',
         CI_INFERENCE_BACKEND: 'vllm',
       });
@@ -730,13 +729,6 @@ describe('AppCredentialsService', () => {
         configurationService.getHubPoolPreferences.mockReturnValue({ poolRouteAppsAlways: !peers } as never);
         service.invalidateCache();
       };
-
-      it('keeps the saved vLLM key for an app pointed straight at vLLM', async () => {
-        const config = await service.getCredentials('hermes-agent');
-
-        expect(config.env.HERMES_OPENAI_BASE_URL).toBe(VLLM_OPENAI_URL);
-        expect(config.env.HERMES_OPENAI_API_KEY).toBe('vllm-local');
-      });
 
       it.each([
         ['openclaw', 'OPENAI_API_BASE', 'OPENAI_API_KEY'],
@@ -792,7 +784,7 @@ describe('AppCredentialsService', () => {
       else process.env.OMLX_API_KEY = savedOmlxKey;
     });
 
-    const directOmlxApp = async () => {
+    const omlxApp = async () => {
       const model = makeLlm('qwen-omlx', 'mlx-community/Qwen3-8B-4bit', 8000, 16000, 'omlx');
       configurationService.getInferencePreferences.mockReturnValue({
         preferredBackend: 'omlx',
@@ -810,19 +802,10 @@ describe('AppCredentialsService', () => {
       return service.getCredentials('openclaw');
     };
 
-    it('hands OMLX_API_KEY to direct sibling-app clients', async () => {
-      process.env.OMLX_API_KEY = 'managed-omlx-key';
-
-      const config = await directOmlxApp();
-
-      expect(config.env.OPENAI_API_KEY).toBe('managed-omlx-key');
-      expect(config.endpointUrl).toBe('http://host.docker.internal:8000/v1');
-    });
-
     it("never hands an app the saved key, which is oMLX's main key", async () => {
       delete process.env.OMLX_API_KEY;
 
-      const config = await directOmlxApp();
+      const config = await omlxApp();
 
       expect(config.env.OPENAI_API_KEY).toBe('omlx');
       expect(JSON.stringify(config)).not.toContain('saved-main-key');
@@ -908,7 +891,7 @@ describe('AppCredentialsService', () => {
   });
 
   describe('getCredentials — Lemonade behind the pool', () => {
-    it('hands the placeholder, not LEMONADE_API_KEY, through the proxy, and the key to a direct app', async () => {
+    it('hands the placeholder, never LEMONADE_API_KEY, whether or not every app is routed', async () => {
       configurationService.getInferencePreferences.mockReturnValue({
         preferredBackend: 'lemonade',
         preferredModel: null,
@@ -919,8 +902,8 @@ describe('AppCredentialsService', () => {
       lemonadeBackend.getApiKey.mockReturnValue('lemonade-secret');
       lemonadeBackend.healthCheck.mockResolvedValue({ running: true, healthy: true, modelsLoaded: [] });
 
-      const direct = await service.getCredentials('openclaw');
-      expect(direct.env.OPENAI_API_KEY).toBe('lemonade-secret');
+      const switchedOff = await service.getCredentials('openclaw');
+      expect(switchedOff.env.OPENAI_API_KEY).toBe('lemonade');
 
       configurationService.getHubPoolPreferences.mockReturnValue({ poolRouteAppsAlways: true } as never);
       service.invalidateCache();
@@ -1033,7 +1016,6 @@ describe('AppCredentialsService', () => {
       const config = await service.getCredentials('hermes-agent');
 
       expect(config.embeddingsModelId).toBe('user.nomic-embed-text-v1.5-GGUF');
-      expect(ollamaBackend.healthCheck).not.toHaveBeenCalled();
     });
 
     it('never pre-pulls a chat model the connected Lemonade does not list', async () => {
@@ -1073,7 +1055,7 @@ describe('AppCredentialsService', () => {
         expect(config.env.HERMES_OPENAI_API_KEY).toBe('ollama');
         expect(config.env.CI_INFERENCE_BACKEND).toBe('ollama');
         expect(config.env.CI_CLOUD_OPENAI_API_KEY).toBe('sk-operator-key');
-        expect(config.env.OLLAMA_HOST).toBe(OLLAMA_BASE_URL);
+        expect(config.env.OLLAMA_HOST).toBe(PROXY_URL);
       } finally {
         delete process.env.CI_HUB_ALLOW_CLOUD_FALLBACK;
       }
@@ -1096,7 +1078,7 @@ describe('AppCredentialsService', () => {
         expect(config.env.OPENAI_API_BASE).toBe('https://api.openai.com/v1');
         expect(config.env.OPENAI_API_KEY).toBe('sk-operator-key');
         expect(config.env.CI_CLOUD_OPENAI_API_KEY).toBe('sk-operator-key');
-        expect(config.env.OLLAMA_HOST).toBe(OLLAMA_BASE_URL);
+        expect(config.env.OLLAMA_HOST).toBe(PROXY_URL);
       } finally {
         delete process.env.CI_HUB_ALLOW_CLOUD_FALLBACK;
       }
@@ -1229,14 +1211,31 @@ describe('AppCredentialsService', () => {
       expect(config.env.DEFAULT_MODEL).toBe('hermes4:70b');
     });
 
-    it('leaves the app on the direct backend URL when no peer is connected', async () => {
+    it('SECURITY: hands the app the proxy with no peer connected and the switch off, never the engine', async () => {
       hubPoolPeerService.hasConnectedPeers.mockResolvedValue(false);
       service.invalidateCache();
 
       const config = await service.getCredentials('openclaw');
 
-      expect(config.endpointUrl).toBe(OLLAMA_OPENAI_URL);
+      expect(config.endpointUrl).toBe(`${PROXY_URL}/v1`);
+      expect(JSON.stringify(config.env)).not.toContain(OLLAMA_BASE_URL);
+    });
+
+    it('hands an app that may manage models the engine as its native host, once every installed listing under the slug may', async () => {
+      const allowed = new Set(['openclaw:ci-marketplace']);
+      appFilesManager.getInstalledAppInfo.mockImplementation(async (urn) => ({ urn, hub_integration: { manage_models: allowed.has(urn) } }) as never);
+
+      const config = await service.getCredentials('openclaw');
       expect(config.env.OLLAMA_HOST).toBe(OLLAMA_BASE_URL);
+      expect(config.env.OPENAI_API_BASE).toBe(`${PROXY_URL}/v1`);
+
+      // Its listing drops the request: the cached answer does not outlive it.
+      allowed.clear();
+      expect((await service.getCredentials('openclaw')).env.OLLAMA_HOST).toBe(PROXY_URL);
+
+      allowed.add('openclaw:ci-marketplace');
+      listings.set('ci-openclaw:ci-marketplace', []);
+      expect((await service.getCredentials('openclaw')).env.OLLAMA_HOST).toBe(PROXY_URL);
     });
 
     it('does not put the pool in front of a cloud-primary endpoint', async () => {
@@ -1547,7 +1546,7 @@ describe('AppCredentialsService', () => {
     it('records what each app was actually served, including cache hits', async () => {
       const served = await service.getCredentials('openclaw');
       const first = await service.lastHandout('openclaw');
-      expect(first).toMatchObject({ chatModelId: served.chatModelId, routedThroughPool: false, endpointUrl: served.endpointUrl });
+      expect(first).toMatchObject({ chatModelId: served.chatModelId, routedThroughPool: true, endpointUrl: served.endpointUrl });
 
       await service.getCredentials('openclaw');
       expect((await service.lastHandout('openclaw'))?.envDigests).toEqual(first?.envDigests);
@@ -1682,7 +1681,7 @@ describe('AppCredentialsService', () => {
       const config = await service.getCredentials('openclaw');
 
       expect(config.provider).toBe('ollama');
-      expect(config.endpointUrl).toBe(OLLAMA_OPENAI_URL);
+      expect(config.endpointUrl).toBe(`${PROXY_URL}/v1`);
       expect(config.endpointReady).toBe(true);
       expect(config.env.CI_INFERENCE_BACKEND).toBe('ollama');
       // The catalog filter follows the backend type, so the fallback has to move the type as well
@@ -1704,7 +1703,7 @@ describe('AppCredentialsService', () => {
         const config = await service.getCredentials('openclaw');
 
         expect(config.provider).toBe('ollama');
-        expect(config.env.OPENAI_API_BASE).toBe(OLLAMA_OPENAI_URL);
+        expect(config.env.OPENAI_API_BASE).toBe(`${PROXY_URL}/v1`);
         // The cloud provider stays attached as a secondary when explicitly opted in.
         expect(config.env.CI_CLOUD_OPENAI_API_KEY).toBe('sk-operator-key');
       } finally {
@@ -1742,10 +1741,10 @@ describe('AppCredentialsService', () => {
       const config = await service.getCredentials('openclaw');
       const dotenv = service.serializeAsDotenv(config);
 
-      expect(dotenv).toContain(`OPENAI_API_BASE=${OLLAMA_OPENAI_URL}`);
+      expect(dotenv).toContain(`OPENAI_API_BASE=${PROXY_URL}/v1`);
       expect(dotenv).toContain('OPENAI_API_KEY=ollama');
       expect(dotenv).toContain('DEFAULT_MODEL=hermes4:70b');
-      expect(dotenv).toContain(`OLLAMA_HOST=${OLLAMA_BASE_URL}`);
+      expect(dotenv).toContain(`OLLAMA_HOST=${PROXY_URL}`);
       expect(dotenv.endsWith('\n')).toBe(true);
     });
 
@@ -1869,9 +1868,10 @@ describe('AppCredentialsService', () => {
       // A finished pre-pull empties the cache, so this one stays under way.
       modelPuller.waitForPullCompletion.mockReturnValue(new Promise(() => undefined));
       await service.getCredentials('openclaw');
+      const probes = ollamaBackend.healthCheck.mock.calls.length;
       await service.getCredentials('openclaw');
       expect(hardwareInspector.getProfile).toHaveBeenCalledTimes(1);
-      expect(ollamaBackend.healthCheck).toHaveBeenCalledTimes(1);
+      expect(ollamaBackend.healthCheck).toHaveBeenCalledTimes(probes);
     });
 
     it('keeps the cache separate per slug', async () => {

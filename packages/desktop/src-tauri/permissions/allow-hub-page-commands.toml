@@ -1,34 +1,30 @@
 [[permission]]
-identifier = "allow-desktop-ipc"
+identifier = "allow-hub-page-commands"
 description = """
-All Companion Hub desktop IPC commands. Required once the webview leaves
-tauri://localhost for the Hub UI (hub.ci.localhost / *.ci.lan / etc.): Tauri 2
-rejects app commands from a remote origin unless they are explicitly allowed
-here. Without this grant, Open data folder / Start Hub / installers fail with
-"Command … not allowed by ACL" on every OS.
+The app commands the Hub's pages call once they are loaded in the desktop window. Tauri refuses any
+app command that is not listed here for them ("not allowed by ACL"), so a new `invoke()` in
+packages/frontend needs its command added. src/lib/desktop-capabilities.test.ts there checks that.
 """
 commands.allow = [
   "check_hub_status",
-  "discover_hubs",
   "start_hub_command",
   "restart_hub_command",
   "is_stack_dev_mode_command",
-  "check_docker_available",
   "check_docker_access_command",
-  "get_hub_api_url_command",
-  "announce_desktop_sign_in_wait_command",
   "get_hub_status_command",
-  "get_stack_change_state_command",
   "get_startup_progress_command",
   "keep_waiting_for_hub_command",
   "read_desktop_logs_command",
   "open_logs_dir_command",
   "open_path_command",
   "save_download_command",
-  "is_user_stopped_command",
   "install_docker_command",
+  "install_docker_engine_alternative_command",
+  "start_wsl_engine_command",
   "install_ollama_command",
   "install_nvidia_runtime_command",
+  "install_rocm_command",
+  "verify_rocm_command",
   "live_session_state_command",
   "install_and_start_inference_runners_command",
   "local_ai_network_exposure_command",
@@ -36,19 +32,13 @@ commands.allow = [
   "allow_local_ai_on_network_command",
   "omlx_setup_admin_key_command",
   "omlx_admin_key_status_command",
-  "install_rocm_command",
-  "verify_rocm_command",
-  "install_docker_engine_alternative_command",
-  "start_wsl_engine_command",
   "consume_pending_pairing_code",
-  "hub_setup_code",
-  "consume_pending_portal_auth",
   "consume_pending_install_intent",
+  "hub_setup_code",
   "check_desktop_update_command",
   "get_desktop_release_version_command",
   "perform_desktop_update_command",
   "get_update_progress_command",
-  "trigger_host_update_command",
   "get_desktop_restart_state_command",
   "restart_desktop_app_command",
   "flush_dns_cache"

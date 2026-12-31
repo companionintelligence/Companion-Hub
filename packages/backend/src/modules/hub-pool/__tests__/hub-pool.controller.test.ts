@@ -683,6 +683,18 @@ describe('HubPoolController', () => {
       expect(proxyService.proxyRequest).not.toHaveBeenCalled();
     });
 
+    it('SECURITY: refuses the calls that change which models the Hub has, and says so', () => {
+      const res = mockResponse();
+
+      controller.refuseModelManagement(res);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({ error: expect.stringContaining('not download, delete, change or unload') });
+      expect(Reflect.getMetadata(PATH_METADATA, HubPoolController.prototype.refuseModelManagement)).toEqual(
+        expect.arrayContaining(['api/pull', 'api/push', 'api/create', 'api/copy', 'api/delete', 'api/blobs/:digest']),
+      );
+    });
+
     // Regression guard for the exact failure mode in #1460: a live fleet repro found
     // `GET /api/version` and `GET /api/tags` 404ing on the pool proxy while the sibling
     // `GET /v1/models` succeeded. That can happen even with the handlers above correctly wired to
@@ -712,10 +724,10 @@ describe('HubPoolController', () => {
       .filter((name) => name !== 'constructor')
       .map((name) => ({
         name,
-        path: Reflect.getMetadata(PATH_METADATA, HubPoolController.prototype[name as keyof HubPoolController]) as string | undefined,
+        path: Reflect.getMetadata(PATH_METADATA, HubPoolController.prototype[name as keyof HubPoolController]) as string | string[] | undefined,
         guards: Reflect.getMetadata(GUARDS_METADATA, HubPoolController.prototype[name as keyof HubPoolController]) as unknown[] | undefined,
       }))
-      .filter((handler) => typeof handler.path === 'string');
+      .flatMap(({ path, ...handler }) => [path ?? []].flat().map((each) => ({ ...handler, path: each })));
     const appFacing = handlers.filter((handler) => /^(v1|api)\//.test(handler.path as string));
     const peerForwarded = handlers.filter((handler) => (handler.path as string).startsWith('local/'));
 

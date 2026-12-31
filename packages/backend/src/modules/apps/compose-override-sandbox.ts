@@ -2,7 +2,7 @@ import { HUB_ENV_KEYS_INHERITED_BY_APPS } from '@/common/constants';
 import { appNetworkName, extractAppUrn } from '@/common/helpers/app-helpers';
 import { appIdOf } from '@/modules/apps/app-id.helpers';
 import { securityGrantsFor } from '@/modules/apps/security-grants';
-import { isHubReservedServiceName } from '@/modules/network/network-constants';
+import { isAllowedAppHostname, isHubReservedServiceName } from '@/modules/network/network-constants';
 import {
   type AppSecurityGrants,
   collectServiceSecurityViolations,
@@ -45,6 +45,7 @@ const VOLUME_TYPE_NOT_ALLOWED = 'COMPOSE_OVERRIDE_VOLUME_TYPE_NOT_ALLOWED';
 const VOLUMES_FROM_NOT_ALLOWED = 'COMPOSE_OVERRIDE_VOLUMES_FROM_NOT_ALLOWED';
 const ENV_NAME_RESERVED = 'COMPOSE_OVERRIDE_ENV_NAME_RESERVED';
 const SERVICE_NAME_RESERVED = 'COMPOSE_OVERRIDE_SERVICE_NAME_RESERVED';
+const HOSTNAME_NOT_ALLOWED = 'COMPOSE_OVERRIDE_HOSTNAME_NOT_ALLOWED';
 
 /**
  * The Compose keys an override may set on a service: what the builder renders for an app, plus limits
@@ -443,6 +444,9 @@ function checkService(name: string, service: Record<string, unknown>, context: S
   // (see `HUB_RESERVED_SERVICE_NAMES`).
   if (isHubReservedServiceName(name)) {
     violations.push({ path: servicePath, rule: SERVICE_NAME_RESERVED, detail: name });
+  }
+  if (service.hostname !== undefined && service.hostname !== null && !isAllowedAppHostname(String(service.hostname), context.appId)) {
+    violations.push({ path: `${servicePath}.hostname`, rule: HOSTNAME_NOT_ALLOWED, detail: String(service.hostname) });
   }
 
   for (const key of Object.keys(service)) {

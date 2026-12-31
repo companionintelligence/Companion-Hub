@@ -1189,7 +1189,7 @@ describe('unloggedCalls', () => {
     expect(unloggedCalls({}, READY)).toBe('v1');
   });
 
-  it('says apps bypass the log when they are handed engines directly and no peer is connected', () => {
+  it('says apps may bypass the log when the switch is off and no peer is connected', () => {
     expect(unloggedCalls(pool({ peers: [], settings: { poolRouteAppsAlways: false } }), READY)).toBe('apps');
   });
 

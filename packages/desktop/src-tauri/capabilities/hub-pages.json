@@ -1,0 +1,27 @@
+{
+  "identifier": "hub-pages",
+  "description": "The Hub's own pages, which this window loads from http://127.0.0.1:<API_PORT> once the startup page has seen the Hub answer. It never shows the Hub at another address (src/webview_navigation.rs), so no Hub zone is named here: installed apps are published on those zones. A URL pattern cannot name the port, which is picked when the Hub starts, so src/page_access.rs also checks it on every app command and every keychain or sign-in call. Keep this to one pattern: Tauri compiles each pattern into regexes at launch, for every allowed command. Under `tauri dev` the page counts as local, and page_access.rs adds this same list for it.",
+  "windows": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://(localhost|127\\.0\\.0\\.1):*"]
+  },
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "core:window:allow-set-background-color",
+    "core:webview:allow-internal-toggle-devtools",
+    "opener:allow-open-url",
+    "opener:allow-default-urls",
+    "notification:allow-is-permission-granted",
+    "ci-auth:default",
+    "allow-portal-token-request",
+    "allow-hub-page-commands"
+  ]
+}

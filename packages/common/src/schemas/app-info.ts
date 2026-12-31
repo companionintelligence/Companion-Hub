@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { zodAppUrn } from '../types/app-urn.js';
 import { agentConfigSchema } from './agent-config.js';
+import { INSTALL_CHOICE_NAMES } from './install-choices.js';
 
 /**
  * Values the Hub writes into every app's env that its checks take as the app's own.
@@ -233,6 +234,14 @@ export const hubIntegrationSchema = z
      * ```
      */
     cloud_ai_keys: z.array(z.string().max(64)).max(16).optional(),
+    /**
+     * True when this app downloads, deletes or unloads the AI models on the Hub itself, such as a
+     * model manager. It then gets Ollama's own address as `ollama_host` while Ollama is the Hub's
+     * AI engine. An app that leaves this out gets addresses that only run models.
+     *
+     * Only an app from the official store is given it (`mayManageModels` in the backend).
+     */
+    manage_models: z.boolean().optional(),
     /**
      * Opt-in Portal OIDC issuer injection. Apps that "Sign in with CI-Portal"
      * must authenticate against the *paired* Portal IdP (CI_CLOUD_URL), not a
@@ -853,6 +862,13 @@ export const formFieldSchema = z
     trailing_slash: z.boolean().optional(),
   })
   .superRefine((field, ctx) => {
+    if (INSTALL_CHOICE_NAMES.has(field.env_variable)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['env_variable'],
+        message: `${field.env_variable} is the operator's own choice at install, so a form field can't have that name`,
+      });
+    }
     // The Hub takes the host of `APP_BASE_URL` as one of the app's own hosts (`APP_BASE_HOST`), so
     // the URL is the operator's or the Hub's, never a manifest default.
     if (writesAppBaseUrl(field) && hasDefault(field)) {
@@ -1066,7 +1082,8 @@ type LeftOut = {
 
 /**
  * A manifest without what {@link appInfoSchema} refuses about the values the Hub sets for every app:
- * a form field or alias named for one of {@link HUB_OWNED_APP_ENV_VARS}, a Hub integration that names
+ * a form field or alias named for one of {@link HUB_OWNED_APP_ENV_VARS}, a form field named for one of the
+ * operator's install choices ({@link INSTALL_CHOICE_NAMES}), a Hub integration that names
  * one or `APP_BASE_URL`, either of them under a name that is no variable name
  * ({@link ENV_VARIABLE_NAME_PATTERN}), and a default on a field that writes `APP_BASE_URL`.
  */
@@ -1082,7 +1099,7 @@ function withoutHubOwnedEnvNames(config: Record<string, unknown>): LeftOut & { c
         fields.push(field);
         continue;
       }
-      if (isHubOwnedEnvName(field.env_variable)) {
+      if (isHubOwnedEnvName(field.env_variable) || INSTALL_CHOICE_NAMES.has(String(field.env_variable))) {
         leftOut.push(`form field ${shownEnvName(field.env_variable)}`);
         continue;
       }

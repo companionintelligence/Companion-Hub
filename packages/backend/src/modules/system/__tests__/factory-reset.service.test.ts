@@ -14,6 +14,7 @@ import { mock, type MockProxy } from 'vitest-mock-extended';
 import { FactoryResetService } from '../factory-reset.service';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { RegistrationService } from '@/modules/registration/registration.service';
+import { AppViewGate } from '@/modules/auth/app-view-gate';
 import { BearerOrgMembershipCache } from '@/modules/auth/bearer-org-membership.cache';
 import { AuthMiddleware } from '@/modules/auth/auth.middleware';
 import { PairingAppRestoreService } from '@/modules/app-lifecycle/pairing-app-restore.service';
@@ -137,6 +138,15 @@ describe('FactoryResetService', () => {
     await service.execute();
 
     expect(bearerOrgMembership.get('portal-subject')).toBeUndefined();
+  });
+
+  it('forgets who may open which app, since the next account gets the id of an old one', async () => {
+    const gate = { clear: vi.fn() };
+    moduleRefMock.get.mockImplementation((token: unknown) => (token === AppViewGate ? gate : undefined) as never);
+
+    await service.execute();
+
+    expect(gate.clear).toHaveBeenCalled();
   });
 
   // The TRUNCATE goes around UserRepository, so nothing else drops these entries: a surviving

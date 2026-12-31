@@ -80,12 +80,18 @@ export class SSEService implements OnApplicationShutdown {
     if (appUrn) {
       // We want to use this topic for a specific app
       formattedTopic = `${topic}:${appUrn}` as T;
-    } else if (topic === 'app' && 'appUrn' in data && data.event !== 'operation_change' && data.event !== 'ignored_version_changed') {
+    } else if (
+      topic === 'app' &&
+      'appUrn' in data &&
+      data.event !== 'operation_change' &&
+      data.event !== 'ignored_version_changed' &&
+      data.event !== 'earlier_data_set_aside'
+    ) {
       // An install's progress tick, the step of an update, start or restart, or a backup's figure: the latest one is
       // replayed to new subscribers.
       // Not `operation_change`, which says only what holds the app: an install refused during an update
       // sends two, and they ended the update's replayed step. Nor `ignored_version_changed`, which an
-      // ignore during an update sends and which ends nothing.
+      // ignore during an update sends and which ends nothing, nor `earlier_data_set_aside`, sent early in an install.
       const replayed =
         data.event === 'status_change' &&
         ((data.appStatus === 'installing' && typeof data.progress === 'number') ||

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appBearerFor, BACKEND_API_KEY, isSameServer, serverIdentity } from '../engine-credential-scope';
+import { isSameServer, serverIdentity } from '../engine-credential-scope';
 
 describe('serverIdentity', () => {
   it.each([
@@ -39,30 +39,5 @@ describe('isSameServer', () => {
   it('never matches two unparseable URLs to each other', () => {
     expect(isSameServer('garbage', 'garbage')).toBe(false);
     expect(isSameServer(undefined, undefined)).toBe(false);
-  });
-});
-
-describe('appBearerFor', () => {
-  const engine = { backendType: 'vllm' as const, engineUrl: 'http://ci-hub-vllm:8000', engineKey: 'vllm-secret' };
-
-  it("hands the engine's key to an app pointed at the engine", () => {
-    expect(appBearerFor({ ...engine, endpointUrl: 'http://ci-hub-vllm:8000/v1' })).toBe('vllm-secret');
-  });
-
-  it('hands the placeholder to an app pointed at the pool proxy', () => {
-    expect(appBearerFor({ ...engine, endpointUrl: 'http://ci-hub:3000/api/inference/pool/v1' })).toBe(BACKEND_API_KEY.vllm);
-  });
-
-  it('hands the placeholder to an app pointed at /api/inference/v1', () => {
-    expect(appBearerFor({ ...engine, endpointUrl: 'http://ci-hub:3000/api/inference/v1' })).toBe(BACKEND_API_KEY.vllm);
-  });
-
-  it("hands the placeholder to an app pointed at a decode override on another server, which the engine's key does not belong to", () => {
-    expect(appBearerFor({ ...engine, endpointUrl: 'http://decode-box:9000/v1' })).toBe('vllm');
-  });
-
-  it('hands the placeholder when the engine has no key', () => {
-    expect(appBearerFor({ ...engine, engineKey: '  ', endpointUrl: 'http://ci-hub-vllm:8000/v1' })).toBe('vllm');
-    expect(appBearerFor({ ...engine, backendType: 'ollama', engineKey: undefined, endpointUrl: 'http://ollama:11434/v1' })).toBe('ollama');
   });
 });

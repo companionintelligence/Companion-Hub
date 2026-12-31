@@ -9,26 +9,6 @@ export type FormFieldValidationError = {
   params?: Record<string, string>;
 };
 
-/** Reserved install-form keys stripped before field validation. */
-export const INSTALL_FORM_META_KEYS = [
-  'exposed',
-  'exposedLocal',
-  'openPort',
-  'portOnNetwork',
-  'publicPaths',
-  'domain',
-  'localSubdomain',
-  'port',
-  'exposureMode',
-  'enableAuth',
-  'publicDomain',
-  'customDomain',
-  'maxBackups',
-  'cpuLimit',
-  'isVisibleOnGuestDashboard',
-  'skipRun',
-] as const;
-
 export const HIDDEN_FIELD_TYPES = ['random'] as const;
 
 const isGenericUrl = (value: string) => validator.isURL(value);

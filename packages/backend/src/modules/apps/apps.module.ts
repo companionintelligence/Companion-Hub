@@ -61,6 +61,7 @@ import { POOL_CONTAINER_SAMPLER } from '@/common/helpers/hub-pool';
     AppsService,
     AppIntentSyncService,
     AppRuntimeMonitorService,
+    AppStartingPageService,
     InferenceEnvStalenessService,
     POOL_CONTAINER_SAMPLER,
   ],

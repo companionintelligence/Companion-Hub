@@ -1,0 +1,19 @@
+[[permission]]
+identifier = "allow-bootstrap-commands"
+description = """
+The app commands the bundled startup page calls (packages/desktop/bootstrap/bootstrap.js):
+watch the Hub start, start or restart it, set up Docker, open the logs folder.
+"""
+commands.allow = [
+  "check_hub_status",
+  "get_hub_api_url_command",
+  "get_stack_change_state_command",
+  "get_startup_progress_command",
+  "keep_waiting_for_hub_command",
+  "start_hub_command",
+  "restart_hub_command",
+  "install_docker_command",
+  "install_docker_engine_alternative_command",
+  "start_wsl_engine_command",
+  "open_logs_dir_command"
+]

@@ -10,6 +10,7 @@ import { AppsRepository } from '@/modules/apps/apps.repository';
 import { DockerService } from '@/modules/docker/docker.service';
 import { FactoryResetService } from '@/modules/system/factory-reset.service';
 import type { AppUrn } from '@ci-hub/common/types';
+import { KeptAppDataService } from '../../kept-app-data.service';
 import { recordComposeUpPulls } from '../pull-app-images';
 import { UninstallAppCommand } from '../uninstall-app-command';
 
@@ -199,6 +200,7 @@ describe('An image two installed apps share', () => {
       get: vi.fn((token: unknown) => {
         if (token === LoggerService) return logger;
         if (token === AppFilesManager) return files;
+        if (token === KeptAppDataService) return { record: async () => undefined, forget: async () => undefined };
         if (token === DockerService) return docker;
         if (token === AppsRepository) return { getApps: async () => [...rows] };
         if (token === ConfigurationService) return { get: () => undefined };

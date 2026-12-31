@@ -3,29 +3,29 @@
 //! The desktop shell is one webview. A click, a redirect, or `location.replace`
 //! onto an installed app (FreeCut at `http://127.0.0.1:8400`, `freecut.ci.lan`,
 //! `freecut-….ci.computer`) used to load that app in the Hub window, with no
-//! way back. The capability `remote.urls` list cannot express "the Hub, but
-//! not the apps": URLPattern `*` is one whole hostname label, so `*.ci.lan`
-//! matches `hub.ci.lan` and `freecut.ci.lan` alike. This rule is the exclusion.
-//! Hub hosts stay. Every other http(s) URL is handed to the system browser and
-//! the webview navigation is cancelled.
+//! way back. The window shows two things only: the bundled startup page, and
+//! this computer's Hub at `http://127.0.0.1:<API_PORT>`. Those are the pages the
+//! capabilities name. Every other http(s) URL, the Hub's own public and LAN
+//! addresses included, is handed to the system browser and the webview
+//! navigation is cancelled. A page that stayed here without the capabilities
+//! would have no working title bar on Windows and Linux.
 
-use std::sync::OnceLock;
-
-use regex::Regex;
 use tauri::{plugin::TauriPlugin, Runtime, Url};
 use tauri_plugin_opener::OpenerExt;
 
-/// Vite dev server from `tauri.conf.json` `build.devUrl`. `tauri dev` loads the
-/// UI here before bootstrap jumps to the Hub API port.
-const DEV_FRONTEND_PORT: u16 = 5005;
+use crate::desktop_sign_in_wait::shows_this_machines_hub;
+
+/// Vite dev server from `tauri.conf.json` `build.devUrl`, which `tauri dev` loads
+/// the UI from. A bundled app has no such page, and there port 5005 may belong to
+/// an installed app.
+const DEV_FRONTEND_PORT: Option<u16> = if tauri::is_dev() { Some(5005) } else { None };
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("hub-webview-navigation")
         .on_navigation(|webview, url| {
             let current = webview.url().ok();
-            let hub_api_port =
-                crate::port_manager::read_api_port(&crate::hub_manager::hub_env_path());
-            if stays_in_hub_webview(url, current.as_ref(), hub_api_port) {
+            let hub_api_port = crate::page_access::hub_api_port(webview);
+            if stays_in_hub_webview(url, current.as_ref(), hub_api_port, DEV_FRONTEND_PORT) {
                 return true;
             }
 
@@ -41,37 +41,24 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 
 /// `true` when this navigation is the Hub UI and must stay in the window.
 /// `false` when it is some other http(s) page and belongs in the system browser.
-pub fn stays_in_hub_webview(target: &Url, current: Option<&Url>, hub_api_port: u16) -> bool {
+fn stays_in_hub_webview(
+    target: &Url,
+    current: Option<&Url>,
+    hub_api_port: u16,
+    dev_frontend_port: Option<u16>,
+) -> bool {
     let scheme = target.scheme();
     if scheme != "http" && scheme != "https" {
         return true;
     }
 
-    if let Some(current) = current {
-        if origins_match(target, current) {
-            return true;
-        }
-    }
-
-    let Some(host) = target.host_str() else {
-        return true;
-    };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-
-    if is_shell_internal_host(&host) {
+    if current.is_some_and(|current| origins_match(target, current)) {
         return true;
     }
 
-    let port = target.port_or_known_default().unwrap_or(80);
-    if is_hub_hostname(&host) {
-        return is_hub_port(port, hub_api_port);
-    }
-
-    if is_loopback_host(&host) {
-        return port == hub_api_port || port == DEV_FRONTEND_PORT;
-    }
-
-    false
+    is_shell_internal(target)
+        || shows_this_machines_hub(target, hub_api_port)
+        || dev_frontend_port.is_some_and(|port| shows_this_machines_hub(target, port))
 }
 
 fn origins_match(target: &Url, current: &Url) -> bool {
@@ -80,52 +67,15 @@ fn origins_match(target: &Url, current: &Url) -> bool {
         && target.port_or_known_default() == current.port_or_known_default()
 }
 
-/// Hosts the webview itself uses for IPC and the asset protocol, not an app.
-fn is_shell_internal_host(host: &str) -> bool {
-    matches!(
-        host,
-        "ipc.localhost" | "tauri.localhost" | "asset.localhost"
-    )
-}
-
-/// The Hub's own hostname: the label `hub` (`hub.ci.lan`) or a public label
-/// `hub-…` (`hub-laptop-acme.ci.computer`), directly under one of the domains
-/// the Hub is served on. An app label (`freecut`, `freecut-hub-laptop-acme`)
-/// does not match, and neither does `hub` under any other domain
-/// (`hub.attacker.example`): those domains are the ones `capabilities/default.json`
-/// hands desktop IPC to, and a Hub on any other domain stays in the window only
-/// as the page already showing (`origins_match`).
-fn is_hub_hostname(host: &str) -> bool {
-    HUB_DOMAINS.iter().any(|domain| {
-        host.strip_suffix(domain)
-            .and_then(|rest| rest.strip_suffix('.'))
-            .is_some_and(|label| !label.contains('.') && hub_host_pattern().is_match(label))
-    })
-}
-
-/// The domains the Hub is served on, as `capabilities/default.json` names them.
-const HUB_DOMAINS: &[&str] = &[
-    "ci.computer",
-    "companionintelligence.com",
-    "ci.lan",
-    "ci.localhost",
-    "localhost",
-];
-
-/// The Hub answers on the web ports (through Traefik), its API port and, under
-/// `tauri dev`, the Vite port. Any other port under a `hub` name is an app's
-/// published port (`hub.ci.lan:8400`), not the Hub.
-fn is_hub_port(port: u16, hub_api_port: u16) -> bool {
-    port == 80 || port == 443 || port == hub_api_port || port == DEV_FRONTEND_PORT
-}
-
-fn hub_host_pattern() -> &'static Regex {
-    static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| Regex::new(r"(?i)^hub(-[^.]+)?(\.|$)").expect("hub host pattern"))
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    host == "localhost" || host == "127.0.0.1" || host == "::1"
+/// Hosts the webview itself uses for IPC, the bundled page and the asset protocol,
+/// not an app. They never carry a port. `*.localhost` is loopback, so with a port
+/// the same name reaches whatever listens there.
+fn is_shell_internal(target: &Url) -> bool {
+    target.port().is_none()
+        && matches!(
+            target.host_str(),
+            Some("ipc.localhost" | "tauri.localhost" | "asset.localhost")
+        )
 }
 
 #[cfg(test)]
@@ -138,67 +88,76 @@ mod tests {
         Url::parse(raw).unwrap_or_else(|err| panic!("parse {raw}: {err}"))
     }
 
+    /// As in a bundled app.
     fn stays(raw: &str) -> bool {
-        stays_in_hub_webview(&url(raw), None, API_PORT)
+        stays_in_hub_webview(&url(raw), None, API_PORT, None)
     }
 
     #[test]
     fn the_hub_window_keeps_its_own_pages() {
         assert!(stays("tauri://localhost/"));
+        assert!(stays("http://tauri.localhost/"));
         assert!(stays("http://ipc.localhost/invoke"));
         assert!(stays("http://127.0.0.1:5002/"));
         assert!(stays("http://127.0.0.1:5002/home"));
         assert!(stays("http://localhost:5002/apps"));
-        assert!(stays("http://localhost:5005/"));
-        assert!(stays("http://hub.ci.localhost/"));
-        assert!(stays("http://hub.ci.lan/home"));
-        assert!(stays("https://hub-laptop-acme.ci.computer/home"));
-        assert!(stays("https://HUB.ci.lan/"));
     }
 
     #[test]
-    fn an_installed_app_is_not_a_hub_host() {
-        assert!(!stays("http://127.0.0.1:8400/"));
-        assert!(!stays("http://localhost:8400/"));
-        assert!(!stays("http://freecut.ci.localhost/"));
-        assert!(!stays("http://freecut.ci.lan/"));
-        assert!(!stays("https://freecut-laptop-acme.ci.computer/"));
-        assert!(!stays("https://freecut-hub-laptop-acme.ci.computer/"));
-        assert!(!stays("http://192.168.1.9:8400/"));
-        assert!(!stays("https://github.com/walterlow/freecut"));
-        assert!(!stays("https://discord.com/invite/freecut"));
+    fn an_installed_app_is_not_the_hub() {
+        for app in [
+            "http://127.0.0.1:8400/",
+            "http://localhost:8400/",
+            "http://freecut.ci.localhost/",
+            "http://freecut.ci.lan/",
+            "https://freecut-laptop-acme.ci.computer/",
+            "https://freecut-hub-laptop-acme.ci.computer/",
+            "http://192.168.1.9:8400/",
+            "https://github.com/walterlow/freecut",
+            // A name the shell uses for itself, with an app's port.
+            "http://tauri.localhost:8400/",
+            "http://ipc.localhost:8400/",
+        ] {
+            assert!(!stays(app), "{app}");
+        }
+    }
+
+    #[test]
+    fn the_hub_at_another_address_opens_in_the_browser() {
+        for elsewhere in [
+            "http://hub.ci.lan/home",
+            "http://hub.ci.localhost/",
+            "http://hub.localhost:5002/",
+            "https://hub-laptop-acme.ci.computer/home",
+            "https://hub.companionintelligence.com/",
+            "http://192.168.1.9:5002/",
+            "https://127.0.0.1:5002/",
+            "https://hub.attacker.example/",
+        ] {
+            assert!(!stays(elsewhere), "{elsewhere}");
+        }
+    }
+
+    #[test]
+    fn the_vite_port_is_the_hub_only_under_tauri_dev() {
+        let vite = url("http://localhost:5005/");
+        assert!(!stays_in_hub_webview(&vite, None, API_PORT, None));
+        assert!(stays_in_hub_webview(&vite, None, API_PORT, Some(5005)));
+        // `cargo test` builds as `tauri dev` does. `--features tauri/custom-protocol` tests the
+        // bundled half.
+        assert_eq!(
+            DEV_FRONTEND_PORT.is_some(),
+            tauri::is_dev(),
+            "a bundled app must not name the Vite port"
+        );
     }
 
     #[test]
     fn a_page_the_hub_is_already_showing_may_move_within_itself() {
-        let current = url("https://hub-laptop-acme.example.net/home");
-        assert!(stays_in_hub_webview(
-            &url("https://hub-laptop-acme.example.net/apps/freecut"),
-            Some(&current),
-            API_PORT
-        ));
-        assert!(!stays_in_hub_webview(
-            &url("https://freecut-laptop-acme.example.net/"),
-            Some(&current),
-            API_PORT
-        ));
-    }
-
-    #[test]
-    fn hub_under_another_domain_or_on_an_app_port_is_not_the_hub() {
-        assert!(!stays("https://hub.attacker.example/"));
-        assert!(!stays("https://hub-laptop-acme.attacker.example/"));
-        assert!(!stays("https://hub.ci.computer.attacker.example/"));
-        assert!(!stays("http://hub.ci.lan:8400/"));
-        assert!(!stays("http://hub.ci.localhost:8400/"));
-        assert!(!stays("https://hub-laptop-acme.ci.computer:8443/"));
-        assert!(stays("http://hub.localhost:5002/"));
-        assert!(stays("https://hub.companionintelligence.com/"));
-    }
-
-    #[test]
-    fn a_name_that_merely_starts_with_hub_is_not_the_hub() {
-        assert!(!hub_host_pattern().is_match("hubbing.com"));
-        assert!(!hub_host_pattern().is_match("hubbub.ci.lan"));
+        // The Hub's port moved while its page was open.
+        let current = url("http://127.0.0.1:5003/home");
+        let stays = |raw: &str| stays_in_hub_webview(&url(raw), Some(&current), API_PORT, None);
+        assert!(stays("http://127.0.0.1:5003/apps/freecut"));
+        assert!(!stays("http://127.0.0.1:8400/"));
     }
 }

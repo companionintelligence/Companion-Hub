@@ -472,6 +472,43 @@ export class AppFilesManager {
   }
 
   /**
+   * Moves what an earlier app left under this app's name out of its way: the data folder, the settings
+   * and the user config. Each stays beside where it was, under a name no app can have (it starts with a
+   * dot), so nothing is copied and the move needs no rights to the files in it. Returns where they are,
+   * as the host sees them. Throws when one can't be moved.
+   */
+  public async setAsideAppFolders(appUrn: AppUrn, stamp: string): Promise<string[]> {
+    const aside = `.set-aside-${extractAppUrn(appUrn).appName}-${stamp}`;
+    const besideHostPath = (hostDir: string | undefined, dir: string) =>
+      hostDir ? hostDir.replace(/[^/\\]+$/, () => aside) : path.join(path.dirname(dir), aside);
+    const { appDataDir } = this.getAppPaths(appUrn);
+    const envDir = path.dirname(this.getAppEnvPath(appUrn));
+    const userConfigDir = this.getUserConfigDir(appUrn);
+
+    const moved: string[] = [];
+    for (const { dir, hostDir } of [
+      { dir: userConfigDir, hostDir: () => this.getUserConfigHostDir(appUrn) },
+      { dir: envDir, hostDir: () => undefined },
+      { dir: appDataDir, hostDir: () => this.getAppDataHostDir(appUrn) },
+    ]) {
+      // A folder that can't be listed may hold data, so only one that is missing or empty is left.
+      const entries = await fs.promises.readdir(dir).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : null));
+      if (entries?.length === 0) {
+        continue;
+      }
+      try {
+        await fs.promises.rename(dir, path.join(path.dirname(dir), aside));
+      } catch (error) {
+        throw new Error(
+          `${dir}, which an earlier app left here, could not be moved aside: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      moved.push(besideHostPath(hostDir(), dir));
+    }
+    return moved;
+  }
+
+  /**
    * Whether the store's data folder is still to be copied: the installed app ships `data/` and the
    * app's data folder has none yet. That is an install that has not reached copyDataDir, or one that
    * failed before it. A volume folder made then (`data/config.yml` as a directory) would take the

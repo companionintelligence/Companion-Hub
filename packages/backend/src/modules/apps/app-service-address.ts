@@ -8,21 +8,28 @@ export interface AppServiceAddressLookup {
   getServiceAddressOnAppNetwork(appUrn: AppUrn, service: string): Promise<string | null>;
 }
 
+/** The services in an app's installed compose. Empty when it cannot be read. */
+async function servicesOf(appFilesManager: Pick<AppFilesManager, 'getDockerComposeJson'>, appUrn: AppUrn) {
+  try {
+    const composeJson = await appFilesManager.getDockerComposeJson(appUrn);
+    return composeJson.content ? parseInstalledComposeJson(composeJson.content, securityGrantsFor(appUrn)).services : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The names of an app's own compose services. Empty when the installed compose cannot be read. */
+export async function serviceNamesOf(appFilesManager: Pick<AppFilesManager, 'getDockerComposeJson'>, appUrn: AppUrn): Promise<string[]> {
+  return (await servicesOf(appFilesManager, appUrn)).map((service) => service.name);
+}
+
 /**
  * The compose service an app is reached at: its `isMain` service, else its only or first one. Null
  * when the installed compose cannot be read.
  */
 export async function mainServiceNameOf(appFilesManager: Pick<AppFilesManager, 'getDockerComposeJson'>, appUrn: AppUrn): Promise<string | null> {
-  try {
-    const composeJson = await appFilesManager.getDockerComposeJson(appUrn);
-    if (!composeJson.content) {
-      return null;
-    }
-    const parsed = parseInstalledComposeJson(composeJson.content, securityGrantsFor(appUrn));
-    return (parsed.services.find((service) => service.isMain) ?? parsed.services[0])?.name ?? null;
-  } catch {
-    return null;
-  }
+  const services = await servicesOf(appFilesManager, appUrn);
+  return (services.find((service) => service.isMain) ?? services[0])?.name ?? null;
 }
 
 /**

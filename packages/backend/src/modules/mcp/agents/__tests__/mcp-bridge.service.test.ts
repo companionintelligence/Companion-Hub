@@ -1,4 +1,3 @@
-/** biome-ignore-all lint/suspicious/noTemplateCurlyInString: ${APP_HOST} is the listing's own template */
 import fs from 'node:fs';
 import { Test, TestingModule } from '@nestjs/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +9,7 @@ import { AppsService } from '@/modules/apps/apps.service';
 import { AppFilesManager } from '@/modules/apps/app-files-manager';
 import { EnvUtils } from '@/modules/env/env.utils';
 import { McpStdioLaunchPolicy, McpStdioLaunchRefused } from '../mcp-stdio-launch-policy';
+import { McpStreamableHttpClient } from '../mcp-streamable-http-client';
 import type { FsMock } from '@/tests/__mocks__/fs';
 import type { AppUrn } from '@ci-hub/common/types';
 import type { ResolvedAgentConfig } from '../../agents/agent-config.service';
@@ -58,30 +58,82 @@ describe('McpBridgeService', () => {
     expect(service).toBeDefined();
   });
 
-  // The bridge sends the app's token along, and the Hub is on every app's network, where another app could
-  // answer for a name. `${APP_HOST}` is the main service's address on the app's own network.
-  describe('the ${APP_HOST} in a listing’s MCP URL', () => {
-    const resolve = (url: string) =>
-      (service as unknown as { resolveTemplateUrl(url: string, urn: AppUrn): Promise<string> }).resolveTemplateUrl(url, TEST_URN);
+  describe('an HTTP MCP server', () => {
+    const connect = vi.spyOn(McpStreamableHttpClient.prototype, 'connect');
+    const connected = vi.spyOn(McpStreamableHttpClient.prototype, 'connected', 'get');
+    const listTools = vi.spyOn(McpStreamableHttpClient.prototype, 'listTools');
+    const callTool = vi.spyOn(McpStreamableHttpClient.prototype, 'callTool');
+    const config = (url: string) =>
+      makeConfig({
+        enabled: true,
+        config: { enabled: true, transport: 'streamable-http', url, auth: { type: 'bearer', token_env: 'APP_TOKEN' } },
+      });
 
     beforeEach(() => {
+      vi.useFakeTimers();
+      for (const spy of [connect, connected, listTools, callTool]) spy.mockReset();
+      connect.mockResolvedValue(undefined);
+      connected.mockReturnValue(true);
+      listTools.mockResolvedValue([{ name: 'tasks', description: '', inputSchema: {} }]);
+      callTool.mockResolvedValue('done');
+      appsService.getApp.mockResolvedValue({ app: { status: 'running' } } as never);
+      appFilesManager.getAppEnv.mockResolvedValue({ path: '', content: 'APP_TOKEN=secret' } as never);
+      envUtils.envStringToMap.mockReturnValue(new Map([['APP_TOKEN', 'secret']]));
       appFilesManager.getDockerComposeJson.mockResolvedValue({
         path: '/apps/x/docker-compose.json',
         content: { schemaVersion: 2, services: [{ name: 'web', image: 'app:latest', isMain: true }] },
       } as never);
-    });
-
-    it("is the main service's address on the app's network", async () => {
       docker.getServiceAddressOnAppNetwork.mockResolvedValue('10.128.20.5');
-
-      await expect(resolve('http://${APP_HOST}:8080/mcp')).resolves.toBe('http://10.128.20.5:8080/mcp');
-      expect(docker.getServiceAddressOnAppNetwork).toHaveBeenCalledWith(TEST_URN, 'web');
+    });
+    afterEach(() => {
+      service.onModuleDestroy();
+      vi.useRealTimers();
     });
 
-    it('refuses to connect, rather than name a host, while the main service is not running', async () => {
+    it("gets the app's token at the container's own address, not at the name in the listing", async () => {
+      await service.discoverTools(TEST_URN, config('http://web:8080/mcp'));
+
+      expect(connect).toHaveBeenCalledWith(
+        expect.objectContaining({ url: 'http://10.128.20.5:8080/mcp', headers: { Authorization: 'Bearer secret' } }),
+      );
+    });
+
+    it('is sent nothing, and not tried again, when the listing names somebody else', async () => {
+      await expect(service.discoverTools(TEST_URN, config('http://gateway:8080/mcp'))).rejects.toThrow("won't connect to gateway:8080");
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      expect(connect).not.toHaveBeenCalled();
+      expect(appsService.getApp).toHaveBeenCalledTimes(1);
+    });
+
+    it('is tried again while its container is down', async () => {
+      docker.getServiceAddressOnAppNetwork.mockResolvedValueOnce(null);
+      await expect(service.discoverTools(TEST_URN, config('http://web:8080/mcp'))).rejects.toThrow('no running service web');
+      expect(connect).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(connect).toHaveBeenCalledTimes(1);
+    });
+
+    it('is followed to its new address when its container was recreated, in a new session', async () => {
+      vi.spyOn(McpStreamableHttpClient.prototype, 'sessionId', 'get').mockReturnValue('old-session');
+      await service.discoverTools(TEST_URN, config('http://web:8080/mcp'));
+      await service.callTool(TEST_URN, config('http://web:8080/mcp'), 'tasks', {});
+      expect(connect).toHaveBeenCalledTimes(1);
+
+      docker.getServiceAddressOnAppNetwork.mockResolvedValue('10.128.20.6');
+      await expect(service.callTool(TEST_URN, config('http://web:8080/mcp'), 'tasks', {})).resolves.toBe('done');
+
+      expect(connect).toHaveBeenCalledTimes(2);
+      expect(connect).toHaveBeenLastCalledWith(expect.objectContaining({ url: 'http://10.128.20.6:8080/mcp', sessionId: undefined }));
+    });
+
+    it('answers a call with an error when it can no longer be reached', async () => {
+      await service.discoverTools(TEST_URN, config('http://web:8080/mcp'));
       docker.getServiceAddressOnAppNetwork.mockResolvedValue(null);
 
-      await expect(resolve('http://${APP_HOST}:8080/mcp')).rejects.toThrow('no running main service');
+      await expect(service.callTool(TEST_URN, config('http://web:8080/mcp'), 'tasks', {})).resolves.toMatchObject({ isError: true });
+      expect(callTool).not.toHaveBeenCalled();
     });
   });
 

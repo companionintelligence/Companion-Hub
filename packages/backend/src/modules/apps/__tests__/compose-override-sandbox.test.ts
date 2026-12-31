@@ -71,6 +71,14 @@ describe('collectComposeOverrideViolations', () => {
       expect(rules(`services:\n  ${name}:\n    image: nginx\n`)).toEqual(['COMPOSE_OVERRIDE_SERVICE_NAME_RESERVED']);
     });
 
+    it.each(['ci-hub', 'ci-hub-queue', '${HUB_NAME}'])('refuses the hostname %s, which Docker answers to as well', (hostname) => {
+      expect(rules(service(`hostname: "${hostname}"`))).toContain('COMPOSE_OVERRIDE_HOSTNAME_NOT_ALLOWED');
+    });
+
+    it.each(['my-app', '${APP_ID}'])('takes the hostname %s', (hostname) => {
+      expect(rules(service(`hostname: "${hostname}"`))).toEqual([]);
+    });
+
     it.each([
       'build',
       'cgroup',

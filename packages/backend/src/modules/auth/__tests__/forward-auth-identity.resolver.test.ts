@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock, type MockProxy } from 'vitest-mock-extended';
 import { SessionUserCache } from '@/core/cache/session-user.cache';
 import type { LoggerService } from '@/core/logger/logger.service';
+import type { MarketplaceWhoIsService } from '@/core/portal/marketplace-whois.service';
 import type { FederatedIdentityRepository } from '@/modules/user/federated-identity.repository';
 import type { UserRepository } from '@/modules/user/user.repository';
 import { ForwardAuthIdentityResolver } from '../forward-auth-identity.resolver';
@@ -38,14 +39,72 @@ describe('ForwardAuthIdentityResolver', () => {
   let users: MockProxy<UserRepository>;
   let federated: MockProxy<FederatedIdentityRepository>;
   let logger: MockProxy<LoggerService>;
+  let whois: MockProxy<MarketplaceWhoIsService>;
 
-  const make = (db: ReturnType<typeof fakeDb>) => new ForwardAuthIdentityResolver(db as never, users, federated, new SessionUserCache(), logger);
+  const make = (db: ReturnType<typeof fakeDb>) =>
+    new ForwardAuthIdentityResolver(db as never, users, federated, new SessionUserCache(), logger, whois);
 
   beforeEach(() => {
     users = mock<UserRepository>();
     federated = mock<FederatedIdentityRepository>();
     logger = mock<LoggerService>();
+    whois = mock<MarketplaceWhoIsService>();
     users.getPublicId.mockResolvedValue(PUBLIC_ID);
+  });
+
+  describe('hubRoleFor', () => {
+    it.each([
+      ['allowed', 'admin'],
+      ['refused', 'member'],
+      // Memory's first account can't be taken back, so a role that can't be read never counts as admin.
+      ['unknown', 'member'],
+    ] as const)('reads a stored verdict of %s as %s', async (verdict, role) => {
+      whois.storedHubManageVerdictFor.mockResolvedValue(verdict);
+
+      await expect(make(fakeDb()).hubRoleFor(7)).resolves.toBe(role);
+      expect(whois.storedHubManageVerdictFor).toHaveBeenCalledWith(7);
+    });
+
+    it('reads each person once a minute, and one whose role could not be read after ten seconds', async () => {
+      vi.useFakeTimers();
+      try {
+        whois.storedHubManageVerdictFor.mockImplementation(async (userId) => (userId === 7 ? 'allowed' : 'unknown'));
+        const resolver = make(fakeDb());
+        const readsOf = (id: number) => whois.storedHubManageVerdictFor.mock.calls.filter(([userId]) => userId === id).length;
+        const askBoth = async () => [await resolver.hubRoleFor(7), await resolver.hubRoleFor(8)];
+
+        await expect(askBoth()).resolves.toEqual(['admin', 'member']);
+        await askBoth();
+        expect([readsOf(7), readsOf(8)]).toEqual([1, 1]);
+
+        vi.advanceTimersByTime(11_000);
+        await askBoth();
+        expect([readsOf(7), readsOf(8)]).toEqual([1, 2]);
+
+        vi.advanceTimersByTime(50_000);
+        whois.storedHubManageVerdictFor.mockResolvedValue('refused');
+        await expect(resolver.hubRoleFor(7)).resolves.toBe('member');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('forgets every role with a factory reset, a read under way included', async () => {
+      let release: (verdict: 'allowed') => void = () => undefined;
+      whois.storedHubManageVerdictFor.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
+      const resolver = make(fakeDb());
+      const reading = resolver.hubRoleFor(1);
+
+      resolver.forget();
+      release('allowed');
+      await reading;
+      whois.storedHubManageVerdictFor.mockResolvedValue('refused');
+      await expect(resolver.hubRoleFor(1)).resolves.toBe('member');
+
+      resolver.forget();
+      whois.storedHubManageVerdictFor.mockResolvedValue('allowed');
+      await expect(resolver.hubRoleFor(1)).resolves.toBe('admin');
+    });
   });
 
   describe('hubIssuer', () => {
@@ -151,6 +210,7 @@ describe('ForwardAuthIdentityResolver', () => {
     users.getUserDtoById.mockResolvedValue({ id: 7, username: 'owner@example.com', accessStatus: 'active' } as never);
 
     await expect(make(fakeDb()).personForPortalSubject(PORTAL, 'portal-sub')).resolves.toEqual({
+      userId: 7,
       username: 'owner@example.com',
       stableId: stableIdentity(),
     });

@@ -5,7 +5,7 @@ import { AccountDeletionError, clearPortalAuth } from '@/modules/mobile-connect/
 
 /**
  * Whether the phone offers in-app account deletion. Off unless the build sets `VITE_MOBILE_ACCOUNT_DELETION` to
- * `true`: Portal does not yet take the phone's sign-in on the deletion routes, so the button would only fail.
+ * `true`, and none may: Portal deletes an account only for its own fresh sign-in, so the button would only fail.
  */
 export function accountDeletionEnabled(): boolean {
   return import.meta.env.VITE_MOBILE_ACCOUNT_DELETION === 'true';

@@ -149,12 +149,19 @@ describe('InferenceEndpointService — pool inventory and membership', () => {
   });
 
   describe('resolvePoolRouting', () => {
-    it('is null with no connected peer once the always-on switch is off, so a single-node Hub keeps choosing from its own backend', async () => {
+    it('SECURITY: stands in for this Hub own engines with no peer and the always-on switch off, and leaves another server alone', async () => {
       config.getHubPoolPreferences.mockReturnValue({ poolRouteAppsAlways: false } as never);
       peers.hasConnectedPeers.mockResolvedValue(false);
+      ollama.getBaseUrl.mockReturnValue('http://host.docker.internal:11434');
+      vllm.getBaseUrl.mockReturnValue('http://host.docker.internal:8000');
 
-      expect(await service.resolvePoolRouting('test')).toBeNull();
-      expect(ollama.healthCheck).not.toHaveBeenCalled();
+      const routing = await service.resolvePoolRouting('test');
+
+      expect(routing).toMatchObject({ reason: 'use-only', spansPeers: false });
+      const routed = (url: string) => service.applyPoolRouting({ openAiBaseUrl: url }, routing, 'test').openAiBaseUrl;
+      expect(routed('http://host.docker.internal:11434/v1')).toBe(`${routing.baseUrl}/v1`);
+      expect(routed('HTTP://Host.Docker.Internal:8000/v1/')).toBe(`${routing.baseUrl}/v1`);
+      expect(routed('http://decode-box:9000/v1')).toBe('http://decode-box:9000/v1');
     });
 
     it('routes a peerless Hub through the proxy for transport only when the always-on switch is on', async () => {

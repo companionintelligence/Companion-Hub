@@ -24,13 +24,19 @@ import {
 } from './hub-actions';
 import { type HubPrincipalFields, hubSessionOperatorUserId, isAppViewObserverPrincipal, isGrantExemptPrincipal } from './hub-session-operator';
 import type { LifecycleActor } from './lifecycle-actor';
-import { PortalClientService, type PortalWhoIsResponse } from './portal-client.service';
+import { PORTAL_GRANT_DENIED_CODE, PortalClientService, type PortalWhoIsResponse } from './portal-client.service';
 import { CI_MARKETPLACE_STORE_SLUG } from './portal.constants';
 import { assertHubManageAllowed, type HubManageVerdict } from './hub-manage-verdict';
 import { parseDbTimestampMs } from '@/common/helpers/db-timestamp';
 import { linksForCurrentPortal } from '@/modules/user/portal-links';
 
 export type GrantSurface = 'hub' | 'store';
+
+/** Someone at an app's door: a person of this Hub, or a Portal subject whose token this Hub accepts. */
+export type AppViewer = { userId: number } | { subject: string };
+
+/** `unknown` when nothing answered for this person: the Portal is down, the Hub isn't paired, or the app isn't licensed. */
+export type AppViewVerdict = 'allowed' | 'refused' | 'unknown';
 
 /**
  * Verbs a logged-in operator may use on a port-expose row without a Portal grant. Removing one takes the
@@ -253,6 +259,95 @@ export class MarketplaceWhoIsService {
     }
 
     return 'refused';
+  }
+
+  /** Whether seeing an app depends on a grant. Anyone signed in may see an app that isn't from the official store. */
+  isViewGranted(appUrn: AppUrn): boolean {
+    return extractAppUrn(appUrn).appStoreId === CI_MARKETPLACE_STORE_SLUG;
+  }
+
+  /**
+   * Whether someone may open an app, for forward auth (`AppViewGate`): the `view` that
+   * {@link assertSessionAction} asks for, telling a no from not knowing.
+   *
+   * With no linked Portal identity or no Portal there is no grant to ask, and the member fallback allows a
+   * view. An empty grant for an app the organization has no licence for is not a no: everyone gets that,
+   * the owner included. Nor is a 403 without the Portal's own code, which comes from a proxy before it.
+   */
+  async appView(viewer: AppViewer, appUrn: AppUrn): Promise<AppViewVerdict> {
+    if (!this.isViewGranted(appUrn)) {
+      return 'allowed';
+    }
+
+    const subject = await this.viewerSubject(viewer);
+    if (!subject) {
+      return 'allowed';
+    }
+
+    const organizationId = await this.deviceOrganizationId();
+    if (!organizationId) {
+      return 'unknown';
+    }
+
+    const slug = extractAppUrn(appUrn).appName;
+    let response: Awaited<ReturnType<PortalClientService['whoisApps']>>;
+    try {
+      response = await this.portal.whoisApps({ subject, appIds: [slug], surface: 'hub', organizationId });
+    } catch (error) {
+      this.logger.warn(`Portal WhoIs failed: ${describeNetworkError(error)}`);
+      return this.storedAppView(viewer, appUrn);
+    }
+
+    if (response === null) {
+      return 'allowed';
+    }
+    if (response.status === 403 && response.code === PORTAL_GRANT_DENIED_CODE) {
+      return 'refused';
+    }
+    if (response.status < 200 || response.status >= 300 || !response.body) {
+      this.logger.warn(`Portal WhoIs returned HTTP ${response.status}`);
+      return this.storedAppView(viewer, appUrn);
+    }
+
+    const org = this.pickOrg(response.body, organizationId);
+    if (!org) {
+      return 'refused';
+    }
+    const app = org.apps.find((candidate) => candidate.appId === slug);
+    if (!app || app.entitled === false) {
+      return 'unknown';
+    }
+
+    const can = this.canFromApp(app);
+    await this.writeCache(subject, slug, can, org.version ?? 0);
+    return can.includes('view') ? 'allowed' : 'refused';
+  }
+
+  /**
+   * {@link appView} from the last answer this Hub stored, however old, for when the Portal can't be asked.
+   * It only ever says no: a stored empty grant can also mean a missing licence, so an owner or admin,
+   * whose grants nobody narrows, isn't refused by one.
+   */
+  async storedAppView(viewer: AppViewer, appUrn: AppUrn): Promise<AppViewVerdict> {
+    const subject = await this.viewerSubject(viewer);
+    const stored = subject ? await this.readCache(subject, extractAppUrn(appUrn).appName) : null;
+    if (!stored || stored.can.includes('view')) {
+      return 'unknown';
+    }
+
+    const role = 'userId' in viewer ? (await this.users.getUserDtoById(viewer.userId))?.orgRole : null;
+    return role === 'owner' || role === 'admin' ? 'unknown' : 'refused';
+  }
+
+  private async viewerSubject(viewer: AppViewer): Promise<string | null> {
+    if ('subject' in viewer) {
+      return viewer.subject;
+    }
+    const subject = await this.portalSubject(viewer.userId);
+    if (!subject) {
+      this.logUnlinked(viewer.userId);
+    }
+    return subject;
   }
 
   /**

@@ -17,7 +17,7 @@ import { CacheService } from '@/core/cache/cache.service';
 import { SessionUserCache } from '@/core/cache/session-user.cache';
 import { ConfigurationService } from '@/core/config/configuration.service';
 import { DemoModeGuard } from '@/common/guards/demo-mode.guard';
-import { hubSessionOperatorUserId } from '@/core/portal/hub-session-operator';
+import { hubSessionOperatorUserId, isGrantExemptPrincipal } from '@/core/portal/hub-session-operator';
 import { LoggerService } from '@/core/logger/logger.service';
 import type { UserDto } from '@/modules/user/dto/user.dto';
 import type { AppUrn } from '@ci-hub/common/types';
@@ -54,6 +54,9 @@ import { ForwardAuthIdentityResolver } from './forward-auth-identity.resolver';
 import { ForwardAuthSecretResolver } from './forward-auth-secret.resolver';
 import { MemoryApiKeyCheck } from './memory-api-key.check';
 import { BearerOrgMembershipCache } from './bearer-org-membership.cache';
+import { AppViewGate } from './app-view-gate';
+import { appStartingPageHeaders, renderAppStartingPage } from '@/modules/apps/app-starting-page';
+import { AppStartingPageService } from '@/modules/apps/app-starting-page.service';
 import { UserRepository } from '@/modules/user/user.repository';
 import { FederatedIdentityRepository } from '@/modules/user/federated-identity.repository';
 import { RegistrationService } from '@/modules/registration/registration.service';
@@ -397,6 +400,8 @@ export class AuthController {
     private readonly forwardAuthIdentities: ForwardAuthIdentityResolver,
     private readonly rateLimiter: AuthRateLimiter,
     private readonly memoryApiKeys: MemoryApiKeyCheck,
+    private readonly appViewGate: AppViewGate,
+    private readonly appPages: AppStartingPageService,
     // Appended and optional: the DID sign-in is flag-gated, and a controller built without the service has no such routes.
     @Optional() private readonly didAuth?: DidAuthService,
   ) {}
@@ -2451,8 +2456,35 @@ export class AuthController {
     if (!(await this.isBearerSubjectAuthorizedForThisHub(claims.sub, forwardedHost))) {
       return 403;
     }
+    if (!(await this.maySubjectOpen(claims.sub, await this.forwardAuthSecrets.resolveAppUrnForHost(forwardedHost)))) {
+      return 403;
+    }
     this.logger.debug(`Device app token passed to ${forScan ? 'Companion Scan' : 'Memory'}, which checks it itself`, { targetHost: forwardedHost });
     return 200;
+  }
+
+  /**
+   * Whether the person behind a Portal token may open the app: their own `view` grant, asked by subject
+   * because they may have no account on this Hub. A host that matches no app names nothing to ask about.
+   */
+  private async maySubjectOpen(subject: string, appUrn: AppUrn | null): Promise<boolean> {
+    return !appUrn || this.appViewGate.mayOpen({ subject: subject.trim() }, appUrn);
+  }
+
+  /**
+   * Answer a signed-in person who has no `view` grant for this app. Never a redirect: signing in again
+   * changes nothing, so it would loop. Someone opening the app gets a page that says so, anything else the
+   * bare status. The paths Memory serves to anyone stay open to them too, without their identity.
+   */
+  private async refuseAppView(req: Request, res: Response, appUrn: AppUrn, cleanUri: string) {
+    if (isMemoryProviderApp({ urn: appUrn }) && isForwardAuthAppPublicPath(cleanUri)) {
+      return res.status(200).send();
+    }
+    if (!String(req.headers.accept ?? '').includes('text/html')) {
+      return res.status(403).send();
+    }
+    const page = await this.appPages.describeNoAccess(appUrn);
+    return res.status(403).set(appStartingPageHeaders(page)).type('html').send(renderAppStartingPage(page));
   }
 
   /** See {@link SERVICE_WORKER_RESET_SCRIPT}. Public: Traefik asks for it after the sign-in refused a request. */
@@ -2592,6 +2624,9 @@ export class AuthController {
           if (!(await this.isBearerSubjectAuthorizedForThisHub(evenClaims.sub, forwardedHost))) {
             return res.status(403).send();
           }
+          if (!(await this.maySubjectOpen(evenClaims.sub, knownAppUrn))) {
+            return res.status(403).send();
+          }
           // Memory verifies the bearer and grants capture scope. Never sign Hub identity headers.
           return res.status(200).send();
         }
@@ -2638,6 +2673,9 @@ export class AuthController {
         // Agent Hub verifies this bearer itself. A cold host-map miss must not cause the
         // forward-auth resolver to sign bridge identity with the Hub-wide fallback secret.
         if (bridgeHost) return res.status(200).send();
+        if (!(await this.maySubjectOpen(claims.sub, knownAppUrn))) {
+          return res.status(403).send();
+        }
         // The Hub person this subject is, when there is one: their username and stable id, so a
         // machine client arrives at every app as the same person its owner's browser does. A
         // Portal email change reaches the Hub username only at a sign-in, so the claims can differ from it.
@@ -2658,7 +2696,9 @@ export class AuthController {
           secretSource: resolved.source,
           targetApp: resolved.appUrn,
         });
-        const signed = buildForwardAuthIdentityHeaders(resolved, username, Date.now(), person?.stableId);
+        // Someone with no account on this Hub is a member of its organization, whatever else they are there.
+        const role = resolved.assertion ? (person ? await this.forwardAuthIdentities.hubRoleFor(person.userId) : 'member') : null;
+        const signed = buildForwardAuthIdentityHeaders(resolved, username, Date.now(), person?.stableId, undefined, role);
         for (const [header, value] of Object.entries(signed)) {
           res.setHeader(header, value);
         }
@@ -2684,6 +2724,11 @@ export class AuthController {
         }
       }
 
+      // The CLI, the host-local key and the Portal push act for the Hub itself, not for a person with grants.
+      if (knownAppUrn && !isGrantExemptPrincipal(req) && !(await this.appViewGate.mayOpen({ userId: forwardAuthUser.id }, knownAppUrn))) {
+        return this.refuseAppView(req, res, knownAppUrn, cleanUri);
+      }
+
       // Per-app signing prevents one container from forging identity headers accepted by a sibling (CI-Engineering#74).
       // An app with no key of its own, or a host that matches no app, gets the username unsigned.
       const resolved = await this.forwardAuthSecrets.resolveForHost(forwardedHost);
@@ -2694,7 +2739,8 @@ export class AuthController {
       });
       // The username can change at any time; the stable id beside it cannot (ForwardAuthIdentityResolver).
       const stableId = await this.forwardAuthIdentities.stableIdFor(forwardAuthUser.id);
-      const signed = buildForwardAuthIdentityHeaders(resolved, forwardAuthUser.username, Date.now(), stableId);
+      const role = resolved.assertion ? await this.forwardAuthIdentities.hubRoleFor(forwardAuthUser.id) : null;
+      const signed = buildForwardAuthIdentityHeaders(resolved, forwardAuthUser.username, Date.now(), stableId, undefined, role);
       for (const [header, value] of Object.entries(signed)) {
         res.setHeader(header, value);
       }

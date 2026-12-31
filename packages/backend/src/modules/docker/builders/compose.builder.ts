@@ -33,7 +33,7 @@ import { publishesHostPort } from '@/modules/apps/app-exposure.helpers';
 import { requiresHubLogin } from '@/modules/apps/app-public-routing.helpers';
 import { securityGrantsFor } from '@/modules/apps/security-grants';
 import { nestedManifestMountsRefusal } from '@/modules/docker/bind-mount-guard';
-import { isHubReservedServiceName } from '@/modules/network/network-constants';
+import { isAllowedAppHostname, isHubReservedServiceName } from '@/modules/network/network-constants';
 import { z } from 'zod';
 
 export const INTERNAL_INFRASTRUCTURE_PORTS = [6543, 5672] as const;
@@ -440,6 +440,12 @@ export class DockerComposeBuilder {
     if (isHubReservedServiceName(params.name)) {
       throw new Error(
         `App "${appName}" service "${params.name}" has a name reserved for the Hub's own containers. Rename the service in the app's compose file.`,
+      );
+    }
+
+    if (params.hostname !== undefined && !isAllowedAppHostname(params.hostname, `${appName}-${appStoreId}`)) {
+      throw new Error(
+        `App "${appName}" service "${params.name}" has the hostname "${params.hostname}", which is reserved for the Hub's own containers or holds a variable. Change it in the app's compose file.`,
       );
     }
 

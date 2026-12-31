@@ -84,10 +84,10 @@ fn read_hub_local_key(settings_path: &Path) -> Option<String> {
     (!key.is_empty()).then(|| key.to_string())
 }
 
-/// Whether the page asking is this machine's Hub as the shell opens it: plain http on loopback at
-/// the API port. Every Hub page the window may show holds the same IPC grant, and the flag sends
-/// the next loopback browser sign-in to this window, so a page from another Hub, or the Vite
-/// server under `local:desktop`, doesn't get to set it.
+/// Whether a page is this machine's Hub as the shell opens it: plain http on loopback at the API
+/// port. Any other loopback port may be an installed app. The window stays on such pages
+/// (webview_navigation.rs), and only they may use the app's commands (page_access.rs). The Vite
+/// server under `local:desktop` may too, but it doesn't get to set this flag.
 pub(crate) fn shows_this_machines_hub(page: &Url, api_port: u16) -> bool {
     page.scheme() == "http"
         && matches!(page.host_str(), Some("127.0.0.1" | "localhost"))

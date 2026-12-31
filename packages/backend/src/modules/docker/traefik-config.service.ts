@@ -10,7 +10,6 @@ import { storedExposureForm } from '@ci-hub/common/types';
 import { HUB_FORWARD_AUTH_MIDDLEWARES, publicPathSchema } from '@ci-hub/common/schemas';
 import { Injectable, Inject } from '@nestjs/common';
 import Dockerode from 'dockerode';
-import * as yaml from 'yaml';
 import { ADDRESS_KEPT_STATUSES } from '../apps/app-starting-page';
 import { AppsRepository } from '../apps/apps.repository';
 import {
@@ -22,6 +21,7 @@ import {
   SW_RESET_MIDDLEWARE,
 } from './builders/traefik-labels.builder';
 import { DOCKERODE } from './constants';
+import { parseTraefikFile, toTraefikFile, unreadableMiddlewareOption } from './traefik-file-provider';
 
 export interface PortExposeRoute {
   appUrn: string;
@@ -79,7 +79,7 @@ function setNestedValue(obj: Record<string, unknown>, path: string[], value: str
     const key = path[i];
     if (!key) return;
     if (!(key in current) || typeof current[key] !== 'object' || current[key] === null) {
-      current[key] = {};
+      current[key] = Object.create(null);
     }
     current = current[key] as Record<string, unknown>;
   }
@@ -331,8 +331,7 @@ export class TraefikConfigService {
         };
       }
 
-      const yamlContent = yaml.stringify(config, { indent: 2 });
-      await writeHealableTextFile(configPath, yamlContent.endsWith('\n') ? yamlContent : `${yamlContent}\n`, 0o644);
+      await writeHealableTextFile(configPath, toTraefikFile(config), 0o644);
       this.logger.info(`Wrote ${routes.length} port-expose Traefik route(s) to ${configPath}`);
     } catch (error) {
       this.logger.error('Failed to sync port-expose Traefik routes:', error);
@@ -389,8 +388,7 @@ export class TraefikConfigService {
       config.http.services[id] = { loadBalancer: { servers: [{ url: route.upstreamUrl }] } };
     }
 
-    const yamlContent = yaml.stringify(config, { indent: 2 });
-    const content = yamlContent.endsWith('\n') ? yamlContent : `${yamlContent}\n`;
+    const content = toTraefikFile(config);
     // Every sync pass lands here; an unchanged file is left alone so Traefik does not reload for nothing.
     const current = (await this.filesystem.pathExists(configPath)) ? await this.filesystem.readTextFile(configPath).catch(() => null) : null;
     if (current === content) return;
@@ -420,7 +418,7 @@ export class TraefikConfigService {
           if (existingContent) {
             // Try to parse it to see if it's valid
             try {
-              previous = yaml.parse(existingContent);
+              previous = parseTraefikFile(existingContent);
             } catch {
               // Invalid YAML - delete it
               this.logger.debug(`Removing invalid Traefik config file at ${configPath}`);
@@ -496,7 +494,7 @@ export class TraefikConfigService {
         // Extract Traefik routing information from labels
         const routers: Record<string, TraefikRouter> = {};
         const services: Record<string, TraefikService> = {};
-        const middlewares: Record<string, Record<string, unknown>> = {};
+        const middlewares: Record<string, Record<string, unknown>> = Object.create(null);
         const serviceSchemes: Record<string, string> = {};
         // Only to rank the down routers and the session copies: the copies of the app's own routers keep
         // Traefik's default, as they always have.
@@ -581,7 +579,8 @@ export class TraefikConfigService {
             if (!middlewareName || nestedPath.length === 0) continue;
 
             if (!middlewares[middlewareName]) {
-              middlewares[middlewareName] = {};
+              // No prototype: the names below come from labels, `__proto__` included.
+              middlewares[middlewareName] = Object.create(null) as Record<string, unknown>;
             }
 
             setNestedValue(middlewares[middlewareName], nestedPath, String(value));
@@ -638,12 +637,18 @@ export class TraefikConfigService {
         // Add services
         Object.assign(config.http.services, services);
 
-        // Add middlewares
-        if (Object.keys(middlewares).length > 0) {
-          if (!config.http.middlewares) {
-            config.http.middlewares = {};
+        // Add middlewares, but not one Traefik couldn't read: it would then take no app's routes at all.
+        // The app's own routers still name it, so they answer nothing until the app is fixed.
+        for (const [name, middleware] of Object.entries(middlewares)) {
+          const option = unreadableMiddlewareOption(middleware);
+          if (option) {
+            this.logger.warn(
+              `${containerName}: the web proxy can't read the option ${option} of middleware ${name}, so the routes that use it are off`,
+            );
+            continue;
           }
-          Object.assign(config.http.middlewares, middlewares);
+          config.http.middlewares ??= {};
+          config.http.middlewares[name] = middleware;
         }
       }
 
@@ -758,10 +763,8 @@ export class TraefikConfigService {
         validConfig.http.serversTransports = config.http.serversTransports;
       }
 
-      const yamlContent = yaml.stringify(validConfig, { indent: 2 });
-
       this.logger.debug(`Writing Traefik config to ${configPath}`);
-      await writeHealableTextFile(configPath, yamlContent.endsWith('\n') ? yamlContent : `${yamlContent}\n`, 0o644);
+      await writeHealableTextFile(configPath, toTraefikFile(validConfig), 0o644);
 
       // Verify the file was written correctly
       const writtenContent = await this.filesystem.readTextFile(configPath);
@@ -878,8 +881,7 @@ export class TraefikConfigService {
         },
       };
 
-      const yamlContent = yaml.stringify(config, { indent: 2 });
-      await writeHealableTextFile(configPath, yamlContent.endsWith('\n') ? yamlContent : `${yamlContent}\n`, 0o644);
+      await writeHealableTextFile(configPath, toTraefikFile(config), 0o644);
       this.logger.info(`Wrote Traefik hub route for ${hostname}`);
     } catch (error) {
       this.logger.error(`Failed to write hub route for ${hostname}:`, error);

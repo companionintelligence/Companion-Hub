@@ -956,20 +956,6 @@ describe('AppHelpers', () => {
           expect(env.has('APP_BASE_WSS_ORIGIN')).toBe(false);
         });
 
-        it('gives a CI Memory source build no base URL either', async () => {
-          appFilesManager.getInstalledAppInfo.mockResolvedValue({
-            ...mockAppInfo,
-            source: 'https://github.com/companionintelligence/CI-Server',
-            urn: SOURCE_BUILD_URN,
-          });
-
-          await appHelpers.generateEnvFile(SOURCE_BUILD_URN, thisMachineOnlyForm);
-
-          const env = written();
-          expect(env.get('APP_URL')).toBe(LOCAL_URL);
-          expect(env.has('APP_BASE_URL')).toBe(false);
-        });
-
         it('gives no other app the CI Memory exemption', async () => {
           // The store slug decides, not the manifest: a lookalike from another store is an ordinary app.
           appFilesManager.getInstalledAppInfo.mockResolvedValue({
@@ -1844,7 +1830,12 @@ describe('AppHelpers', () => {
 
       // Assert — the resolver is asked to floor at Hermes' 64K minimum, and told which app it is
       // resolving for so a model Hermes would refuse is never baked into its app.env.
-      expect(inferenceEnv.resolve).toHaveBeenCalledWith({ appSlug: 'hermes-agent', minContextLength: 64_000, cloudKeyProviders: [] });
+      expect(inferenceEnv.resolve).toHaveBeenCalledWith({
+        appSlug: 'hermes-agent',
+        minContextLength: 64_000,
+        cloudKeyProviders: [],
+        mayManageModels: false,
+      });
     });
 
     it('applies the same 64K floor to ci-hermes, the first-party listing the fleet actually installs', async () => {
@@ -1861,7 +1852,12 @@ describe('AppHelpers', () => {
 
       await appHelpers.generateEnvFile(ciHermesUrn, {});
 
-      expect(inferenceEnv.resolve).toHaveBeenCalledWith({ appSlug: 'ci-hermes', minContextLength: 64_000, cloudKeyProviders: [] });
+      expect(inferenceEnv.resolve).toHaveBeenCalledWith({
+        appSlug: 'ci-hermes',
+        minContextLength: 64_000,
+        cloudKeyProviders: [],
+        mayManageModels: false,
+      });
     });
 
     it('writes CI_INFERENCE_ERROR into app.env when the resolver has no model the app can use', async () => {
@@ -1880,23 +1876,26 @@ describe('AppHelpers', () => {
     });
 
     it.each([
-      ['ci-marketplace', ['openai', 'anthropic']],
-      ['test-store', []],
-    ])('SECURITY: lets an app from %s that asks for cloud keys have those for %j', async (store, cloudKeyProviders) => {
-      const urn = createAppUrn('ci-openclaw', store);
-      appFilesManager.getInstalledAppInfo.mockResolvedValue({
-        ...mockAppInfo,
-        id: 'ci-openclaw',
-        // A copy in config.json is not proof of where the app came from.
-        urn: createAppUrn('ci-openclaw', 'ci-marketplace'),
-        hub_integration: { inference: { num_ctx: 'APP_NUM_CTX' }, cloud_ai_keys: ['openai', 'anthropic'] },
-      } as unknown as AppInfo);
-      inferenceEnv.resolve.mockResolvedValue({});
+      ['ci-marketplace', ['openai', 'anthropic'], true],
+      ['test-store', [], false],
+    ])(
+      'SECURITY: lets an app from %s that asks for cloud keys have those for %j, and manage models: %s',
+      async (store, cloudKeyProviders, mayManageModels) => {
+        const urn = createAppUrn('ci-openclaw', store);
+        appFilesManager.getInstalledAppInfo.mockResolvedValue({
+          ...mockAppInfo,
+          id: 'ci-openclaw',
+          // A copy in config.json is not proof of where the app came from.
+          urn: createAppUrn('ci-openclaw', 'ci-marketplace'),
+          hub_integration: { inference: { num_ctx: 'APP_NUM_CTX' }, cloud_ai_keys: ['openai', 'anthropic'], manage_models: true },
+        } as unknown as AppInfo);
+        inferenceEnv.resolve.mockResolvedValue({});
 
-      await appHelpers.generateEnvFile(urn, {});
+        await appHelpers.generateEnvFile(urn, {});
 
-      expect(inferenceEnv.resolve).toHaveBeenCalledWith(expect.objectContaining({ cloudKeyProviders }));
-    });
+        expect(inferenceEnv.resolve).toHaveBeenCalledWith(expect.objectContaining({ cloudKeyProviders, mayManageModels }));
+      },
+    );
 
     it('passes no context floor for apps without a declared minimum', async () => {
       // Arrange — an app with an inference mapping but no minimum.
@@ -1910,7 +1909,12 @@ describe('AppHelpers', () => {
       await appHelpers.generateEnvFile(testAppUrn, {});
 
       // Assert
-      expect(inferenceEnv.resolve).toHaveBeenCalledWith({ appSlug: 'test-app', minContextLength: undefined, cloudKeyProviders: [] });
+      expect(inferenceEnv.resolve).toHaveBeenCalledWith({
+        appSlug: 'test-app',
+        minContextLength: undefined,
+        cloudKeyProviders: [],
+        mayManageModels: false,
+      });
     });
 
     it('injects llm_base_url and sets dual-provider env to ollama when Hub backend is Ollama', async () => {
@@ -2696,17 +2700,6 @@ describe('AppHelpers', () => {
         expect(envMap.get('OIDC_ISSUER_URL')).toBe('https://hub.ci.computer');
       });
 
-      it('injects bare OIDC_ISSUER_URL for a legacy first-party app by CI-Server source', async () => {
-        const envMap = new Map<string, string>();
-        envUtils.envStringToMap.mockReturnValue(envMap);
-        const firstPartyApp = { ...mockAppInfo, source: 'https://github.com/companionintelligence/CI-Server', urn: SOURCE_BUILD_URN };
-        appFilesManager.getInstalledAppInfo.mockResolvedValue(firstPartyApp);
-
-        await appHelpers.generateEnvFile(testAppUrn, {});
-
-        expect(envMap.get('OIDC_ISSUER_URL')).toBe('https://hub.ci.computer');
-      });
-
       it('lets a manifest oidc declaration take precedence over the legacy first-party branch', async () => {
         const envMap = new Map<string, string>();
         envUtils.envStringToMap.mockReturnValue(envMap);
@@ -2780,21 +2773,6 @@ describe('AppHelpers', () => {
         expect(envMap.get('PORTAL_OIDC_ISSUER')).toBe('https://hub.companionintelligence.com');
         // The JWKS, unlike the issuer, does live under the /api/auth mount.
         expect(envMap.get('PORTAL_OIDC_JWKS_URI')).toBe('https://hub.companionintelligence.com/api/auth/jwks');
-      });
-
-      it('injects for a first-party app identified by CI-Server source', async () => {
-        const envMap = new Map<string, string>();
-        envUtils.envStringToMap.mockReturnValue(envMap);
-        appFilesManager.getInstalledAppInfo.mockResolvedValue({
-          ...mockAppInfo,
-          source: 'https://github.com/companionintelligence/CI-Server',
-          urn: SOURCE_BUILD_URN,
-        });
-
-        await appHelpers.generateEnvFile(testAppUrn, {});
-
-        expect(envMap.get('PORTAL_OIDC_ENABLED')).toBe('true');
-        expect(envMap.get('PORTAL_OIDC_ISSUER')).toBe('https://hub.companionintelligence.com');
       });
 
       it('normalizes a trailing slash on the paired Portal origin', async () => {
@@ -2962,7 +2940,11 @@ describe('AppHelpers', () => {
           'claims both from another store',
           { id: 'ci-memory', source: 'https://github.com/companionintelligence/CI-Server', urn: createAppUrn('lookalike', 'someones-store') },
         ],
-      ])('gives no Portal device key, maps key or Portal sign-in config to a store app that %s', async (_case, claims) => {
+        [
+          'is a custom app and names the CI-Server repository',
+          { source: 'https://github.com/companionintelligence/CI-Server', urn: SOURCE_BUILD_URN },
+        ],
+      ])('gives no Portal device key, maps key or Portal sign-in config to an app that %s', async (_case, claims) => {
         const envMap = new Map<string, string>();
         envUtils.envStringToMap.mockReturnValue(envMap);
         config.getConfig.mockReturnValue(
@@ -3007,20 +2989,6 @@ describe('AppHelpers', () => {
 
         expect(envMap.get('HUB_API_KEY')).toBe('portal-device-key');
         expect([...envMap.values()]).not.toContain('portal-move-key');
-      });
-
-      it('injects HUB_API_KEY for a first-party app identified by CI-Server source', async () => {
-        const envMap = new Map<string, string>();
-        envUtils.envStringToMap.mockReturnValue(envMap);
-        appFilesManager.getInstalledAppInfo.mockResolvedValue({
-          ...mockAppInfo,
-          source: 'https://github.com/companionintelligence/CI-Server',
-          urn: SOURCE_BUILD_URN,
-        });
-
-        await appHelpers.generateEnvFile(testAppUrn, {});
-
-        expect(envMap.get('HUB_API_KEY')).toBe('hub-api-key');
       });
 
       it('does not overwrite an operator-set CI_CLOUD_URL', async () => {

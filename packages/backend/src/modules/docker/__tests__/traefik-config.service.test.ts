@@ -19,6 +19,7 @@ import {
   withHubLoginOnEveryRouter,
 } from '../builders/traefik-labels.builder';
 import { APP_DOWN_ROUTER_SUFFIX, SESSION_NO_EDGE_CACHE_MIDDLEWARE, SESSION_ROUTER_SUFFIX, TraefikConfigService } from '../traefik-config.service';
+import { parseTraefikFile } from '../traefik-file-provider';
 
 const written = new Map<string, string>();
 vi.mock('@/common/helpers/bind-mount-helpers', async (importOriginal) => ({
@@ -501,6 +502,42 @@ describe('TraefikConfigService — routes while an app restarts', () => {
     const { routers } = parsed('apps.yml').http;
 
     expect(routers[`wordpress-ci-marketplace-insecure${APP_DOWN_ROUTER_SUFFIX}`].service).toBe('wordpress-ci-marketplace');
+  });
+
+  it.each([
+    ['an option of the wrong type', 'rateLimit.average', 'plenty'],
+    ['an option Traefik does not have', 'headers.nope', 'x'],
+    ['an object’s prototype as an option', '__proto__.nope', 'x'],
+  ])('leaves out a middleware with %s, which would cost every app its routes', async (_what, option, value) => {
+    const broken = {
+      ...publicWebLabels({ appId: 'broken', host: 'broken-hub1-acme.localhost' }),
+      [`traefik.http.middlewares.broken-ci-marketplace.${option}`]: value,
+    };
+    runningContainers(broken, publicWebLabels());
+    await service.generateTraefikConfig();
+
+    const { middlewares, routers } = parsed('apps.yml').http;
+    expect(middlewares).toHaveProperty('wordpress-ci-marketplace');
+    expect(middlewares).not.toHaveProperty('broken-ci-marketplace');
+    expect(routers['wordpress-ci-marketplace-insecure']).toBeDefined();
+    // It keeps naming the missing middleware, so Traefik answers nothing there: never the app without it.
+    expect(routers['broken-ci-marketplace-insecure'].middlewares).toContain('broken-ci-marketplace');
+    expect(({} as Record<string, unknown>).nope).toBeUndefined();
+  });
+
+  it('writes `{{` in a label as text, which Traefik would otherwise run as a template', async () => {
+    const label = 'traefik.http.middlewares.wordpress-ci-marketplace.headers.customresponseheaders.X-Note';
+    runningContainers({ ...publicWebLabels(), [label]: `{{ env "HOME" }} ${'long '.repeat(40)}{{` });
+    await service.generateTraefikConfig();
+
+    const file = written.get(`${DYNAMIC_DIR}/apps.yml`) ?? '';
+    expect(file.replaceAll('{{`{{`}}', '')).not.toContain('{{');
+    // Read back for the next rebuild as it was.
+    expect(parseTraefikFile(file)).toMatchObject({
+      http: {
+        middlewares: { 'wordpress-ci-marketplace': { headers: { customresponseheaders: { 'X-Note': `{{ env "HOME" }} ${'long '.repeat(40)}{{` } } } },
+      },
+    });
   });
 
   it('names a middleware that another container of the same app defines by its copy too', async () => {

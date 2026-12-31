@@ -290,6 +290,16 @@ export const SSEProvider = ({ children }: PropsWithChildren) => {
             showPortMoved(appName, movedHostPort);
           }
           break;
+        case 'earlier_data_set_aside':
+          toast.warning(
+            <Trans
+              i18nKey="APP_EARLIER_DATA_SET_ASIDE"
+              values={{ id: appName, places: (warningDetail ?? '').split('\n').join(', ') }}
+              components={{ places: <code className="font-mono text-xs break-all" /> }}
+            />,
+            { duration: 20000 },
+          );
+          break;
         case 'install_success':
           showSuccessOrPortMoved('APP_INSTALL_SUCCESS', appName, movedHostPort);
           break;

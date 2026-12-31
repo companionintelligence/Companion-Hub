@@ -25,10 +25,10 @@ describe('planTailnetRegistry', () => {
    * Sent with the port-expose kind, a store app's Portal row read as a hand-exposed port to a
    * reinstalled Hub's restore, which put a forward to its port back in place of the app.
    */
-  it('registers a store app on the tailnet with its mode and no kind', () => {
+  it('registers a store app on the tailnet with its mode, which app it is and no kind', () => {
     const plan = planTailnetRegistry(new Map(), [pi]);
 
-    expect(plan.changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30141, exposureMode: 'tailscale' }]);
+    expect(plan.changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30141, storeAppUrn: 'pi-web:ci-marketplace', exposureMode: 'tailscale' }]);
     expect(plan.changes[0]).not.toHaveProperty('kind');
   });
 
@@ -68,7 +68,9 @@ describe('planTailnetRegistry', () => {
     const first = planTailnetRegistry(new Map(), [pi]);
     const second = planTailnetRegistry(first.next, [{ ...pi, port: 30200 }]);
 
-    expect(second.changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30200, exposureMode: 'tailscale' }]);
+    expect(second.changes).toEqual([
+      { name: 'pi-web', slug: 'pi-web', port: 30200, storeAppUrn: 'pi-web:ci-marketplace', exposureMode: 'tailscale' },
+    ]);
   });
 
   // An entry sent with the wrong kind is sent again as soon as the app reads right, either way round.
@@ -78,7 +80,7 @@ describe('planTailnetRegistry', () => {
     const withoutAgain = planTailnetRegistry(withKind.next, [{ ...notes, portExpose: false }]);
 
     expect(withKind.changes).toEqual([{ name: 'notes', slug: 'notes', port: 8091, kind: PORT_EXPOSE_KIND, exposureMode: 'tailscale' }]);
-    expect(withoutAgain.changes).toEqual([{ name: 'notes', slug: 'notes', port: 8091, exposureMode: 'tailscale' }]);
+    expect(withoutAgain.changes).toEqual([{ name: 'notes', slug: 'notes', port: 8091, storeAppUrn: 'notes:_user', exposureMode: 'tailscale' }]);
   });
 
   it('removes an app that is no longer installed', () => {
@@ -138,7 +140,9 @@ describe('planTailnetRegistry', () => {
     const removals = planTailnetRegistry(first.next, [pi], { removalsOnly: true });
     expect(removals.changes).toEqual([]);
 
-    expect(planTailnetRegistry(removals.next, [pi]).changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30141, exposureMode: 'tailscale' }]);
+    expect(planTailnetRegistry(removals.next, [pi]).changes).toEqual([
+      { name: 'pi-web', slug: 'pi-web', port: 30141, storeAppUrn: 'pi-web:ci-marketplace', exposureMode: 'tailscale' },
+    ]);
   });
 
   // The registry keys rows by slug: an upsert under the new one left the old row on the Portal.
@@ -148,7 +152,7 @@ describe('planTailnetRegistry', () => {
 
     expect(plan.changes).toEqual([
       { name: 'pi-web', slug: 'pi-web', port: 30141, remove: true },
-      { name: 'pi-web', slug: 'pi', port: 30141, exposureMode: 'tailscale' },
+      { name: 'pi-web', slug: 'pi', port: 30141, storeAppUrn: 'pi-web:ci-marketplace', exposureMode: 'tailscale' },
     ]);
   });
 
@@ -180,25 +184,31 @@ describe('seedTailnetRegistry', () => {
     expect(planTailnetRegistry(seeded, []).changes).toEqual([{ name: 'cyberchef', slug: 'cyberchef', port: 18850, remove: true }]);
   });
 
-  it('keys a row to the Private VPN app that answers to it, so an unchanged app is not sent again', () => {
+  it('keys a row to the Private VPN app that answers to it, and sends only the store app again, to say which app it is', () => {
     const seeded = seedTailnetRegistry(new Map(), [row('PI-WEB', { kind: null }), row('notes', { port: 8091 })], [pi, notes]);
 
     expect(seeded.has(tailnetKey(pi))).toBe(true);
     expect(seeded.has(tailnetKey(notes))).toBe(true);
-    expect(planTailnetRegistry(seeded, [pi, notes]).changes).toEqual([]);
+    const plan = planTailnetRegistry(seeded, [pi, notes]);
+    expect(plan.changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30141, storeAppUrn: 'pi-web:ci-marketplace', exposureMode: 'tailscale' }]);
+    expect(planTailnetRegistry(plan.next, [pi, notes]).changes).toEqual([]);
   });
 
   it('sends an app again when the Portal lists it on another port', () => {
     const seeded = seedTailnetRegistry(new Map(), [row('pi-web', { port: 80, kind: null })], [pi]);
 
-    expect(planTailnetRegistry(seeded, [pi]).changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30141, exposureMode: 'tailscale' }]);
+    expect(planTailnetRegistry(seeded, [pi]).changes).toEqual([
+      { name: 'pi-web', slug: 'pi-web', port: 30141, storeAppUrn: 'pi-web:ci-marketplace', exposureMode: 'tailscale' },
+    ]);
   });
 
   // Until it is, a reinstalled Hub puts a port forward back in place of the app.
   it('sends a store app an older Hub listed with the port-expose kind again, without it', () => {
     const seeded = seedTailnetRegistry(new Map(), [row('pi-web')], [pi]);
 
-    expect(planTailnetRegistry(seeded, [pi]).changes).toEqual([{ name: 'pi-web', slug: 'pi-web', port: 30141, exposureMode: 'tailscale' }]);
+    expect(planTailnetRegistry(seeded, [pi]).changes).toEqual([
+      { name: 'pi-web', slug: 'pi-web', port: 30141, storeAppUrn: 'pi-web:ci-marketplace', exposureMode: 'tailscale' },
+    ]);
   });
 
   // The row a store app's entry leaves on the Portal: pinned, on the Private VPN, no kind.

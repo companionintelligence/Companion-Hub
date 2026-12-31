@@ -70,7 +70,7 @@ describe('UpdateAppCommand', () => {
     configService.get.mockReturnValue({ maxBackups: 0 } as any);
 
     marketplaceService.getDockerComposeJson.mockResolvedValue({ content: 'services: {}' } as any);
-    backupManager.backupApp.mockResolvedValue({ filename: 'test-app-backup.tar.gz' } as any);
+    backupManager.backupAppForRollback.mockResolvedValue({ filename: 'test-app-backup.tar.gz', sha256: 'made-before-the-update' } as any);
     dockerService.createPreUpdateVolumeSnapshot.mockResolvedValue({
       appUrn,
       snapshotId: 'snap-1',
@@ -216,6 +216,7 @@ describe('UpdateAppCommand', () => {
       expect(result.success).toBe(false);
       expect(backupManager.restoreApp).toHaveBeenCalledWith(appUrn, 'test-app-backup.tar.gz', undefined, {
         appFiles: 'from-backup',
+        sha256: 'made-before-the-update',
         onProgress: expect.any(Function),
       });
       // The new version never started: the only `up` is the rollback's, after the data came back.
@@ -231,7 +232,7 @@ describe('UpdateAppCommand', () => {
     const result = await command.execute(appUrn, {});
 
     expect(result).toEqual({ success: true, message: `App ${appUrn} updated successfully` });
-    expect(backupManager.backupApp).toHaveBeenCalledWith(appUrn, undefined, expect.any(Function));
+    expect(backupManager.backupAppForRollback).toHaveBeenCalledWith(appUrn, undefined, expect.any(Function));
     // A backup was taken, so the snapshot covers the installed files only.
     expect(dockerService.createPreUpdateVolumeSnapshot).toHaveBeenCalledWith(appUrn, { includeData: false });
     expect(dockerService.composeApp).toHaveBeenCalledWith(appUrn, 'pull');
@@ -295,6 +296,7 @@ describe('UpdateAppCommand', () => {
     expect(result.success).toBe(false);
     expect(backupManager.restoreApp).toHaveBeenCalledWith(appUrn, 'test-app-backup.tar.gz', undefined, {
       appFiles: 'from-backup',
+      sha256: 'made-before-the-update',
       onProgress: expect.any(Function),
     });
     expect(dockerService.composeApp).toHaveBeenCalledWith(appUrn, 'down --remove-orphans');
@@ -455,7 +457,7 @@ describe('UpdateAppCommand', () => {
       const pulled = order(dockerService.pullImages);
       const stopped = dockerService.composeApp.mock.calls.findIndex(([, cmd]) => cmd === 'stop');
       expect(pulled).toBeLessThan(dockerService.composeApp.mock.invocationCallOrder[stopped] as number);
-      expect(pulled).toBeLessThan(order(backupManager.backupApp));
+      expect(pulled).toBeLessThan(order(backupManager.backupAppForRollback));
       expect(pulled).toBeLessThan(order(appFilesManager.deleteAppFolder));
     });
 
@@ -483,7 +485,7 @@ describe('UpdateAppCommand', () => {
 
       expect(result).toMatchObject({ success: false, rolledBack: true });
       expect(dockerService.composeApp).not.toHaveBeenCalled();
-      expect(backupManager.backupApp).not.toHaveBeenCalled();
+      expect(backupManager.backupAppForRollback).not.toHaveBeenCalled();
       expect(appFilesManager.deleteAppFolder).not.toHaveBeenCalled();
       expect(marketplaceService.copyAppFromRepoToInstalled).not.toHaveBeenCalled();
     });
@@ -553,7 +555,7 @@ describe('UpdateAppCommand', () => {
 
   describe('a failure before the files are replaced', () => {
     it('starts a running app again when the backup that stopped it fails', async () => {
-      backupManager.backupApp.mockRejectedValue(new Error('no space left on device'));
+      backupManager.backupAppForRollback.mockRejectedValue(new Error('no space left on device'));
 
       const result = await command.execute(appUrn, {});
 
@@ -564,7 +566,7 @@ describe('UpdateAppCommand', () => {
     });
 
     it('reports that it could not roll back when restarting the app fails too', async () => {
-      backupManager.backupApp.mockRejectedValue(new Error('no space left on device'));
+      backupManager.backupAppForRollback.mockRejectedValue(new Error('no space left on device'));
       dockerService.composeApp.mockImplementation(async (_urn, cmd) => {
         if (String(cmd).startsWith('up')) throw new Error('docker daemon not responding');
       });
@@ -662,7 +664,7 @@ describe('UpdateAppCommand', () => {
       expect(backupManager.assertBackupPossible.mock.invocationCallOrder[0]).toBeLessThan(
         dockerService.composeApp.mock.invocationCallOrder[stop] as number,
       );
-      expect(backupManager.backupApp).toHaveBeenCalledWith(appUrn, undefined, expect.any(Function));
+      expect(backupManager.backupAppForRollback).toHaveBeenCalledWith(appUrn, undefined, expect.any(Function));
     });
 
     it('stops nothing when the backup cannot be made (the helper for unreadable data cannot run)', async () => {
@@ -673,7 +675,7 @@ describe('UpdateAppCommand', () => {
       expect(result).toMatchObject({ success: false, rolledBack: true });
       expect(result.message).toContain('Nothing was stopped');
       expect(dockerService.composeApp).not.toHaveBeenCalled();
-      expect(backupManager.backupApp).not.toHaveBeenCalled();
+      expect(backupManager.backupAppForRollback).not.toHaveBeenCalled();
     });
 
     it('snapshots the data when no backup was asked for, since the snapshot can be taken by a helper', async () => {
@@ -794,7 +796,7 @@ describe('UpdateAppCommand', () => {
       expect(result).toMatchObject({ success: false, rolledBack: true });
       expect(result.message).toContain('Nothing was changed');
       expect(dockerService.composeApp).not.toHaveBeenCalled();
-      expect(backupManager.backupApp).not.toHaveBeenCalled();
+      expect(backupManager.backupAppForRollback).not.toHaveBeenCalled();
       expect(dockerService.createPreUpdateVolumeSnapshot).not.toHaveBeenCalled();
     });
 
@@ -894,7 +896,7 @@ describe('UpdateAppCommand', () => {
       const result = await command.execute(appUrn, {});
 
       expect(result).toMatchObject({ success: false, rolledBack: true });
-      expect(backupManager.backupApp).not.toHaveBeenCalled();
+      expect(backupManager.backupAppForRollback).not.toHaveBeenCalled();
       expect(dockerService.composeApp).toHaveBeenLastCalledWith(appUrn, 'up --detach --remove-orphans');
     });
   });
@@ -915,6 +917,7 @@ describe('UpdateAppCommand', () => {
       expect(result).toMatchObject({ success: false, rolledBack: true });
       expect(backupManager.restoreApp).toHaveBeenCalledWith(appUrn, 'test-app-backup.tar.gz', undefined, {
         appFiles: 'from-backup',
+        sha256: 'made-before-the-update',
         onProgress: expect.any(Function),
       });
     });
@@ -1043,7 +1046,7 @@ describe('UpdateAppCommand', () => {
 
       await command.execute(appUrn, {});
 
-      expect(backupManager.cleanupOldBackups).toHaveBeenCalledWith(appUrn, 3);
+      expect(backupManager.cleanupOldBackups).toHaveBeenCalledWith(appUrn, 3, 'test-app-backup.tar.gz');
     });
 
     it('falls back to the global limit when the app has none', async () => {
@@ -1052,7 +1055,7 @@ describe('UpdateAppCommand', () => {
 
       await command.execute(appUrn, {});
 
-      expect(backupManager.cleanupOldBackups).toHaveBeenCalledWith(appUrn, 7);
+      expect(backupManager.cleanupOldBackups).toHaveBeenCalledWith(appUrn, 7, 'test-app-backup.tar.gz');
     });
 
     it('does not apply any limit when no backup was taken', async () => {
@@ -1100,9 +1103,9 @@ describe('UpdateAppCommand', () => {
     });
 
     it("shows the backup's figures under the step it is in, without telling the registry anything new", async () => {
-      backupManager.backupApp.mockImplementation(async (_urn: unknown, _deadline: unknown, onProgress: DataProgressListener) => {
+      backupManager.backupAppForRollback.mockImplementation(async (_urn: unknown, _deadline: unknown, onProgress: DataProgressListener) => {
         onProgress({ step: 'archiving', doneBytes: 9, totalBytes: 21 });
-        return { filename: 'test-app-backup.tar.gz' };
+        return { filename: 'test-app-backup.tar.gz', sha256: 'made-before-the-update' };
       });
 
       await command.execute(appUrn, {}, ctx);
@@ -1157,6 +1160,7 @@ describe('UpdateAppCommand', () => {
       expect(result).toMatchObject({ success: false, cancelled: true, rolledBack: true });
       expect(backupManager.restoreApp).toHaveBeenCalledWith(appUrn, 'test-app-backup.tar.gz', ctx.deadline, {
         appFiles: 'from-backup',
+        sha256: 'made-before-the-update',
         onProgress: expect.any(Function),
       });
       expect(dockerService.composeApp).toHaveBeenLastCalledWith(appUrn, 'up --detach --force-recreate --remove-orphans');
@@ -1173,7 +1177,7 @@ describe('UpdateAppCommand', () => {
 
       expect(result).toMatchObject({ success: false, cancelled: true, rolledBack: true });
       expect(dockerService.composeApp).not.toHaveBeenCalled();
-      expect(backupManager.backupApp).not.toHaveBeenCalled();
+      expect(backupManager.backupAppForRollback).not.toHaveBeenCalled();
       expect(phasesShown()).not.toContain('rolling_back');
     });
 
@@ -1221,7 +1225,7 @@ describe('UpdateAppCommand', () => {
     it("gives the backup the update's work time, ending before the rollback reserve", async () => {
       await command.execute(appUrn, {}, ctx);
 
-      const [, backupDeadline] = backupManager.backupApp.mock.calls[0] ?? [];
+      const [, backupDeadline] = backupManager.backupAppForRollback.mock.calls[0] ?? [];
       expect(backupDeadline?.endsAt).toBe((ctx.deadline?.endsAt ?? 0) - 10 * MIN);
     });
 
@@ -1450,6 +1454,7 @@ describe('UpdateAppCommand', () => {
       expect(result).toMatchObject({ success: false, cancelled: true, rolledBack: true });
       expect(backupManager.restoreApp).toHaveBeenCalledWith(appUrn, 'test-app-backup.tar.gz', ctx.deadline, {
         appFiles: 'from-backup',
+        sha256: 'made-before-the-update',
         onProgress: expect.any(Function),
       });
       expect(phasesShown()).not.toContain('finalizing');
@@ -1457,9 +1462,9 @@ describe('UpdateAppCommand', () => {
 
     it('rolls back when the time runs out during the backup', async () => {
       ctx.deadline = AppCommandDeadline.after(20 * MIN);
-      backupManager.backupApp.mockImplementation(async () => {
+      backupManager.backupAppForRollback.mockImplementation(async () => {
         ctx.deadline = AppCommandDeadline.after(9 * MIN);
-        return { filename: 'test-app-backup.tar.gz' } as any;
+        return { filename: 'test-app-backup.tar.gz', sha256: 'made-before-the-update' } as any;
       });
 
       const result = await command.execute(appUrn, {}, ctx);

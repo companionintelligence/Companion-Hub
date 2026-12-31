@@ -1,4 +1,5 @@
 import { PORT_EXPOSE_KIND } from '@ci-hub/common/schemas';
+import { createAppUrn } from '@/common/helpers/app-helpers';
 import { isHubReservedSubdomain } from '@ci-hub/common/types';
 
 /**
@@ -11,11 +12,16 @@ import { isHubReservedSubdomain } from '@ci-hub/common/types';
  * restore (`exposedPortTarget`), which put a forward to its port back in place of the app. A Portal
  * from before the mode was kept without the kind drops it, and Home links the app to a public name
  * again, so that Portal change ships first.
+ *
+ * `storeAppUrn` says which app it is, as the tunnel sync does for a published one. The Portal answers
+ * "where is my Memory" only with the app installed from our own store, and a name or address can be
+ * anyone's. A port made with "Expose a port" is no installed app and carries none.
  */
 export type TailnetRegistryEntry = {
   name: string;
   slug: string;
   port: number;
+  storeAppUrn?: string;
   kind?: typeof PORT_EXPOSE_KIND;
   exposureMode?: 'tailscale';
   remove?: boolean;
@@ -52,7 +58,7 @@ export function tailnetKey(app: Pick<TailnetCandidate, 'appName' | 'appStoreSlug
  * other app carries the mode alone, so Home links it to the device's tailnet name and a reinstalled
  * Hub installs it from its store. An app that is no longer installed, or no longer exposed there, is
  * removed. So is the row an app had under its old address when its local subdomain changes: the
- * registry keys rows by slug. An entry is sent again when its port or its kind changes.
+ * registry keys rows by slug. An entry is sent again when its port, its kind or its app changes.
  *
  * `removalsOnly` sends just the removals and keeps every other entry as it was sent. The exposure
  * sync sends those before the tunnel sync and the rest after it (`PortExposeService.syncTailnetRegistry`).
@@ -76,7 +82,7 @@ export function planTailnetRegistry(
       name: app.appName,
       slug,
       port: app.port,
-      ...(app.portExpose ? { kind: PORT_EXPOSE_KIND } : {}),
+      ...(app.portExpose ? { kind: PORT_EXPOSE_KIND } : { storeAppUrn: createAppUrn(app.appName, app.appStoreSlug) }),
       exposureMode: 'tailscale',
     });
   }
@@ -107,7 +113,8 @@ export function planTailnetRegistry(
   for (const [key, entry] of wanted) {
     const before = next.get(key);
     // The kind too: a row an older Hub sent with it, or one sent before the app read right, is corrected.
-    if (!before || before.port !== entry.port || before.kind !== entry.kind) {
+    // The Portal's list doesn't say which app a row is, so a store app is also sent once after a start.
+    if (!before || before.port !== entry.port || before.kind !== entry.kind || before.storeAppUrn !== entry.storeAppUrn) {
       upserts.push(entry);
     }
   }

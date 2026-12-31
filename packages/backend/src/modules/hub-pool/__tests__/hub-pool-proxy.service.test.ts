@@ -946,6 +946,22 @@ describe('PoolProxyService', () => {
       expect(headers['X-Hub-Pool-Peer']).toBe('self-hub.tailxyz.ts.net');
     });
 
+    it('SECURITY: refuses a request that only unloads a model, and asks no engine', async () => {
+      const res = createMockResponse();
+
+      await service.proxyRequest({
+        path: '/api/generate',
+        method: 'POST',
+        body: { model: 'llama3.2:3b', keep_alive: 0 },
+        model: 'llama3.2:3b',
+        res,
+      });
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(peerService.listConnectedPeers).not.toHaveBeenCalled();
+    });
+
     it('returns 502 when no candidate has the model', async () => {
       const res = createMockResponse();
 

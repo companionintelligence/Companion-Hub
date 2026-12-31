@@ -27,6 +27,7 @@ import { AppLifecycleError, type AppCommandResult } from './app-lifecycle-errors
 import { hostPortMoveOf } from './main-host-port';
 import { pullAppImagesRecorded, uniqueServiceImages } from './pull-app-images';
 import { describeLeftovers, removeAppDataWithPrivilegedFallback } from './remove-app-data';
+import { KeptAppDataService } from '../kept-app-data.service';
 import { isAbortError, throwIfAborted } from '@/common/abort';
 import { type AppSecurityGrants, type HostPortMove, parseComposeJson } from '@ci-hub/common/schemas';
 import { AgentNotifyService } from '@/modules/agent-notify/agent-notify.service';
@@ -146,7 +147,7 @@ export class InstallAppCommand extends AppLifecycleCommand {
 
     const refusedHostPorts = new Set<number>();
     // Read before this install writes anything: what is there now is data it must not take with it on a cancel.
-    const earlierData = await this.readEarlierData(appUrn);
+    let earlierData = await this.readEarlierData(appUrn);
 
     try {
       ctx?.setPhase('preparing');
@@ -161,6 +162,11 @@ export class InstallAppCommand extends AppLifecycleCommand {
       }
 
       await emitProgress(15);
+      // Data an earlier app of this name left is this app's only if it is the same app. Otherwise it is out of the
+      // way now, and what a cancel finds is this install's own.
+      if ((await this.moduleRef.get(KeptAppDataService, { strict: false }).claimForInstall(appUrn)).length > 0) {
+        earlierData = await this.readEarlierData(appUrn);
+      }
       await marketplaceService.copyAppFromRepoToInstalled(appUrn);
 
       // Host-device preflight — run before any port/env mutation so a failed

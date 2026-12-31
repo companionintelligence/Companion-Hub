@@ -9,6 +9,7 @@ import { RegistrationService } from '@/modules/registration/registration.service
 import { DeviceRegistrationRepository } from '@/modules/registration/device-registration.repository';
 import { ForbiddenException, HttpStatus, UnauthorizedException, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import type { AppUrn } from '@ci-hub/common/types';
 import type { Request, Response } from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock, type MockProxy } from 'vitest-mock-extended';
@@ -16,9 +17,12 @@ import { TranslatableError } from '@/common/error/translatable-error';
 import { AuthController } from '../auth.controller';
 import { ProxyTrustService } from '@/modules/network/proxy-trust.service';
 import { AuthRateLimiter } from '../auth-rate-limiter';
+import type { MarketplaceWhoIsService } from '@/core/portal/marketplace-whois.service';
 import { ForwardAuthIdentityResolver } from '../forward-auth-identity.resolver';
 import { ForwardAuthSecretResolver } from '../forward-auth-secret.resolver';
 import { MemoryApiKeyCheck } from '../memory-api-key.check';
+import { AppViewGate } from '../app-view-gate';
+import { AppStartingPageService } from '@/modules/apps/app-starting-page.service';
 import { BearerOrgMembershipCache } from '../bearer-org-membership.cache';
 import { AuthService } from '../auth.service';
 import { HUB_FAVICON_PATH, HUB_FAVICON_PNG } from '../hub-favicon';
@@ -32,7 +36,7 @@ import {
 } from '../portal-sso';
 import { type PortalIdTokenClaims, verifyPortalIdToken } from '../portal-token';
 import { SessionManager } from '../session.manager';
-import { signForwardAuthAssertion, signForwardAuthUser, signForwardAuthUserId } from '../utils/forward-auth-signing';
+import { signForwardAuthAssertion, signForwardAuthRole, signForwardAuthUser, signForwardAuthUserId } from '../utils/forward-auth-signing';
 import { tailscaleServicesStore } from '@/modules/tailscale/tailscale-services.store';
 
 vi.mock('../portal-sso', async (importOriginal) => {
@@ -108,6 +112,8 @@ describe('AuthController', () => {
   let forwardAuthIdentities: MockProxy<ForwardAuthIdentityResolver>;
   let memoryApiKeys: MockProxy<MemoryApiKeyCheck>;
   let registration: MockProxy<RegistrationService>;
+  let appViewGate: MockProxy<AppViewGate>;
+  let appPages: MockProxy<AppStartingPageService>;
 
   beforeEach(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -127,6 +133,8 @@ describe('AuthController', () => {
         { provide: ForwardAuthIdentityResolver, useValue: mock<ForwardAuthIdentityResolver>() },
         // Memory's answer about an API key; tests that care set what Memory would answer.
         { provide: MemoryApiKeyCheck, useValue: mock<MemoryApiKeyCheck>() },
+        { provide: AppViewGate, useValue: mock<AppViewGate>() },
+        { provide: AppStartingPageService, useValue: mock<AppStartingPageService>() },
         // Real instance, not a mock: its TTL/coalescing behaviour is what the caching tests assert.
         BearerOrgMembershipCache,
         SessionUserCache,
@@ -149,6 +157,9 @@ describe('AuthController', () => {
     registration = moduleRef.get(RegistrationService);
     forwardAuthIdentities = moduleRef.get(ForwardAuthIdentityResolver);
     memoryApiKeys = moduleRef.get(MemoryApiKeyCheck);
+    appViewGate = moduleRef.get(AppViewGate);
+    appViewGate.mayOpen.mockResolvedValue(true);
+    appPages = moduleRef.get(AppStartingPageService);
     memoryApiKeys.check.mockResolvedValue('valid');
     cache.getByPrefix.mockReturnValue([]);
     // This Hub's appliance id, which a Portal token addressed to it names as urn:ci:device:hub-device.
@@ -655,6 +666,7 @@ describe('AuthController', () => {
       vi.mocked(verifyPortalIdToken).mockResolvedValue({ sub: 'portal-sub', email: 'new-portal@example.com', name: 'Owner' });
       authService.resolvePairedOrgMembership.mockResolvedValue('member');
       forwardAuthIdentities.personForPortalSubject.mockResolvedValue({
+        userId: 7,
         username: 'owner@example.com',
         stableId: { issuer: STABLE_ISSUER, userId: PUBLIC_ID },
       });
@@ -722,6 +734,110 @@ describe('AuthController', () => {
       expect(headers['X-CI-Hub-User']).toBe('member@example.com');
       expect(headers).not.toHaveProperty('X-CI-Hub-User-Id');
       expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    describe('the view grant of the app', () => {
+      const NOTES = 'notes:ci-marketplace' as AppUrn;
+      const MEMORY = 'ci-memory:ci-marketplace' as AppUrn;
+      const openApp = (overrides: Partial<Request> = {}) =>
+        ({
+          user: { id: 7, username: 'member@example.com' },
+          hubPrincipal: 'session',
+          ...overrides,
+          headers: { 'x-forwarded-host': 'notes.ci.lan', 'x-forwarded-uri': '/', accept: 'text/html,*/*', ...overrides.headers },
+        }) as unknown as Request;
+      const answer = async (req: Request) => {
+        const res = { setHeader: vi.fn(), redirect: vi.fn(), cookie: vi.fn() } as unknown as Response;
+        for (const chained of ['status', 'set', 'type', 'send'] as const) res[chained] = vi.fn().mockReturnValue(res) as never;
+        await authController.traefik(req, res);
+        return { status: vi.mocked(res.status).mock.calls[0]?.[0], body: vi.mocked(res.send).mock.calls[0]?.[0], res };
+      };
+
+      beforeEach(() => {
+        config.get.mockImplementation((key: string) => (key === 'ciCloudUrl' ? 'https://hub.ci.computer' : (undefined as never)));
+        authService.resolvePairedOrgMembership.mockResolvedValue('member');
+        forwardAuthSecrets.resolveAppUrnForHost.mockResolvedValue(NOTES);
+        forwardAuthSecrets.resolveForHost.mockResolvedValue({ secret: null, appUrn: NOTES, source: 'none' });
+        appPages.describeNoAccess.mockResolvedValue({ state: 'no_access', appName: 'Notes', hubUrl: 'https://hub.example' });
+      });
+
+      it('lets a person with it in', async () => {
+        await expect(answer(openApp())).resolves.toMatchObject({ status: 200 });
+        expect(appViewGate.mayOpen).toHaveBeenCalledWith({ userId: 7 }, NOTES);
+      });
+
+      it('shows a person without it a page that says so, names nobody to the app and never redirects', async () => {
+        appViewGate.mayOpen.mockResolvedValue(false);
+
+        const { status, body, res } = await answer(openApp());
+
+        expect(status).toBe(403);
+        expect(body).toContain('You don&#39;t have access to Notes');
+        expect(res.setHeader).not.toHaveBeenCalled();
+        expect(res.redirect).not.toHaveBeenCalled();
+      });
+
+      it('answers a script or a WebSocket with the bare status', async () => {
+        appViewGate.mayOpen.mockResolvedValue(false);
+
+        await expect(answer(openApp({ headers: { accept: '*/*', upgrade: 'websocket' } }))).resolves.toMatchObject({ status: 403, body: undefined });
+      });
+
+      it('asks it of an app session too', async () => {
+        appViewGate.mayOpen.mockResolvedValue(false);
+        sessionManager.resolveAppSession.mockReturnValue({ userId: 7, appUrn: NOTES } as never);
+        userRepository.getUserDtoById.mockResolvedValue({ id: 7, username: 'member@example.com', accessStatus: 'active' } as never);
+
+        await expect(
+          answer(openApp({ user: undefined, hubPrincipal: undefined, cookies: { 'ci-hub-app-sid': 'app-session' } })),
+        ).resolves.toMatchObject({
+          status: 403,
+        });
+      });
+
+      it.each(['cli', 'host-local', 'portal-device'] as const)('asks nothing of %s, which is no person', async (hubPrincipal) => {
+        appViewGate.mayOpen.mockResolvedValue(false);
+
+        await expect(answer(openApp({ hubPrincipal }))).resolves.toMatchObject({ status: 200 });
+      });
+
+      it('lets a signed-in person through on a host that matches no app, as before', async () => {
+        forwardAuthSecrets.resolveAppUrnForHost.mockResolvedValue(null);
+
+        await expect(answer(openApp())).resolves.toMatchObject({ status: 200 });
+        expect(appViewGate.mayOpen).not.toHaveBeenCalled();
+      });
+
+      it("keeps Memory's public paths open to them, without their identity", async () => {
+        appViewGate.mayOpen.mockResolvedValue(false);
+        forwardAuthSecrets.resolveAppUrnForHost.mockResolvedValue(MEMORY);
+
+        const { status, res } = await answer(openApp({ headers: { 'x-forwarded-uri': '/api/authenticate/hub-bridge' } }));
+
+        expect(status).toBe(200);
+        expect(res.setHeader).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['a Portal token', { audiences: ['ci-memory'], client: 'ci-memory' }],
+        ['a device app token', { audiences: ['companion-unity-compass', 'urn:ci:device:hub-device'], client: 'companion-unity-compass' }],
+      ])('asks it of the person behind %s', async (_what, addressing) => {
+        forwardAuthSecrets.resolveAppUrnForHost.mockResolvedValue(MEMORY);
+        vi.mocked(verifyPortalIdToken).mockResolvedValue({
+          sub: 'portal-sub',
+          email: 'member@example.com',
+          name: null,
+          emailVerified: true,
+          ...addressing,
+        });
+        const withToken = () => answer(openApp({ user: undefined, hubPrincipal: undefined, headers: { authorization: 'Bearer portal.id.token' } }));
+
+        await expect(withToken()).resolves.toMatchObject({ status: 200 });
+        appViewGate.mayOpen.mockResolvedValue(false);
+        await expect(withToken()).resolves.toMatchObject({ status: 403 });
+
+        expect(appViewGate.mayOpen).toHaveBeenCalledWith({ subject: 'portal-sub' }, MEMORY);
+      });
     });
 
     describe('a Portal Bearer token and the appliance it is addressed to', () => {
@@ -829,6 +945,7 @@ describe('AuthController', () => {
           claims({ email: 'claimed@example.com', emailVerified: false, audiences: ['ci-applet'], client: 'ci-applet' }),
         );
         forwardAuthIdentities.personForPortalSubject.mockResolvedValue({
+          userId: 7,
           username: 'owner@example.com',
           stableId: { issuer: STABLE_ISSUER, userId: PUBLIC_ID },
         });
@@ -2040,6 +2157,90 @@ describe('AuthController', () => {
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
+    describe('what the person is on this Hub', () => {
+      const MEMORY_KEYS = {
+        secret: 'hub-wide-secret',
+        assertion: { secret: 'memory-own-secret', audience: 'ci-memory:ci-marketplace' },
+        appUrn: 'ci-memory:ci-marketplace' as never,
+        source: 'app-env' as const,
+      };
+      const signedIn = { user: { id: 7, username: 'owner@example.com' }, headers: { 'x-forwarded-host': 'ci-memory.ci.lan' } };
+      const bearer = { user: undefined, headers: { authorization: 'Bearer portal.id.token', 'x-forwarded-host': 'ci-memory.ci.lan' } };
+
+      const headersFor = async (req: unknown) => {
+        const setHeader = vi.fn();
+        const res = { status: vi.fn().mockReturnThis(), send: vi.fn(), setHeader, redirect: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
+        await authController.traefik(req as Request, res);
+        expect(res.status).toHaveBeenCalledWith(200);
+        return Object.fromEntries(setHeader.mock.calls) as Record<string, string>;
+      };
+
+      /** The role header those headers' own assertion calls for. */
+      const signedRole = (headers: Record<string, string>, role: 'admin' | 'member', username: string, userId: string | null) => {
+        const nonce = String(headers['X-CI-Hub-User-Assertion']).split('.')[1] as string;
+        const at = Number(headers['X-CI-Hub-User-Timestamp']);
+        const signature = signForwardAuthRole(
+          'memory-own-secret',
+          role,
+          'ci-memory:ci-marketplace',
+          nonce,
+          at,
+          username,
+          userId && STABLE_ISSUER,
+          userId,
+        );
+        return `1.${role}.${signature}`;
+      };
+
+      beforeEach(() => {
+        config.get.mockImplementation((key: string) => (key === 'ciCloudUrl' ? 'https://hub.ci.computer' : (undefined as never)));
+        authService.resolvePairedOrgMembership.mockResolvedValue('member');
+        forwardAuthSecrets.resolveForHost.mockResolvedValue(MEMORY_KEYS);
+        forwardAuthIdentities.stableIdFor.mockResolvedValue({ issuer: STABLE_ISSUER, userId: PUBLIC_ID });
+      });
+
+      it.each(['admin', 'member'] as const)('is signed for a signed-in %s', async (role) => {
+        forwardAuthIdentities.hubRoleFor.mockResolvedValue(role);
+
+        const headers = await headersFor(signedIn);
+
+        expect(forwardAuthIdentities.hubRoleFor).toHaveBeenCalledWith(7);
+        expect(headers['X-CI-Hub-User-Role']).toBe(signedRole(headers, role, 'owner@example.com', PUBLIC_ID));
+      });
+
+      it('is signed for a Portal Bearer caller from the account their subject is bound to', async () => {
+        vi.mocked(verifyPortalIdToken).mockResolvedValue({ sub: 'portal-sub', email: 'new-portal@example.com', name: 'Owner' });
+        forwardAuthIdentities.personForPortalSubject.mockResolvedValue({
+          userId: 7,
+          username: 'owner@example.com',
+          stableId: { issuer: STABLE_ISSUER, userId: PUBLIC_ID },
+        });
+        forwardAuthIdentities.hubRoleFor.mockResolvedValue('admin');
+
+        const headers = await headersFor(bearer);
+
+        expect(forwardAuthIdentities.hubRoleFor).toHaveBeenCalledWith(7);
+        expect(headers['X-CI-Hub-User-Role']).toBe(signedRole(headers, 'admin', 'owner@example.com', PUBLIC_ID));
+      });
+
+      it('is member for a Portal Bearer caller with no account on this Hub', async () => {
+        vi.mocked(verifyPortalIdToken).mockResolvedValue({ sub: 'portal-sub', email: 'someone@example.com', name: null, emailVerified: true });
+        forwardAuthIdentities.personForPortalSubject.mockResolvedValue(null);
+
+        const headers = await headersFor(bearer);
+
+        expect(headers['X-CI-Hub-User-Role']).toBe(signedRole(headers, 'member', 'someone@example.com', null));
+        expect(forwardAuthIdentities.hubRoleFor).not.toHaveBeenCalled();
+      });
+
+      it('is neither read nor sent for an app with no key of its own', async () => {
+        forwardAuthSecrets.resolveForHost.mockResolvedValue({ ...MEMORY_KEYS, assertion: null });
+
+        expect(await headersFor(signedIn)).not.toHaveProperty('X-CI-Hub-User-Role');
+        expect(forwardAuthIdentities.hubRoleFor).not.toHaveBeenCalled();
+      });
+    });
+
     /*
      * `X-CI-Hub-User-AID`, `X-CI-Hub-AID` and `X-CI-Hub-KEL-Digest` are reserved names: the Hub never sets
      * them. The controller's resolver is a mock everywhere else in this file, and a mock only echoes what a
@@ -2078,7 +2279,14 @@ describe('AuthController', () => {
           insert: () => ({ values: () => ({ onConflictDoNothing: async () => undefined }) }),
           select: () => ({ from: () => ({ where: async () => [{ directoryId: DIRECTORY_ID }] }) }),
         };
-        const resolver = new ForwardAuthIdentityResolver(directory as never, users, federated, new SessionUserCache(), mock<LoggerService>());
+        const resolver = new ForwardAuthIdentityResolver(
+          directory as never,
+          users,
+          federated,
+          new SessionUserCache(),
+          mock<LoggerService>(),
+          mock<MarketplaceWhoIsService>(),
+        );
         forwardAuthIdentities.stableIdFor.mockImplementation((userId) => resolver.stableIdFor(userId));
         forwardAuthIdentities.personForPortalSubject.mockImplementation((issuer, subject) => resolver.personForPortalSubject(issuer, subject));
       });
@@ -5731,6 +5939,8 @@ describe('AuthController — GET /api/auth/favicon.png, real HTTP dispatch', () 
         { provide: ForwardAuthIdentityResolver, useValue: mock<ForwardAuthIdentityResolver>() },
         // Memory's answer about an API key; tests that care set what Memory would answer.
         { provide: MemoryApiKeyCheck, useValue: mock<MemoryApiKeyCheck>() },
+        { provide: AppViewGate, useValue: mock<AppViewGate>() },
+        { provide: AppStartingPageService, useValue: mock<AppStartingPageService>() },
         AuthRateLimiter,
         { provide: ProxyTrustService, useValue: mock<ProxyTrustService>() },
       ],
@@ -5786,6 +5996,8 @@ describe('AuthController — POST /api/auth/portal/desktop-waiting, real HTTP di
         { provide: ForwardAuthIdentityResolver, useValue: mock<ForwardAuthIdentityResolver>() },
         // Memory's answer about an API key; tests that care set what Memory would answer.
         { provide: MemoryApiKeyCheck, useValue: mock<MemoryApiKeyCheck>() },
+        { provide: AppViewGate, useValue: mock<AppViewGate>() },
+        { provide: AppStartingPageService, useValue: mock<AppStartingPageService>() },
         AuthRateLimiter,
         { provide: ProxyTrustService, useValue: mock<ProxyTrustService>() },
       ],

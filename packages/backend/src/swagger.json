@@ -11131,6 +11131,9 @@
                             "maxLength": 64
                           }
                         },
+                        "manage_models": {
+                          "type": "boolean"
+                        },
                         "oidc": {
                           "type": "object",
                           "properties": {
@@ -12530,6 +12533,9 @@
                             "type": "string",
                             "maxLength": 64
                           }
+                        },
+                        "manage_models": {
+                          "type": "boolean"
                         },
                         "oidc": {
                           "type": "object",
@@ -14271,6 +14277,9 @@
                       "type": "string",
                       "maxLength": 64
                     }
+                  },
+                  "manage_models": {
+                    "type": "boolean"
                   },
                   "oidc": {
                     "type": "object",

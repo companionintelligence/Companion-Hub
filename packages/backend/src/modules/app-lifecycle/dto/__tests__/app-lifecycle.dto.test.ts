@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_GATEWAY_HOST_NAMES } from '@ci-hub/common/schemas';
+import { INSTALL_CHOICE_NAMES, MAX_GATEWAY_HOST_NAMES } from '@ci-hub/common/schemas';
 import { appEventSchema } from '@/modules/queue/entities/app-events';
 import { appFormSchema, UninstallAppBody } from '../app-lifecycle.dto';
+
+// A listing's form field may have none of these names, so a choice added to the form belongs in the list.
+it('names every install choice in INSTALL_CHOICE_NAMES', () => {
+  expect(Object.keys(appFormSchema.shape).sort()).toEqual([...INSTALL_CHOICE_NAMES].sort());
+});
 
 describe('appFormSchema gatewayHostNames', () => {
   it('stores host names and suffixes lower case', () => {

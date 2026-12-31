@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   FORWARD_AUTH_ASSERTION_HEADER,
+  FORWARD_AUTH_ROLE_HEADER,
   FORWARD_AUTH_SIGNATURE_HEADER,
   FORWARD_AUTH_TIMESTAMP_HEADER,
   FORWARD_AUTH_USER_HEADER,
@@ -14,6 +15,7 @@ import {
   buildForwardAuthUserIdMessage,
   buildSignedForwardAuthHeaders,
   signForwardAuthAssertion,
+  signForwardAuthRole,
   signForwardAuthUser,
   signForwardAuthUserId,
   verifyForwardAuthHeaders,
@@ -187,6 +189,34 @@ describe('bound assertion', () => {
       [FORWARD_AUTH_USER_ID_HEADER]: PUBLIC_ID,
       [FORWARD_AUTH_ASSERTION_HEADER]: `2.${NONCE}.${signForwardAuthAssertion(MEMORY.secret, MEMORY.audience, NONCE, NOW, 'alice', ISSUER, PUBLIC_ID)}`,
     });
+  });
+
+  it("signs what the person is on this Hub with the app's own key, for this one assertion", () => {
+    const keys = { secret: SECRET, assertion: MEMORY };
+    const headers = buildForwardAuthIdentityHeaders(keys, 'alice@example.com', NOW, STABLE, NONCE, 'admin');
+
+    // The same vector is pinned in Companion Memory's hub-forward-auth.test.ts.
+    expect(headers[FORWARD_AUTH_ROLE_HEADER]).toBe('1.admin.b013c012e885ff8812800efc15c142a0a5b7c4172f5f280c7f00317b1dd1b727');
+    // Everything else is what it is without a role.
+    expect(headers).toMatchObject(buildForwardAuthIdentityHeaders(keys, 'alice@example.com', NOW, STABLE, NONCE));
+
+    const sign = (role: 'admin' | 'member', nonce: string, username: string) =>
+      signForwardAuthRole(MEMORY.secret, role, MEMORY.audience, nonce, NOW, username, ISSUER, PUBLIC_ID);
+    const signatures = [
+      sign('admin', NONCE, 'alice@example.com'),
+      sign('member', NONCE, 'alice@example.com'),
+      sign('admin', 'another-nonce', 'alice@example.com'),
+      sign('admin', NONCE, 'bob@example.com'),
+    ];
+    expect(new Set(signatures).size).toBe(signatures.length);
+  });
+
+  it('says nothing about the role to an app that cannot check it, or when none is given', () => {
+    expect(buildForwardAuthIdentityHeaders({ secret: SECRET }, 'alice', NOW, STABLE, NONCE, 'admin')).not.toHaveProperty(FORWARD_AUTH_ROLE_HEADER);
+    expect(buildForwardAuthIdentityHeaders({ secret: null }, 'alice', NOW, STABLE, NONCE, 'admin')).not.toHaveProperty(FORWARD_AUTH_ROLE_HEADER);
+    expect(buildForwardAuthIdentityHeaders({ secret: null, assertion: MEMORY }, 'alice', NOW, STABLE, NONCE)).not.toHaveProperty(
+      FORWARD_AUTH_ROLE_HEADER,
+    );
   });
 
   it('sends no assertion for an app with no key of its own', () => {

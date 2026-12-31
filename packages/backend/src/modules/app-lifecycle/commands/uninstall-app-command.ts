@@ -14,6 +14,7 @@ import { AppLifecycleCommand, type CommandExecutionContext } from './command';
 import { handOverKeptImages, sortImagesByOtherApps } from './pull-app-images';
 import { describeLeftovers, removeAppDataWithPrivilegedFallback, removeUserConfigWithPrivilegedFallback } from './remove-app-data';
 import { AppLinkService } from '@/modules/app-links/app-link.service';
+import { KeptAppDataService } from '../kept-app-data.service';
 
 export class UninstallAppCommand extends AppLifecycleCommand {
   constructor(
@@ -159,6 +160,12 @@ export class UninstallAppCommand extends AppLifecycleCommand {
         logger.warn(`Failed to revoke managed key for ${appUrn}: ${error}`);
       }
 
+      // Whatever stays below is this app's: the next install of its name gets it only if it is the same app.
+      const keptAppData = this.moduleRef.get(KeptAppDataService, { strict: false });
+      await keptAppData.record(appUrn).catch((err: unknown) => {
+        logger.warn(`${appUrn} would not get its data back after a reinstall, which starts empty and sets it aside: ${err}`);
+      });
+
       const folderRemoved = await appFilesManager.deleteAppFolder(appUrn);
 
       // A recursive delete can fail on a container-created root-owned path the Hub
@@ -222,6 +229,10 @@ export class UninstallAppCommand extends AppLifecycleCommand {
           // own doesn't keep them.
           appDataLeft: !folderRemoved || !dataRemoved || volumesLeft,
         };
+      }
+
+      if (this.deleteAllData) {
+        await keptAppData.forget(appUrn).catch(() => undefined);
       }
 
       return { success: true, message: `App ${appUrn} uninstalled successfully` };

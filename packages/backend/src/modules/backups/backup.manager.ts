@@ -27,6 +27,7 @@ import { AppVolumeArchiveService } from '../docker/app-volume-archive.service';
 import { removeAppDataDirWithRootFallback } from '../docker/app-data-removal';
 import { BACKUP_STAGING_DIRNAME, DockerService } from '../docker/docker.service';
 import { AppCommandDeadline } from '@/common/helpers/app-command-deadline';
+import { sha256OfFile } from '@/common/helpers/file-digest';
 import {
   type DataProgressListener,
   type DataProgressSample,
@@ -55,6 +56,15 @@ const appDataCopyOptions = (appDataDir: string): fs.CopyOptions => ({
  * the data folder holds "backups" exactly when one of its names does.
  */
 const leftOutOfBackups = (entry: string) => path.basename(entry).includes('backups');
+
+/** A backup the Hub made and may have to go back to: its file and what was in it when it was made. */
+export interface RollbackBackup {
+  filename: string;
+  sha256: string;
+}
+
+/** What a restore puts back besides the data; see {@link BackupManager.restoreApp}. */
+type RestoredFiles = { appFiles?: 'keep' } | { appFiles: 'from-backup'; sha256: string };
 
 @Injectable()
 export class BackupManager implements OnApplicationShutdown {
@@ -89,7 +99,34 @@ export class BackupManager implements OnApplicationShutdown {
    *   ({@link AppCommandDeadline.forAppCommand}); a caller doing more than the backup passes its own.
    * @param onProgress told which step the backup is in and how far it has got, for the app page
    */
-  public backupApp = async (appUrn: AppUrn, deadline: AppCommandDeadline = this.commandDeadline(), onProgress?: DataProgressListener) => {
+  public backupApp = async (
+    appUrn: AppUrn,
+    deadline: AppCommandDeadline = this.commandDeadline(),
+    onProgress?: DataProgressListener,
+  ): Promise<{ filename: string }> => {
+    const { filename } = await this.makeBackup(appUrn, deadline, onProgress);
+    return { filename };
+  };
+
+  /** {@link backupApp} for an update, which goes back to this very backup when it fails (`appFiles: 'from-backup'`). */
+  public backupAppForRollback = async (
+    appUrn: AppUrn,
+    deadline: AppCommandDeadline = this.commandDeadline(),
+    onProgress?: DataProgressListener,
+  ): Promise<RollbackBackup> => {
+    const { filename, sha256 } = await this.makeBackup(appUrn, deadline, onProgress, { withChecksum: true });
+    if (!sha256) {
+      throw new Error('The backup has no checksum');
+    }
+    return { filename, sha256 };
+  };
+
+  private async makeBackup(
+    appUrn: AppUrn,
+    deadline: AppCommandDeadline,
+    onProgress?: DataProgressListener,
+    options: { withChecksum?: boolean } = {},
+  ): Promise<{ filename: string; sha256?: string }> {
     const { dataDir } = this.config.get('directories');
     const backupName = `${appUrn}-${Date.now()}`;
     const { appStoreId, appName } = extractAppUrn(appUrn);
@@ -229,6 +266,7 @@ export class BackupManager implements OnApplicationShutdown {
 
       await this.filesystem.createDirectory(backupDir);
       const finalPath = path.join(backupDir, `${backupName}.tar.gz`);
+      let sha256: string | undefined;
 
       try {
         // Owner-only before the copy, and again after it whatever mode the copy gave the new file: the archive holds
@@ -236,6 +274,9 @@ export class BackupManager implements OnApplicationShutdown {
         if (!(await this.filesystem.restrictToOwner(archivePath))) {
           throw new Error('Failed to make the backup archive owner-only');
         }
+
+        // Of the archive while it is still in a folder only the Hub opens, not of the copy others can name.
+        sha256 = options.withChecksum ? await sha256OfFile(archivePath) : undefined;
 
         const archiveBytes = onProgress ? await fileBytes(archivePath) : null;
         const moved = await withDataProgress(
@@ -261,7 +302,7 @@ export class BackupManager implements OnApplicationShutdown {
       }
 
       this.logger.info('Backup completed!');
-      return { filename: `${backupName}.tar.gz` };
+      return { filename: `${backupName}.tar.gz`, sha256 };
     } finally {
       // The temp folder goes whether the backup worked or not: a failed one used to leave a full copy of the app in /tmp.
       await this.filesystem.removeDirectory(tempDir);
@@ -274,7 +315,7 @@ export class BackupManager implements OnApplicationShutdown {
         await this.filesystem.removeDirectory(staging.dir);
       }
     }
-  };
+  }
 
   /**
    * Refuse a backup that cannot be made before anything is stopped for it. Data the Hub cannot read is
@@ -348,14 +389,15 @@ export class BackupManager implements OnApplicationShutdown {
    *   data only: a backup can be uploaded by anyone allowed to back the app up, and its manifest is not one
    *   the Hub installed. It could otherwise widen the app's compose (a custom app's binds, an override)
    *   past what that person may change. `'from-backup'` is for the update rollback alone, which restores
-   *   the backup the Hub itself took just before the update.
+   *   the backup the Hub itself took just before the update. `sha256` is what that backup held when it was made
+   *   ({@link backupAppForRollback}); a file that no longer matches is refused and nothing is changed.
    * @param options.onProgress told which step the restore is in and how far it has got, for the app page
    */
   public restoreApp = async (
     appUrn: AppUrn,
     filename: string,
     deadline: AppCommandDeadline = this.commandDeadline(),
-    options: { appFiles?: 'keep' | 'from-backup'; onProgress?: DataProgressListener } = {},
+    options: RestoredFiles & { onProgress?: DataProgressListener } = {},
   ) => {
     const appFiles = options.appFiles ?? 'keep';
     const { onProgress } = options;
@@ -376,6 +418,10 @@ export class BackupManager implements OnApplicationShutdown {
     // folder is not a backup, whatever it points at.
     if (!(await this.filesystem.isFile(archive))) {
       throw new Error('The backup file does not exist');
+    }
+
+    if (options.appFiles === 'from-backup' && (await sha256OfFile(archive)) !== options.sha256) {
+      throw new Error('The backup file is not the one the Hub made before the update');
     }
 
     const restoreDir = await this.filesystem.createTempDirectory(appUrn);
@@ -775,8 +821,9 @@ export class BackupManager implements OnApplicationShutdown {
    * Clean up old backups based on retention policy
    * @param appUrn - The app id
    * @param maxBackups - Maximum number of backups to keep (0 means no limit)
+   * @param keep - A backup an update may still go back to, never deleted here. A file copied into the folder can have a newer date.
    */
-  public async cleanupOldBackups(appUrn: AppUrn, maxBackups: number) {
+  public async cleanupOldBackups(appUrn: AppUrn, maxBackups: number, keep?: string) {
     if (!maxBackups) {
       return;
     }
@@ -789,7 +836,7 @@ export class BackupManager implements OnApplicationShutdown {
 
     backups.sort((a, b) => b.date - a.date);
 
-    const backupsToDelete = backups.slice(maxBackups);
+    const backupsToDelete = backups.slice(maxBackups).filter((backup) => backup.id !== keep);
     this.logger.info(`Cleaning up ${backupsToDelete.length} old backup(s) for ${appUrn}...`);
 
     await Promise.all(backupsToDelete.map((backup) => this.deleteBackup(appUrn, backup.id)));
