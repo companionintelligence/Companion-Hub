@@ -227,9 +227,12 @@ const ActionButton: React.FC<BtnProps> = (props) => {
   );
 };
 
-// Both first-party listings install the same Avatar web image. An app from another
-// store with the same display name must not inherit this shortcut.
-const AVATAR_APPS = new Set([`ci-avatar-companion:${CI_MARKETPLACE_STORE_ID}`, `ci-spatial-companion-webxr:${CI_MARKETPLACE_STORE_ID}`]);
+// First installed cihub_app_version with the mini route for each official listing.
+// Older images silently show the gallery. A store refresh alone cannot add the route.
+const NEURAL_WINDOW_SINCE = new Map([
+  [`ci-avatar-companion:${CI_MARKETPLACE_STORE_ID}`, 4],
+  [`ci-spatial-companion-webxr:${CI_MARKETPLACE_STORE_ID}`, 5],
+]);
 
 function neuralWindowUrl(address: string | null, local: boolean) {
   if (!address) return null;
@@ -1201,7 +1204,13 @@ export const AppActions = ({
       // Open button area for running apps with a GUI
       const openArea = renderOpenButtonArea();
       if (openArea) buttons.push(openArea);
-      if (!info.no_gui && AVATAR_APPS.has(info.urn) && (isLocal || (publicUrlState === 'ready' && !publicAddressRefusal))) {
+      const minimumVersion = NEURAL_WINDOW_SINCE.get(info.urn);
+      if (
+        !info.no_gui &&
+        minimumVersion !== undefined &&
+        (app?.version ?? 0) >= minimumVersion &&
+        (isLocal || (publicUrlState === 'ready' && !publicAddressRefusal))
+      ) {
         buttons.push(<AvatarWindowAction key={`neural-${info.urn}-${exposureMode}-${app?.port}`} urn={info.urn} local={isLocal} appUrl={appUrl} />);
       }
 

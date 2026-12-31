@@ -61,8 +61,10 @@ The address decides what the App Store shows: `category`, `store` and `q`, the s
 
 ## Avatar window
 
-On a running Avatar Companion or Spatial Companion install from the official store,
-**Open neural window** opens the installed app at `/?mini=neural`. A browser can
+**Open neural window** opens the running app at `/?mini=neural`. It appears on
+official Avatar Companion installs from `cihub_app_version` 4 and Spatial Companion
+installs from 5. Use **Update** to install a compatible image on an older Hub app.
+Refreshing the store alone leaves the installed version unchanged. A browser can
 open a small window or a tab. Native Hub opens the system browser. The app image
 must support this route. The button uses Hub's availability result and passes no
 Hub session or camera permission. A local HTTP address can limit camera access.
