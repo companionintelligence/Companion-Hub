@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// vendored-from: @companionintelligence/config@1.6.0 packages/config/bin/lint-canon.ts
+// vendored-from: @companionintelligence/config@1.9.0 packages/config/bin/lint-canon.ts
 // CI design-canon lint gate (v7). Usage: npx ci-lint-canon [targetDir] [--tokens <tokens.json>]
 //  FAIL: any `--primary` custom property that is not the canon primary (any notation) — in
 //        CSS/markup AND inside JS/TS template literals (CSS-in-JS, generated stylesheets);
@@ -56,7 +56,7 @@
 //  `✔ lint-canon: canon OK` because zero non-canon values were found in zero files. A gate that can
 //  pass by finding nothing to check is not a gate. When TARGET is a directory, scanning zero files is
 //  now a FAIL, not a silent green light — see lint-canon.test.mjs for the fixture regression test.
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync, realpathSync } from 'node:fs';
 import { join, extname, relative, resolve, dirname } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -101,17 +101,17 @@ const RETIRED = RETIRED_ALL
 // Retired typefaces (a `retired` entry with no hex, e.g. Montserrat). Matched against the FIRST
 // family in a font-family / fontFamily stack and against Google Fonts `family=` URLs.
 const RETIRED_FONTS = RETIRED_ALL.filter((r) => !r.hex && r.name).map((r) => ({ name: r.name, lower: r.name.toLowerCase(), replacedBy: r.replacedBy, since: r.since?.startsWith('v') ? `@companionintelligence/tokens ${r.since}` : r.since }));
-// Canon --ci-* names: the `surfaces` in tokens.json, plus the five typography vars that
+const tokenKeys = (o) => Object.keys(o ?? {}).filter((k) => !k.startsWith('$'));
+// Canon --ci-* names: surfaces and spacing in tokens.json, plus the five typography vars that
 // @companionintelligence/fonts declares (its stylesheets are the other canon source).
 const FONTS_CI = ['--ci-font-sans', '--ci-font-display', '--ci-font-mono', '--ci-font-letter-spacing', '--ci-font-word-spacing'];
-const CANON_CI = new Set([...Object.keys(TOKENS.surfaces?.light ?? {}).filter((k) => !k.startsWith('$')).map((k) => `--ci-${k}`), ...FONTS_CI]);
+const CANON_CI = new Set([...[...tokenKeys(TOKENS.surfaces?.light), ...tokenKeys(TOKENS.spacing)].map((k) => `--ci-${k}`), ...FONTS_CI]);
 // Every custom property the canon stylesheets declare, derived from tokens.json the same way
 // styles/tokens/scripts/gen-css.mjs emits them: the semantic set, heat, the teal ramp + accents,
 // level / category / qr, status, gradients (aurora is one mode-switched var), radius, shadow +
 // elevation, the four --font-* vars, and CANON_CI. A consumer gets these from the package, whose
 // files live in node_modules (IGNOREd), so they can never appear in `defined` — treat them as
 // defined for the undef check. Only the --ci-* subset is a "redefine" when re-declared locally.
-const tokenKeys = (o) => Object.keys(o ?? {}).filter((k) => !k.startsWith('$'));
 const CANON_NAMES = new Set([
   ...CANON_CI,
   ...[...tokenKeys(TOKENS.light), ...tokenKeys(TOKENS.heat), ...tokenKeys(TOKENS.ramp), ...tokenKeys(TOKENS.accent), ...tokenKeys(TOKENS.status?.light)].map((k) => `--${k}`),
@@ -188,6 +188,12 @@ const retiredFont = (family) => RETIRED_FONTS.find((r) => r.lower === family.rep
 // The canon stylesheets themselves (tokens' globals.css / tokens.css, fonts' @font-face sheets)
 // declare the canon --ci-*; never flag a source of truth for defining what it defines.
 const IS_CANON_SHEET = (raw) => /@companionintelligence\/(tokens — (globals|tokens)\.css|fonts — )/.test(raw.slice(0, 400));
+// The canon's colour schemes (tokens' colorways.css) set a --primary per scheme, so this one file is
+// also let off the --primary FAIL. It is matched by its path in the CI-Common checkout this script
+// runs from, never by its header: a copy in another repo carries the same header and is the fork
+// this gate is for. Installed as a package, the path does not exist and nothing is let off.
+const OWN_COLORWAYS = resolve(dirname(fileURLToPath(import.meta.url)), '../../../styles/tokens/src/colorways.css');
+const isOwnColorways = (f) => existsSync(OWN_COLORWAYS) && realpathSync(f) === realpathSync(OWN_COLORWAYS);
 // warnIgnore prefixes are relative to the TARGET directory (the repo root in CI), not to cwd.
 const TARGET_DIR = statSync(TARGET).isDirectory() ? resolve(TARGET) : dirname(resolve(TARGET));
 const warnIgnored = (rel) => WARN_IGNORE.some((p) => relative(TARGET_DIR, resolve(rel)).replace(/\\/g, '/').startsWith(p));
@@ -212,10 +218,10 @@ const JS_PRIMARY_GENERIC = /(?:^|[^\w$.-])(primary|primaryColor|primaryColour)\s
 for (const f of files) {
   const x = extname(f).toLowerCase(); const rel = relative(process.cwd(), f) || f;
   const minified = /\.min\.[a-z]+$/i.test(f);
-  if (CSS_EXT.has(x)) { cssN++; const t = cssText(f, x);
-    for (const m of t.matchAll(PRIMARY)) { const rgb = parseColor(m[1].trim()); if (rgb && !isTeal(rgb)) fails.push({ rel, line: lineOf(t, m.index), val: m[1].trim(), rgb, what: '--primary' }); }
+  if (CSS_EXT.has(x)) { cssN++; const t = cssText(f, x); const ownColorways = isOwnColorways(f);
+    if (!ownColorways) for (const m of t.matchAll(PRIMARY)) { const rgb = parseColor(m[1].trim()); if (rgb && !isTeal(rgb)) fails.push({ rel, line: lineOf(t, m.index), val: m[1].trim(), rgb, what: '--primary' }); }
     if (!minified) for (const m of t.matchAll(FONT_CSS)) { const r = retiredFont(firstFamily(m[1])); if (r) fails.push({ rel, line: lineOf(t, m.index), val: m[1].trim(), font: r, what: 'font-family' }); }
-    const canonSheet = IS_CANON_SHEET(t);
+    const canonSheet = ownColorways || IS_CANON_SHEET(t);
     for (const m of t.matchAll(DEFRE)) { const name = m[1].toLowerCase(); defined.add(name);
       if (name.startsWith('--ci-') && !canonSheet && !warnIgnored(rel)) {
         if (CANON_CI.has(name)) warns.push({ type: 'redefine', rel, line: lineOf(t, m.index), msg: `${name} is a canon token — redefining it here forks the canon; consume it from @companionintelligence/tokens` });

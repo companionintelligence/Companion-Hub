@@ -3,45 +3,46 @@
   "files": [
     {
       "package": "@companionintelligence/tokens",
-      "version": "1.8.0",
-      "ref": "1177def547b629085e72342523513c320fd7d479",
+      "version": "1.9.0",
+      "ref": "a44aec4633d06749e68f2af5c2ca4610d241f016",
       "packageJson": "styles/tokens/package.json",
       "source": "styles/tokens/src/globals.css",
       "dest": "packages/frontend/src/styles/ci-tokens.css",
       "stamp": "css",
-      "sha256": "6455897c15cedeeb2d4e4d16d026e9e9abd79cb8d8fce8d0adbfa8ac2dcd2c45",
-      "mark": "vendored-from: @companionintelligence/tokens@1.8.0 styles/tokens/src/globals.css"
+      "sha256": "7504cbbcf856d2668263c8492e70334bf36bb9a88ee9d5d991438b6169d61ce6",
+      "mark": "vendored-from: @companionintelligence/tokens@1.9.0 styles/tokens/src/globals.css"
     },
     {
       "package": "@companionintelligence/tokens",
-      "version": "1.8.0",
-      "ref": "1177def547b629085e72342523513c320fd7d479",
+      "version": "1.9.0",
+      "ref": "a44aec4633d06749e68f2af5c2ca4610d241f016",
       "packageJson": "styles/tokens/package.json",
       "source": "styles/tokens/src/tokens.json",
       "dest": "packages/frontend/src/styles/tokens.json",
       "sha256": "0342f6bf1d4f8fde2471291c86becf4d0ae1de766084d0e87e520cc715255e96",
-      "mark": "vendored-from: @companionintelligence/tokens@1.8.0 styles/tokens/src/tokens.json"
+      "mark": "vendored-from: @companionintelligence/tokens@1.9.0 styles/tokens/src/tokens.json"
     },
     {
       "package": "@companionintelligence/tokens",
-      "version": "1.8.0",
-      "ref": "1177def547b629085e72342523513c320fd7d479",
+      "version": "1.9.0",
+      "ref": "a44aec4633d06749e68f2af5c2ca4610d241f016",
       "packageJson": "styles/tokens/package.json",
       "source": "styles/tokens/src/colorways.css",
       "dest": "packages/frontend/src/styles/colorway-themes/ci-colorways.css",
       "stamp": "css",
-      "sha256": "f85cae9723a2e32fb4535af3fc02cc29d7510b65d4b40a4e8ae7ca8b99f959b0",
-      "mark": "vendored-from: @companionintelligence/tokens@1.8.0 styles/tokens/src/colorways.css"
+      "sha256": "60ace104b04bd102ec2713be06c74cffbe022465822144ef5b059b3105f19be8",
+      "mark": "vendored-from: @companionintelligence/tokens@1.9.0 styles/tokens/src/colorways.css"
     },
     {
       "package": "@companionintelligence/config",
-      "version": "1.6.0",
+      "version": "1.9.0",
       "packageJson": "packages/config/package.json",
       "source": "packages/config/bin/lint-canon.ts",
       "dest": "packages/frontend/scripts/lint-canon.mjs",
       "stamp": "js",
-      "sha256": "18faeeaf317f2aea9a4012fc375077203423e83412935d962943f88d85ffcf61",
-      "mark": "vendored-from: @companionintelligence/config@1.6.0 packages/config/bin/lint-canon.ts"
+      "sha256": "0d3716f9d491b7c711f55a2a42dde28a4e40df95da68875517b8c059a9ca7bde",
+      "mark": "vendored-from: @companionintelligence/config@1.9.0 packages/config/bin/lint-canon.ts",
+      "ref": "a44aec4633d06749e68f2af5c2ca4610d241f016"
     },
     {
       "package": "@companionintelligence/assets",

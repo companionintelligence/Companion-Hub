@@ -8,7 +8,7 @@ Bring the Hub web interface closer to CI Common and give reviewers matching scre
 
 ## Changes
 
-- Refreshed the token manifest and generated copies. The controls share the kit's font, corner radii, icon sizes and spacing across color schemes.
+- Pinned the three token files and design linter to CI Common 1.9.0 and refreshed their vendored copies. The controls share the kit's font, corner radii, icon sizes and spacing across color schemes.
 - Added labeled icons to Settings tabs and reused one heading component across the settings cards. Paired fields share a row on wider screens. Home shows each installed app's status beside an icon in both views.
 - Added coverage for utility overrides, status labels, the active phone menu destination and the accessible names of the tabs.
 
