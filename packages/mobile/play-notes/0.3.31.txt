@@ -1,0 +1,7 @@
+- Home is simpler: see at a glance how busy your Hub is, and search your apps.
+- App settings, logs and backups are now for owners and admins. Members can still open apps.
+- In an organization, your username is your CI Account email.
+- An installed app's page still opens when its store can't be reached.
+- Buttons and Settings have a more consistent look.
+
+Some of this needs Hub 0.3.31 on your computer.
