@@ -34,6 +34,7 @@ const hoisted = vi.hoisted(() => ({
   tauriInvoke: null as null | (() => unknown),
   openPath: vi.fn(),
   openExternal: vi.fn(),
+  checkAvailability: vi.fn(),
   // Companion Memory connection state. Defaults to "not a memory consumer", which
   // is what every non-memory test expects (no button rendered at all).
   memory: {
@@ -137,6 +138,7 @@ vi.mock('@/api-client/@tanstack/react-query.gen', () => ({
 vi.mock('@/api-client/sdk.gen', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api-client/sdk.gen')>()),
   pullAppStores: (...args: unknown[]) => hoisted.pullAppStores(...args),
+  checkAvailability: (...args: unknown[]) => hoisted.checkAvailability(...args),
   unignoreAppVersion: (...args: unknown[]) => hoisted.unignoreAppVersion(...args),
 }));
 
@@ -1879,6 +1881,83 @@ describe('AppActions', () => {
 
       await userEvent.click(open);
       expect(hoisted.openExternal).toHaveBeenCalledWith('https://app.example.com');
+    });
+  });
+
+  describe('Avatar neural window', () => {
+    const avatar = makeInfo({ id: 'ci-avatar-companion', urn: 'ci-avatar-companion:ci-marketplace', no_gui: false });
+    const ready = makeAvailability({ state: 'ready', appUrl: 'https://avatar.example:8443/start?token=discard#account' });
+    const shortcut = { name: 'APP_ACTION_OPEN_NEURAL_WINDOW' };
+    const show = (app = exposedApp, info = avatar, urlAvailability = ready) => (
+      <AppActions app={app} metadata={metadata} info={info} urlAvailability={urlAvailability} layout="hero" />
+    );
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      hoisted.checkAvailability.mockReset();
+    });
+
+    it('opens only the installed origin, without a referrer, opener or handoff', async () => {
+      const popup = vi.spyOn(window, 'open').mockReturnValue(null);
+      render(show());
+      expect(popup).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole('button', shortcut));
+      expect(popup).toHaveBeenCalledExactlyOnceWith(
+        'https://avatar.example:8443/?mini=neural',
+        '_blank',
+        'popup,width=400,height=640,noopener,noreferrer',
+      );
+      expect(hoisted.openExternal).not.toHaveBeenCalled();
+      expect(hoisted.checkAvailability).not.toHaveBeenCalled();
+    });
+
+    it('uses the native opener for the Spatial Companion listing', async () => {
+      hoisted.tauriInvoke = vi.fn();
+      hoisted.openExternal.mockResolvedValue(true);
+      render(show(exposedApp, { ...avatar, id: 'ci-spatial-companion-webxr', urn: 'ci-spatial-companion-webxr:ci-marketplace' }));
+      await userEvent.click(screen.getByRole('button', shortcut));
+      expect(hoisted.openExternal).toHaveBeenCalledExactlyOnceWith('https://avatar.example:8443/?mini=neural', { warmDns: false });
+    });
+
+    it('leaves other stores, apps, stopped installs and headless services alone', () => {
+      const { rerender } = render(show(exposedApp, guiInfo));
+      expect(screen.queryByRole('button', shortcut)).toBeNull();
+      rerender(show(exposedApp, { ...avatar, urn: 'ci-avatar-companion:community' }));
+      expect(screen.queryByRole('button', shortcut)).toBeNull();
+      rerender(show(exposedApp, { ...avatar, no_gui: true }));
+      expect(screen.queryByRole('button', shortcut)).toBeNull();
+      rerender(show(makeApp({ status: 'stopped' })));
+      expect(screen.queryByRole('button', shortcut)).toBeNull();
+      expect(hoisted.checkAvailability).not.toHaveBeenCalled();
+    });
+
+    it.each(['javascript:alert(1)', '//other.example', 'http://public.example', 'https://user:pass@example.org/', null])(
+      'refuses an unsafe or missing public address %s',
+      (appUrl) => {
+        render(show(exposedApp, avatar, { ...ready, appUrl }));
+        expect(screen.queryByRole('button', shortcut)).toBeNull();
+      },
+    );
+
+    it('hides a last known address when the public route goes down', () => {
+      const { rerender } = render(show());
+      expect(screen.getByRole('button', shortcut)).toBeEnabled();
+      rerender(show(exposedApp, avatar, { ...ready, state: 'unreachable' }));
+      expect(screen.queryByRole('button', shortcut)).toBeNull();
+    });
+
+    it('resolves the local install before the click and drops the address if its port changes', async () => {
+      const popup = vi.spyOn(window, 'open').mockReturnValue(null);
+      hoisted.checkAvailability
+        .mockResolvedValueOnce({ data: { available: true, appUrl: 'http://localhost:3000/?key=discard' } })
+        .mockResolvedValueOnce({ data: { available: false, appUrl: 'http://localhost:3001/' } });
+      const { rerender } = render(show(runningApp, avatar, idleAvailability));
+      await userEvent.click(await screen.findByRole('button', shortcut));
+      expect(hoisted.checkAvailability).toHaveBeenCalledWith(expect.objectContaining({ path: { urn: avatar.urn } }));
+      expect(popup).toHaveBeenCalledWith('http://localhost:3000/?mini=neural', '_blank', expect.stringContaining('noreferrer'));
+      rerender(show(makeApp({ port: 3001 }), avatar, idleAvailability));
+      expect(hoisted.checkAvailability).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole('button', shortcut)).toBeNull();
     });
   });
 

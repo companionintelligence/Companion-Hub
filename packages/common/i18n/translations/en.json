@@ -1,5 +1,7 @@
 {
   "APP_ACTION_OPEN": "Open",
+  "APP_ACTION_OPEN_NEURAL_WINDOW": "Open neural window",
+  "APP_ACTION_NEURAL_WINDOW_FAILED": "Couldn't open your browser. Try again.",
   "APP_ACTION_UNINSTALL": "Uninstall",
   "APP_ACTION_OPEN_DATA_FOLDER": "Open data folder",
   "APP_ACTION_COPY_DATA_FOLDER_PATH": "Copy data folder path",
