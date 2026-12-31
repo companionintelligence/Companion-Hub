@@ -812,7 +812,7 @@ describe('PortExposeService', () => {
         ...extra,
       }) as any;
     // A store app carries the mode and no kind, so a reinstalled Hub installs it from its store.
-    const listed = (name: string, port = 18850) => ({ name, slug: name, port, exposureMode: 'tailscale' });
+    const listed = (name: string, port = 18850) => ({ name, slug: name, port, storeAppUrn: `${name}:ci-marketplace`, exposureMode: 'tailscale' });
     const removed = (name: string, port = 18850) => ({ name, slug: name, port, remove: true });
     // A port made with "Expose a port", in the `_user` store the Hub keeps them in, and its entry.
     const exposedPort = (appName: string, extra: Record<string, unknown> = {}) =>
@@ -856,7 +856,7 @@ describe('PortExposeService', () => {
 
       expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({
         organizationId: 'org-1',
-        apps: [listed('ci-memory', 10000), listedWithKind('notes'), listed('wiki', 8092)],
+        apps: [listed('ci-memory', 10000), listedWithKind('notes'), { ...listed('wiki', 8092), storeAppUrn: 'wiki:_user' }],
       });
     });
 
@@ -899,7 +899,10 @@ describe('PortExposeService', () => {
       await service.syncTailnetRegistry();
 
       expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledTimes(1);
-      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({ organizationId: 'org-1', apps: [removed('cyberchef')] });
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({
+        organizationId: 'org-1',
+        apps: [removed('cyberchef'), listed('wiki', 18848)],
+      });
       expect(cloudflareClient.getDeviceApplications).toHaveBeenCalledTimes(1);
     });
 
@@ -923,13 +926,16 @@ describe('PortExposeService', () => {
       expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({ organizationId: 'org-1', apps: [listed('cyberchef')] });
     });
 
-    it('sends nothing for rows the Portal lists as this Hub would send them', async () => {
+    // The Portal's list doesn't say which app a row is, and the Portal needs to know which one is Memory.
+    it('sends a store app the Portal already lists once after a start, and an exposed port not at all', async () => {
       appsRepository.getApps.mockResolvedValue([tailnetApp('cyberchef'), exposedPort('notes')]);
       cloudflareClient.getDeviceApplications.mockResolvedValue([portalRow('cyberchef', { kind: null }), portalRow('notes', { port: 8091 })]);
 
       await service.syncTailnetRegistry();
+      await service.syncTailnetRegistry();
 
-      expect(portalClient.postDeviceApplicationsRegistry).not.toHaveBeenCalled();
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledTimes(1);
+      expect(portalClient.postDeviceApplicationsRegistry).toHaveBeenCalledWith({ organizationId: 'org-1', apps: [listed('cyberchef')] });
     });
 
     it("leaves the Portal's other rows alone: not pinned, of a kind the registry never sends, not on the Private VPN, or held by an app here", async () => {
