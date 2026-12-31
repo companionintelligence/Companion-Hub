@@ -22,7 +22,7 @@ interface IProps {
   /** Native app: keep this window mounted and finish SSO via cihub:// / cihub-dev://. */
   openPortalSsoExternally?: boolean;
   /** Clear the sticky Portal hint and let another family member sign in. */
-  onSwitchAccount?: () => void;
+  onSwitchAccount?: () => Promise<boolean>;
   /** False when this Hub cannot reach CI Portal. OIDC needs WAN; the password form does not. */
   portalReachable?: boolean;
   /**

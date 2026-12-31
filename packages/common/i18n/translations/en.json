@@ -742,6 +742,8 @@
   "AUTH_LOGIN_NOT_THIS_ACCOUNT": "Not {{email}}?",
   "AUTH_LOGIN_COMPANION_ACCOUNT_HINT": "Opens CI Account sign-in in your browser.",
   "AUTH_LOGIN_COMPANION_ACCOUNT_HINT_IN_APP": "Signs in with your CI Account, here in the app.",
+  "AUTH_LOGIN_COMPANION_ACCOUNT_SIGNING_IN": "Signing you in. This can take a few seconds.",
+  "AUTH_LOGIN_COMPANION_ACCOUNT_WAITING_FOR_BROWSER": "Continue in your browser. To start again, press the button.",
   "AUTH_LOGIN_COMPANION_ACCOUNT_EMAIL_HINT": "Sign in with your CI Account email and password.",
   "AUTH_LOGIN_COMPANION_ACCOUNT_NEEDS_INTERNET": "Can't reach Portal right now. If you have signed in on this Hub before, use your email and password below. New accounts need Portal.",
   "AUTH_LOGIN_LOCAL_ADMIN_ACCOUNT": "your local admin account",

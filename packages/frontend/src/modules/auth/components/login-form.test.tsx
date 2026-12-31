@@ -1,4 +1,5 @@
-import { render, screen, userEvent, waitFor } from '@/tests/test-utils';
+import { act, createEvent, fireEvent, render, screen, userEvent, waitFor } from '@/tests/test-utils';
+import type React from 'react';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { LoginForm } from './login-form';
@@ -114,7 +115,7 @@ describe('LoginForm', () => {
   });
 
   it('offers an account switcher when a Portal email is known', async () => {
-    const onSwitchAccount = vi.fn();
+    const onSwitchAccount = vi.fn(async () => true);
     render(
       <MemoryRouter>
         <LoginForm
@@ -186,5 +187,84 @@ describe('LoginForm', () => {
       ),
     );
     expect(screen.queryByRole('link', { name: 'AUTH_LOGIN_COMPANION_ACCOUNT_BUTTON' })).not.toBeInTheDocument();
+  });
+});
+
+// The Hub, Portal and the Hub again all answer before the browser shows a new page. That took seconds
+// with nothing on the page changing, which looked like a frozen button.
+describe('LoginForm while a Portal sign-in runs', () => {
+  const renderForm = (props: Partial<React.ComponentProps<typeof LoginForm>> = {}) =>
+    render(
+      <MemoryRouter>
+        <LoginForm loading={false} loginType="admin" onSubmit={vi.fn()} portalSsoHref="https://hub.example.com/api/auth/portal/start" {...props} />
+      </MemoryRouter>,
+    );
+  const link = () => screen.getByRole('link', { name: /^AUTH_LOGIN_COMPANION_ACCOUNT_BUTTON/ });
+  const button = () => screen.getByRole('button', { name: /^AUTH_LOGIN_COMPANION_ACCOUNT_BUTTON/ });
+  const spinner = () => screen.queryByTestId('portal-sign-in-spinner');
+
+  it('shows it is working as soon as the browser link is followed, and keeps the link usable', () => {
+    renderForm();
+    expect(spinner()).not.toBeInTheDocument();
+    expect(link()).not.toHaveAttribute('aria-busy');
+
+    const click = createEvent.click(link());
+    fireEvent(link(), click);
+
+    expect(click.defaultPrevented).toBe(false);
+    expect(spinner()).toBeInTheDocument();
+    expect(link()).toHaveAttribute('aria-busy', 'true');
+    expect(link()).toHaveAttribute('href', 'https://hub.example.com/api/auth/portal/start');
+    expect(screen.getByRole('status')).toHaveTextContent('AUTH_LOGIN_COMPANION_ACCOUNT_SIGNING_IN');
+  });
+
+  it.each([{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }])('stays as it was when the link opens elsewhere: %o', (modifier) => {
+    renderForm();
+    fireEvent.click(link(), modifier);
+    expect(spinner()).not.toBeInTheDocument();
+  });
+
+  it('stops when Back restores the page as it was left', () => {
+    renderForm();
+    fireEvent.click(link());
+    const restored = new Event('pageshow');
+    Object.defineProperty(restored, 'persisted', { value: true });
+    act(() => void window.dispatchEvent(restored));
+    expect(spinner()).not.toBeInTheDocument();
+  });
+
+  it('shows it for "not this account" too', async () => {
+    renderForm({ portalAccountEmail: 'someone@example.com', onSwitchAccount: async () => true });
+    await userEvent.click(screen.getByTestId('login-switch-account'));
+    expect(spinner()).toBeInTheDocument();
+  });
+
+  it('in an app, waits for the browser, can be pressed again, and stops only when the newest attempt ends', async () => {
+    const finish: Array<() => void> = [];
+    openAuthSession.mockImplementation(() => new Promise<void>((resolve) => finish.push(resolve)));
+    renderForm({ openPortalSsoExternally: true });
+
+    await userEvent.click(button());
+    await waitFor(() => expect(finish).toHaveLength(1));
+    expect(spinner()).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('AUTH_LOGIN_COMPANION_ACCOUNT_WAITING_FOR_BROWSER');
+    expect(button()).toBeEnabled();
+
+    await userEvent.click(button());
+    await waitFor(() => expect(finish).toHaveLength(2));
+    await act(async () => finish[0]?.());
+    expect(spinner()).toBeInTheDocument();
+
+    await act(async () => finish[1]?.());
+    await waitFor(() => expect(spinner()).not.toBeInTheDocument());
+    expect(screen.getByRole('status')).toHaveTextContent('AUTH_LOGIN_COMPANION_ACCOUNT_HINT');
+  });
+
+  it('in an app, stops when the sign-in fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    openAuthSession.mockRejectedValue(new Error('no browser'));
+    renderForm({ openPortalSsoExternally: true });
+    await userEvent.click(button());
+    await waitFor(() => expect(spinner()).not.toBeInTheDocument());
   });
 });
