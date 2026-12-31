@@ -20,34 +20,41 @@ import { toast } from 'sonner';
  * A refusal the Hub words itself is toasted in its words, as the browser's `portal_error` redirect is. A refusal by
  * the Hub or the Portal without such words is toasted with who refused and the code. Anything else gets
  * `COMMON_AN_ERROR_OCCURRED`.
+ *
+ * Settles when the attempt is over, and never rejects. True means it worked and this page is being
+ * replaced, so whatever shows that a sign-in is running should stay up.
  */
-export function openPortalSignInOutsideApp(portalSsoHref: string, t: LegacyTranslate) {
+export function openPortalSignInOutsideApp(portalSsoHref: string, t: LegacyTranslate): Promise<boolean> {
   const errorMessage = t('COMMON_AN_ERROR_OCCURRED');
   if (isTauriDesktopApp()) {
-    signInDesktopWithPortal()
+    return signInDesktopWithPortal()
       .then(({ redirectPath }) => {
         // A hard navigation, as the Hub's own sign-in does, so the new session is read on load.
         window.location.assign(redirectPath);
+        return true;
       })
       .catch((error: unknown) => {
         if (error instanceof SignInCancelledError) {
-          return;
+          return false;
         }
         console.error('login: the desktop Portal sign-in failed', error);
         const failure = desktopSignInFailure(error);
         toast.error(failure ? t(failure.key, failure.values) : errorMessage);
+        return false;
       });
-    return;
   }
 
   // The code this sign-in ends with is redeemable only with the secret kept here (deep-link-app-binding).
-  bindSignInToThisApp(portalSsoHref)
+  // Not "true" when it opens: Android may only have opened a tab, which says nothing if it is closed again.
+  return bindSignInToThisApp(portalSsoHref)
     .then((href) => openAuthSession(href))
+    .then(() => false)
     .catch((error: unknown) => {
       if (error instanceof AuthSessionCancelledError) {
-        return;
+        return false;
       }
       console.error('login: the system opener refused the SSO URL', error);
       toast.error(errorMessage);
+      return false;
     });
 }

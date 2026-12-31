@@ -107,17 +107,18 @@ export function usePortalSignIn(redirectUrl: string | null) {
       })
     : undefined;
 
-  const switchAccount = () => {
+  /** Settles as `openPortalSignInOutsideApp` does: true when this page is being replaced. */
+  const switchAccount = async (): Promise<boolean> => {
     forgetPortalAccountEmail();
     setPortalAccountEmail(null);
     if (!portalSsoHref) {
-      return;
+      return false;
     }
     if (authPolicy.openHubSsoInSystemBrowser) {
-      openPortalSignInOutsideApp(portalSsoHref, asLegacyTranslate(t));
-      return;
+      return openPortalSignInOutsideApp(portalSsoHref, asLegacyTranslate(t));
     }
     window.location.assign(portalSsoHref);
+    return true;
   };
 
   return { authPolicy, isMobile, portalSsoHref, portalAccountEmail, portalReachable, switchAccount };

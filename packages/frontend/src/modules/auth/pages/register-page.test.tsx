@@ -283,7 +283,7 @@ describe('RegisterPage', () => {
 
       expect(mockSignInDesktopWithPortal).toHaveBeenCalledOnce();
       expect(mockOpenAuthSession).not.toHaveBeenCalled();
-      expect(screen.getByText('AUTH_LOGIN_COMPANION_ACCOUNT_HINT')).toBeInTheDocument();
+      expect(screen.getByText('AUTH_LOGIN_COMPANION_ACCOUNT_WAITING_FOR_BROWSER')).toBeInTheDocument();
     });
 
     it('links a browser already on the Hub to Portal sign-in in place', () => {

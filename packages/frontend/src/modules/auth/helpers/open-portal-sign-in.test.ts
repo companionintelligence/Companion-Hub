@@ -81,9 +81,24 @@ describe('openPortalSignInOutsideApp on the desktop', () => {
   it('says nothing when the person cancels', async () => {
     signInDesktopWithPortal.mockRejectedValue(new SignInCancelledError());
 
-    openPortalSignInOutsideApp('https://hub.example.test/api/auth/portal/start', t);
-    await settled();
+    await expect(openPortalSignInOutsideApp('https://hub.example.test/api/auth/portal/start', t)).resolves.toBe(false);
 
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  // The button keeps showing progress on true: the page it is on is being replaced.
+  it('answers true once signed in, and false when refused', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    try {
+      signInDesktopWithPortal.mockResolvedValue({ redirectPath: '/home' });
+      await expect(openPortalSignInOutsideApp('https://hub.example.test/api/auth/portal/start', t)).resolves.toBe(true);
+      expect(assign).toHaveBeenCalledWith('/home');
+
+      signInDesktopWithPortal.mockRejectedValue(new Error('refused'));
+      await expect(openPortalSignInOutsideApp('https://hub.example.test/api/auth/portal/start', t)).resolves.toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
