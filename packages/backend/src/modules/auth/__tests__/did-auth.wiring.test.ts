@@ -19,6 +19,7 @@ import { CacheModule } from '@/core/cache/cache.module';
 import { CacheService } from '@/core/cache/cache.service';
 import { DATABASE } from '@/core/database/database.module';
 import { LoggerService } from '@/core/logger/logger.service';
+import { MarketplaceWhoIsService } from '@/core/portal/marketplace-whois.service';
 import { UserModule } from '@/modules/user/user.module';
 import { AuthController } from '../auth.controller';
 import { AuthModule } from '../auth.module';
@@ -58,7 +59,13 @@ describe('Sign in with a DID — wiring', () => {
     // service grew a dependency this graph cannot resolve, Nest says so here rather than at the first boot.
     moduleRef = await Test.createTestingModule({
       imports: [StubDatabaseModule, CacheModule, UserModule],
-      providers: [{ provide: LoggerService, useValue: mock<LoggerService>() }, ForwardAuthIdentityResolver, DidAuthService],
+      providers: [
+        { provide: LoggerService, useValue: mock<LoggerService>() },
+        // From PortalModule, which AuthModule imports.
+        { provide: MarketplaceWhoIsService, useValue: mock<MarketplaceWhoIsService>() },
+        ForwardAuthIdentityResolver,
+        DidAuthService,
+      ],
     })
       // CacheService opens a real SQLite file on construction; irrelevant to these assertions.
       .overrideProvider(CacheService)

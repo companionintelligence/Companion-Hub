@@ -44,6 +44,12 @@ import crypto from 'node:crypto';
  * the stable id fields are empty when there is none. A consumer that knows its own URN can then
  * refuse an assertion meant for any other app, and spend a nonce where one use is all it allows.
  *
+ * Beside a bound assertion goes `X-CI-Hub-User-Role: 1.<role>.<signature>`, what the person is on
+ * this Hub: `admin` for the person who claimed it and its organization's owners and administrators,
+ * `member` for everyone else. It is signed with the assertion's key over `ci-hub-user-role/1\n${role}\n`
+ * and the assertion's own fields, so it holds for that one request, app and person. Memory reads it to
+ * decide who may create its first account, which becomes its administrator.
+ *
  * This contract is duplicated (by design, kept in lock-step) in CI-Server at
  * `backend/apps/api/src/common/crypto/hub-forward-auth.ts`.
  */
@@ -55,6 +61,7 @@ export const FORWARD_AUTH_USER_ISSUER_HEADER = 'X-CI-Hub-User-Issuer';
 export const FORWARD_AUTH_USER_ID_HEADER = 'X-CI-Hub-User-Id';
 export const FORWARD_AUTH_USER_ID_SIGNATURE_HEADER = 'X-CI-Hub-User-Id-Signature';
 export const FORWARD_AUTH_ASSERTION_HEADER = 'X-CI-Hub-User-Assertion';
+export const FORWARD_AUTH_ROLE_HEADER = 'X-CI-Hub-User-Role';
 // The next three names are reserved: the Hub never sets them (see the note at the top of this file).
 export const FORWARD_AUTH_USER_AID_HEADER = 'X-CI-Hub-User-AID';
 export const FORWARD_AUTH_HUB_AID_HEADER = 'X-CI-Hub-AID';
@@ -62,6 +69,12 @@ export const FORWARD_AUTH_KEL_DIGEST_HEADER = 'X-CI-Hub-KEL-Digest';
 
 /** The bound assertion's format version, the first field of its header. */
 export const FORWARD_AUTH_ASSERTION_VERSION = '2';
+
+/** The role header's format version, the first field of its value. */
+export const FORWARD_AUTH_ROLE_VERSION = '1';
+
+/** What a person is on this Hub: `admin` for its claimer, owners and administrators, `member` for everyone else. */
+export type ForwardAuthHubRole = 'admin' | 'member';
 
 /** Prefix of every Hub user-directory issuer. Never a valid OIDC issuer, which is always an https URL. */
 export const HUB_ISSUER_PREFIX = 'urn:ci-hub:';
@@ -101,6 +114,7 @@ export interface ForwardAuthIdentityHeaders {
   [FORWARD_AUTH_USER_ID_HEADER]?: string;
   [FORWARD_AUTH_USER_ID_SIGNATURE_HEADER]?: string;
   [FORWARD_AUTH_ASSERTION_HEADER]?: string;
+  [FORWARD_AUTH_ROLE_HEADER]?: string;
   [FORWARD_AUTH_USER_AID_HEADER]?: string;
   [FORWARD_AUTH_HUB_AID_HEADER]?: string;
   [FORWARD_AUTH_KEL_DIGEST_HEADER]?: string;
@@ -212,6 +226,36 @@ export function signForwardAuthAssertion(
     .digest('hex');
 }
 
+/** Build the canonical message the role is signed over. Keep in lock-step with the consumer. */
+export function buildForwardAuthRoleMessage(
+  role: ForwardAuthHubRole,
+  audience: string,
+  nonce: string,
+  timestampMs: number,
+  username: string,
+  issuer: string | null,
+  userId: string | null,
+): string {
+  return `ci-hub-user-role/${FORWARD_AUTH_ROLE_VERSION}\n${role}\n${audience}\n${nonce}\n${timestampMs}\n${username}\n${issuer ?? ''}\n${userId ?? ''}`;
+}
+
+/** Compute the lowercase-hex HMAC-SHA256 signature of a role. */
+export function signForwardAuthRole(
+  secret: string,
+  role: ForwardAuthHubRole,
+  audience: string,
+  nonce: string,
+  timestampMs: number,
+  username: string,
+  issuer: string | null = null,
+  userId: string | null = null,
+): string {
+  return crypto
+    .createHmac('sha256', secret)
+    .update(buildForwardAuthRoleMessage(role, audience, nonce, timestampMs, username, issuer, userId))
+    .digest('hex');
+}
+
 /** A fresh assertion nonce: 16 random bytes, base64url, so it never holds the header's `.` separator. */
 export function newForwardAuthNonce(): string {
   return crypto.randomBytes(16).toString('base64url');
@@ -222,7 +266,8 @@ export function newForwardAuthNonce(): string {
  *
  * - With `keys.secret`: the username triple and stable id, signed with it, exactly as
  *   {@link buildSignedForwardAuthHeaders} has always produced them.
- * - With `keys.assertion`: the bound assertion beside them, under the app's own key.
+ * - With `keys.assertion`: the bound assertion beside them, under the app's own key, and with `role`
+ *   what the person is on this Hub, signed with it too.
  * - With neither: the username alone. An app that holds no key has nothing to check a signature
  *   with, so none is sent.
  */
@@ -232,6 +277,7 @@ export function buildForwardAuthIdentityHeaders(
   now: number = Date.now(),
   stableId?: ForwardAuthStableId | null,
   nonce: string = newForwardAuthNonce(),
+  role?: ForwardAuthHubRole | null,
 ): ForwardAuthIdentityHeaders {
   const headers: ForwardAuthIdentityHeaders = keys.secret
     ? buildSignedForwardAuthHeaders(keys.secret, username, now, stableId)
@@ -263,6 +309,20 @@ export function buildForwardAuthIdentityHeaders(
       stableId?.userId ?? null,
     );
     headers[FORWARD_AUTH_ASSERTION_HEADER] = `${FORWARD_AUTH_ASSERTION_VERSION}.${nonce}.${signature}`;
+
+    if (role) {
+      const roleSignature = signForwardAuthRole(
+        keys.assertion.secret,
+        role,
+        keys.assertion.audience,
+        nonce,
+        now,
+        username,
+        stableId?.issuer ?? null,
+        stableId?.userId ?? null,
+      );
+      headers[FORWARD_AUTH_ROLE_HEADER] = `${FORWARD_AUTH_ROLE_VERSION}.${role}.${roleSignature}`;
+    }
   }
 
   return headers;

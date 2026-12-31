@@ -2690,7 +2690,9 @@ export class AuthController {
           secretSource: resolved.source,
           targetApp: resolved.appUrn,
         });
-        const signed = buildForwardAuthIdentityHeaders(resolved, username, Date.now(), person?.stableId);
+        // Someone with no account on this Hub is a member of its organization, whatever else they are there.
+        const role = resolved.assertion ? (person ? await this.forwardAuthIdentities.hubRoleFor(person.userId) : 'member') : null;
+        const signed = buildForwardAuthIdentityHeaders(resolved, username, Date.now(), person?.stableId, undefined, role);
         for (const [header, value] of Object.entries(signed)) {
           res.setHeader(header, value);
         }
@@ -2731,7 +2733,8 @@ export class AuthController {
       });
       // The username can change at any time; the stable id beside it cannot (ForwardAuthIdentityResolver).
       const stableId = await this.forwardAuthIdentities.stableIdFor(forwardAuthUser.id);
-      const signed = buildForwardAuthIdentityHeaders(resolved, forwardAuthUser.username, Date.now(), stableId);
+      const role = resolved.assertion ? await this.forwardAuthIdentities.hubRoleFor(forwardAuthUser.id) : null;
+      const signed = buildForwardAuthIdentityHeaders(resolved, forwardAuthUser.username, Date.now(), stableId, undefined, role);
       for (const [header, value] of Object.entries(signed)) {
         res.setHeader(header, value);
       }

@@ -7,6 +7,7 @@ import {
   FORWARD_AUTH_ASSERTION_HEADER,
   FORWARD_AUTH_HUB_AID_HEADER,
   FORWARD_AUTH_KEL_DIGEST_HEADER,
+  FORWARD_AUTH_ROLE_HEADER,
   FORWARD_AUTH_SIGNATURE_HEADER,
   FORWARD_AUTH_TIMESTAMP_HEADER,
   FORWARD_AUTH_USER_AID_HEADER,
@@ -41,6 +42,8 @@ const EXPECTED_HEADERS = [
   FORWARD_AUTH_USER_ID_SIGNATURE_HEADER,
   // The bound assertion: an app that requires it signs nobody in through a copy that drops it.
   FORWARD_AUTH_ASSERTION_HEADER,
+  // What the person is on this Hub: without it nobody can claim a new Memory.
+  FORWARD_AUTH_ROLE_HEADER,
   // The reserved AID names. The Hub never sets them and no signature covers them, so a visitor's own copy
   // must not reach an app. On a route that uses the middleware, Traefik deletes every listed name from the
   // forwarded request before it copies the reply's values, so listing them is what strips a visitor's value

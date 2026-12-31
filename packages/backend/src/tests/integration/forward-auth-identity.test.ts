@@ -5,6 +5,7 @@ import { mock } from 'vitest-mock-extended';
 import { SessionUserCache } from '@/core/cache/session-user.cache';
 import { federatedIdentity, user, userDirectory } from '@/core/database/drizzle/schema';
 import type { LoggerService } from '@/core/logger/logger.service';
+import type { MarketplaceWhoIsService } from '@/core/portal/marketplace-whois.service';
 import { ForwardAuthIdentityResolver } from '@/modules/auth/forward-auth-identity.resolver';
 import { FederatedIdentityRepository } from '@/modules/user/federated-identity.repository';
 import { UserRepository } from '@/modules/user/user.repository';
@@ -32,7 +33,15 @@ describe('forward auth: who a Hub person is, for good', () => {
   let sessionUserCache: SessionUserCache;
   let federatedIdentities: FederatedIdentityRepository;
 
-  const resolver = () => new ForwardAuthIdentityResolver(db as never, users, federatedIdentities, sessionUserCache, mock<LoggerService>());
+  const resolver = () =>
+    new ForwardAuthIdentityResolver(
+      db as never,
+      users,
+      federatedIdentities,
+      sessionUserCache,
+      mock<LoggerService>(),
+      mock<MarketplaceWhoIsService>(),
+    );
 
   const insertUser = async (username: string) => {
     const [row] = await db.insert(user).values({ username, password: 'not-a-real-hash' }).returning();
@@ -113,6 +122,7 @@ describe('forward auth: who a Hub person is, for good', () => {
     await users.updateUser(owner.id, { username: 'owner.renamed@example.com' });
 
     await expect(resolver().personForPortalSubject(PORTAL, 'portal-sub')).resolves.toEqual({
+      userId: owner.id,
       username: 'owner.renamed@example.com',
       stableId: stableIdentity(owner.publicId, directory.directoryId),
     });
