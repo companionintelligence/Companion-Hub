@@ -17,6 +17,7 @@ import { SSEService } from '@/core/sse/sse.service';
 import { ReposHelpers } from '@/modules/app-stores/repos.helpers';
 import { AppLifecycleCommandFactory } from '@/modules/app-lifecycle/app-lifecycle-command.factory';
 import { AppLifecycleService } from '@/modules/app-lifecycle/app-lifecycle.service';
+import { KeptAppDataService } from '@/modules/app-lifecycle/kept-app-data.service';
 import { ExposureSyncService } from '@/modules/app-lifecycle/exposure-sync.service';
 import { AppStoreRepository } from '@/modules/app-stores/app-store.repository';
 import { AppStoreService } from '@/modules/app-stores/app-store.service';
@@ -31,6 +32,7 @@ import { AppOperationRegistry } from '@/modules/app-lifecycle/app-operation-regi
 import { AppStatusSyncService } from '@/modules/app-lifecycle/app-status-sync.service';
 import { PortAllocationRepository } from '@/modules/network/port-allocation.repository';
 import { DOCKERODE } from '@/modules/docker/constants';
+import { AppVolumeArchiveService } from '@/modules/docker/app-volume-archive.service';
 import { DockerReadFacade } from '@/modules/docker/docker-read.facade';
 import { DockerService } from '@/modules/docker/docker.service';
 import { TraefikConfigService } from '@/modules/docker/traefik-config.service';
@@ -114,6 +116,7 @@ describe('App lifecycle', () => {
   let databaseService = mock<DatabaseService>();
   const dockerService = mock<DockerService>();
   const dockerReadFacade = mock<DockerReadFacade>();
+  const appVolumes = mock<AppVolumeArchiveService>();
   const loggerService = mock<LoggerService>();
   const reposHelpers = mock<ReposHelpers>();
   const repoEventsQueue = mock<RepoEventsQueue>();
@@ -170,7 +173,12 @@ describe('App lifecycle', () => {
     volumes: [],
     success: true,
   }));
+  // `updateAllApps` backs each app up first, and an update keeps hold of the backup it made.
+  backupManager.backupAppForRollback.mockResolvedValue({ filename: 'before-update.tar.gz', sha256: 'a'.repeat(64) });
   dockerReadFacade.diagnoseAppContainers.mockResolvedValue({ unhealthy: [], healthy: [] });
+  // No app here keeps data in a named volume.
+  appVolumes.hasProjectVolumes.mockResolvedValue(false);
+  appVolumes.setAsideVolumes.mockResolvedValue([]);
 
   const queueFactory = new QueueFactory(loggerService, configurationService);
   let appEventsQueue: AppEventsQueue;
@@ -259,6 +267,12 @@ describe('App lifecycle', () => {
         FilesystemService,
         QueueFactory,
         AppLifecycleCommandFactory,
+        // An install asks it whether kept data may be used, and fails without it.
+        KeptAppDataService,
+        {
+          provide: AppVolumeArchiveService,
+          useValue: appVolumes,
+        },
         AppFilesManager,
         AppsRepository,
         PortAllocationRepository,
@@ -448,19 +462,44 @@ describe('App lifecycle', () => {
     it('should not delete an existing app-data folder even if the app is reinstalled', async () => {
       // arrange
       const appInfo = await createAppInStore('test', { id: 'test2' });
+      const running = () =>
+        waitFor(async () => {
+          expect((await appsRepository.getAppByUrn(appInfo.urn))?.status).toBe('running');
+        });
 
+      await appLifecycleService.installApp({ actor: TEST_ACTOR, appUrn: appInfo.urn, form: {} });
+      await running();
       await fs.promises.mkdir(`${APP_DATA_DIR}/test/test2/data`, { recursive: true });
       await fs.promises.writeFile(`${APP_DATA_DIR}/test/test2/data/test.txt`, 'test');
 
-      await appLifecycleService.installApp({ actor: TEST_ACTOR, appUrn: appInfo.urn, form: {} });
-
+      await appLifecycleService.uninstallApp({ actor: TEST_ACTOR, appUrn: appInfo.urn, deleteAllData: false });
       await waitFor(async () => {
-        const app = await appsRepository.getAppByUrn(appInfo.urn);
-        expect(app?.status).toBe('running');
+        expect(await appsRepository.getAppByUrn(appInfo.urn)).toBeUndefined();
       });
 
+      // act
+      await appLifecycleService.installApp({ actor: TEST_ACTOR, appUrn: appInfo.urn, form: {} });
+      await running();
+
       // assert
+      expect(await fs.promises.readFile(`${APP_DATA_DIR}/test/test2/data/test.txt`, 'utf8')).toBe('test');
       expect(cleanTree((fs as unknown as FsMock).tree())).toMatchSnapshot();
+    });
+
+    it('moves data of unknown origin aside instead of giving it to the new app', async () => {
+      const appInfo = await createAppInStore('test', { id: 'test3' });
+      await fs.promises.mkdir(`${APP_DATA_DIR}/test/test3/data`, { recursive: true });
+      await fs.promises.writeFile(`${APP_DATA_DIR}/test/test3/data/test.txt`, 'not yours');
+
+      await appLifecycleService.installApp({ actor: TEST_ACTOR, appUrn: appInfo.urn, form: {} });
+      await waitFor(async () => {
+        expect((await appsRepository.getAppByUrn(appInfo.urn))?.status).toBe('running');
+      });
+
+      expect(fs.existsSync(`${APP_DATA_DIR}/test/test3/data/test.txt`)).toBe(false);
+      const [kept, ...others] = (await fs.promises.readdir(`${APP_DATA_DIR}/test`)).filter((name) => name.startsWith('.set-aside-test3-'));
+      expect(others).toEqual([]);
+      expect(await fs.promises.readFile(`${APP_DATA_DIR}/test/${kept}/data/test.txt`, 'utf8')).toBe('not yours');
     });
   });
 
