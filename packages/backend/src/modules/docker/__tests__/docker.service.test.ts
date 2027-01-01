@@ -2203,6 +2203,29 @@ describe('DockerService', () => {
       expect(child_process.spawn).not.toHaveBeenCalled();
     });
 
+    it.skipIf(process.platform === 'win32')('refuses an ambiguous archive list instead of silently splitting a filename in two', async () => {
+      await service.archiveBackupAsRoot(urn, 'backup-kimai-1792500000000');
+      const script = (child_process.spawn as any).mock.calls[0][1][17] as string;
+      const { spawnSync } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+      const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const staging = realFs.mkdtempSync(path.join(os.tmpdir(), 'hub-archive-list-'));
+      try {
+        realFs.mkdirSync(path.join(staging, 'stage/app-data'), { recursive: true });
+        realFs.writeFileSync(path.join(staging, 'stage/app-data/backups-photo'), 'one');
+        realFs.writeFileSync(path.join(staging, 'stage/notes'), 'two');
+        const listing = script.split('tar -czf')[0].replace('cd /stage', 'cd stage').replaceAll('/tmp/entries', '../entries');
+        // Run the helper up to tar. The two lines of the extra name are both files that exist.
+        const run = () => spawnSync('sh', ['-c', listing], { cwd: staging, encoding: 'utf8' });
+        expect(run().status).toBe(0);
+        realFs.writeFileSync(path.join(staging, 'stage/app-data/backups-photo\nnotes'), 'three');
+        const failed = run();
+        expect(failed.status).not.toBe(0);
+        expect(failed.stderr).toContain('newline');
+      } finally {
+        realFs.rmSync(staging, { recursive: true, force: true });
+      }
+    });
+
     it('archives as root with numeric owners, the data read-only, special files and backups folders left out', async () => {
       await expect(service.archiveBackupAsRoot(urn, 'backup-kimai-1792500000000')).resolves.toBe(
         '/data/backups/.backup-staging/ci-marketplace/kimai/backup-kimai-1792500000000/out/backup.tar.gz',
@@ -2228,7 +2251,9 @@ describe('DockerService', () => {
       ]);
       const script = args[17] as string;
       expect(script).toContain('! -type b ! -type c ! -type p ! -type s');
-      expect(script).toContain('-path "./app-data/*backups*" -prune');
+      // The hard-link check, the archive and the byte count must walk the same folders.
+      expect(script.match(/-type d -name backups -prune/g)).toHaveLength(3);
+      expect(script).not.toContain('*backups*');
       expect(script).toContain('tar -czf /out/backup.tar.gz --numeric-owner --no-recursion -T /tmp/entries');
       // The figure is the count of the gzip tar starts, not tar's own: tar's ran at two to three times the data.
       expect(script).toContain('/proc/$pid/task/$pid/children');

@@ -115,3 +115,31 @@ describe('phonePlan', () => {
     }
   });
 });
+
+describe('Companion Hub release identity', () => {
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop-release.yml'), 'utf8');
+  const guard = workflow.match(/RELEASE_TAG: [^\n]+\n +run: \|\n((?: {10}[^\n]*\n)+)/)?.[1];
+
+  it('pairs the product name with a bare version in both apps and the tag on GitHub', () => {
+    for (const app of ['desktop', 'mobile']) {
+      const config = JSON.parse(fs.readFileSync(path.join(repoRoot, 'packages', app, 'src-tauri/tauri.conf.json'), 'utf8'));
+      expect(config.productName).toBe('Companion Hub');
+      expect(config.version).toMatch(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+    }
+    expect(workflow).toContain('name: "Companion Hub Desktop ${{ inputs.tag }}');
+  });
+
+  it.each(['v0.3.28', 'v1.2.3-rc.1', '1.2.3', 'v1.02.3', 'v01.2.3', 'v1.2.03', 'v1.2.3.4', 'v1.2.3\nother', 'v1.2.3-rc..1'])(
+    'checks %j at dispatch and in the phone planner',
+    (tag) => {
+      if (!guard) throw new Error('Missing release dispatch guard');
+      const valid = tag === 'v0.3.28' || tag === 'v1.2.3-rc.1';
+      const result = spawnSync('bash', ['-c', guard], {
+        env: { ...process.env, RELEASE_ENVIRONMENT: 'production', RELEASE_REF: 'refs/heads/dev', RELEASE_TAG: tag },
+      });
+      expect(result.status).toBe(valid ? 0 : 1);
+      if (valid) expect(phonePlan('always', tag).build).toBe(true);
+      else expect(() => phonePlan('always', tag)).toThrow(PlanError);
+    },
+  );
+});

@@ -1,4 +1,7 @@
 import path from 'node:path';
+import { HttpStatus } from '@nestjs/common';
+import { TranslatableError } from '@/common/error/translatable-error';
+import { assertMinimumHubVersion } from './minimum-hub-version';
 import { extractAppUrn } from '@/common/helpers/app-helpers';
 import type { ConfigurationService } from '@/core/config/configuration.service';
 import type { AppStore } from '@/core/database/drizzle/types';
@@ -237,14 +240,28 @@ export class AppStoreFilesManager {
     }
   }
 
-  public async getDockerComposeJson(appUrn: AppUrn) {
-    const { appRepoDir } = this.getAppPaths(appUrn);
+  // The catalog can change while a request waits in the queue. Only the config beside
+  // the files we are about to install is authoritative, including for a signed bundle.
+  private async assertBundleCompatible(appUrn: AppUrn, dir: string) {
+    const file = path.join(dir, 'config.json');
+    const config = (await this.filesystem.isWithin(file, dir)) ? await this.filesystem.readJsonFile<Record<string, unknown>>(file) : null;
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+      throw new TranslatableError('APP_ERROR_INVALID_CONFIG', { id: appUrn }, HttpStatus.CONFLICT);
+    }
+    assertMinimumHubVersion(appUrn, config.min_hub_version ?? config.min_cihub_version, this.configuration.getConfig().version, this.logger);
+  }
 
-    const dockerComposePath = path.join(appRepoDir, 'docker-compose.json');
+  public async getDockerComposeJson(appUrn: AppUrn, options?: { forInstall?: boolean }) {
+    const { appRepoDir } = this.getAppPaths(appUrn);
+    // A later sync can replace the browsing copy while the checked files are waiting to install.
+    const dir = options?.forInstall ? ((await this.findSignedBundle(appUrn)) ?? appRepoDir) : appRepoDir;
+    if (options?.forInstall) await this.assertBundleCompatible(appUrn, dir);
+
+    const dockerComposePath = path.join(dir, 'docker-compose.json');
 
     let content = null;
     try {
-      if (await this.filesystem.isWithin(dockerComposePath, appRepoDir)) {
+      if (await this.filesystem.isWithin(dockerComposePath, dir)) {
         content = await this.filesystem.readJsonFile(dockerComposePath);
       }
     } catch (error) {
@@ -273,6 +290,7 @@ export class AppStoreFilesManager {
 
     // Before anything is deleted.
     const signedBundle = await this.findSignedBundle(appUrn);
+    await this.assertBundleCompatible(appUrn, signedBundle ?? appRepoDir);
 
     // Each step below reports failure by returning false (ENOSPC, EACCES), never by throwing. They
     // used to be ignored, so a full disk produced a half-copied app folder and an update that went

@@ -55,3 +55,5 @@ Rolling notes on the CI-Hub agent workflow. See [session worksheets](sessions/RE
 - 2026-12-31 — [Shared Hub controls](sessions/2026-12-31-hub-shared-ui-feedback.md) checks named Tailwind utilities with caller overrides and compares the alignment of paired fields in Chromium.
 
 - 2026-12-31 — [Native icon targets](sessions/2026-12-31-native-icon-targets-feedback.md) verifies focus and fixed-height controls against shared sizing.
+
+- 2027-01-01 — [App versions and backups](sessions/2027-01-01-app-versions-and-backups-feedback.md) checks the running version after a refusal and restores files after removing the original test data.

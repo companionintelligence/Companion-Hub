@@ -33,6 +33,7 @@ import { MarketplaceService } from '../marketplace/marketplace.service';
 import { ImageSizeService } from '../marketplace/image-size.service';
 import { ReposHelpers } from '../app-stores/repos.helpers';
 import { AppStoreService } from '../app-stores/app-store.service';
+import { assertMinimumHubVersion } from '../app-stores/minimum-hub-version';
 import { AppEventsQueue, appEventResultSchema, appEventSchema } from '../queue/entities/app-events';
 import { QUEUE_UNAVAILABLE_CODE } from '../queue/queue.constants';
 import type { QueueMessageMeta } from '../queue/queue.entity';
@@ -2117,6 +2118,12 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
       throw new TranslatableError('APP_ERROR_APP_NOT_FOUND', { id: appUrn }, HttpStatus.NOT_FOUND);
     }
 
+    // A reinstall of an existing row only reapplies settings and starts the installed copy.
+    // A fresh install or retry will actually take the store's files.
+    if (!reinstall) {
+      assertMinimumHubVersion(appUrn, appInfo.min_hub_version, this.config.getConfig().version, this.logger);
+    }
+
     // From here on the form holds the settings as they are saved. An installed app keeps its own listing
     // until it is updated, so a field the store has dropped since counts too.
     const installed = existingApp ? await this.appFilesManager.getInstalledAppInfo(appUrn) : null;
@@ -2284,7 +2291,6 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
       return this.dispatchStart({ appUrn });
     }
 
-    // min_hub_version enforcement intentionally disabled until Hub semver stabilizes (post-CIHub migration).
     type InstallRow = { id: number; status: string; port: number | null; exposedLocal: boolean };
     let installRecord: InstallRow | undefined = existingApp
       ? { id: existingApp.id, status: existingApp.status, port: existingApp.port, exposedLocal: existingApp.exposedLocal }
@@ -3794,7 +3800,9 @@ export class AppLifecycleService implements OnApplicationBootstrap, OnModuleDest
       }
     }
 
-    // min_hub_version enforcement intentionally disabled until Hub semver stabilizes (post-CIHub migration).
+    // Check the target after download and before writing the row or asking a worker to stop the app.
+    const target = await this.marketplaceService.getAppUpdateInfo(appUrn);
+    assertMinimumHubVersion(appUrn, target?.minHubVersion, this.config.getConfig().version, this.logger);
 
     await this.appRepository.updateAppById(app.id, { status: 'updating' });
 

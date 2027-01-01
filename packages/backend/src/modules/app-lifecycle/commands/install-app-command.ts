@@ -134,7 +134,7 @@ export class InstallAppCommand extends AppLifecycleCommand {
 
     let composeToInstallContent: unknown;
     try {
-      const composeToInstall = await marketplaceService.getDockerComposeJson(appUrn);
+      const composeToInstall = await marketplaceService.getDockerComposeJson(appUrn, { forInstall: true });
       if (!composeToInstall.content) {
         throw new Error(`Invalid marketplace compose payload for ${appUrn}`);
       }

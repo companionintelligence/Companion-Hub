@@ -40,7 +40,8 @@ type PortalCatalogApp = {
   available?: boolean;
   cihub_app_version?: number;
   cihub_version?: number;
-  min_hub_version?: number | null;
+  min_hub_version?: string | null;
+  min_cihub_version?: string | null;
   exposable?: boolean;
   no_gui?: boolean;
   dynamic_config?: boolean;
@@ -91,6 +92,7 @@ const CACHED_CATALOG_FIELDS: Record<keyof PortalCatalogApp, true> = {
   cihub_app_version: true,
   cihub_version: true,
   min_hub_version: true,
+  min_cihub_version: true,
   exposable: true,
   no_gui: true,
   dynamic_config: true,
@@ -106,6 +108,14 @@ const CACHED_CATALOG_FIELDS: Record<keyof PortalCatalogApp, true> = {
 };
 
 const CACHED_CATALOG_FIELD_NAMES = Object.keys(CACHED_CATALOG_FIELDS) as (keyof PortalCatalogApp)[];
+
+// An empty declaration is invalid. Keep malformed values distinguishable from an absent
+// requirement while retaining the listing, so install and update return the compatibility error.
+function portalMinimum(app: PortalCatalogApp): string | undefined {
+  const value = app.min_hub_version ?? app.min_cihub_version;
+  if (value == null) return undefined;
+  return typeof value === 'string' ? value : '';
+}
 
 function cacheableCatalogRow(app: PortalCatalogApp): PortalCatalogApp {
   const row: Record<string, unknown> = {};
@@ -133,7 +143,7 @@ export type PortalCatalogEntry = {
   available: boolean;
   cihub_app_version: number;
   version: string;
-  min_hub_version?: number | null;
+  min_hub_version?: string | null;
   priceModel?: string | null;
 };
 
@@ -161,7 +171,7 @@ type CatalogFetchResult = {
 export type PortalCatalogUpdateInfo = {
   latestVersion: number;
   latestDockerVersion: string;
-  minHubVersion: number | null;
+  minHubVersion: string | null;
 };
 
 @Injectable()
@@ -268,7 +278,7 @@ export class PortalCatalogService {
       cihub_app_version:
         typeof app.cihub_app_version === 'number' ? app.cihub_app_version : typeof app.cihub_version === 'number' ? app.cihub_version : 1,
       version: typeof app.version === 'string' ? app.version : '0.0.1',
-      min_hub_version: typeof app.min_hub_version === 'number' ? app.min_hub_version : null,
+      min_hub_version: portalMinimum(app) ?? null,
       priceModel: typeof app.priceModel === 'string' ? app.priceModel : undefined,
     };
   }
@@ -577,6 +587,7 @@ export class PortalCatalogService {
       version: typeof app.version === 'string' ? app.version : 'latest',
       cihub_app_version:
         typeof app.cihub_app_version === 'number' ? app.cihub_app_version : typeof app.cihub_version === 'number' ? app.cihub_version : 1,
+      min_hub_version: portalMinimum(app),
       source: typeof app.source === 'string' ? app.source : 'https://companionintelligence.com',
       website: typeof app.website === 'string' ? app.website : undefined,
       supported_architectures: app.supported_architectures?.length ? app.supported_architectures : ['amd64', 'arm64'],

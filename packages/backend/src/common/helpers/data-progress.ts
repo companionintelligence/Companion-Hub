@@ -159,7 +159,7 @@ export async function fileBytes(file: string): Promise<number | null> {
  * The size of the regular files under `dir`. Links are not followed and what cannot be read counts as
  * nothing, so this is an estimate for a progress figure, never the basis of a decision.
  */
-export async function directoryBytes(dir: string, skip?: (entry: string) => boolean): Promise<number> {
+export async function directoryBytes(dir: string, skip?: (entry: string, isDirectory: boolean) => boolean): Promise<number> {
   let total = 0;
   const queue = [dir];
 
@@ -170,7 +170,7 @@ export async function directoryBytes(dir: string, skip?: (entry: string) => bool
     for (const entry of entries) {
       const full = `${current}/${entry.name}`;
 
-      if (skip?.(full)) continue;
+      if (skip?.(full, entry.isDirectory())) continue;
 
       if (entry.isDirectory()) {
         queue.push(full);

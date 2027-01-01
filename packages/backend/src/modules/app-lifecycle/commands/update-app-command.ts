@@ -112,7 +112,7 @@ export class UpdateAppCommand extends AppLifecycleCommand {
     let composeToInstall: Awaited<ReturnType<MarketplaceService['getDockerComposeJson']>>;
     let toInstall: ReturnType<typeof parseInstalledComposeJson>;
     try {
-      composeToInstall = await marketplaceService.getDockerComposeJson(appUrn);
+      composeToInstall = await marketplaceService.getDockerComposeJson(appUrn, { forInstall: true });
       toInstall = parseInstalledComposeJson(composeToInstall.content, securityGrantsFor(appUrn));
     } catch (err) {
       logger.error(`Error parsing docker-compose.yml for app ${appUrn} from marketplace repository. Are you running the latest version of CI Hub?`);

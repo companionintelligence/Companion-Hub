@@ -35,7 +35,7 @@ export const PHONE_PATHS = [
 export const PHONE_TAG_PREFIX = 'mobile-v';
 export const MODES = ['auto', 'always', 'skip'];
 
-const RELEASE_TAG = /^v(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
+const RELEASE_TAG = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
 const PHONE_TAG = /^mobile-v(\d+)\.(\d+)\.(\d+)$/;
 const COMMIT = /^([0-9a-f]{7,40}|HEAD)$/;
 

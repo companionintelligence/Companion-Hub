@@ -1126,7 +1126,7 @@ export class DockerService {
    * Archives a staged backup as root, with the app's live data in it as `app-data/`: numeric owners and
    * modes as the app left them, so a restore of it ({@link extractBackupAppDataAsRoot}) puts back a
    * database owned by its own user rather than by the Hub. The archive has the layout of every other
-   * backup. Left out of the data, as the Hub's own copy leaves them out: any path with `backups` in it,
+   * backup. Left out of the data, as the Hub's own copy leaves them out: folders named exactly `backups`,
    * and device nodes, pipes and sockets, which hold no data and which a restore refuses. A device node
    * in particular must never travel: restored, it would open a host disk to its owner.
    *
@@ -1168,10 +1168,14 @@ export class DockerService {
             [
               'set -e',
               'cd /stage',
-              'if [ -n "$(find ./app-data -mindepth 1 -path "./app-data/*backups*" -prune -o \\( -type f -o -type l \\) -links +1 -print | head -n 1)" ]; then echo "the data holds hard links, which a restore refuses" >&2; exit 3; fi',
-              '{ find . -path ./app-data -prune -o -print; echo ./app-data; find ./app-data -mindepth 1 -path "./app-data/*backups*" -prune -o ! -type b ! -type c ! -type p ! -type s -print; } > /tmp/entries',
+              'if [ -n "$(find ./app-data -mindepth 1 -type d -name backups -prune -o \\( -type f -o -type l \\) -links +1 -print | head -n 1)" ]; then echo "the data holds hard links, which a restore refuses" >&2; exit 3; fi',
+              // BusyBox tar reads one path per line. A newline could silently turn a file into two
+              // other entries. Refuse that archive before converting the NUL-separated list for tar.
+              '{ find . -path ./app-data -prune -o -print0; find ./app-data -type d -name backups -prune -o ! -type b ! -type c ! -type p ! -type s -print0; } > /tmp/entries0',
+              'if ! tr -d "\\n" < /tmp/entries0 | cmp -s /tmp/entries0 -; then echo "cannot archive a filename with a newline" >&2; exit 3; fi',
+              'tr "\\000" "\\n" < /tmp/entries0 > /tmp/entries',
               // What tar will read, for the progress figure. Worth no failure: the backup goes on without a total.
-              'total=$(find ./app-data -mindepth 1 -path "./app-data/*backups*" -prune -o -type f -exec stat -c %s {} + | awk \'{s+=$1} END {print s+0}\') || total=0',
+              "total=$(find ./app-data -mindepth 1 -type d -name backups -prune -o -type f -exec stat -c %s {} + | awk '{s+=$1} END {print s+0}') || total=0",
               'tar -czf /out/backup.tar.gz --numeric-owner --no-recursion -T /tmp/entries & pid=$!',
               `${followTarProgress(`/out/${HELPER_PROGRESS_FILE}`, '$total', 'compressor')} wait "$pid"`,
               'chown "$1" /out/backup.tar.gz',

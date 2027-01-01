@@ -662,7 +662,7 @@ describe('MarketplaceService', () => {
       portalCatalog.getUpdateInfoForUrn.mockReturnValue({
         latestVersion: 2,
         latestDockerVersion: '2026.8.23',
-        minHubVersion: null,
+        minHubVersion: 'v0.3.31',
       });
 
       const result = await service.getAppInfoFromAppStore('ci-memory:ci-marketplace' as any);
@@ -670,6 +670,7 @@ describe('MarketplaceService', () => {
       expect(result).toMatchObject({
         version: '2026.8.23',
         cihub_app_version: 2,
+        min_hub_version: 'v0.3.31',
       });
     });
   });
@@ -747,6 +748,41 @@ describe('MarketplaceService', () => {
         latestVersion: 42,
         latestDockerVersion: '2026.7.17.1',
       });
+    });
+
+    it.each([
+      ['v0.3.9', 'v0.3.31', 'v0.3.31'],
+      ['v0.3.31', 'v0.3.9', 'v0.3.31'],
+      ['v0.3.31', '', ''],
+      ['invalid', 'v0.3.31', 'invalid'],
+    ])('keeps both constraints on a matching release with local %j and Portal %j', async (local, portal, expected) => {
+      appStoreService.getAllAppStores.mockResolvedValue([
+        { slug: 'ci-marketplace', name: 'CI Marketplace', url: 'http://portal', enabled: true, type: 'ci_cloud_api', branch: 'main' } as never,
+      ]);
+      await service.initialize();
+      const urn = 'ci-memory:ci-marketplace';
+      const version = { latestVersion: 42, latestDockerVersion: '1.0.0' };
+      portalCatalog.isCiMarketplaceUrn.mockReturnValue(true);
+      portalCatalog.getUpdateInfoForUrn.mockReturnValue({ ...version, minHubVersion: portal });
+      spies.getAppUpdateInfo.mockResolvedValue({ ...version, minHubVersion: local });
+      spies.getAppInfoFromAppStore.mockResolvedValue({ id: 'ci-memory', urn, cihub_app_version: 42, version: '1.0.0', min_hub_version: local });
+      await expect(service.getAppUpdateInfo(urn)).resolves.toMatchObject({ minHubVersion: expected });
+      await expect(service.getAppInfoFromAppStore(urn)).resolves.toMatchObject({ min_hub_version: expected });
+    });
+
+    it('fills in a missing local minimum from the same version without overriding a present one', async () => {
+      appStoreService.getAllAppStores.mockResolvedValue([
+        { slug: 'ci-marketplace', name: 'CI Marketplace', url: 'http://portal', enabled: true, type: 'ci_cloud_api', branch: 'main' } as never,
+      ]);
+      await service.initialize();
+      const urn = 'ci-memory:ci-marketplace';
+      const version = { latestVersion: 42, latestDockerVersion: '2026.7.17.1' };
+      portalCatalog.isCiMarketplaceUrn.mockReturnValue(true);
+      portalCatalog.getUpdateInfoForUrn.mockReturnValue({ ...version, minHubVersion: 'v0.3.31' });
+      spies.getAppUpdateInfo.mockResolvedValue({ ...version, minHubVersion: null });
+      await expect(service.getAppUpdateInfo(urn)).resolves.toMatchObject({ minHubVersion: 'v0.3.31' });
+      spies.getAppUpdateInfo.mockResolvedValue({ ...version, minHubVersion: 'v0.3.32' });
+      await expect(service.getAppUpdateInfo(urn)).resolves.toMatchObject({ minHubVersion: 'v0.3.32' });
     });
 
     it('keeps local repo version when portal catalog is not newer', async () => {

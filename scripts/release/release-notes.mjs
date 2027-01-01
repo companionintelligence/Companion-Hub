@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 export const NOTES_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../docs/release-notes');
 
 // The tag rule of check-release-inputs, so a path can never stand in for a version.
-const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
+const VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
 
 export class NotesError extends Error {}
 

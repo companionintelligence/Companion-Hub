@@ -155,6 +155,33 @@ describe('the signed app list', () => {
     await expect(manager.isSignedByCompanion(URN)).resolves.toBe(true);
   });
 
+  it('checks the signed minimum again before an update stops or replaces the installed app', async () => {
+    const files = appFiles(1);
+    files['config.json'] = text(JSON.stringify({ id: APP, name: 'Notes', cihub_app_version: 1, min_hub_version: 'v0.3.31' }));
+    serve(files, signList({ [APP]: [listed(files, 1)] }));
+    await expect(download()).resolves.toMatchObject({ success: true });
+    await write(synced('config.json'), '{}');
+    await write(installed('config.json'), 'before');
+    vi.stubEnv('CI_HUB_BUILD_VERSION', 'v0.3.30');
+    try {
+      await expect(manager.getDockerComposeJson(URN, { forInstall: true })).rejects.toThrow('APP_ERROR_MIN_HUB_VERSION');
+      await expect(manager.copyAppFromRepoToInstalled(URN)).rejects.toThrow('APP_ERROR_MIN_HUB_VERSION');
+      expect(await fs.promises.readFile(installed('config.json'), 'utf-8')).toBe('before');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('preflights the compose file from the same signed bundle as the version check after another catalog sync', async () => {
+    const files = appFiles(1);
+    serve(files, signList({ [APP]: [listed(files, 1)] }));
+    await expect(download()).resolves.toMatchObject({ success: true });
+    await write(synced('docker-compose.json'), '{"services":[{"image":"newer:2"}]}');
+    const candidate = await manager.getDockerComposeJson(URN, { forInstall: true });
+    expect(candidate.content).toEqual(JSON.parse(files['docker-compose.json'].toString()));
+    expect((await manager.getDockerComposeJson(URN)).content).toEqual({ services: [{ image: 'newer:2' }] });
+  });
+
   it('installs what was checked even when the catalog sync has written other files since', async () => {
     const files = appFiles(1);
     serve(files, signList({ [APP]: [listed(files, 1)] }));

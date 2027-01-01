@@ -46,16 +46,12 @@ import {
 const appDataCopyOptions = (appDataDir: string): fs.CopyOptions => ({
   recursive: true,
   verbatimSymlinks: true,
-  // Judged on the path inside the app's data folder: the folder itself may live under a path that
-  // contains "backups" (a volume mounted at /mnt/backups), and excluding it excluded everything.
-  filter: (src) => !path.relative(appDataDir, src).includes('backups'),
+  // cp never descends into a skipped folder. Check only the entry itself and never follow a link.
+  filter: (src) => src === appDataDir || path.basename(src) !== 'backups' || fs.promises.lstat(src).then((stat) => !stat.isDirectory()),
 });
 
-/**
- * The same rule for a walk that meets one entry at a time and never enters what it skips: a path inside
- * the data folder holds "backups" exactly when one of its names does.
- */
-const leftOutOfBackups = (entry: string) => path.basename(entry).includes('backups');
+// Keep the unreadable-file check and the progress total in step with cp and archiveBackupAsRoot.
+const leftOutOfBackups = (entry: string, isDirectory: boolean) => isDirectory && path.basename(entry) === 'backups';
 
 /** A backup the Hub made and may have to go back to: its file and what was in it when it was made. */
 export interface RollbackBackup {

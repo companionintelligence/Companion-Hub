@@ -24,6 +24,7 @@ import {
   marketplaceScreenshotPath,
   portalScreenshotPath,
 } from './app-media.helpers';
+import { stricterMinimum } from '../app-stores/minimum-hub-version';
 import { MarketplaceCacheBus } from './marketplace-cache.bus';
 import { CATALOG_PAGE_SIZE } from './catalog-page-size';
 
@@ -179,11 +180,17 @@ export class MarketplaceService implements OnModuleInit {
     const portalAppVersion = Number(portal.latestVersion ?? 0);
     const dockerChanged = Boolean(portal.latestDockerVersion && portal.latestDockerVersion !== info.version);
     const portalNewer = portalAppVersion > localAppVersion || (portalAppVersion === localAppVersion && dockerChanged);
-    if (!portalNewer) return info;
+    if (!portalNewer) {
+      if (portalAppVersion === localAppVersion && portal.minHubVersion != null) {
+        return { ...info, min_hub_version: stricterMinimum(info.min_hub_version, portal.minHubVersion) ?? undefined };
+      }
+      return info;
+    }
     return {
       ...info,
       version: portal.latestDockerVersion || info.version,
       cihub_app_version: Math.max(localAppVersion, portalAppVersion),
+      min_hub_version: portal.minHubVersion ?? info.min_hub_version,
     };
   }
 
@@ -565,6 +572,9 @@ export class MarketplaceService implements OnModuleInit {
     const dockerChanged = Boolean(portalInfo.latestDockerVersion && portalInfo.latestDockerVersion !== localInfo.latestDockerVersion);
     const portalNewer = portalVersion > localVersion || (portalVersion === localVersion && dockerChanged);
     if (!portalNewer) {
+      if (portalVersion === localVersion && portalInfo.minHubVersion != null) {
+        return { ...localInfo, minHubVersion: stricterMinimum(localInfo.minHubVersion, portalInfo.minHubVersion) };
+      }
       return localInfo;
     }
 
@@ -601,10 +611,10 @@ export class MarketplaceService implements OnModuleInit {
     return store.copyDataDir(appUrn, envMap);
   }
 
-  public async getDockerComposeJson(appUrn: AppUrn) {
+  public async getDockerComposeJson(appUrn: AppUrn, options?: { forInstall?: boolean }) {
     const { store } = this.getStoreFromUrn(appUrn);
     if (!store) throw new Error(`Store not found for ${appUrn}`);
-    return store.getDockerComposeJson(appUrn);
+    return store.getDockerComposeJson(appUrn, options);
   }
 
   public async getConfigJson(appUrn: AppUrn) {
