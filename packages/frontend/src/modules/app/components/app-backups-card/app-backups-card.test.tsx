@@ -81,6 +81,16 @@ describe('AppBackupsCard', () => {
     h.download.mockResolvedValue({ response: { ok: true, status: 200 } });
   });
 
+  it('guides owners to encrypted copies even before their first backup', async () => {
+    h.list.mockResolvedValue(listOf([]));
+    mount(card());
+    expect(await screen.findByText('BACKUPS_LIST_EMPTY')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('APP_BACKUP_ENCRYPTED_TITLE'));
+    expect(screen.getByText('cihub recovery')).toBeVisible();
+    expect(screen.getByText(URN)).toBeVisible();
+    expect(h.backup).not.toHaveBeenCalled();
+  });
+
   describe('the list', () => {
     it('shows each backup with its size and date, and how many there are', async () => {
       mount(card());

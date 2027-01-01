@@ -292,6 +292,14 @@ export const AppBackupsCard = ({ appUrn, appName, status }: AppBackupsCardProps)
             </Button>
           </div>
         ) : null}
+        <details className="mt-4 text-sm text-muted-foreground">
+          <summary className="cursor-pointer text-foreground">{t('APP_BACKUP_ENCRYPTED_TITLE')}</summary>
+          <p className="mt-2">{t('APP_BACKUP_ENCRYPTED_GUIDE')}</p>
+          <code className="mt-2 block select-all">cihub recovery</code>
+          <p className="mt-1 break-all">
+            {t('APP_BACKUP_ENCRYPTED_ID')} <code className="select-all">{appUrn}</code>
+          </p>
+        </details>
       </CardContent>
 
       <Dialog open={pending !== null} onOpenChange={closeDialog}>

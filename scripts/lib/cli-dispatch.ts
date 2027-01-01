@@ -4,6 +4,8 @@
  * Handlers are imported from the module that owns them rather than through a shared surface,
  * so adding a command touches this file and that module only.
  */
+import { readHubApiKeySource, resolveHubApiBase } from '../public-web-cli.js';
+import { resolveHubContext } from './hub-context.js';
 import { runCatalogLogin, runCatalogLogout, runCatalogSubmit } from './catalog-submit.js';
 import {
   normalizeCliArgs,
@@ -25,6 +27,7 @@ import { printConfig, setupHub, startHub } from './cli-lifecycle.js';
 import { runModelsCommand, runPublicWebCommand, setMcpState } from './cli-models.js';
 import { runFleetCommand } from './cli-fleet.js';
 import { runComposeRefreshCommand } from './cli-compose-refresh.js';
+import { runRecoveryCommand } from './cli-recovery.js';
 import { runPoolCommand } from './cli-pool.js';
 import { runPullImageCommand } from './hub-image.js';
 import { confirmDestructiveAction } from './cli-prompt.js';
@@ -81,6 +84,14 @@ export async function runCli(rawArgs: string[]) {
 
   if (first === 'setup') {
     await setupHub(resolveEnvFromArgs(args.slice(1)));
+    return;
+  }
+
+  if (first === 'recovery') {
+    await runRecoveryCommand(args.slice(1), () => {
+      const { envFile } = resolveHubContext('prod');
+      return { base: resolveHubApiBase(envFile), key: readHubApiKeySource(envFile).key };
+    });
     return;
   }
 

@@ -99,6 +99,11 @@ view. It is a label only: nothing is hidden, sorted or blocked by it.
 - Store cards read the processors from the listing. Portal's alternatives don't name them, so
   `MarketplaceService.getStoreAlternatives` adds them from the catalog in memory, or from the last synced one.
 
+## Encrypted app copies
+
+The shared app Backups card shows the app ID and the host command for [scheduled encrypted copies](../CLI.md#scheduled-encrypted-copies).
+Expanding the instructions does not stop the app, access the passphrase or request a backup. The host CLI manages the plan and the encrypted repository. The browser continues to upload and restore ordinary Hub archives.
+
 ## Hub status gate
 
 `packages/frontend/src/components/hub-status/hub-status.tsx` blocks the Tauri UI until the Hub API is healthy. **iOS/Android** (the thin-client app, including `ios:dev` / `android:dev`) skip this local-Hub gate and go to `/connect` until a remote Hub is chosen. **Mac / Linux / Windows** (browser or desktop Tauri) always set up a Hub the normal way — registration, login, onboarding. Do not send those clients to cloud connect.
