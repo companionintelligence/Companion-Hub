@@ -5,7 +5,7 @@
 > **Key paths:** `packages/frontend/src/components/hub-status/`, `packages/frontend/src/modules/`, `packages/frontend/src/lib/`
 > **Commands:** `cd packages/frontend && pnpm test`, `pnpm run local` (root, port 5004/5005)
 > **Owner persona:** code-quality + maintainability
-> **Last updated:** 2026-12-31 (shared controls, Home status labels and Settings navigation)
+> **Last updated:** 2027-01-01 (private activities on Home)
 > **Related:** docs/system/desktop.md, docs/DESKTOP-UI-ARCHITECTURE.md, docs/system/e2e.md
 
 ---
@@ -34,6 +34,10 @@ Settings keeps its tabs in one scrollable strip. Longer translations can overflo
 The header already names the Hub and links to Resources. Home reads CPU, disk and system memory from the same system query as the layout. A measured zero has an accessible progress value. A missing measurement has a dash and any available platform guidance. When a refresh fails, Home shows the previous snapshot with its timestamp and a retry for the failed query. The app list and the system figures can each recover independently.
 
 The grid and list use the same installed apps and keep their search when switching views. Both pair a status label with its icon (`src/modules/dashboard/components/simple-app-tile.test.tsx`). App names, identifiers and reported addresses are searchable. Search changes the displayed apps only. Batch actions keep the full installation scope and confirmation dialog. Setup, pending requests, the install queue and domain restart warnings stay outside search. Guest tiles keep their own layout and address controls.
+
+Private activities appears for signed-in users with a supported official installation. **Check setup** asks the Hub for availability, pool status and cloud policy. It checks each running app’s public `/companion-activities.json` marker for a matching app identifier and protocol version 1, without credentials, redirects or a referrer. Serve that file as JSON and allow cross-origin reads of this public file only. An absent, blocked or old marker leaves that app unavailable. Results expire after one minute and reset when the installation changes.
+
+**Continue in Memory** opens the verified Memory origin at `/places#activities`. No activity data, account token or model prompt travels in that link. The other apps and optional models can each be unavailable while Memory remains usable. Routing information describes Hub settings at the time of the check. It cannot guarantee that a specific model will answer. See `src/modules/dashboard/components/activity-card.test.tsx` for coverage.
 
 ## Dashboard scroll
 

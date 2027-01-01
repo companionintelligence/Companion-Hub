@@ -16,6 +16,7 @@ import { useAppContext } from '@/context/app-context';
 import { BatchActionsMenu } from '../components/batch-actions-menu';
 import { CompactSystemStat } from '../components/compact-system-stat';
 import { HorizontalAppList } from '../components/horizontal-app-list';
+import { ActivityCard } from '../components/activity-card';
 import { PoolSetupCard } from '../components/pool-setup-card';
 import { QueuedInstallsIndicator } from '../components/queued-installs-indicator';
 import { useInstallQueue } from '@/modules/app/helpers/use-install-queue';
@@ -202,6 +203,7 @@ export default () => {
 
         {/* Hub Pool: an invite while this Hub has no peers, or a prompt when another Hub asked to join. Renders nothing otherwise. */}
         <PoolSetupCard />
+        {!appsError && <ActivityCard apps={installedApps} />}
 
         <div className="min-w-0">
           <QueuedInstallsIndicator queue={installQueue} isLoading={installQueueLoading} />
