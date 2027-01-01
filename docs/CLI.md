@@ -521,6 +521,51 @@ demo-webui     Exited (1) 2 minutes ago
 
 ---
 
+## Scheduled encrypted copies
+
+On the Mac or Linux computer running Companion Hub, install [restic](https://restic.readthedocs.io/en/stable/020_installation.html) and tar. Open the app's **Backups → Schedule encrypted copies** and copy its app ID. Run `cihub recovery` for the commands.
+
+A copy briefly stops a running app. Choose a quiet time. This protects one Hub app archive, including its app data, settings and supported project-owned Docker volumes. Back up external mounts, shared media outside the app, external services and Hub itself separately. The existing local archive stays subject to Hub's own retention and remains unencrypted. Keep those files and the host's temporary storage private. Allow free space for another full archive while copying.
+
+1. Mount your existing storage and create an empty directory dedicated to this app. Keep it outside the app's own data.
+2. Put a strong random passphrase in a separate file you own. Set its permissions to `0600` and keep a second copy offline. Anyone with the repository and this passphrase can read the archive, including its secrets. Losing the passphrase can make the copy unrecoverable.
+3. In a private directory, save a file such as `albums.json`. Replace the app ID and both paths. Keep the plan outside the repository. Only the path to the passphrase belongs here.
+
+```json
+{
+  "appUrn": "albums:ci-marketplace",
+  "repository": "/mnt/backup/albums",
+  "passwordFile": "/home/me/.albums-key",
+  "everyHours": 24,
+  "keep": 7
+}
+```
+
+```sh
+cihub recovery plan albums.json
+cihub recovery init albums.json
+cihub recovery watch albums.json
+```
+
+`init` creates the encrypted repository once. `watch` runs immediately and then every 24 hours in this example. Set `everyHours` to 1–168 and `keep` to 1–365. Keep the foreground process running under your service manager, monitor its output and restart it after any plan change. Missed slots during a long operation are skipped. A failed attempt reports an error and the next scheduled slot retries. For an existing scheduler, run `cihub recovery run albums.json` once per invocation instead. Use only one scheduler per app.
+
+Each run checks the destination before making a new Hub backup. It [stores the archive with restic](https://restic.readthedocs.io/en/stable/040_backup.html), reads it back, compares its SHA-256 and checks the archive for the required app folders. Only then can a copy replace the oldest verified copy. An interrupted job can leave an unverified snapshot outside this retention count. Review those with restic before [reclaiming space](https://restic.readthedocs.io/en/stable/060_forget.html).
+
+### Check the drive and restore a copy
+
+Bring the drive, passphrase file, plan and CLI to the replacement computer. Update the two absolute paths. The original Hub can be offline. Do not run `init` again.
+
+```sh
+cihub recovery check albums.json
+cihub recovery list albums.json
+cihub recovery restore albums.json FULL_SNAPSHOT_ID /private/recovered-albums.tar.gz
+```
+
+`check` reads every stored pack. `list` shows the times and full IDs of verified copies. `restore` [reads the chosen archive](https://restic.readthedocs.io/en/stable/050_restore.html) into a private directory, rechecks it, then creates an owner-only file. Choose an unused path on a private filesystem with hard-link support. Existing files stay untouched.
+
+On a replacement Hub, install the same app from the same store. Restoring replaces that app's data. Keep any current data safe before continuing. Upload the archive from **Backups** and choose **Restore** on that copy. Above 1 GiB, place the file directly under `backups/<store-id>/<app-name>/` in the Hub data directory with read access for Hub. Check the restored database, media and source permissions before resuming writes. Delete the temporary plaintext archive when you have finished. An archive check alone cannot show that a particular app will start or that its external services still work.
+
+
 ## MCP
 
 ```bash

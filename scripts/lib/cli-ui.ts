@@ -238,6 +238,7 @@ const commandSections: { title: string; entries: CommandEntry[] }[] = [
   {
     title: 'App lifecycle',
     entries: [
+      { command: `${BASE_COMMAND} recovery`, description: 'Schedule encrypted app backups, check integrity and recover a copy' },
       { command: `${BASE_COMMAND} app list`, description: 'List managed Docker containers' },
       { command: `${BASE_COMMAND} app status [name]`, description: 'Show container status with ports (color-coded)' },
       { command: `${BASE_COMMAND} app logs <name> [--tail N]`, description: 'Stream container logs' },
