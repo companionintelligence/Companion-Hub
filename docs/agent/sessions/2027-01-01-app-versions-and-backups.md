@@ -26,3 +26,11 @@ archives. Previously omitted data must come from another copy.
   initial timeout in a signed-release test. See the pull request for the workspace results.
 
 [Backend behavior](../../system/backend.md) · [Session feedback](2027-01-01-app-versions-and-backups-feedback.md)
+
+## Follow-up review
+
+Five new cases failed on the first two commits. Seven focused checks now pass. The tests cover
+conflicting stale minimums, legacy and malformed declarations, a replaced compose file after a signed
+download, and a newline in a filename that previously became two different archive entries. The
+BusyBox round trip still preserved all three expected files. The public catalog replay retained 540
+minimums after the changes.

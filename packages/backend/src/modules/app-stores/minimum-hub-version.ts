@@ -5,6 +5,14 @@ import { TranslatableError } from '@/common/error/translatable-error';
 import { runningHubVersion } from '@/core/build-info/hub-build-info';
 import type { LoggerService } from '@/core/logger/logger.service';
 
+/** On a matching release, neither the replica nor the cached listing may relax the other.
+ * Preserve invalid declarations so the lifecycle guard rejects them. */
+export function stricterMinimum(local: string | null | undefined, portal: string | null): string | null {
+  if (local == null) return portal;
+  if (portal == null || !semver.valid(local)) return local;
+  return !semver.valid(portal) || semver.gt(portal, local) ? portal : local;
+}
+
 /** The image stamp takes precedence over the install's often stale CI_HUB_VERSION. */
 export function assertMinimumHubVersion(appUrn: AppUrn, minimum: unknown, declaredVersion: string, logger: LoggerService): void {
   if (minimum === null || minimum === undefined) return;

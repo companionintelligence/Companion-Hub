@@ -1169,7 +1169,11 @@ export class DockerService {
               'set -e',
               'cd /stage',
               'if [ -n "$(find ./app-data -mindepth 1 -type d -name backups -prune -o \\( -type f -o -type l \\) -links +1 -print | head -n 1)" ]; then echo "the data holds hard links, which a restore refuses" >&2; exit 3; fi',
-              '{ find . -path ./app-data -prune -o -print; echo ./app-data; find ./app-data -mindepth 1 -type d -name backups -prune -o ! -type b ! -type c ! -type p ! -type s -print; } > /tmp/entries',
+              // BusyBox tar reads one path per line. A newline could silently turn a file into two
+              // other entries. Refuse that archive before converting the NUL-separated list for tar.
+              '{ find . -path ./app-data -prune -o -print0; find ./app-data -type d -name backups -prune -o ! -type b ! -type c ! -type p ! -type s -print0; } > /tmp/entries0',
+              'if ! tr -d "\\n" < /tmp/entries0 | cmp -s /tmp/entries0 -; then echo "cannot archive a filename with a newline" >&2; exit 3; fi',
+              'tr "\\000" "\\n" < /tmp/entries0 > /tmp/entries',
               // What tar will read, for the progress figure. Worth no failure: the backup goes on without a total.
               "total=$(find ./app-data -mindepth 1 -type d -name backups -prune -o -type f -exec stat -c %s {} + | awk '{s+=$1} END {print s+0}') || total=0",
               'tar -czf /out/backup.tar.gz --numeric-owner --no-recursion -T /tmp/entries & pid=$!',

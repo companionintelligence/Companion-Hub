@@ -172,6 +172,16 @@ describe('the signed app list', () => {
     }
   });
 
+  it('preflights the compose file from the same signed bundle as the version check after another catalog sync', async () => {
+    const files = appFiles(1);
+    serve(files, signList({ [APP]: [listed(files, 1)] }));
+    await expect(download()).resolves.toMatchObject({ success: true });
+    await write(synced('docker-compose.json'), '{"services":[{"image":"newer:2"}]}');
+    const candidate = await manager.getDockerComposeJson(URN, { forInstall: true });
+    expect(candidate.content).toEqual(JSON.parse(files['docker-compose.json'].toString()));
+    expect((await manager.getDockerComposeJson(URN)).content).toEqual({ services: [{ image: 'newer:2' }] });
+  });
+
   it('installs what was checked even when the catalog sync has written other files since', async () => {
     const files = appFiles(1);
     serve(files, signList({ [APP]: [listed(files, 1)] }));

@@ -24,6 +24,7 @@ import {
   marketplaceScreenshotPath,
   portalScreenshotPath,
 } from './app-media.helpers';
+import { stricterMinimum } from '../app-stores/minimum-hub-version';
 import { MarketplaceCacheBus } from './marketplace-cache.bus';
 import { CATALOG_PAGE_SIZE } from './catalog-page-size';
 
@@ -180,8 +181,8 @@ export class MarketplaceService implements OnModuleInit {
     const dockerChanged = Boolean(portal.latestDockerVersion && portal.latestDockerVersion !== info.version);
     const portalNewer = portalAppVersion > localAppVersion || (portalAppVersion === localAppVersion && dockerChanged);
     if (!portalNewer) {
-      if (portalAppVersion === localAppVersion && !info.min_hub_version && portal.minHubVersion) {
-        return { ...info, min_hub_version: portal.minHubVersion };
+      if (portalAppVersion === localAppVersion && portal.minHubVersion != null) {
+        return { ...info, min_hub_version: stricterMinimum(info.min_hub_version, portal.minHubVersion) ?? undefined };
       }
       return info;
     }
@@ -571,8 +572,8 @@ export class MarketplaceService implements OnModuleInit {
     const dockerChanged = Boolean(portalInfo.latestDockerVersion && portalInfo.latestDockerVersion !== localInfo.latestDockerVersion);
     const portalNewer = portalVersion > localVersion || (portalVersion === localVersion && dockerChanged);
     if (!portalNewer) {
-      if (portalVersion === localVersion && !localInfo.minHubVersion && portalInfo.minHubVersion) {
-        return { ...localInfo, minHubVersion: portalInfo.minHubVersion };
+      if (portalVersion === localVersion && portalInfo.minHubVersion != null) {
+        return { ...localInfo, minHubVersion: stricterMinimum(localInfo.minHubVersion, portalInfo.minHubVersion) };
       }
       return localInfo;
     }

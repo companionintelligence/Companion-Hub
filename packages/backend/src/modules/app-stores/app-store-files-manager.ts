@@ -253,15 +253,15 @@ export class AppStoreFilesManager {
 
   public async getDockerComposeJson(appUrn: AppUrn, options?: { forInstall?: boolean }) {
     const { appRepoDir } = this.getAppPaths(appUrn);
-    if (options?.forInstall) {
-      await this.assertBundleCompatible(appUrn, (await this.findSignedBundle(appUrn)) ?? appRepoDir);
-    }
+    // A later sync can replace the browsing copy while the checked files are waiting to install.
+    const dir = options?.forInstall ? ((await this.findSignedBundle(appUrn)) ?? appRepoDir) : appRepoDir;
+    if (options?.forInstall) await this.assertBundleCompatible(appUrn, dir);
 
-    const dockerComposePath = path.join(appRepoDir, 'docker-compose.json');
+    const dockerComposePath = path.join(dir, 'docker-compose.json');
 
     let content = null;
     try {
-      if (await this.filesystem.isWithin(dockerComposePath, appRepoDir)) {
+      if (await this.filesystem.isWithin(dockerComposePath, dir)) {
         content = await this.filesystem.readJsonFile(dockerComposePath);
       }
     } catch (error) {

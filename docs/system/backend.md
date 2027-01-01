@@ -227,7 +227,9 @@ When copying app data, the Hub skips directories named exactly `backups` at any 
 the data folder. It keeps ordinary files such as `photos/backups-from-phone.jpg` and
 `client/backups`, as well as folders such as `my-backups`. The permission check, progress
 estimate, ordinary copy, and root archive helper use this rule. It also applies to backups
-made for rollback. Existing archives cannot recover files that an earlier copy omitted.
+made for rollback. The root helper refuses filenames containing a newline because BusyBox tar
+cannot represent them in a line-delimited list. Existing archives cannot recover files that an
+earlier copy omitted.
 
 Backups carry the named volumes. `BackupManager` asks Docker for the volumes compose created for
 the app's project and puts each in the archive as `volumes/<key>.tar`, next to `app-data`, `app`
@@ -256,10 +258,13 @@ Most of the time the list is the one the Hub got last time. The sync therefore s
 ## Minimum Hub version for an app
 
 The store list, app details, and update metadata carry the optional `min_hub_version` string.
+A legacy `min_cihub_version` also counts. For the same release, the stricter minimum from the
+local copy and Portal wins. Invalid minimums stay invalid through the cache.
 When a fresh install or an update needs a newer Hub, the API returns a conflict (409) before it
 queues the operation. Update the Hub first, then retry. You can still start an installed copy.
 The worker checks the downloaded config before stopping a running app and again before replacing
-files. When a signed bundle is available, the worker checks the config in that bundle.
+files. When a signed bundle is available, the worker checks both the config and the compose
+file in that bundle. Catalog sync can replace the browsing copy independently.
 
 `assertMinimumHubVersion` compares semantic versions using the image stamp. On an unstamped
 image it uses the configured Hub version. An invalid minimum or an unknown running version
