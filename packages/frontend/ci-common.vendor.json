@@ -51,7 +51,7 @@
       "source": "packages/config/bin/lint-canon.ts",
       "dest": "packages/frontend/scripts/lint-canon.mjs",
       "stamp": "js",
-      "sha256": "4ed6ce3e8debc0e031aeb4982371d3ca05e20c7c744ef9d3e70e7e2989a3b124",
+      "sha256": "ed46761c7f6bbb0985b72fd577f96788cfcf47f35f103b1baa30f5cff7be5b2d",
       "mark": "vendored-from: @companionintelligence/config@1.10.0 packages/config/bin/lint-canon.ts",
       "ref": "c651d88f3ad9d038070c79c0909952fd30a7f139"
     },

@@ -106,6 +106,13 @@ function stamp(entry, raw) {
   }
   if (entry.stamp === 'js') {
     let text = raw.toString('utf8');
+    // The standalone Hub ships tokens beside the linter. Only change its fallback
+    // lookup so --tokens and lint-canon.config.json still take precedence.
+    if (entry.source === 'packages/config/bin/lint-canon.ts') {
+      text = text
+        .replace("resolve('@companionintelligence/tokens/tokens.json')", "resolve('../src/styles/tokens.json')")
+        .replace('the installed @companionintelligence/tokens package (config depends on it)', 'the Hub copy in src/styles/tokens.json');
+    }
     let shebang = '';
     if (text.startsWith('#!')) {
       const nl = text.indexOf('\n');

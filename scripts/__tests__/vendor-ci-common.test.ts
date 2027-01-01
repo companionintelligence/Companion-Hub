@@ -53,3 +53,11 @@ describe('vendor-ci-common license notice', () => {
     expect(() => execFileSync(process.execPath, [resolve(repoRoot, 'scripts/vendor-ci-common.mjs'), '--check'], { stdio: 'pipe' })).not.toThrow();
   });
 });
+
+it('finds the vendored token file without a registry package or an explicit path', () => {
+  const lint = resolve(repoRoot, 'packages/frontend/scripts/lint-canon.mjs');
+  const target = resolve(repoRoot, 'packages/frontend/src/styles/globals.css');
+  const output = execFileSync(process.execPath, [lint, target], { cwd: repoRoot, encoding: 'utf8' });
+
+  expect(output.replaceAll('\\', '/')).toContain('(packages/frontend/src/styles/tokens.json)');
+});

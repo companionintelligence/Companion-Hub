@@ -23,7 +23,7 @@ packages/frontend/
 
 ## Shared controls and spacing
 
-Hub reads the CI Common color schemes, corner radii, type and spacing from the token files pinned in `packages/frontend/ci-common.vendor.json`. Use the vendored `ci-icon-button.css` via `Button size="icon"` and give each control a localized accessible name. Keep all four token entries and the design linter on the same release. Update their refs, then run `node scripts/vendor-ci-common.mjs --from ../CI-Common --package @companionintelligence/tokens` and repeat with `--package @companionintelligence/config`. Run `node scripts/vendor-ci-common.mjs --check` to verify the copies.
+Hub reads the CI Common color schemes, corner radii, type and spacing from the token files pinned in `packages/frontend/ci-common.vendor.json`. Use the vendored `ci-icon-button.css` via `Button size="icon"` and give each control a localized accessible name. Keep all four token entries and the design linter on the same release. The vendor script points the linter’s default token lookup at the local JSON file so public checkouts need no package credentials. Update their refs, then run `node scripts/vendor-ci-common.mjs --from ../CI-Common --package @companionintelligence/tokens` and repeat with `--package @companionintelligence/config`. Run `node scripts/vendor-ci-common.mjs --check` to verify the copies.
 
 Use `CardTitle` with its optional `icon` for section headings. The icon stays decorative and the heading retains its text. Fields share their focus and surface styles in `src/components/ui/field-styles.ts`. The built-in padding on a card responds to the viewport. `src/lib/utils.test.ts` covers how compact overrides combine with these utilities.
 
