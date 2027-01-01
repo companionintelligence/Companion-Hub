@@ -2228,7 +2228,9 @@ describe('DockerService', () => {
       ]);
       const script = args[17] as string;
       expect(script).toContain('! -type b ! -type c ! -type p ! -type s');
-      expect(script).toContain('-path "./app-data/*backups*" -prune');
+      // The hard-link check, the archive and the byte count must walk the same folders.
+      expect(script.match(/-type d -name backups -prune/g)).toHaveLength(3);
+      expect(script).not.toContain('*backups*');
       expect(script).toContain('tar -czf /out/backup.tar.gz --numeric-owner --no-recursion -T /tmp/entries');
       // The figure is the count of the gzip tar starts, not tar's own: tar's ran at two to three times the data.
       expect(script).toContain('/proc/$pid/task/$pid/children');

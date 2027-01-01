@@ -223,6 +223,12 @@ restart. The one thing a chmod still does on drvfs is set or clear the Windows r
 which shows as a file with no write bits. The sweep used to clear it on every prepare; now a file a
 container makes read-only stays read-only, to root as well, until something chmods it back.
 
+When copying app data, the Hub skips directories named exactly `backups` at any depth under
+the data folder. It keeps ordinary files such as `photos/backups-from-phone.jpg` and
+`client/backups`, as well as folders such as `my-backups`. The permission check, progress
+estimate, ordinary copy, and root archive helper use this rule. It also applies to backups
+made for rollback. Existing archives cannot recover files that an earlier copy omitted.
+
 Backups carry the named volumes. `BackupManager` asks Docker for the volumes compose created for
 the app's project and puts each in the archive as `volumes/<key>.tar`, next to `app-data`, `app`
 and `user-config`. A restore checks that every volume can go back, and reads each archive through

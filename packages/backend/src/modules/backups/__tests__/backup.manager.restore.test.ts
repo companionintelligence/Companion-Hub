@@ -411,6 +411,24 @@ describe.skipIf(!hasTar)('BackupManager (real filesystem and tar)', () => {
       await expect(fs.promises.readFile(path.join(mounted, 'file.txt'), 'utf8')).resolves.toBe('on-the-backups-volume');
     });
 
+    it('round trips files and folders containing "backups" while pruning only actual backups directories', async () => {
+      const kept = ['photos/backups-from-phone.jpg', 'client/my-backups/notes.txt', 'client/backups'];
+      for (const relative of [...kept, 'photos/backups/old.tar.gz']) {
+        const file = path.join(appDataDir, relative);
+        await fs.promises.mkdir(path.dirname(file), { recursive: true });
+        await fs.promises.writeFile(file, relative);
+      }
+
+      const { filename } = await manager.backupApp(appUrn);
+      await fs.promises.rm(appDataDir, { recursive: true, force: true });
+      await manager.restoreApp(appUrn, filename);
+
+      for (const relative of kept) {
+        await expect(fs.promises.readFile(path.join(appDataDir, relative), 'utf8')).resolves.toBe(relative);
+      }
+      await expect(fs.promises.access(path.join(appDataDir, 'photos/backups'))).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
     it('still leaves out a backups folder inside the data folder', async () => {
       await fs.promises.mkdir(path.join(appDataDir, 'backups'), { recursive: true });
       await fs.promises.writeFile(path.join(appDataDir, 'backups', 'old.tar.gz'), 'x');
@@ -523,7 +541,16 @@ describe.skipIf(!hasTar)('BackupManager (real filesystem and tar)', () => {
       });
     });
 
-    // A backup leaves out every path with "backups" in it, so what is unreadable there never needs root.
+    it.skipIf(!canEnforcePermissions)('checks the helper before stopping for unreadable files with backups in their names', async () => {
+      const file = path.join(appDataDir, 'backups-from-phone.jpg');
+      await fs.promises.writeFile(file, 'keep me');
+      await fs.promises.chmod(file, 0o000);
+      docker.privilegedHelperAvailable.mockResolvedValue(false);
+
+      await expect(manager.assertBackupPossible(appUrn)).rejects.toThrow('Nothing was stopped');
+      expect(docker.privilegedHelperAvailable).toHaveBeenCalledWith(appUrn);
+    });
+
     it.skipIf(!canEnforcePermissions)('does not ask about the helper for unreadable files a backup leaves out', async () => {
       const skipped = path.join(appDataDir, 'data', 'backups', 'old.db');
       await fs.promises.mkdir(path.dirname(skipped), { recursive: true });

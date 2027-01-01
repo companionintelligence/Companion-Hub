@@ -390,7 +390,7 @@ export class FilesystemService {
    */
   async findUnreadable(
     dirPath: string,
-    options: { maxEntries?: number; maxFound?: number; skip?: (entry: string) => boolean } = {},
+    options: { maxEntries?: number; maxFound?: number; skip?: (entry: string, isDirectory: boolean) => boolean } = {},
   ): Promise<string[]> {
     const maxEntries = options.maxEntries ?? 2000;
     const maxFound = options.maxFound ?? 5;
@@ -420,13 +420,12 @@ export class FilesystemService {
       for (const name of names) {
         if (seen >= maxEntries || found.length >= maxFound) break;
         const full = path.join(dir, name);
-        if (options.skip?.(full)) continue;
         seen++;
 
         try {
           const stat = await fs.promises.lstat(full);
 
-          if (stat.isSymbolicLink()) continue;
+          if (stat.isSymbolicLink() || options.skip?.(full, stat.isDirectory())) continue;
 
           if (stat.isDirectory()) {
             queue.push(full);
