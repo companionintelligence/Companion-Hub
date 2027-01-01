@@ -35,16 +35,51 @@ describe('curated-models (TOON catalog)', () => {
   const byId = new Map(CURATED_MODELS.map((m) => [m.id, m]));
   const llms = CURATED_MODELS.filter((m) => m.modality === 'llm');
 
-  it('decodes the full catalog (150 Ollama LLMs + 42 Lemonade LLMs + 14 vLLM LLMs + 79 oMLX LLMs + voice + embeddings) with unique ids', () => {
-    expect(llms.filter((m) => m.backend === 'ollama').length).toBe(150);
+  it('decodes the full catalog (186 Ollama LLMs + 42 Lemonade LLMs + 14 vLLM LLMs + 79 oMLX LLMs + voice + embeddings) with unique ids', () => {
+    expect(llms.filter((m) => m.backend === 'ollama').length).toBe(186);
     expect(llms.filter((m) => m.backend === 'lemonade').length).toBe(42);
     expect(llms.filter((m) => m.backend === 'vllm').length).toBe(14);
     expect(llms.filter((m) => m.backend === 'omlx').length).toBe(79);
-    expect(llms.length).toBe(285);
+    expect(llms.length).toBe(321);
     // 4 Ollama embeddings + 2 Lemonade embeddings (v1.5, recommended; v1, kept for existing indexes).
     expect(CURATED_MODELS.filter((m) => m.modality === 'embedding').length).toBe(6);
     expect(CURATED_MODELS.filter((m) => m.modality === 'tts' || m.modality === 'stt').length).toBe(3);
     expect(new Set(CURATED_MODELS.map((m) => m.id)).size).toBe(CURATED_MODELS.length);
+  });
+
+  it('uses the selected GGUF build for context, download size and input support', () => {
+    const builds = [
+      // The parser supports tools and thinking. Neither Mistral build includes an image projector.
+      ['mistral-5-flash-422b', 'mistral-5-flash:422b-a24b-q4_K_M', 1_048_576, 24.1, true, false, true, false],
+      ['mistral-5-nano-95b', 'mistral-5-nano:95b-a7b-q4_K_M', 1_048_576, 6.7, true, false, true, false],
+      ['inkling-2-mini-26b', 'inkling-2-mini:26b-a5b-iq4_NL', 1_048_576, 5.4, true, true, true, false],
+      ['nemotron-3-5-bolt-e2b', 'nemotron-3.5-bolt:e2b-q4_K_M', 65_536, 2, true, false, true, false],
+      ['nemotron-3-5-bolt-74b', 'nemotron-3.5-bolt:74b-a9b-iq2', 262_144, 9, true, true, true, false],
+      ['lfm3-audio-2b', 'lfm3-audio:2b-q4_K_M', 128_000, 1.7, false, false, true, true],
+      ['lfm3-omni-2b', 'lfm3-omni:2b-q4_K_M', 128_000, 1.7, false, true, true, true],
+      ['minicpm-v4-6-1b', 'minicpm-v4.6:q4_K_M', 262_144, 1, true, true, true, false],
+      ['granite4-7b-a1b-h', 'granite4:7b-a1b-h', 1_048_576, 1, false, false, true, false],
+      ['phi4-mini-reasoning-3-8b', 'phi4-mini-reasoning:3.8b-q4_K_M', 131_072, 3.8, false, false, true, false],
+    ] as const;
+    for (const [id, backendModelId, contextWindow, activeParameterScale, reasoning, vision, tools, audio] of builds) {
+      const input = ['text', ...(vision ? ['image'] : []), ...(audio ? ['audio'] : [])];
+      expect(GGUF_KV_GEOMETRY[id]?.contextLength, id).toBe(contextWindow);
+      expect(fileMb(id), id).toBeGreaterThan(0);
+      expect(byId.get(id), id).toMatchObject({
+        backend: 'ollama',
+        backendModelId,
+        activeParameterScale,
+        requirements: { diskMb: fileMb(id) },
+        runtime: { contextWindow, input, reasoning },
+        metadata: { capabilities: { reasoning, vision, tools, audio } },
+      });
+    }
+    for (const size of [2, 4, 9, 27]) {
+      const molmo = byId.get(`molmoweb2-${size}b`);
+      expect(molmo?.backendModelId).toBe(`molmoweb2:${size}b-q4_K_M`);
+      expect(molmo?.metadata?.capabilities).toEqual({ reasoning: false, vision: true, tools: false, audio: false });
+      expect(molmo?.runtime.contextWindow).toBe(262_144);
+    }
   });
 
   it('includes the newly verified local Ollama models with accurate tags and capabilities', () => {
@@ -622,10 +657,19 @@ describe('curated-models (TOON catalog)', () => {
       expect(m.requirements.diskMb, `${m.id} diskMb`).toBeGreaterThan(0);
       expect(m.runtime.memoryFootprintMb, `${m.id} footprint`).toBeGreaterThan(0);
     }
-    // Ollama LLM tags are the bare `family:size` default (the q4_K_M build ollama pulls by default).
+    // Only these explicit local builds opt out of the Ollama q4_K_M default.
+    const otherQuants: Record<string, string> = {
+      'muse-glimmer-1.5:30b-q4_K': 'q4_K_S',
+      'inkling-2-mini:26b-a5b-iq4_NL': 'iq4_NL',
+      'nemotron-3.5-bolt:74b-a9b-iq2': 'iq2_XXS',
+      'bonsai-2:2b-q2_0': 'q2_0',
+      'bonsai-2:4b-q2_0': 'q2_0',
+      'bonsai-2:9b-q2_0': 'q2_0',
+      'bonsai-2:27b-q2_0': 'q2_0',
+    };
     for (const m of llms.filter((m) => m.backend === 'ollama')) {
       expect(m.backendModelId, `${m.id} tag`).toContain(':');
-      expect(m.runtime.quantization).toBe('q4_K_M');
+      expect(m.runtime.quantization, m.id).toBe(otherQuants[m.backendModelId] ?? 'q4_K_M');
     }
     // Lemonade LLM tags are the exact registry key from server_models.json (no colon-tag convention).
     for (const m of llms.filter((m) => m.backend === 'lemonade')) {
@@ -658,7 +702,7 @@ describe('curated-models (TOON catalog)', () => {
     expect(byId.get('nomic-embed-text')?.requirements.minEngineVersion).toBeUndefined();
 
     const withMinimum = CURATED_MODELS.filter((m) => m.requirements.minEngineVersion !== undefined);
-    expect(withMinimum).toHaveLength(58);
+    expect(withMinimum).toHaveLength(77);
     for (const m of withMinimum) {
       expect(m.backend, m.id).toBe('ollama');
       expect(m.backendModelId, m.id).not.toMatch(/^hf\.co\//);
