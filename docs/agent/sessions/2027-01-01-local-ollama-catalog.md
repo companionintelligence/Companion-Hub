@@ -9,8 +9,9 @@ On 2027-01-01 Codex compared [Ollama’s local search](https://ollama.com/search
 - Checked manifest sizes, config blobs, parser support and GGUF headers. Generated memory geometry with `scripts/catalog/gen-kv-geometry.ts --only`. Each new file size includes ancillary layers. No model weights were installed or evaluated.
 - The 36-row registry check found 28 passes and eight warnings for versions above 0.40.19. [Version filter tests](../../../packages/backend/src/modules/inference/__tests__/ollama-version-filter.test.ts) cover the cutoffs. No fleet pin changed.
 - The full registry check reported 239 passes, 38 warnings, 42 skipped Lemonade rows and two existing failures. Hugging Face refused the sharded GGUF pulls for `glm-5-2` and `inkling`. The new Inkling 2 Mini tag is a separate official Ollama build.
-- The recommendation sweep covered 251 profiles. First choices were unchanged. The other top-five entries changed on 52 profiles.
-- Six AMD tests failed on unmodified dev on Apple Silicon. The Ryzen test fixture inherited ARM budgeting. Pinning its simulated CPU to x64 preserved the expected model IDs, download, fit and pin assertions. All 2,115 inference tests and 126 catalog checker tests passed.
+- Verified that the two-bit Bonsai and Bolt builds use the existing sub-Q4 fallback rule when intelligence scores tie. The new ordering tests failed before extending the quantization table. See [model registry tests](../../../packages/backend/src/modules/inference/__tests__/model-registry.service.test.ts).
+- The recommendation sweep covered 251 profiles. First choices were unchanged. The other top-five entries changed on 48 profiles.
+- Six AMD tests failed on unmodified dev on Apple Silicon. The Ryzen test fixture inherited ARM budgeting. Pinning its simulated CPU to x64 preserved the expected model IDs, download, fit and pin assertions. All 2,117 inference tests and 126 catalog checker tests passed.
 
 ## Reproduction
 
