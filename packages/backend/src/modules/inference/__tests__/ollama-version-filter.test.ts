@@ -72,6 +72,23 @@ describe('Ollama catalog rows against an Ollama too old to download them', () =>
     expect(old.has('gemma4-e2b-lemonade')).toBe(true);
   });
 
+  it('offers the newest local builds only once the serving Ollama can pull each one', async () => {
+    const boundaries = [
+      ['0.40.22', ['nemotron-3-5-bolt-e2b']],
+      ['0.40.24', ['molmoweb2-2b', 'molmoweb2-4b', 'molmoweb2-9b', 'molmoweb2-27b']],
+      ['0.40.25', ['muse-glimmer-1-5-30b', 'mistral-5-flash-422b', 'mistral-5-nano-95b']],
+    ] as const;
+    for (const version of ['0.40.19', '0.40.21', '0.40.22', '0.40.23', '0.40.24', '0.40.25']) {
+      const ids = offeredIds((await registryAgainstOllama(version)).registry);
+      expect(ids.has('inkling-2-mini-26b'), version).toBe(true);
+      for (const [min, models] of boundaries) {
+        for (const id of models) {
+          expect(ids.has(id), `${id} on ${version}`).toBe(ollamaVersionAtLeast(version, min));
+        }
+      }
+    }
+  });
+
   it('recommends no Gemma 4 to the laptop on 0.30.8, where 0.30.9 recommends it', async () => {
     const recommended = async (version: string) =>
       (await registryAgainstOllama(version)).registry

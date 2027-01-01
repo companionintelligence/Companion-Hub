@@ -64,10 +64,21 @@ const CPU_ONLY_MAX_PARAMETER_SCALE = 14; // billions of parameters
 const MAX_RECOMMENDED_LLMS = 5;
 
 // Quant preference between equal-size models: q8 is effectively lossless, fp16 is wasteful for no
-// real gain, sub-q4 (q3) is a last resort. Higher = preferred.
-const QUANT_QUALITY_RANK: Record<string, number> = { q8_0: 6, q6_K: 5, q5_K_M: 4, q4_K_M: 3, fp16: 2, q3_K_M: 1 };
-const SUB_Q4_QUANTS = new Set(['q3_K_M']);
-const QUANT_SUFFIX_RE = /-(fp16|q8_0|q6_K|q5_K_M|q4_K_M|q3_K_M)$/;
+// real gain, sub-q4 (q2 or q3) is a last resort. Higher = preferred.
+const QUANT_QUALITY_RANK: Record<string, number> = {
+  q8_0: 6,
+  q6_K: 5,
+  q5_K_M: 4,
+  q4_K_M: 3,
+  q4_K_S: 3,
+  iq4_NL: 3,
+  fp16: 2,
+  q3_K_M: 1,
+  q2_0: 0,
+  iq2_XXS: 0,
+};
+const SUB_Q4_QUANTS = new Set(['q3_K_M', 'q2_0', 'iq2_XXS']);
+const QUANT_SUFFIX_RE = /-(fp16|q8_0|q6_K|q5_K_M|q4_K_M|q4_K_S|iq4_NL|q3_K_M|q2_0|iq2_XXS)$/;
 
 // Size classes (billions of params) so the recommended list can span small/medium/large instead of
 // clustering at the top end — the installer should surface a useful range the hardware can run.

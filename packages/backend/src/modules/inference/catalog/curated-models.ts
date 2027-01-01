@@ -15,8 +15,8 @@ import { GGUF_KV_GEOMETRY } from './kv-geometry.generated';
 // row per model. Every family + size is verified to exist on ollama.com/library (checked 2026-05, rows
 // from `laguna-xs-2-1` through `medgemma1-5-thinking` added 2026-07-27, whole table re-audited and
 // corrected 2026-07-27 — see PR description for the full audit writeup and its caveats) and the catalog
-// lists only the bare `model:size` default tag (the guaranteed-pullable q4_K_M build), with documented
-// exceptions: rows whose backendModelId carries a `namespace/model:tag` shape (e.g.
+// normally uses a q4_K_M build. Explicit GGUF tags can carry their own quant in the last column.
+// Rows whose backendModelId carries a `namespace/model:tag` shape (e.g.
 // `gabegoodhart/minimax-m2`, `bjoernb/gemma4-26b-think`, `jordimurgo/medgemma1.5-thinking`) pull a
 // community quant/fine-tune from an individual publisher rather than the official library — quality and
 // provenance are that publisher's, not vetted the way official-library rows are; and rows like
@@ -210,7 +210,7 @@ import { GGUF_KV_GEOMETRY } from './kv-geometry.generated';
 //   name            display name
 //   purpose         general | coding | reasoning
 //   params          parameter count in billions (best-fit ranking + CPU size cap)
-//   gb              real default (q4_K_M) on-disk size in GB — requirements are anchored to this
+//   gb              on-disk size of the selected build in GB — requirements are anchored to this
 //   tier            lowest hardware tier the size is surfaced as a default recommendation for
 //   ctxK            context window in thousands of tokens (blank → default 128K)
 //   creator         model creator / lab
@@ -225,6 +225,7 @@ import { GGUF_KV_GEOMETRY } from './kv-geometry.generated';
 //   ramGb           optional: memory the model holds once loaded, less its KV cache and compute buffers,
 //                   in GB, measured on a running engine (see the 2026-09-30 note). Replaces `gb` for the
 //                   memory footprint and requirements, not for disk. Leave it blank unless measured.
+//   quant           optional registry file_type for an explicit GGUF build (defaults to q4_K_M)
 //
 // `intel`, `tps`, `ttft`, `e2e` are Artificial Analysis open-weights leaderboard figures (artificialanalysis.ai;
 // most re-verified 2026-07-27, a few pre-2026-05 rows left as unconfirmed where independent re-fetches gave
@@ -485,8 +486,19 @@ import { GGUF_KV_GEOMETRY } from './kv-geometry.generated';
 //     recommender read (`getModelsForTier`), out of the recommender, the vision default, `auto`, an app's default model and a utility model
 //     (`isRefusalAblated`), and is downloaded only when a person names it as a pull by catalog id. It carries no leaderboard or speed
 //     columns and no preference, and its tier flags are never `recommended` (only `available` at the high tier).
+//
+// 2027-01-01: 36 more builds from https://ollama.com/search?c=local&o=newest. The exact pull tags below matched
+// registry manifests, config blobs and GGUF headers. Context is in decimal thousands, including 65.536 for Bolt E2B.
+// The optional trailing quant records the actual file type when a portable GGUF uses another quant. Muse Glimmer 1.5
+// uses Q4_K_S, Inkling 2 Mini IQ4_NL, Bonsai 2 Q2_0 and Bolt 74B IQ2_XXS. No MLX, NVFP4 or cloud tags were added.
+// Read capabilities per build using Ollama v0.40.25 server/images.go, parsers and templates. Neither Mistral 5 build
+// has a vision projector or embedded vision layers. LFM3 Audio and Omni declare audio in their config. MolmoWeb2
+// disables tools and thinking. Phi-4 Mini Reasoning supports tools but has no separate thinking control.
+// At the fleet pin (0.40.19), the registry requires a newer engine for Bolt E2B (0.40.22), the four MolmoWeb2 builds
+// (0.40.24), Muse Glimmer 1.5 and both Mistral 5 builds (0.40.25). See ollama-version-filter.test.ts.
+// No weights loaded or performance scores inferred. The 251-profile recommendation sweep changed no first choice.
 const CATALOG_TOON = `
-llms[150|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,ramGb}:
+llms[186|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reason,vision,tools,audio,tps,ttft,e2e,ramGb,quant}:
   gemma4-e2b|gemma4:e2b|Gemma 4 E2B|general|2|7.2|cpu-only|128|Google|7.8|1|1|1|1|||
   gemma4-e4b|gemma4:e4b|Gemma 4 E4B|general|4|9.6|cpu-only|128|Google|8.9|1|1|1|1|63.2|0.84|40.4|4.26
   gemma4-12b|gemma4:12b|Gemma 4 12B|general|12|7.6|low|256|Google|14.2|1|1|1|0|114.2|2.46|24.4
@@ -637,6 +649,42 @@ llms[150|]{id,backendModelId,name,purpose,params,gb,tier,ctxK,creator,intel,reas
   k2-horizon-mova-36b|ifm/k2-horizon:36b-q4_K_M|K2 Horizon MoVA 36B A4B|reasoning|36|22.4|medium|512|IFM||1|0|1|0||||
   mellum2-1-12b|hf.co/JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:Q4_K_M|Mellum 2.1 12B A2.5B|coding|12|8.1|low|128|JetBrains||1|0|1|0||||
   hy3-295b|hf.co/AngelSlim/Hy3-GGUF:Q4_K_M|Hy3 295B A21B|general|295|182.3|high|256|Tencent||0|0|1|0||||
+  muse-glimmer-1-5-30b|muse-glimmer-1.5:30b-q4_K|Muse Glimmer 1.5 30B|general|30|19.2|medium|1048.576|Meta||1|1|1|0|||||q4_K_S
+  mistral-5-flash-422b|mistral-5-flash:422b-a24b-q4_K_M|Mistral 5 Flash 422B A24B|general|422|232.3|high|1048.576|Mistral||1|0|1|0||||
+  mistral-5-nano-95b|mistral-5-nano:95b-a7b-q4_K_M|Mistral 5 Nano 95B A7B|general|95|53|high|1048.576|Mistral||1|0|1|0||||
+  molmoweb2-2b|molmoweb2:2b-q4_K_M|MolmoWeb2 2B|general|2|2|cpu-only|262.144|Ai2||0|1|0|0||||
+  molmoweb2-4b|molmoweb2:4b-q4_K_M|MolmoWeb2 4B|general|4|3.4|cpu-only|262.144|Ai2||0|1|0|0||||
+  molmoweb2-9b|molmoweb2:9b-q4_K_M|MolmoWeb2 9B|general|9|6.6|low|262.144|Ai2||0|1|0|0||||
+  molmoweb2-27b|molmoweb2:27b-q4_K_M|MolmoWeb2 27B|general|27|17.7|medium|262.144|Ai2||0|1|0|0||||
+  inkling-2-mini-26b|inkling-2-mini:26b-a5b-iq4_NL|Inkling 2 Mini 26B A5B|general|26|19|medium|1048.576|Thinking Machines||1|1|1|0|||||iq4_NL
+  lfm3-audio-2b|lfm3-audio:2b-q4_K_M|LFM3 Audio 2B|general|1.7|1.7|cpu-only|128|Liquid AI||0|0|1|1||||
+  lfm3-omni-2b|lfm3-omni:2b-q4_K_M|LFM3 Omni 2B|general|1.7|2|cpu-only|128|Liquid AI||0|1|1|1||||
+  bonsai-2-2b|bonsai-2:2b-q2_0|Bonsai 2 2B|general|2|0.9|cpu-only|262.144|Prism ML||1|1|1|0|||||q2_0
+  bonsai-2-4b|bonsai-2:4b-q2_0|Bonsai 2 4B|general|4|1.6|cpu-only|262.144|Prism ML||1|1|1|0|||||q2_0
+  bonsai-2-9b|bonsai-2:9b-q2_0|Bonsai 2 9B|general|9|3.2|low|262.144|Prism ML||1|1|1|0|||||q2_0
+  bonsai-2-27b|bonsai-2:27b-q2_0|Bonsai 2 27B|general|27|8.3|medium|262.144|Prism ML||1|1|1|0|||||q2_0
+  nemotron-3-5-bolt-e2b|nemotron-3.5-bolt:e2b-q4_K_M|Nemotron 3.5 Bolt E2B|reasoning|2|4.1|low|65.536|NVIDIA||1|0|1|0||||
+  nemotron-3-5-bolt-74b|nemotron-3.5-bolt:74b-a9b-iq2|Nemotron 3.5 Bolt 74B A9B|reasoning|74|24.8|medium|262.144|NVIDIA||1|1|1|0|||||iq2_XXS
+  minicpm-v4-5-8b|minicpm-v4.5:q4_K_M|MiniCPM-V 4.5 8B|general|8|6.1|low|40.96|OpenBMB||1|1|1|0||||
+  minicpm-v4-6-1b|minicpm-v4.6:q4_K_M|MiniCPM-V 4.6 1B|general|1|1.6|cpu-only|262.144|OpenBMB||1|1|1|0||||
+  laguna-xs-2|laguna-xs.2:q4_K_M|Laguna XS.2|coding|33|23.1|medium|131.072|Poolside||1|0|1|0||||
+  medgemma1-5-4b|medgemma1.5:4b-it-q4_K_M|MedGemma 1.5 4B|general|4|3.3|cpu-only|131.072|Google||0|1|0|0||||
+  medgemma-4b|medgemma:4b-it-q4_K_M|MedGemma 4B|general|4|3.3|cpu-only|131.072|Google||0|1|0|0||||
+  medgemma-27b|medgemma:27b-it-q4_K_M|MedGemma 27B|general|27|17.4|medium|131.072|Google||0|1|0|0||||
+  cogito-2-1-671b|cogito-2.1:671b-q4_K_M|Cogito 2.1 671B|general|671|404.5|high|163.84|Deep Cogito||0|0|0|0||||
+  granite4-3b|granite4:3b|Granite 4 3B|general|3|2.1|cpu-only|131.072|IBM||0|0|1|0||||
+  granite4-3b-h|granite4:3b-h|Granite 4 3B-H|general|3|1.9|cpu-only|1048.576|IBM||0|0|1|0||||
+  granite4-7b-a1b-h|granite4:7b-a1b-h|Granite 4 7B-A1B-H|general|7|4.2|low|1048.576|IBM||0|0|1|0||||
+  granite4-32b-a9b-h|granite4:32b-a9b-h|Granite 4 32B-A9B-H|general|32|19.5|medium|1048.576|IBM||0|0|1|0||||
+  deepseek-v3-1-terminus-671b|deepseek-v3.1:671b-terminus-q4_K_M|DeepSeek V3.1 Terminus 671B|general|671|404.5|high|163.84|DeepSeek||1|0|1|0||||
+  mistral-small-3-2-24b|mistral-small3.2:24b-instruct-2506-q4_K_M|Mistral Small 3.2 24B|general|24|15.2|medium|131.072|Mistral||0|1|1|0||||
+  gemma3n-e2b|gemma3n:e2b-it-q4_K_M|Gemma 3n E2B|general|2|7.8|low|32.768|Google||0|1|0|0||||
+  magistral-small-24b|magistral:24b-small-2506-q4_K_M|Magistral Small 24B|reasoning|24|14.3|medium|40|Mistral||1|0|1|0||||
+  qwen2-5-vl-3b|qwen2.5vl:3b-q4_K_M|Qwen 2.5 VL 3B|general|3|3.2|cpu-only|128|Alibaba||0|1|0|0||||
+  qwen2-5-vl-7b|qwen2.5vl:7b-q4_K_M|Qwen 2.5 VL 7B|general|7|6|low|128|Alibaba||0|1|0|0||||
+  qwen2-5-vl-32b|qwen2.5vl:32b-q4_K_M|Qwen 2.5 VL 32B|general|32|21.2|medium|128|Alibaba||0|1|0|0||||
+  qwen2-5-vl-72b|qwen2.5vl:72b-q4_K_M|Qwen 2.5 VL 72B|general|72|48.7|high|128|Alibaba||0|1|0|0||||
+  phi4-mini-reasoning-3-8b|phi4-mini-reasoning:3.8b-q4_K_M|Phi-4 Mini Reasoning 3.8B|reasoning|3.8|3.2|cpu-only|131.072|Microsoft||0|0|1|0||||
 `;
 
 /** A decoded TOON row: every column mapped to its raw string cell (empty string when blank). */
@@ -706,6 +754,15 @@ const flag = (s: string | undefined): boolean => s === '1';
 // listed; they default to their full `params`. Values are approximate (vendor-stated
 // active sizes) and only need to be good enough for relative ranking.
 const MOE_ACTIVE_PARAMS_B: Record<string, number> = {
+  'mistral-5-flash-422b': 24.1, // mistral-5-flash:422b-a24b-q4_K_M
+  'mistral-5-nano-95b': 6.7, // mistral-5-nano:95b-a7b-q4_K_M
+  'inkling-2-mini-26b': 5.4, // inkling-2-mini:26b-a5b-iq4_NL
+  'nemotron-3-5-bolt-74b': 9, // nemotron-3.5-bolt:74b-a9b-iq2
+  'laguna-xs-2': 3, // laguna-xs.2:q4_K_M
+  'cogito-2-1-671b': 37, // cogito-2.1:671b-q4_K_M
+  'granite4-7b-a1b-h': 1, // granite4:7b-a1b-h
+  'granite4-32b-a9b-h': 9, // granite4:32b-a9b-h
+  'deepseek-v3-1-terminus-671b': 37, // deepseek-v3.1:671b-terminus-q4_K_M
   'qwen3-30b': 3, // Qwen3-30B-A3B
   'qwen3-235b': 22, // Qwen3-235B-A22B
   'gpt-oss-20b': 3.6, // GPT-OSS 20B (MoE)
@@ -821,6 +878,25 @@ const MOE_ACTIVE_PARAMS_B: Record<string, number> = {
 // blob each, no weights); the rows not listed name no `requires`. The six `hf.co/` rows come from Hugging Face's registry endpoint, which serves no such
 // field. Re-read it when a row is added or a tag is re-pushed: `scripts/catalog/check-rows.ts` prints each row's `requires`.
 const OLLAMA_MIN_VERSION: Record<string, string> = {
+  'muse-glimmer-1-5-30b': '0.40.25', // muse-glimmer-1.5:30b-q4_K
+  'mistral-5-flash-422b': '0.40.25', // mistral-5-flash:422b-a24b-q4_K_M
+  'mistral-5-nano-95b': '0.40.25', // mistral-5-nano:95b-a7b-q4_K_M
+  'molmoweb2-2b': '0.40.24', // molmoweb2:2b-q4_K_M
+  'molmoweb2-4b': '0.40.24', // molmoweb2:4b-q4_K_M
+  'molmoweb2-9b': '0.40.24', // molmoweb2:9b-q4_K_M
+  'molmoweb2-27b': '0.40.24', // molmoweb2:27b-q4_K_M
+  'inkling-2-mini-26b': '0.40.18', // inkling-2-mini:26b-a5b-iq4_NL
+  'lfm3-audio-2b': '0.40.13', // lfm3-audio:2b-q4_K_M
+  'lfm3-omni-2b': '0.40.13', // lfm3-omni:2b-q4_K_M
+  'bonsai-2-2b': '0.40.6', // bonsai-2:2b-q2_0
+  'bonsai-2-4b': '0.40.6', // bonsai-2:4b-q2_0
+  'bonsai-2-9b': '0.40.6', // bonsai-2:9b-q2_0
+  'bonsai-2-27b': '0.40.6', // bonsai-2:27b-q2_0
+  'nemotron-3-5-bolt-e2b': '0.40.22', // nemotron-3.5-bolt:e2b-q4_K_M
+  'nemotron-3-5-bolt-74b': '0.40.5', // nemotron-3.5-bolt:74b-a9b-iq2
+  'minicpm-v4-5-8b': '0.30.0', // minicpm-v4.5:q4_K_M
+  'minicpm-v4-6-1b': '0.30.0', // minicpm-v4.6:q4_K_M
+  'gemma3n-e2b': '0.40.0', // gemma3n:e2b-it-q4_K_M
   'gemma4-e2b': '0.30.9', // gemma4:e2b
   'gemma4-e4b': '0.30.9', // gemma4:e4b
   'gemma4-12b': '0.30.9', // gemma4:12b
@@ -898,7 +974,7 @@ function buildLlmModel(
     supportedPlatforms?: HostPlatform[];
   },
 ): CuratedModel {
-  // Per-row `quant` column (vLLM and Lemonade tables) wins; otherwise Ollama rows are
+  // The per-row `quant` column wins. Otherwise Ollama rows are
   // the q4_K_M default build, and vLLM serves the raw bf16 safetensors.
   const quantization = row.quant || (backend === 'vllm' ? 'bf16' : 'q4_K_M');
   const params = Number(row.params);

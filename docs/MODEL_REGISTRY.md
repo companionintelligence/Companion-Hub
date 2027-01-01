@@ -5,11 +5,8 @@ locally, mapped to hardware profiles so the onboarding flow (FTUE) and Settings 
 that actually fits the user's machine. Most rows are for Ollama. The catalog also has Lemonade, vLLM and
 oMLX rows and a few voice and embedding models.
 
-> **Status, 2026-11-27.** The catalog has 285 rows: 146 for Ollama, 41 for Lemonade, 13 for vLLM, 76 for oMLX and 9
-> extras (voice and embedding). Read the counts from the table headers in `curated-models.ts`
-> (`llms[146|]`, `llms[41|]`, `llms[13|]`, `llms[76|]`, `extras[9|]`) rather than from this page, which will drift.
-> The recommender, the pull check, the load check and the model the Hub downloads for an app were re-read
-> against v0.3.16 (`dev` has the same code) on the same date.
+[The catalog test](../packages/backend/src/modules/inference/__tests__/curated-models.test.ts) checks the five table counts.
+On 2027-01-01 the catalog contained 330 rows, including 186 Ollama LLMs, 42 Lemonade LLMs, 14 vLLM LLMs, 79 oMLX LLMs and nine voice and embedding models.
 
 ## 1. Where the catalog lives
 
@@ -18,8 +15,8 @@ It's authored as compact, pipe-delimited [TOON](https://toonformat.dev) tables �
 and decoded at module load into `CuratedModel[]` (`CURATED_MODELS`). There are five tables: `CATALOG_TOON`
 (the Ollama LLMs), `LEMONADE_LLM_TOON`, `VLLM_LLM_TOON`, `VLLM_MLX_LLM_TOON` (the oMLX rows) and `EXTRAS_TOON`
 (voice and embedding models). Every Ollama row names a tag that is checked against the registry it is
-pulled from, mostly [ollama.com/library](https://ollama.com/library) (Steps A and F). The Ollama rows name a `q4_K_M` build that Ollama can pull (a few
-exceptions are named in Step A): the default `model:size` tag, an explicit `-q4_K_M` tag, or a single-file `hf.co/` GGUF. `intel`/`tps`/`ttft`/`e2e` columns come from the
+pulled from, mostly [ollama.com/library](https://ollama.com/library) (Steps A and F). Ollama rows use a default `model:size` tag, an explicit registry tag or a single-file `hf.co/` GGUF.
+The optional final `quant` column on the Ollama table defaults to `q4_K_M`. `intel`/`tps`/`ttft`/`e2e` columns come from the
 [Artificial Analysis open-weights leaderboard](https://artificialanalysis.ai/leaderboards/models?weights=open)
 where the model is listed; they're left blank otherwise.
 
@@ -248,9 +245,10 @@ Read the facts from primary data, never a summary: the manifest at
 application/vnd.docker.distribution.manifest.v2+json`; its layers' sizes add up to `gb`, and the config
 blob it points to carries `file_type`, which should be `Q4_K_M`, and, when set, the minimum Ollama version it
 `requires`), and a ranged read of the GGUF header for the architecture and `context_length`. A tag that
-exists only as a `:cloud` proxy, or whose only builds are MLX or NVFP4 safetensors, is not a row. The table
-labels every row `q4_K_M`, and a few older rows are exceptions (the `gpt-oss` rows are MXFP4 and `gemma3:270m`
-is Q8_0), so name any other build with a different `file_type` in the dated note. An Ollama older than a
+exists only as a `:cloud` proxy, or whose only builds are MLX or NVFP4 safetensors, is not a row. When a local GGUF uses another quant, use its exact tag and put its file type in the final
+`quant` column after `ramGb`. Keep the memory column blank unless measured. For example, the tag
+`muse-glimmer-1.5:30b-q4_K` reports `Q4_K_S`. Add the explicit tag and expected quant to
+`curated-models.test.ts`. An Ollama older than a
 build's `requires` gets HTTP 412 from the registry, so compare it with the fleet's pin
 (`scripts/lib/fleet-ollama-version.ts`) and name in the dated note any row the pin cannot pull.
 
@@ -293,7 +291,7 @@ newmodel-72b|newmodel:72b|NewModel 72B|reasoning|72|43|high|128|SomeLab||1|0|1|0
 
 - `id` — `${family}-${size}`, kebab-case, unique.
 - `backendModelId` — the exact `ollama pull` tag.
-- `params`/`gb` — parameter count (billions, the library's size label) and the *default* (`q4_K_M`)
+- `params`/`gb` — parameter count (billions, the library's size label) and the selected build’s
   download in decimal GB to one decimal: the sum of every layer in the manifest (Step A), which the library
   page rounds further. These two columns drive every derived requirement
   (`minVramMb`/`recommendedVramMb`/`minRamMb`/`diskMb`/`memoryFootprintMb`) — don't hand-compute them.
@@ -431,8 +429,8 @@ is not JSON). Run the check again; if the row stays `UNREAD`, the message says w
 exit 1. `WARN` is drift: a size, a quant label, a window,
 or an Ollama version above the pin, which an older Ollama answers with HTTP 412. A warning exits 0 unless you pass
 `--strict`. Every Ollama row whose `requires` is set goes in `OLLAMA_MIN_VERSION` in `curated-models.ts` with that
-version, whether or not it is above the pin: the Hub hides the row on an older Ollama instead of letting the pull fail. Treat every finding as a decision, and write it down in the dated note: correct the row, change the pin,
-or, for a build that is not `q4_K_M` on purpose, add it to `FILE_TYPE_EXCEPTIONS` with the reason.
+version, whether or not it is above the pin: the Hub hides the row on an older Ollama instead of letting the pull fail. Record the evidence for any warning in the dated catalog note. Use the row’s
+`quant` field for new builds. `FILE_TYPE_EXCEPTIONS` documents historical label mismatches.
 
 `--format md` prints the table as GitHub Markdown for a pull request description, and `--format json` prints it for a
 script. `--concurrency <n>` changes how many reads run side by side (the default is 4; Hugging Face allows 500 API

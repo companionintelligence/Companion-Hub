@@ -216,6 +216,8 @@ describe('HardwareInspectorService', () => {
       const inProcessor = (vramMb: number, gttMb?: number): Card => ({ vramMb, gttMb, inProcessor: true });
 
       const showComputer = ({ cpu = 'AMD Ryzen 5 5500H with Radeon Graphics', ramMb, freeMb = 10_000, cards }: Computer) => {
+        // The recommender budgets Ryzen shared RAM as x86_64 even when Vitest runs on an ARM host.
+        archOverride.value = 'x64';
         (si.graphics as any) = vi.fn().mockResolvedValue({
           controllers: cards.map((_card, index) => ({ vendor: 'Advanced Micro Devices, Inc. [AMD/ATI]', model: `Chip ${index}`, vram: 256 })),
         });

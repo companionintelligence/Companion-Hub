@@ -3,7 +3,7 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import { visionReserveMbFor } from '../app-model-handout';
 import { ggufContextCost } from '../context-cost.util';
 import { estimateLoadedFootprintMb, FLOOR_CONTEXT } from '../context-length.util';
-import { ModelRegistryService } from '../model-registry.service';
+import { compareLlmCandidates, ModelRegistryService } from '../model-registry.service';
 import { PINNED_MODELS_PATH, readPinnedModels, writePinnedModels } from '../pinned-models-record';
 import { LoggerService } from '@/core/logger/logger.service';
 import { mock, type MockProxy } from 'vitest-mock-extended';
@@ -55,6 +55,19 @@ describe('ModelRegistryService', () => {
       expect(service.getModelsForTier('high').some((model) => model.id === vision?.id)).toBe(true);
     });
 
+    it.each([
+      ['bonsai-2-27b', 'mistral-small-3-2-24b'],
+      ['nemotron-3-5-bolt-74b', 'qwen2-5-vl-72b'],
+    ])('ranks the larger sub-Q4 %s behind %s when both are unscored', (largerId, smallerId) => {
+      const catalog = service.getCatalog();
+      const larger = catalog.find((m) => m.id === largerId);
+      const smaller = catalog.find((m) => m.id === smallerId);
+      if (!larger || !smaller) throw new Error('Expected both local builds in the catalog');
+      expect(larger.parameterScale).toBeGreaterThan(smaller.parameterScale ?? 0);
+      expect(compareLlmCandidates(larger, smaller)).toBeGreaterThan(0);
+      expect(compareLlmCandidates(smaller, larger)).toBeLessThan(0);
+    });
+
     it('ranks vision recommendations best-first instead of relying on catalog order', () => {
       const visionCandidates = service
         .getModelsForTier('high')
@@ -65,12 +78,14 @@ describe('ModelRegistryService', () => {
       const expectedBest = [...visionCandidates].sort((a, b) => {
         const intel = (b.metadata?.intelligenceIndex ?? 0) - (a.metadata?.intelligenceIndex ?? 0);
         if (intel !== 0) return intel;
-        const aSubQ4 = (a.runtime.quantization ?? '') === 'q3_K_M' ? 1 : 0;
-        const bSubQ4 = (b.runtime.quantization ?? '') === 'q3_K_M' ? 1 : 0;
+        const subQ4 = ['q3_K_M', 'q2_0', 'iq2_XXS'];
+        const aSubQ4 = subQ4.includes(a.runtime.quantization ?? '') ? 1 : 0;
+        const bSubQ4 = subQ4.includes(b.runtime.quantization ?? '') ? 1 : 0;
         if (aSubQ4 !== bSubQ4) return aSubQ4 - bSubQ4;
         const params = (b.parameterScale ?? 0) - (a.parameterScale ?? 0);
         if (params !== 0) return params;
-        const rank = (q: string | undefined) => ({ q8_0: 6, q6_K: 5, q5_K_M: 4, q4_K_M: 3, fp16: 2, q3_K_M: 1 })[q ?? ''] ?? 0;
+        const rank = (q: string | undefined) =>
+          ({ q8_0: 6, q6_K: 5, q5_K_M: 4, q4_K_M: 3, q4_K_S: 3, iq4_NL: 3, fp16: 2, q3_K_M: 1, q2_0: 0, iq2_XXS: 0 })[q ?? ''] ?? 0;
         return rank(b.runtime.quantization) - rank(a.runtime.quantization);
       })[0];
 
@@ -204,7 +219,7 @@ describe('ModelRegistryService', () => {
         expect(top).toBeDefined();
         // A 24GB GPU should land on a substantial (~30B-class) model, not a tiny one…
         expect(top?.parameterScale ?? 0).toBeGreaterThanOrEqual(24);
-        expect(top?.runtime.quantization).not.toBe('q3_K_M');
+        expect(['q3_K_M', 'q2_0', 'iq2_XXS']).not.toContain(top?.runtime.quantization);
         // …and the pick must genuinely fit the VRAM budget.
         expect(top?.runtime.memoryFootprintMb).toBeLessThanOrEqual(24 * GB * 0.9);
       });
@@ -303,7 +318,7 @@ describe('ModelRegistryService', () => {
         );
         // Everything fits, so the default is the single most capable model in the catalog.
         expect(intel(top)).toBe(maxCatalogIntel);
-        expect(top?.runtime.quantization).not.toBe('q3_K_M');
+        expect(['q3_K_M', 'q2_0', 'iq2_XXS']).not.toContain(top?.runtime.quantization);
       });
 
       it('never recommends an LLM that is not browsable for that tier (recommended ⊆ getModelsForTier)', () => {
