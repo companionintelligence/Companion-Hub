@@ -6,7 +6,7 @@ The Backups card now shows how to set up `cihub recovery` with the current app's
 
 ## Regression checks
 
-- Ran the recovery suite with restic 0.20.0 installed. All 13 cases passed, including a damaged pack, failed downloads, retention, wrong keys, stale results, redirects, custom app IDs and schedules that miss a slot.
+- Ran the recovery suite with restic 0.20.0 installed. All 15 cases passed, including a damaged pack, failed downloads, retention, wrong keys, stale results, delayed queue visibility, redirects, custom app IDs and schedules that miss a slot.
 - All 38 Backups card cases passed, including discovery before the first local backup. Frontend and shared package type checks passed. The new recovery modules and tests also passed strict TypeScript checks with unchecked indexed access enabled.
 - Biome and the 17 entrypoint checks passed.
 

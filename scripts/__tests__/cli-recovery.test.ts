@@ -77,16 +77,51 @@ describe('scheduled recovery', () => {
     expect(transport).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ redirect: 'error' }));
   });
 
+  it('waits through a briefly idle queue view and downloads exactly the newly completed copy', async () => {
+    const host = { base: 'http://127.0.0.1:5002', key: randomUUID() };
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const ready = { app: { status: 'running' }, operation: null };
+    const busy = { app: { status: 'backing_up' }, operation: { command: 'backup' } };
+    const empty = { data: [] };
+    const copy = { id: `${appUrn}-${now}.tar.gz`, size: 4 };
+    const transport = vi.spyOn(globalThis, 'fetch');
+    for (const body of [ready, empty, { requestId: randomUUID() }, ready, empty, busy, ready, { data: [copy] }]) {
+      transport.mockResolvedValueOnce(Response.json(body));
+    }
+    transport.mockResolvedValueOnce(new Response('copy'));
+    const pause = vi.fn().mockResolvedValue(undefined);
+    const path = await freshBackup(appUrn, host, root, pause);
+    expect(readFileSync(path, 'utf8')).toBe('copy');
+    expect(pause).toHaveBeenCalledTimes(2);
+    expect(transport.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+  });
+
+  it('stops waiting after ten seconds when the queue never starts', async () => {
+    const host = { base: 'http://127.0.0.1:5002', key: randomUUID() };
+    const ready = { app: { status: 'running' }, operation: null };
+    const empty = { data: [] };
+    const transport = vi.spyOn(globalThis, 'fetch');
+    for (const body of [ready, empty, { requestId: randomUUID() }, ...Array(6).fill([ready, empty]).flat()]) {
+      transport.mockResolvedValueOnce(Response.json(body));
+    }
+    const pause = vi.fn().mockResolvedValue(undefined);
+    await expect(freshBackup(appUrn, host, root, pause)).rejects.toThrow(/fresh/);
+    expect(pause.mock.calls.flat()).toEqual([2000, 2000, 2000, 2000, 2000]);
+  });
+
   it('refuses stale and ambiguous results after the queue has finished', async () => {
     const host = { base: 'http://127.0.0.1:5002', key: randomUUID() };
     const old = { id: `${appUrn}-1200.tar.gz`, size: 10 };
     const status = { app: { status: 'running' }, operation: null };
     const transport = vi.spyOn(globalThis, 'fetch');
     for (const data of [[old], [old, { ...old, id: 'foreign.tar.gz' }], [old, { ...old, id: 'a' }, { ...old, id: 'b' }]]) {
-      for (const body of [status, { data: [old] }, { requestId: randomUUID() }, status, { data }]) {
+      for (const body of [status, { data: [old] }, { requestId: randomUUID() }, { ...status, operation: { command: 'backup' } }, status, { data }]) {
         transport.mockResolvedValueOnce(Response.json(body));
       }
-      await expect(freshBackup(appUrn, host, root)).rejects.toThrow(/fresh/);
+      const pause = vi.fn().mockResolvedValue(undefined);
+      await expect(freshBackup(appUrn, host, root, pause)).rejects.toThrow(/fresh/);
+      expect(pause).toHaveBeenCalledOnce();
     }
   });
 

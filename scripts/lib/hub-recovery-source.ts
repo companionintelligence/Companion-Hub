@@ -10,7 +10,12 @@ const LIMIT = 30 * 60_000;
 
 // Use the same app lifecycle and grant checks as the dashboard. Never accept a remote
 // URL, redirect a credential, or include the server's response body in an error.
-export async function freshBackup(appUrn: string, host: RecoveryHost, scratch: string): Promise<string> {
+export async function freshBackup(
+  appUrn: string,
+  host: RecoveryHost,
+  scratch: string,
+  pause: (ms: number) => Promise<void> = sleep,
+): Promise<string> {
   if (!host.key || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(host.base)) throw new Error('A local Hub and its host credential are required.');
   const request = async (path: string, method = 'GET', timeout = 30_000) => {
     const result = await fetch(host.base + path, {
@@ -45,11 +50,19 @@ export async function freshBackup(appUrn: string, host: RecoveryHost, scratch: s
 
   // This API acknowledges the queue request, not its completion. The app can
   // already have a new file while Hub is still writing or resuming it.
+  // Current Hubs register the operation before acknowledging it. Allow a
+  // briefly stale idle view, but stop waiting as soon as an observed job ends.
+  let idleRetries = 5;
   while (Date.now() - started < LIMIT) {
     const { app, operation } = await state();
     if (operation && !['backup', 'start'].includes(operation.command)) throw new Error('Another operation interrupted the backup.');
     if (!operation && app.status === before.app.status) {
       const added = (await list()).filter((item) => !prior.has(item.id));
+      if (added.length === 0 && idleRetries > 0) {
+        idleRetries--;
+        await pause(2_000);
+        continue;
+      }
       const item = added[0];
       const prefix = `${appUrn}-`;
       const timestamp = item?.id.slice(prefix.length).match(/^(\d+)\.tar\.gz$/)?.[1];
@@ -72,7 +85,8 @@ export async function freshBackup(appUrn: string, host: RecoveryHost, scratch: s
       if (statSync(file).size !== item.size) throw new Error('Incomplete backup download.');
       return file;
     }
-    await sleep(2_000);
+    idleRetries = 0;
+    await pause(2_000);
   }
   throw new Error('Backup timed out or the app did not resume. Check the app before retrying.');
 }
