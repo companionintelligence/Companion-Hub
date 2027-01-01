@@ -1,13 +1,13 @@
 {
-  "version": "0.3.31",
+  "version": "0.3.32",
   "description": "Self-hosted app platform and local AI hub from Companion Intelligence",
   "homepage": "https://ci.computer/hub",
   "license": {
     "identifier": "PolyForm-Noncommercial-1.0.0",
     "url": "https://polyformproject.org/licenses/noncommercial/1.0.0"
   },
-  "url": "https://dl.ci.computer/v0.3.31/windows/x64/Companion.Hub_0.3.31_x64-setup.exe",
-  "hash": "d75efeb6dcb8696e02ba3d1511d808b9cf73feb93ff1de560a81796e4c98b99f",
+  "url": "https://dl.ci.computer/v0.3.32/windows/x64/Companion.Hub_0.3.32_x64-setup.exe",
+  "hash": "62c5cdb3dca0452d60bb4100da545183fa947374b1f2c6a996c07fbbed09dc4c",
   "installer": {
     "script": "& \"$dir\\Companion.Hub_${version}_x64-setup.exe\" /S"
   },
