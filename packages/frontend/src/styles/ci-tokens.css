@@ -1,4 +1,4 @@
-/* vendored-from: @companionintelligence/tokens@1.9.0 styles/tokens/src/globals.css */
+/* vendored-from: @companionintelligence/tokens@1.10.0 styles/tokens/src/globals.css */
 
 /*
  * @companionintelligence/tokens — globals.css
@@ -49,6 +49,7 @@
 
   --spacing-ci-icon-size: var(--ci-icon-size);
   --spacing-ci-icon-size-lg: var(--ci-icon-size-lg);
+  --spacing-ci-icon-button-size: var(--ci-icon-button-size);
   --spacing-ci-icon-gap: var(--ci-icon-gap);
   --spacing-ci-panel-padding: var(--ci-panel-padding);
   --spacing-ci-section-gap: var(--ci-section-gap);
@@ -499,6 +500,7 @@
   /* App panels, sections and icons */
   --ci-icon-size: 1rem;
   --ci-icon-size-lg: 1.25rem;
+  --ci-icon-button-size: 2.75rem;
   --ci-icon-gap: 0.5rem;
   --ci-panel-padding: 1.5rem;
   --ci-section-gap: 1.5rem;

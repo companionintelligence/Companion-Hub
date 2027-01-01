@@ -12,6 +12,7 @@
 @config '../../tailwind.config.ts';
 
 @import './ci-tokens.css';
+@import './ci-icon-button.css' layer(components);
 @import './colorway-themes/ci-colorways.css';
 
 /*

@@ -138,7 +138,7 @@ export const Header = (props: HeaderProps) => {
           title={t('HEADER_HELP')}
           className={cn(buttonVariants({ variant: 'ghost', size: 'icon' }), navButtonBase)}
         >
-          <HelpCircle className="size-ci-icon-size" />
+          <HelpCircle aria-hidden className="size-ci-icon-size" />
           <span className="sr-only">{t('HEADER_HELP')}</span>
         </a>
 
@@ -159,7 +159,7 @@ export const Header = (props: HeaderProps) => {
                 cn(buttonVariants({ variant: 'ghost', size: 'icon' }), navButtonBase, 'relative', isActive && navButtonActive)
               }
             >
-              <Settings className="size-ci-icon-size" />
+              <Settings aria-hidden className="size-ci-icon-size" />
               <span className="sr-only">{t('COMMON_SETTINGS', 'Settings')}</span>
               {waitingUpdate && <UpdateDot version={waitingUpdate} className="right-1.5 top-1.5" />}
             </NavLink>
@@ -172,7 +172,7 @@ export const Header = (props: HeaderProps) => {
               loading={logout.isPending}
               className={navButtonBase}
             >
-              {!logout.isPending && <LogOut className="size-ci-icon-size" />}
+              {!logout.isPending && <LogOut aria-hidden className="size-ci-icon-size" />}
               <span className="sr-only">{logout.isPending ? t('HEADER_LOGGING_OUT') : t('HEADER_LOGOUT', 'Logout')}</span>
             </Button>
           </>
@@ -271,11 +271,12 @@ function MobileAppMenu({
         aria-expanded={open}
         aria-haspopup="menu"
         data-testid="mobile-app-menu-btn"
-        className="relative min-h-[44px] min-w-[44px] text-foreground"
+        title={t('HEADER_OPEN_MENU')}
+        className="relative text-foreground"
         loading={loggingOut}
         onClick={() => setOpen((current) => !current)}
       >
-        <Menu className="size-5" />
+        <Menu aria-hidden className="size-5" />
         <span className="sr-only">{t('HEADER_OPEN_MENU')}</span>
         {isLoggedIn && waitingUpdate && <UpdateDot version={waitingUpdate} className="right-2 top-2" />}
       </Button>

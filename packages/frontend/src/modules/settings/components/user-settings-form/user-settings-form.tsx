@@ -207,7 +207,7 @@ export const UserSettingsForm = (props: IProps) => {
       type="button"
       variant="ghost"
       size="icon"
-      className="absolute top-1/2 end-1 size-8 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+      className="absolute top-1/2 end-1 size-8 -translate-y-1/2 [--ci-icon-button-size:2rem] text-muted-foreground hover:text-foreground"
       disabled={!value.trim()}
       onClick={() => void copyToClipboard(value)}
       title={t('SETTINGS_GENERAL_COPY')}
