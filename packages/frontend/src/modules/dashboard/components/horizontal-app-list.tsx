@@ -166,7 +166,7 @@ export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaiti
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="absolute end-0 top-0 size-10"
+                className="absolute end-0 top-0 size-10 [--ci-icon-button-size:2.5rem]"
                 aria-label={t('DASHBOARD_APPS_CLEAR')}
                 onClick={clearSearch}
               >
@@ -185,7 +185,7 @@ export const HorizontalAppList = ({ apps, isLoading = false, customDomainsAwaiti
                 title={t(label)}
                 aria-pressed={view === id}
                 onClick={() => setView(id)}
-                className="h-full w-9 rounded-sm text-muted-foreground aria-pressed:bg-button-primary aria-pressed:text-button-primary-foreground"
+                className="h-full w-9 rounded-sm [--ci-icon-button-size:2rem] text-muted-foreground aria-pressed:bg-button-primary aria-pressed:text-button-primary-foreground"
               >
                 <Icon className="size-4" aria-hidden />
               </Button>

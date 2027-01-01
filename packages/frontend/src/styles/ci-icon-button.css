@@ -1,0 +1,28 @@
+/* vendored-from: @companionintelligence/tokens@1.10.0 styles/tokens/src/icon-button.css */
+
+/* Optional for native controls. The UI kit imports this entry point. */
+.ci-icon-button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-inline-size: var(--ci-icon-button-size, 2.75rem);
+  min-block-size: var(--ci-icon-button-size, 2.75rem);
+  padding: 0;
+  border-radius: var(--radius, 0.625rem);
+  cursor: pointer;
+}
+.ci-icon-button:disabled { cursor: default; }
+.ci-icon-button:focus-visible {
+  outline: 2px solid var(--ring, currentColor);
+  outline-offset: 2px;
+}
+.ci-icon-button > [aria-hidden="true"] > svg:where(:not([class*="size-"])),
+.ci-icon-button > svg:where(:not([class*="size-"])) {
+  inline-size: var(--ci-icon-size, 1rem);
+  block-size: var(--ci-icon-size, 1rem);
+}
+@media (forced-colors: active) {
+  .ci-icon-button:focus-visible { outline-color: Highlight; }
+}

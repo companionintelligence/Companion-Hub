@@ -10,6 +10,19 @@ const FakeLink = ({ children, href, className }: { children: React.ReactNode; hr
 );
 
 describe('Button component', () => {
+  it('applies the shared icon target without changing text buttons', () => {
+    render(
+      <>
+        <Button size="icon" aria-label="Settings">
+          <svg aria-hidden />
+        </Button>
+        <Button>Save</Button>
+      </>,
+    );
+    expect(screen.getByRole('button', { name: 'Settings' })).toHaveClass('ci-icon-button');
+    expect(screen.getByRole('button', { name: 'Save' })).not.toHaveClass('ci-icon-button');
+  });
+
   it('should render without crashing', () => {
     render(<Button>Click me</Button>);
   });

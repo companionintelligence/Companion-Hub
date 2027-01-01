@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// vendored-from: @companionintelligence/config@1.9.0 packages/config/bin/lint-canon.ts
+// vendored-from: @companionintelligence/config@1.10.0 packages/config/bin/lint-canon.ts
 // CI design-canon lint gate (v7). Usage: npx ci-lint-canon [targetDir] [--tokens <tokens.json>]
 //  FAIL: any `--primary` custom property that is not the canon primary (any notation) — in
 //        CSS/markup AND inside JS/TS template literals (CSS-in-JS, generated stylesheets);
