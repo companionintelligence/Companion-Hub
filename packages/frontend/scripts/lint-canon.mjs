@@ -37,7 +37,7 @@
 //  @companionintelligence/tokens/tokens.json, resolved in this order:
 //    1. `--tokens <file>` on the command line
 //    2. `tokens` in a `lint-canon.config.json` found in the target directory (or cwd)
-//    3. the installed @companionintelligence/tokens package (config depends on it)
+//    3. the Hub copy in src/styles/tokens.json
 //    4. this repo's own styles/tokens/src/tokens.json (when run from a CI-Common checkout)
 //  `lint-canon.config.json` may also add `ignore` (extra directory names to skip), `retired`
 //  (extra {hex, name, replacedBy, since} entries) — the two things the forks had extended — plus
@@ -80,7 +80,7 @@ const CONFIG = loadConfig();
 function locateTokens() {
   if (TOKENS_FLAG) return resolve(TOKENS_FLAG);
   if (CONFIG.tokens) return resolve(CONFIG.dir, CONFIG.tokens);
-  try { return createRequire(import.meta.url).resolve('@companionintelligence/tokens/tokens.json'); } catch {}
+  try { return createRequire(import.meta.url).resolve('../src/styles/tokens.json'); } catch {}
   const inRepo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../styles/tokens/src/tokens.json');
   if (existsSync(inRepo)) return inRepo;
   console.error('lint-canon: cannot locate the canon tokens.json. Install @companionintelligence/tokens, pass --tokens <file>, or set "tokens" in lint-canon.config.json.');

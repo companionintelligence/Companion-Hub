@@ -57,3 +57,5 @@ Rolling notes on the CI-Hub agent workflow. See [session worksheets](sessions/RE
 - 2026-12-31 — [Native icon targets](sessions/2026-12-31-native-icon-targets-feedback.md) verifies focus and fixed-height controls against shared sizing.
 
 - 2027-01-01 — [App versions and backups](sessions/2027-01-01-app-versions-and-backups-feedback.md) checks the running version after a refusal and restores files after removing the original test data.
+
+- 2027-01-01 — [Hub token lookup](sessions/2027-01-01-hub-token-lookup-feedback.md) verifies the standalone linter reads the bundled file.
