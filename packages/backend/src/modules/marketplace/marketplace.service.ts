@@ -179,11 +179,17 @@ export class MarketplaceService implements OnModuleInit {
     const portalAppVersion = Number(portal.latestVersion ?? 0);
     const dockerChanged = Boolean(portal.latestDockerVersion && portal.latestDockerVersion !== info.version);
     const portalNewer = portalAppVersion > localAppVersion || (portalAppVersion === localAppVersion && dockerChanged);
-    if (!portalNewer) return info;
+    if (!portalNewer) {
+      if (portalAppVersion === localAppVersion && !info.min_hub_version && portal.minHubVersion) {
+        return { ...info, min_hub_version: portal.minHubVersion };
+      }
+      return info;
+    }
     return {
       ...info,
       version: portal.latestDockerVersion || info.version,
       cihub_app_version: Math.max(localAppVersion, portalAppVersion),
+      min_hub_version: portal.minHubVersion ?? info.min_hub_version,
     };
   }
 
@@ -565,6 +571,9 @@ export class MarketplaceService implements OnModuleInit {
     const dockerChanged = Boolean(portalInfo.latestDockerVersion && portalInfo.latestDockerVersion !== localInfo.latestDockerVersion);
     const portalNewer = portalVersion > localVersion || (portalVersion === localVersion && dockerChanged);
     if (!portalNewer) {
+      if (portalVersion === localVersion && !localInfo.minHubVersion && portalInfo.minHubVersion) {
+        return { ...localInfo, minHubVersion: portalInfo.minHubVersion };
+      }
       return localInfo;
     }
 
@@ -601,10 +610,10 @@ export class MarketplaceService implements OnModuleInit {
     return store.copyDataDir(appUrn, envMap);
   }
 
-  public async getDockerComposeJson(appUrn: AppUrn) {
+  public async getDockerComposeJson(appUrn: AppUrn, options?: { forInstall?: boolean }) {
     const { store } = this.getStoreFromUrn(appUrn);
     if (!store) throw new Error(`Store not found for ${appUrn}`);
-    return store.getDockerComposeJson(appUrn);
+    return store.getDockerComposeJson(appUrn, options);
   }
 
   public async getConfigJson(appUrn: AppUrn) {

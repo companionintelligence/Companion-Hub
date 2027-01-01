@@ -219,6 +219,20 @@ describe('PortalCatalogService', () => {
     });
   });
 
+  it('keeps a Portal minimum on the listing, detail and cached update metadata', async () => {
+    const urn = 'ci-memory:ci-marketplace';
+    portalClient.fetchStoreCatalog.mockResolvedValue([
+      { id: 'ci-memory', name: 'Memory', min_hub_version: 'v0.3.31' },
+      { id: 'no-floor', name: 'No minimum' },
+    ] as never);
+
+    const entries = await service.getCatalogEntries(true);
+    expect(entries.find((app) => app.id === 'ci-memory')?.min_hub_version).toBe('v0.3.31');
+    expect(entries.find((app) => app.id === 'no-floor')?.min_hub_version).toBeNull();
+    expect(service.getUpdateInfoForUrn(urn)?.minHubVersion).toBe('v0.3.31');
+    await expect(service.getAppInfoForUrn(urn)).resolves.toMatchObject({ min_hub_version: 'v0.3.31' });
+  });
+
   it('returns update info from the warmed portal catalog cache', async () => {
     portalClient.fetchStoreCatalog.mockResolvedValue([
       {

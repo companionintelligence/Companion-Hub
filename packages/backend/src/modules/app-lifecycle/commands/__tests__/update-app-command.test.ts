@@ -155,6 +155,18 @@ describe('UpdateAppCommand', () => {
       expect(order).toEqual(['prepare-teardown', 'new-files', 'prepare']);
     });
 
+    it('checks the bundle before stopping a running app even if the listing passed the version check', async () => {
+      marketplaceService.getDockerComposeJson.mockRejectedValueOnce(new Error('APP_ERROR_MIN_HUB_VERSION'));
+
+      const result = await command.execute(appUrn, {});
+
+      expect(marketplaceService.getDockerComposeJson).toHaveBeenCalledWith(appUrn, { forInstall: true });
+      expect(result).toMatchObject({ success: false, rolledBack: true, message: expect.stringContaining('APP_ERROR_MIN_HUB_VERSION') });
+      expect(dockerService.composeApp).not.toHaveBeenCalled();
+      expect(dockerService.pullImages).not.toHaveBeenCalled();
+      expect(marketplaceService.copyAppFromRepoToInstalled).not.toHaveBeenCalled();
+    });
+
     it('refuses a new version that nests its folders before it touches the running app', async () => {
       vi.mocked(parseComposeJson).mockReturnValue({
         services: [

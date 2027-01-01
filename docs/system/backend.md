@@ -5,7 +5,7 @@
 > **Key paths:** `packages/backend/src/modules/`, `packages/backend/src/database/`, `packages/backend/src/queue/`
 > **Commands:** `cd packages/backend && pnpm test`, `pnpm run test:integration` (root)
 > **Owner persona:** maintainability + security (see REVIEW_PERSONAS.md)
-> **Last updated:** 2026-12-29 (pool chat accepts a shorter caller deadline across attempts, see [Hub pool](../hub-pool.md). Earlier, an uninstall through the API or MCP that leaves out `deleteAllData` keeps the app's data; earlier: Public web app sync reports each installed store URN to Portal and pool model listings include explicit context tiers; earlier: Atlas history bearer grants pass forward auth to official Memory hosts; earlier: the Hub says why it cannot reach tailscaled: `socketProblem` on the Tailscale status and `tailscaleProblem` on the pool status's local node; earlier: forward auth passes a Companion Scan device token, and a CORS preflight, to this Hub's Scan app; earlier: the check-in says which devices a Hub is pooled with, by Portal device id and link state, and which models it offers them; earlier: the check-in carries one reading of the host's CPU load, storage and GPU memory for Portal's Home meters; earlier: the check-in carries the host's operating system when the Hub can tell it from its image's; earlier: uninstall with Delete all data removes the app's user config; earlier: the Hub downloads oMLX models through oMLX's admin API with a saved oMLX key; earlier: a Private VPN app the Hub is refused at reads as available when the target Serve forwards to answers; earlier: oMLX models match by the names oMLX lists; sign in with a DID, off unless `CI_HUB_DID_AUTH=true`; uninstall removes only the images an app pulled; reset and uninstall reach the `_user` store; backup archives are owner-only)
+> **Last updated:** 2027-01-01 (app version requirements and backup selection). 2026-12-29 (pool chat accepts a shorter caller deadline across attempts, see [Hub pool](../hub-pool.md). Earlier, an uninstall through the API or MCP that leaves out `deleteAllData` keeps the app's data; earlier: Public web app sync reports each installed store URN to Portal and pool model listings include explicit context tiers; earlier: Atlas history bearer grants pass forward auth to official Memory hosts; earlier: the Hub says why it cannot reach tailscaled: `socketProblem` on the Tailscale status and `tailscaleProblem` on the pool status's local node; earlier: forward auth passes a Companion Scan device token, and a CORS preflight, to this Hub's Scan app; earlier: the check-in says which devices a Hub is pooled with, by Portal device id and link state, and which models it offers them; earlier: the check-in carries one reading of the host's CPU load, storage and GPU memory for Portal's Home meters; earlier: the check-in carries the host's operating system when the Hub can tell it from its image's; earlier: uninstall with Delete all data removes the app's user config; earlier: the Hub downloads oMLX models through oMLX's admin API with a saved oMLX key; earlier: a Private VPN app the Hub is refused at reads as available when the target Serve forwards to answers; earlier: oMLX models match by the names oMLX lists; sign in with a DID, off unless `CI_HUB_DID_AUTH=true`; uninstall removes only the images an app pulled; reset and uninstall reach the `_user` store; backup archives are owner-only)
 > **Related:** docs/system/e2e.md, docs/ARCHITECTURE.md
 
 ---
@@ -246,6 +246,19 @@ to a path.
 The Hub syncs its app stores at startup, every 15 minutes (`update_all`), and when someone checks for updates. The status report runs every 15 minutes too: it checks in with Portal, and reading the installed apps refreshes the catalog in memory. Each start therefore draws a random time in the quarter hour for each of the two jobs (`everyQuarterHour` in `app.service.ts`). On the quarter hour itself, every Hub would ask Portal in the same second.
 
 Most of the time the list is the one the Hub got last time. The sync therefore saves it as Portal sent it in `repos/<store>/store-list.json`, with its `ETag` and the store URL it came from (`saved-store-list.ts`). The next sync names that `ETag` in `If-None-Match`, and so does the request that fills the catalog in memory (`PortalClientService.fetchStoreCatalog`). When Portal answers `304`, the saved list is used as if it had just arrived, so a sync still checks every app folder and retries an app that failed. When the saved list is missing, cut off, in another format, or from another store URL, the request names no `ETag` and Portal sends the whole list. A Portal that sends no `ETag` does so every time. A lab device's catalog in memory is a list of its own, which Portal always sends whole. Tests: `saved-store-list.test.ts`, `app.service.test.ts`.
+
+## Minimum Hub version for an app
+
+The store list, app details, and update metadata carry the optional `min_hub_version` string.
+When a fresh install or an update needs a newer Hub, the API returns a conflict (409) before it
+queues the operation. Update the Hub first, then retry. You can still start an installed copy.
+The worker checks the downloaded config before stopping a running app and again before replacing
+files. When a signed bundle is available, the worker checks the config in that bundle.
+
+`assertMinimumHubVersion` compares semantic versions using the image stamp. On an unstamped
+image it uses the configured Hub version. An invalid minimum or an unknown running version
+blocks the operation when a requirement applies. Explicitly stamped `dev`, `nightly`, and
+`staging` builds without a version warn and proceed so the channel can test upcoming apps.
 
 ## Apps the CI Marketplace no longer offers
 

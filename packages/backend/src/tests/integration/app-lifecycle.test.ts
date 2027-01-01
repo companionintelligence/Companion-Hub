@@ -504,6 +504,29 @@ describe('App lifecycle', () => {
   });
 
   describe('update app', () => {
+    it('refuses an incompatible install and update, preserving the running version until Hub itself is updated', async () => {
+      const target = { id: 'minimum-version', cihub_app_version: 2, min_hub_version: 'v0.3.31' };
+      const { urn } = await createAppInStore('test', target);
+      vi.stubEnv('CI_HUB_BUILD_VERSION', '0.3.30');
+      try {
+        const install = () => appLifecycleService.installApp({ actor: TEST_ACTOR, appUrn: urn, form: {} });
+        const update = () => appLifecycleService.updateApp({ actor: TEST_ACTOR, appUrn: urn, performBackup: false });
+        await expect(install()).rejects.toThrow('APP_ERROR_MIN_HUB_VERSION');
+        expect(await appsRepository.getAppByUrn(urn)).toBeFalsy();
+        await createAppInStore('test', { id: target.id, cihub_app_version: 1 });
+        await install();
+        await waitFor(async () => expect(await appsRepository.getAppByUrn(urn)).toMatchObject({ status: 'running', version: 1 }));
+        await createAppInStore('test', target);
+        await expect(update()).rejects.toThrow('APP_ERROR_MIN_HUB_VERSION');
+        expect(await appsRepository.getAppByUrn(urn)).toMatchObject({ status: 'running', version: 1 });
+        vi.stubEnv('CI_HUB_BUILD_VERSION', '0.3.31');
+        await update();
+        await waitFor(async () => expect(await appsRepository.getAppByUrn(urn)).toMatchObject({ status: 'running', version: 2 }));
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('should successfully update an app to a newer version', async () => {
       // arrange
       const appInfo = await createAppInStore('test', { cihub_app_version: 1 });

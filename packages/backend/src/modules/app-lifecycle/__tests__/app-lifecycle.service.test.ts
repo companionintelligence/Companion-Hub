@@ -1159,6 +1159,32 @@ describe('AppLifecycleService', () => {
       imageSizeService.verifyAppArchitecture.mockResolvedValue(null);
     });
 
+    describe('minimum Hub version', () => {
+      afterEach(() => vi.unstubAllEnvs());
+
+      it.each([
+        ['v0.3.9', 'v0.3.31', 'APP_ERROR_MIN_HUB_VERSION'],
+        ['0.3.31-rc.1', '0.3.31', 'APP_ERROR_MIN_HUB_VERSION'],
+        ['0.3.31', 'not-a-version', 'APP_ERROR_INVALID_MIN_HUB_VERSION'],
+        ['unknown', '0.3.31', 'APP_ERROR_UNKNOWN_HUB_VERSION'],
+      ])('rejects build %s with minimum %s before creating the app', async (running, minimum, message) => {
+        // The config says 1.0.0. The stamp on the actual image wins.
+        vi.stubEnv('CI_HUB_BUILD_VERSION', running);
+        marketplaceService.getAppInfoFromAppStoreOrInstalled.mockResolvedValue({ ...baseAppInfo, min_hub_version: minimum } as never);
+        await expect(service.installApp({ actor: TEST_ACTOR, appUrn, form: {} })).rejects.toMatchObject({ message, status: 409 });
+        expect(appsRepository.createApp).not.toHaveBeenCalled();
+        expect(appEventsQueue.publish).not.toHaveBeenCalled();
+        expect(operationRegistry.liveOperation(appUrn)).toBeFalsy();
+      });
+
+      it.each(['0.3.31', 'v0.3.32', '0.3.31+build.4'])('accepts compatible build %s', async (running) => {
+        vi.stubEnv('CI_HUB_BUILD_VERSION', running);
+        marketplaceService.getAppInfoFromAppStoreOrInstalled.mockResolvedValue({ ...baseAppInfo, min_hub_version: 'v0.3.31' } as never);
+        await service.installApp({ actor: TEST_ACTOR, appUrn, form: {} });
+        expect(appEventsQueue.publish).toHaveBeenCalledWith(expect.objectContaining({ command: 'install', appUrn }));
+      });
+    });
+
     /*
      * #1912: a customer hub's n8n install failed twice and Sentry received only
      * "COMMON_AN_ERROR_OCCURRED", unclassified. `downloadAppFiles` had said why
@@ -9250,6 +9276,31 @@ describe('AppLifecycleService', () => {
       await flushMicrotasks();
 
       expect(sseService.emit).toHaveBeenCalledWith('app', expect.objectContaining({ event: 'update_error', appStatus: 'stopped' }));
+    });
+
+    it('checks the downloaded update before changing a running app and releases its claim on refusal', async () => {
+      appStoreService.getAppStoreBySlug.mockResolvedValue({ slug: 'ci-marketplace', url: 'http://portal/api', type: 'ci_cloud_api' } as never);
+      reposHelpers.downloadAppFiles.mockResolvedValue({ success: true, message: 'downloaded' });
+      marketplaceService.getAppUpdateInfo.mockResolvedValue({ minHubVersion: 'v0.3.31' } as never);
+      vi.stubEnv('CI_HUB_BUILD_VERSION', 'v0.3.30');
+      try {
+        await expect(service.updateApp({ actor: TEST_ACTOR, appUrn, performBackup: true })).rejects.toMatchObject({
+          message: 'APP_ERROR_MIN_HUB_VERSION',
+          response: { intlParams: { id: appUrn, minVersion: 'v0.3.31', running: '0.3.30' } },
+        });
+        expect(reposHelpers.downloadAppFiles).toHaveBeenCalledBefore(marketplaceService.getAppUpdateInfo);
+        expect(appsRepository.updateAppById).not.toHaveBeenCalled();
+        expect(appEventsQueue.publish).not.toHaveBeenCalled();
+        expect(callOrder).not.toContain('sse:status_change');
+        expect(operationRegistry.liveOperation(appUrn)).toBeFalsy();
+
+        vi.stubEnv('CI_HUB_BUILD_VERSION', 'v0.3.31');
+        await service.updateApp({ actor: TEST_ACTOR, appUrn, performBackup: true });
+        expect(appEventsQueue.publish).toHaveBeenCalledWith(expect.objectContaining({ command: 'update', appUrn }));
+        await flushMicrotasks();
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it('updateApp downloads fresh app files for ci_cloud_api stores before queueing (#915)', async () => {

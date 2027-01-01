@@ -40,7 +40,7 @@ type PortalCatalogApp = {
   available?: boolean;
   cihub_app_version?: number;
   cihub_version?: number;
-  min_hub_version?: number | null;
+  min_hub_version?: string | null;
   exposable?: boolean;
   no_gui?: boolean;
   dynamic_config?: boolean;
@@ -133,7 +133,7 @@ export type PortalCatalogEntry = {
   available: boolean;
   cihub_app_version: number;
   version: string;
-  min_hub_version?: number | null;
+  min_hub_version?: string | null;
   priceModel?: string | null;
 };
 
@@ -161,7 +161,7 @@ type CatalogFetchResult = {
 export type PortalCatalogUpdateInfo = {
   latestVersion: number;
   latestDockerVersion: string;
-  minHubVersion: number | null;
+  minHubVersion: string | null;
 };
 
 @Injectable()
@@ -268,7 +268,7 @@ export class PortalCatalogService {
       cihub_app_version:
         typeof app.cihub_app_version === 'number' ? app.cihub_app_version : typeof app.cihub_version === 'number' ? app.cihub_version : 1,
       version: typeof app.version === 'string' ? app.version : '0.0.1',
-      min_hub_version: typeof app.min_hub_version === 'number' ? app.min_hub_version : null,
+      min_hub_version: typeof app.min_hub_version === 'string' ? app.min_hub_version : null,
       priceModel: typeof app.priceModel === 'string' ? app.priceModel : undefined,
     };
   }
@@ -577,6 +577,7 @@ export class PortalCatalogService {
       version: typeof app.version === 'string' ? app.version : 'latest',
       cihub_app_version:
         typeof app.cihub_app_version === 'number' ? app.cihub_app_version : typeof app.cihub_version === 'number' ? app.cihub_version : 1,
+      min_hub_version: app.min_hub_version,
       source: typeof app.source === 'string' ? app.source : 'https://companionintelligence.com',
       website: typeof app.website === 'string' ? app.website : undefined,
       supported_architectures: app.supported_architectures?.length ? app.supported_architectures : ['amd64', 'arm64'],
