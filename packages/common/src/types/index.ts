@@ -128,3 +128,4 @@ export type {
   HostFirewallKind,
   HostFirewallInfo,
 } from './host-metrics.js';
+export { beginSpeechTurn, type SpeechPoolFetch } from '../inference/speech-turn.js';

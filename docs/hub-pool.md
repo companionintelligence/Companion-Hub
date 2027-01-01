@@ -1716,3 +1716,26 @@ The snapshot changes **when** an engine's answer is read, never what an answered
 ### Two engines on port 8000
 
 `vllm` and `omlx` both default to host port 8000, and every OpenAI-compatible server answers `GET /v1/models`, so a health check built on that route cannot tell whose server it reached. The probe reads `owned_by`. Ollama answering is Ollama. A server that names another engine is reported `running: true, healthy: false`. A server that does not name itself is left alone.
+
+## Start a voice turn
+
+For a short spoken question, an app can start processing its instructions while the visitor is talking. Use this only when the pool advertises a single `ci-avatar-selective-35b-a3b` worker with the speech extension enabled. Ordinary text chat and the default backend stay unchanged.
+
+Import `beginSpeechTurn` from `@ci-hub/common/types`. Supply a fetch function bound to the authenticated Hub origin with inference access. Call the helper once when voice activity begins. Wait for a final transcript before committing. A failed or cancelled recognition should release the turn immediately.
+
+```ts
+const turn = beginSpeechTurn(hubFetch, 'Give one short, useful answer.');
+try {
+  const transcript = await recognizeSpeech();
+  if (transcript.trim()) {
+    const response = await turn.commit(transcript);
+    await playStream(response);
+  }
+} finally {
+  await turn.cancel();
+}
+```
+
+All calls use `POST /api/inference/pool/v1/chat/completions` with the same random `X-Hub-Pool-Session` value. A system-only start returns a listening receipt without assistant text. Commit includes the same instructions, final user message and one-time ticket. It returns a streamed chat completion. Cancellation before commit frees the slot. During playback it aborts the client stream.
+
+The worker accepts one active turn, up to 512 formatted input tokens and 128 generated tokens. Its unclaimed ticket expires after 12 seconds. A busy worker can return 429. A missing, expired or reused ticket can return 409. Let the user retry instead of replaying the transcript on a different backend. Avoid logging tickets or message bodies. This protocol sends text only. Recognition and playback belong to the caller.

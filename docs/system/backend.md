@@ -10,6 +10,10 @@
 
 ---
 
+## Voice turns on the selective worker
+
+The [speech turn client](../hub-pool.md#start-a-voice-turn) uses the existing pool chat route with `InferenceAccessGuard`. Only the explicitly selected secondary worker interprets `ci_voice`. The Hub forwards the body and uses the pool session header for affinity. The worker enforces ticket lifetime, one-time consumption and cancellation. Keep this alias unique in the pool. Install the external worker separately.
+
 ## Public Hub access
 
 The registration check reconciles the Cloudflare connector on a [private origin bridge](../portal-check-in.md#how-the-public-address-reaches-the-hub). A registered Hub on an older stack can join it without reinstalling. See [origin migration tests](../../packages/backend/src/modules/docker/__tests__/tunnel-origin.test.ts).
