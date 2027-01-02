@@ -59,3 +59,5 @@ Rolling notes on the CI-Hub agent workflow. See [session worksheets](sessions/RE
 - 2027-01-01 — [App versions and backups](sessions/2027-01-01-app-versions-and-backups-feedback.md) checks the running version after a refusal and restores files after removing the original test data.
 
 - 2027-01-01 — [Hub token lookup](sessions/2027-01-01-hub-token-lookup-feedback.md) verifies the standalone linter reads the bundled file.
+
+- 2027-01-01 — [Voice admission](sessions/2027-01-01-speech-admission-feedback.md) checks occupied slots through the real pool proxy.

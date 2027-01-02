@@ -206,3 +206,106 @@ describe('beginSpeechTurn', () => {
     expect(send).toHaveBeenCalledTimes(3);
   });
 });
+
+describe('speech turn admission', () => {
+  const busy = () => Response.json({ error: { code: 'voice_slot_busy' } }, { status: 409 });
+  const chat = 'ordinary-chat';
+  const pair = () => [
+    { role: 'user' as const, content: 'Which pot?' },
+    { role: 'assistant' as const, content: 'The blue one.' },
+  ];
+
+  it('snapshots completed history for both requests and drops unrelated fields', async () => {
+    const { send, payload } = transport();
+    send.mockResolvedValueOnce(Response.json(listening)).mockResolvedValueOnce(new Response('ok'));
+    const history = pair().map((message) => ({ ...message, private: 'metadata' }));
+    const turn = beginSpeechTurn(send, system, 128, { history });
+    for (const entry of history) entry.content = 'changed';
+    history.push(...history);
+    await turn.commit(text);
+    expect(payload(0).messages).toEqual([prefix, ...pair()]);
+    expect(payload(1).messages).toEqual([prefix, ...pair(), { role: 'user', content: text }]);
+  });
+
+  it('does not prefill incomplete, reversed, empty or excessive history', () => {
+    const { send } = transport();
+    for (const history of [
+      pair().slice(1),
+      pair().reverse(),
+      pair().map((message) => ({ ...message, content: ' ' })),
+      Array(9).fill(pair()).flat(),
+    ]) {
+      expect(() => beginSpeechTurn(send, system, 128, { history })).toThrow('Invalid voice history');
+    }
+    expect(() => beginSpeechTurn(send, system, 128, { busyFallback: { send, model: ' ' } })).toThrow('Invalid voice fallback');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('uses a new authorized stream only after a voice slot conflict and a final transcript', async () => {
+    const slot = transport();
+    const alt = transport();
+    slot.send.mockResolvedValueOnce(busy());
+    const response = new Response('data: [DONE]');
+    alt.send.mockResolvedValueOnce(response);
+    const busyFallback = { send: alt.send, model: chat };
+    const turn = beginSpeechTurn(slot.send, system, 64, { history: pair(), busyFallback });
+    busyFallback.model = 'changed';
+    expect(await turn.ready).toBe(false);
+    expect(alt.send).not.toHaveBeenCalled();
+    expect(await turn.commit(text)).toBe(response);
+    expect(alt.payload(0)).toEqual({
+      messages: [prefix, ...pair(), { role: 'user', content: text }],
+      temperature: 0,
+      stream: true,
+      stream_options: { include_usage: true },
+      model: chat,
+      max_tokens: 64,
+    });
+    expect(alt.session(0)).not.toBe(slot.session(0));
+    await expect(turn.commit(text)).rejects.toThrow('already closed');
+    await turn.cancel();
+    expect(alt.send.mock.calls[0]?.[1].signal?.aborted).toBe(true);
+    expect(slot.send).toHaveBeenCalledTimes(1);
+    expect(alt.send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([401, 403, 404, 408, 429, 500, 502, 503])('never reroutes a %i', async (status) => {
+    const { send } = transport();
+    const alt = transport();
+    send.mockResolvedValueOnce(Response.json({ error: { code: 'voice_slot_busy' } }, { status }));
+    const turn = beginSpeechTurn(send, system, 32, { busyFallback: { send: alt.send, model: chat } });
+    await expect(turn.commit(text)).rejects.toThrow('Voice start failed');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(alt.send).not.toHaveBeenCalled();
+  });
+
+  it('refuses ambiguous conflicts, disabled fallback, expired tickets and unrecognized bodies', async () => {
+    const { send } = transport();
+    const alt = transport();
+    const busyFallback = { send: alt.send, model: chat };
+    send.mockResolvedValueOnce(busy());
+    await expect(beginSpeechTurn(send, system).commit(text)).rejects.toThrow('Voice start failed (409)');
+    for (const body of ['not JSON', '{}', '{"error":{"code":"expired"}}', '{"error":{"code":"voice_slot_busy"},"ci_voice":{"ticket":"x"}}']) {
+      send.mockResolvedValueOnce(new Response(body, { status: 409 }));
+      await expect(beginSpeechTurn(send, system, 64, { busyFallback }).commit(text)).rejects.toThrow('Voice start failed (409)');
+    }
+    send.mockResolvedValueOnce(Response.json(listening)).mockResolvedValueOnce(busy()).mockResolvedValueOnce(new Response(null));
+    await expect(beginSpeechTurn(send, system, 64, { busyFallback }).commit(text)).rejects.toThrow('Voice commit failed (409)');
+    expect(alt.send).not.toHaveBeenCalled();
+  });
+
+  it('never uses ordinary chat on cancellation or an empty transcript', async () => {
+    const { send } = transport();
+    const alt = transport();
+    const busyFallback = { send: alt.send, model: chat };
+    send.mockResolvedValueOnce(busy()).mockResolvedValueOnce(busy()).mockResolvedValueOnce(busy());
+    await beginSpeechTurn(send, system, 32, { busyFallback }).cancel();
+    await expect(beginSpeechTurn(send, system, 32, { busyFallback }).commit('  ')).rejects.toThrow('Empty transcript');
+    const pending = beginSpeechTurn(send, system, 32, { busyFallback });
+    const reply = pending.commit(text);
+    await pending.cancel();
+    await expect(reply).rejects.toMatchObject({ name: 'AbortError' });
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(alt.send).not.toHaveBeenCalled();
+  });
+});

@@ -1736,6 +1736,20 @@ try {
 }
 ```
 
-All calls use `POST /api/inference/pool/v1/chat/completions` with the same random `X-Hub-Pool-Session` value. A system-only start returns a listening receipt without assistant text. Commit includes the same instructions, final user message and one-time ticket. It returns a streamed chat completion. Cancellation before commit frees the slot. During playback it aborts the client stream.
+Start, commit and cancel use `POST /api/inference/pool/v1/chat/completions` with the same random `X-Hub-Pool-Session` value. By default, start sends just the system instructions. A listening receipt contains a one-time ticket. Commit includes the identical prefix, final user message and ticket. It returns a streamed chat completion. Cancellation before commit frees the slot. During playback it aborts the client stream.
 
-The worker accepts one active turn, up to 512 formatted input tokens and 128 generated tokens. Its unclaimed ticket expires after 12 seconds. A busy worker can return 429. A missing, expired or reused ticket can return 409. Let the user retry instead of replaying the transcript on a different backend. Avoid logging tickets or message bodies. This protocol sends text only. Recognition and playback belong to the caller.
+To include conversation context, pass up to eight completed user and assistant pairs in order. The client copies only roles and text. It sends that history at speech onset, before recognition finishes, so include only turns the user has authorized for this worker. Keep the full formatted input within the deployed worker's token budget. The original worker accepts 512 input tokens. Check the advertised limit on other builds. Allow at most 128 output tokens and commit before the 12-second ticket expires.
+
+```ts
+const turn = beginSpeechTurn(hubFetch, instructions, 100, {
+  history: [
+    { role: 'user', content: 'What should I plant?' },
+    { role: 'assistant', content: 'Try parsley.' },
+  ],
+  busyFallback: { send: authorizedChatFetch, model: selectedChatModel },
+});
+```
+
+The optional fallback needs a second, explicitly approved chat destination. Only enable it if the instructions, history and final transcript can go there. The worker must refuse **start** with HTTP 409 and `{"error":{"code":"voice_slot_busy"}}` before it assigns a ticket. This response describes a single occupied voice slot. A general rate limit can instead become an upstream error during pool failover.
+
+`turn.ready` reports whether a primary ticket was acquired. Even if it returns false, call `turn.commit(transcript)` once on successful recognition to use a configured fallback or surface the original error. On that specific capacity refusal, commit starts a fresh ordinary chat stream with a new session and no ticket. A cancelled or blank turn sends no transcript. The helper never retries a claimed ticket, an ambiguous conflict, a timeout, an authorization failure or a general upstream error. Without a fallback, let the user retry. Keep tickets and message bodies out of logs. The protocol sends text only. Recognition and playback belong to the caller.
